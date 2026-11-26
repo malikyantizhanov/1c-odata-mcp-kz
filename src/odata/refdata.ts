@@ -28,6 +28,11 @@ export interface ContactKinds {
 export async function contactKindsForCounterparties(conn: Connection): Promise<ContactKinds> {
   const set = resolveEntity(KI_KINDS, await conn.available());
   if (!set) return {};
+  const props = new Set(((await conn.getMetadata()).entities.get(set)?.properties ?? []).map((p) => p.name));
+  // Казахстанская БП: справочник плоский (нет групп и IsFolder), вид привязан к объекту реквизитом
+  // ВидОбъектаКонтактнойИнформации, у видов контрагента — предопределённые имена (ЮрАдресКонтрагента, …).
+  // Запрос с IsFolder там — 400 «Сегмент пути IsFolder не найден» (прод 26.11.2026).
+  if (props.size && !props.has("IsFolder")) return flatContactKinds(conn, set, props);
   const { rows: folders } = await fetchAll(
     conn.client,
     set,
@@ -66,6 +71,46 @@ export async function contactKindsForCounterparties(conn: Connection): Promise<C
     const a = rows.find((r) => String(r["Тип"]) === "Адрес");
     if (a) out.address = { key: String(a["Ref_Key"]), тип: "Адрес" };
   }
+  return out;
+}
+
+/** Виды КИ контрагента в плоском справочнике (казахстанская БП): юр. адрес, телефон, email. */
+async function flatContactKinds(conn: Connection, set: string, props: Set<string>): Promise<ContactKinds> {
+  const select = [
+    "Ref_Key",
+    "Description",
+    "Тип",
+    "ВидОбъектаКонтактнойИнформации",
+    "PredefinedDataName",
+    "DeletionMark",
+  ].filter((f) => props.has(f));
+  const { rows } = await fetchAll(conn.client, set, { select }, 200, 200);
+  const live = rows.filter(
+    (r) =>
+      r["DeletionMark"] !== true &&
+      (!props.has("ВидОбъектаКонтактнойИнформации") ||
+        String(r["ВидОбъектаКонтактнойИнформации"]) === "Контрагенты"),
+  );
+  const pick = (predefined: string, type: string, word?: string): ContactKind | undefined => {
+    const hit =
+      live.find((r) => String(r["PredefinedDataName"] ?? "") === predefined) ??
+      live.find(
+        (r) =>
+          String(r["Тип"]) === type &&
+          (!word ||
+            String(r["Description"] ?? "")
+              .toLowerCase()
+              .includes(word)),
+      );
+    return hit ? { key: String(hit["Ref_Key"]), тип: String(hit["Тип"] ?? type) } : undefined;
+  };
+  const out: ContactKinds = {};
+  const phone = pick("ТелефонКонтрагента", "Телефон");
+  const email = pick("АдресЭлектроннойПочтыКонтрагента", "АдресЭлектроннойПочты");
+  const address = pick("ЮрАдресКонтрагента", "Адрес", "юридическ");
+  if (phone) out.phone = phone;
+  if (email) out.email = email;
+  if (address) out.address = address;
   return out;
 }
 

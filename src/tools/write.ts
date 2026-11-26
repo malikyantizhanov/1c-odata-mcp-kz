@@ -36,6 +36,7 @@ import {
 } from "../schemas/output.js";
 import { currentWriteOperationId } from "../odata/write-operation-context.js";
 import { InputError } from "../errors.js";
+import { kzContactApply, kzContactPlan, kzContactPreview, type KzContactInput } from "./contact-info-kz.js";
 import {
   isKazakhstan,
   KZ_DOCUMENTS,
@@ -1303,6 +1304,86 @@ export async function withEnumValues(conn: Connection, e: unknown): Promise<unkn
  * Общий путь создания: при confirm=false возвращает предпросмотр (не пишет в 1С),
  * при confirm=true выполняет POST. Гард записи (writable базы; READ_ONLY=true — явный режим только чтения) — в клиенте.
  */
+/**
+ * Казахстанская база: изменение контрагента + юр. адрес/телефон/email в регистр КонтактнаяИнформация
+ * (табличной части КонтактнаяИнформация у Catalog_Контрагенты там нет). Предпросмотр — «было → станет».
+ */
+async function kzUpdateWithContacts(
+  conn: Connection,
+  set: string,
+  ref: string,
+  fields: Record<string, unknown>,
+  contacts: KzContactInput,
+  confirm: boolean,
+) {
+  const guid = ref.replace(/[{}']/g, "");
+  const plan = await kzContactPlan(conn, guid, contacts);
+  const changes = plan.items.filter((i) => i.before !== i.after);
+  if (!Object.keys(fields).length && !plan.items.length)
+    return fail(plan.notes.join(" ") || "Не задано ни одного поля для изменения.");
+  if (!confirm) {
+    const card = Object.keys(fields).length
+      ? ((await patchOrPreview(conn, set, ref, fields, false)).structuredContent as Record<string, unknown>)
+      : { dryRun: true, database: conn.cfg.name, willPatch: `${set}(${guid})` };
+    return ok({
+      ...card,
+      contactInfo: kzContactPreview(plan.items),
+      ...(plan.notes.length ? { notes: plan.notes } : {}),
+      note:
+        !changes.length && !Object.keys(fields).length
+          ? "Эти значения уже записаны в 1С — изменять нечего."
+          : conn.cfg.writable
+            ? "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
+            : `Предпросмотр. ВНИМАНИЕ: ${notWritableMessage(conn.cfg)}`,
+    });
+  }
+  let description: unknown;
+  if (Object.keys(fields).length) {
+    const updated = await conn.client.patch<ODataEntity>(`${set}(guid'${guid}')?$format=json`, fields);
+    description = updated["Description"];
+  }
+  const applied = await kzContactApply(conn, guid, plan.items);
+  const notes = [...plan.notes, ...applied.notes];
+  return ok({
+    updated: Object.keys(fields).length > 0 || applied.written.some((w) => w.action !== "unchanged"),
+    database: conn.cfg.name,
+    entitySet: set,
+    ref: guid,
+    ...(description ? { description } : {}),
+    contactInfo: applied.written,
+    ...(notes.length ? { notes } : {}),
+  });
+}
+
+/** Казахстанская база: создание контрагента, затем юр. адрес/телефон/email в регистр КонтактнаяИнформация. */
+async function kzCreateWithContacts(
+  conn: Connection,
+  set: string,
+  payload: Record<string, unknown>,
+  contacts: KzContactInput,
+  confirm: boolean,
+  notes: string[],
+) {
+  const plan = await kzContactPlan(conn, undefined, contacts);
+  const allNotes = [...notes, ...plan.notes];
+  const res = await createOrPreview(conn, set, payload, confirm, allNotes);
+  if (res.isError || !plan.items.length) return res;
+  const sc = { ...(res.structuredContent as Record<string, unknown>) };
+  if (!confirm) return ok({ ...sc, contactInfo: kzContactPreview(plan.items) });
+  const ref = typeof sc["ref"] === "string" ? sc["ref"] : undefined;
+  if (!ref)
+    return ok({
+      ...sc,
+      notes: [...allNotes, "Контактная информация не записана: 1С не вернула ссылку на контрагента."],
+    });
+  const applied = await kzContactApply(conn, ref, plan.items);
+  const done = [
+    ...allNotes,
+    ...applied.notes.map((n) => `Контрагент создан, но ${n.charAt(0).toLowerCase()}${n.slice(1)}`),
+  ];
+  return ok({ ...sc, contactInfo: applied.written, ...(done.length ? { notes: done } : {}) });
+}
+
 export async function createOrPreview(
   conn: Connection,
   entitySet: string,
@@ -1795,7 +1876,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             email,
             address,
           });
-          return createOrPreview(conn, set, clean(kz.payload), confirm, kz.notes);
+          return kzCreateWithContacts(
+            conn,
+            set,
+            clean(kz.payload),
+            { phone, email, address },
+            confirm,
+            kz.notes,
+          );
         }
         if (kbe) throw new InputError("КБЕ есть только в казахстанской базе.");
         const { fields, notes } = await counterpartyExtras(conn, { phone, email, address, ogrn });
@@ -2383,6 +2471,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
         }
         const notes: string[] = [];
+        if ((phone || email || address) && (await isKazakhstan(conn)))
+          return kzUpdateWithContacts(conn, set, ref, fields, { phone, email, address }, confirm);
         // Контакты — со слиянием: заменяем только заданные виды, прочие сохраняем.
         if (phone || email || address) {
           const kinds = await contactKindsForCounterparties(conn);

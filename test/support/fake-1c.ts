@@ -674,6 +674,44 @@ export function fake1C(
       store[ext] = [...(store[ext] ?? []).filter((r) => r["Recorder"] !== owner), ...rows];
       return {};
     }
+    // Запись регистра сведений по составному ключу: InformationRegister_X(Объект='…',Тип='…',…) — как 1С
+    // (проверено на тестовой базе 26.11.2026): GET/PATCH по ключу (нет записи — 404), POST в набор создаёт запись,
+    // повторный POST с теми же измерениями — 400 «Запись с такими полями уже существует».
+    if (set.startsWith("InformationRegister_") && !set.includes("/") && !recorder) {
+      const keyText = /^[^(?]+\(([^)]*=[^)]*)\)/.exec(p)?.[1];
+      const pairs = keyText
+        ? [...keyText.matchAll(/([^,=\s]+)='([^']*)'/g)].map((m) => [m[1]!, m[2]!] as const)
+        : [];
+      const find = () => (store[set] ?? []).find((r) => pairs.every(([k, v]) => String(r[k] ?? "") === v));
+      if (pairs.length && (method === "GET" || method === "PATCH")) {
+        const row = find();
+        if (!row) {
+          gets.push(p);
+          throw new ODataError({ kind: "not_found", status: 404, message: `${set} запись не найдена` });
+        }
+        if (method === "PATCH") {
+          const err = failNext?.(`${set}/PATCH`);
+          if (err) throw err;
+          Object.assign(row, body);
+          patches.push({ set, ref: keyText!, body: body ?? {} });
+        } else gets.push(p);
+        return { ...row };
+      }
+      if (method === "POST" && !pairs.length && body && !("RecordSet" in body)) {
+        const err = failNext?.(`${set}/POST`);
+        if (err) throw err;
+        const dims = ["Объект", "Объект_Type", "Тип", "Вид", "Вид_Type"].filter((k) => k in body);
+        if (dims.length && (store[set] ?? []).some((r) => dims.every((k) => r[k] === body[k])))
+          throw new ODataError({
+            kind: "bad_request",
+            status: 400,
+            message: "Некорректный запрос к OData (400): Запись с такими полями уже существует",
+          });
+        (store[set] ??= []).push({ ...body });
+        posts.push({ set, body });
+        return { ...body };
+      }
+    }
     const act = /\(guid'([^']+)'\)\/(Post|Unpost)/.exec(p);
     if (method === "POST" && act) {
       const err = failNext?.(`${set}/${act[2]!}`);

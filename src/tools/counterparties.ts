@@ -15,6 +15,8 @@ import {
   resolveEntity,
 } from "../config/mapping.js";
 import { resolveOrganization } from "../odata/orgs.js";
+import { kzContactsOf } from "./contact-info-kz.js";
+import { isKazakhstan } from "./write-kz.js";
 import { requireEntity } from "../odata/publication.js";
 import type { Counterparty, DocumentSummary } from "../types/domain.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -138,7 +140,11 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         const set = await counterpartySet(conn);
         const path = `${set}(guid'${ref.replace(/[{}']/g, "")}')${buildQuery({})}`;
         const entity = await conn.client.getEntity(path);
-        return ok(toCounterparty(entity, await catalogFields(conn, set)));
+        const card = toCounterparty(entity, await catalogFields(conn, set));
+        // Казахстанская БП: юр. адрес / телефон / email — в регистре КонтактнаяИнформация, не в карточке.
+        if (!(await isKazakhstan(conn))) return ok(card);
+        const contacts = await kzContactsOf(conn, String(entity["Ref_Key"] ?? ref));
+        return ok(Object.keys(contacts).length ? { ...card, contacts } : card);
       }),
   );
 

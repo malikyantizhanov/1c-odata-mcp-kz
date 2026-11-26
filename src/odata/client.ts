@@ -277,6 +277,21 @@ export class ODataClient {
     return this.writeJournal.markNotApplied(operationId);
   }
 
+  /**
+   * Запись регистра сведений (POST в набор) — без журнала операций: вызывающий делает upsert по ключу записи
+   * (есть — patchRecord, нет — createRecord), повтор безопасен. Объект создания с журналом — create().
+   */
+  async createRecord<T extends ODataEntity = ODataEntity>(entitySet: string, payload: object): Promise<T> {
+    this.assertWritable("POST");
+    return this.request<T>(`${entitySet}?$format=json`, "POST", payload);
+  }
+
+  /** Изменение записи регистра сведений по ключу записи (PATCH). */
+  async patchRecord<T extends ODataEntity = ODataEntity>(path: string, payload: object): Promise<T> {
+    this.assertWritable("PATCH");
+    return this.request<T>(path, "PATCH", payload);
+  }
+
   /** Изменяет объект (PATCH) по полному пути с ключом. */
   async patch<T extends ODataEntity = ODataEntity>(path: string, payload: object): Promise<T> {
     return this.request<T>(path, "PATCH", payload);

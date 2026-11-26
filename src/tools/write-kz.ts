@@ -197,12 +197,8 @@ export function kzCounterpartyPayload(input: KzCounterpartyInput): {
   if (bin && !/^\d{12}$/.test(bin)) throw new InputError("БИН/ИИН — 12 цифр.");
   if (input.kbe && !/^\d{2}$/.test(input.kbe.trim()))
     throw new InputError("КБЕ — две цифры (напр. 17 или 19).");
-  const notes =
-    input.phone || input.email || input.address
-      ? [
-          "Телефон, email и адрес в казахстанской базе этим инструментом не записываются — добавьте их в карточке в 1С.",
-        ]
-      : [];
+  // телефон, email и юр. адрес пишутся отдельно — в регистр КонтактнаяИнформация (contact-info-kz.ts)
+  const notes: string[] = [];
   return {
     payload: {
       Description: input.name,

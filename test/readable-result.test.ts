@@ -150,6 +150,20 @@ describe("ссылка из ответа — во вход инструмент�
     expect(unwrapRefs("write.document.create_document", own)).toBe(own);
   });
 
+  it("create/update_document: строковые параметры верхнего уровня — guid, fields/tables как есть", () => {
+    // прод 07.12 (ИЛС Евразия): organization={guid} → «expected string, received object», кнопка «Создать» неактивна
+    const fields = { Контрагент: { guid: BUYER, name: "ТОО" } };
+    for (const tool of ["write.document.create_document", "write.document.update_document"]) {
+      expect(
+        unwrapRefs(tool, {
+          organization: { guid: id(1), name: "ТОО Орг" },
+          sampleRef: { guid: id(2) },
+          fields,
+        }),
+      ).toEqual({ organization: id(1), sampleRef: id(2), fields });
+    }
+  });
+
   it("сервер разворачивает ссылки до проверки по схеме", async () => {
     const f = fake1C();
     const server = createServer({
@@ -164,5 +178,12 @@ describe("ссылка из ответа — во вход инструмент�
       "read.counterparty.get_counterparty",
     );
     expect(args.ref).toBe(BUYER);
+    const create = server._registeredTools["write.document.create_document"];
+    const doc = await server.validateToolInput(
+      create,
+      { entitySet: "Document_ПлатежноеПоручениеИсходящее", organization: { guid: id(1), name: "ТОО Орг" } },
+      "write.document.create_document",
+    );
+    expect(doc.organization).toBe(id(1));
   });
 });

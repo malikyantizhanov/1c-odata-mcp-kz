@@ -162,6 +162,8 @@ interface Line {
   vatRef?: string | undefined;
   vatRate?: number | undefined;
   noVat: boolean;
+  /** Ставка «без НДС — не РК» (место реализации не РК). */
+  notRk: boolean;
   vat: number;
   total: number;
   service: boolean;
@@ -221,6 +223,7 @@ async function documentLines(
         vatRef: isRef(r["СтавкаНДС_Key"]) ? String(r["СтавкаНДС_Key"]) : undefined,
         vatRate: Number.isFinite(rate) && !noVat ? rate : undefined,
         noVat,
+        notRk: !!vatRow && /не\s*РК/i.test(str(vatRow["Description"])),
         vat,
         total: money(base + vat),
         service: service || nom?.["Услуга"] === true,
@@ -458,10 +461,14 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
             Number(inv["КурсВзаиморасчетов"] ?? 1),
           ),
           СуммаДокумента: total,
+          // «Без НДС — не РК» (раздел G): в ЭСФ, сделанных в 1С (ИЛС Евразия, 2026: 97 исходящих), стоит ровно тогда,
+          // когда строки со ставкой «без НДС - не РК» (26 из 26); 0% и 16% нерезиденту — нет. Прод 02.12.2026:
+          // бухгалтер просила эту галочку, черновик её не получил
+          МестоРеализацииНеРК: lines.length > 0 && lines.every((l) => l.notRk) ? true : undefined,
           ...extras,
           ...consign,
           Поставщики: [supplierRow(supplier, bank)],
-          Получатели: [recipientRow(buyer)],
+          Получатели: [recipientRow(buyer, version)],
           Товары: lines.map((l, i) =>
             clean({
               LineNumber: i + 1,

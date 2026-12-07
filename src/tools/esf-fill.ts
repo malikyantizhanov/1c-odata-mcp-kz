@@ -444,8 +444,22 @@ export function supplierRow(p: EsfParty, bank: Record<string, unknown>): Record<
   });
 }
 
-/** Строка «Получатели» ЭСФ. */
-export function recipientRow(p: EsfParty): Record<string, unknown> {
+/**
+ * Признак «Нерезидент» (категория получателя F) — в поле своей версии бланка: бланк 2 читает НерезидентВерсия2, старый
+ * флаг Нерезидент в нём не виден. Прод 02.12.2026, ИЛС Евразия: черновик ЭСФ получил только старый флаг — категория
+ * F пустая, бухгалтер ставила её руками; во всех 36 ЭСФ нерезидентам, сделанных в 1С, — НерезидентВерсия2, Нерезидент
+ * пуст. Версия неизвестна (в базе нет ЭСФ) — оба.
+ */
+export function nonResidentFlags(nonResident: boolean, version: unknown): Record<string, boolean | undefined> {
+  if (!nonResident) return {};
+  const v = str(version);
+  if (v === "1") return { Нерезидент: true };
+  if (v) return { НерезидентВерсия2: true };
+  return { Нерезидент: true, НерезидентВерсия2: true };
+}
+
+/** Строка «Получатели» ЭСФ. version — ВерсияБланкаЭСФ документа. */
+export function recipientRow(p: EsfParty, version?: unknown): Record<string, unknown> {
   return clean({
     LineNumber: 1,
     Получатель: p.ref,
@@ -456,7 +470,7 @@ export function recipientRow(p: EsfParty): Record<string, unknown> {
     СерияСвидетельстваПоНДС: p.vatSeries,
     НомерСвидетельстваПоНДС: p.vatNumber,
     КодСтраны: p.country,
-    Нерезидент: p.nonResident ? true : undefined,
+    ...nonResidentFlags(p.nonResident, version),
     ГосударственноеУчреждение: p.gov ? true : undefined,
     ФизическоеЛицо: p.individual ? true : undefined,
   });

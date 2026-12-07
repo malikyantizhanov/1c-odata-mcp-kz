@@ -450,7 +450,10 @@ export function supplierRow(p: EsfParty, bank: Record<string, unknown>): Record<
  * F пустая, бухгалтер ставила её руками; во всех 36 ЭСФ нерезидентам, сделанных в 1С, — НерезидентВерсия2, Нерезидент
  * пуст. Версия неизвестна (в базе нет ЭСФ) — оба.
  */
-export function nonResidentFlags(nonResident: boolean, version: unknown): Record<string, boolean | undefined> {
+export function nonResidentFlags(
+  nonResident: boolean,
+  version: unknown,
+): Record<string, boolean | undefined> {
   if (!nonResident) return {};
   const v = str(version);
   if (v === "1") return { Нерезидент: true };

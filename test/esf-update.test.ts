@@ -9,7 +9,19 @@ import {
   splitNumber,
 } from "../src/tools/esf-fill.js";
 import { draftVerdict } from "../src/tools/esf-update.js";
-import { baseStore, fake1C, id, ORG, BUYER, KZT, SERVICE, VAT16, VAT_NONE, BIN, type Row } from "./support/fake-1c.js";
+import {
+  baseStore,
+  fake1C,
+  id,
+  ORG,
+  BUYER,
+  KZT,
+  SERVICE,
+  VAT16,
+  VAT_NONE,
+  BIN,
+  type Row,
+} from "./support/fake-1c.js";
 
 /**
  * ЭСФ: номер учётной системы, адреса и реквизиты сторон как в форме 1С; правка черновика write.esf.update_draft.
@@ -477,18 +489,36 @@ describe("ЭСФ нерезиденту: категория F и «Без НДС
   function nonResident(vat: "none" | "16" | "notRk", version: unknown = 2) {
     // образец в базе — полный ЭСФ: по нему имитация 1С знает состав полей (Получатели, МестоРеализацииНеРК)
     const f = make({
-      esf: [draft({ Ref_Key: id(201), Number: "00000000001", СчетФактура: id(1201), ВерсияБланкаЭСФ: version, МестоРеализацииНеРК: false })],
+      esf: [
+        draft({
+          Ref_Key: id(201),
+          Number: "00000000001",
+          СчетФактура: id(1201),
+          ВерсияБланкаЭСФ: version,
+          МестоРеализацииНеРК: false,
+        }),
+      ],
     });
     const cp = f.store["Catalog_Контрагенты"]![0]!;
     cp["СтранаРезидентства_Key"] = RU;
     cp["ИдентификационныйКодЛичности"] = "";
-    f.store["Catalog_КлассификаторСтранМира"]!.push({ Ref_Key: RU, Code: "643", Description: "РОССИЯ", КодАльфа2: "RU" });
+    f.store["Catalog_КлассификаторСтранМира"]!.push({
+      Ref_Key: RU,
+      Code: "643",
+      Description: "РОССИЯ",
+      КодАльфа2: "RU",
+    });
     f.store["Catalog_СтавкиНДС"]!.push({ Ref_Key: VAT_NOT_RK, Description: "без НДС - не РК" });
     if (vat !== "16")
       for (const set of ["Document_СчетФактураВыданный", "Document_РеализацияТоваровУслуг"])
         for (const d of f.store[set]!) {
           d["СуммаДокумента"] = 100000;
-          for (const r of d["Услуги"] as Row[]) Object.assign(r, { СтавкаНДС_Key: vat === "notRk" ? VAT_NOT_RK : VAT_NONE, СуммаНДС: 0, Сумма: 100000 });
+          for (const r of d["Услуги"] as Row[])
+            Object.assign(r, {
+              СтавкаНДС_Key: vat === "notRk" ? VAT_NOT_RK : VAT_NONE,
+              СуммаНДС: 0,
+              Сумма: 100000,
+            });
         }
     return f;
   }
@@ -501,9 +531,9 @@ describe("ЭСФ нерезиденту: категория F и «Без НДС
     expect(p.Получатели[0]).not.toHaveProperty("Нерезидент");
     expect(p.МестоРеализацииНеРК).toBe(true);
     // просто «без НДС» — не «не РК» (в ИЛС так не ставится ни в одном ЭСФ)
-    expect(sc(await nonResident("none").call("write.esf.create_draft", { basisRef: INV }))["payload"]).not.toHaveProperty(
-      "МестоРеализацииНеРК",
-    );
+    expect(
+      sc(await nonResident("none").call("write.esf.create_draft", { basisRef: INV }))["payload"],
+    ).not.toHaveProperty("МестоРеализацииНеРК");
   });
 
   it("нерезидент, строки с НДС — категория F есть, «не РК» нет; резидент — ни того ни другого", async () => {
@@ -525,7 +555,10 @@ describe("ЭСФ нерезиденту: категория F и «Без НДС
 
   it("правка черновика: recipient.Нерезидент в бланке 2 ставит НерезидентВерсия2", async () => {
     const f = make({ esf: [draft({ ВерсияБланкаЭСФ: 2 })] });
-    const r = await f.call("write.esf.update_draft", { esfRef: DRAFT, recipient: { Нерезидент: true, КодСтраны: "RU" } });
+    const r = await f.call("write.esf.update_draft", {
+      esfRef: DRAFT,
+      recipient: { Нерезидент: true, КодСтраны: "RU" },
+    });
     expect(r.isError, text(r)).toBeFalsy();
     const row = sc(r)["fields"].Получатели[0];
     expect(row).toMatchObject({ НерезидентВерсия2: true, КодСтраны: "RU" });

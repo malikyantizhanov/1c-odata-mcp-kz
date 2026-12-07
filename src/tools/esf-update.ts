@@ -505,7 +505,10 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
               isRef(inv?.["СчетОрганизации_Key"]) ? inv!["СчетОрганизации_Key"] : sup.mainBankAccount,
             );
             supplierRows[0] = { ...(supplierRows[0] ?? { LineNumber: 1 }), ...supplierRow(sup, bank) };
-            recipientRows[0] = { ...(recipientRows[0] ?? { LineNumber: 1 }), ...recipientRow(buy, esf["ВерсияБланкаЭСФ"]) };
+            recipientRows[0] = {
+              ...(recipientRows[0] ?? { LineNumber: 1 }),
+              ...recipientRow(buy, esf["ВерсияБланкаЭСФ"]),
+            };
             partiesTouched = true;
             if (inv) {
               Object.assign(fields, await invoiceExtras(conn, inv, buy));
@@ -541,7 +544,11 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
           if (p) refuse.push(p);
           for (const k of PARTY_FIELDS) if (edit[k] !== undefined) rows[0]![k] = edit[k];
           // «Нерезидент» получателя — в поле версии бланка (см. nonResidentFlags): в бланке 2 старый флаг не виден
-          if (label === "Получатели" && edit.Нерезидент !== undefined && str(esf["ВерсияБланкаЭСФ"]) !== "1") {
+          if (
+            label === "Получатели" &&
+            edit.Нерезидент !== undefined &&
+            str(esf["ВерсияБланкаЭСФ"]) !== "1"
+          ) {
             rows[0]!["НерезидентВерсия2"] = edit.Нерезидент;
             if (str(esf["ВерсияБланкаЭСФ"])) delete rows[0]!["Нерезидент"];
           }

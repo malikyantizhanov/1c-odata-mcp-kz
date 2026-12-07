@@ -5,6 +5,8 @@
 
 ## [Не выпущено]
 
+## [0.7.45] — 2026-12-07
+
 ## [0.7.44] — 2026-12-07
 
 ## [0.7.43] — 2026-12-07
@@ -1255,7 +1257,8 @@ POST-тестом (create → read → mark) на реальной базе — 
   коды плана счетов); вежливый фоллбэк при отсутствии объекта в «Составе OData».
 - npm-пакет с запуском через `npx 1c-odata-mcp`.
 
-[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.44...HEAD
+[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.45...HEAD
+[0.7.45]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.44...v0.7.45
 [0.7.44]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.43...v0.7.44
 [0.7.43]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.42...v0.7.43
 [0.7.42]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.41...v0.7.42

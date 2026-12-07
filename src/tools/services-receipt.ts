@@ -103,7 +103,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           .string()
           .optional()
           .describe(
-            "Номер входящего документа поставщика (акт/накладная). Не номер ЭСФ: регистрационный номер ЭСФ пишут во " +
+            "Номер входящего документа поставщика (акт/накладная). Не номер ЭСФ: номер ЭСФ пишут во " +
               "входящий номер счёта-фактуры полученного (Document_СчетФактураПолученный)",
           ),
         incomingDate: z.string().optional().describe("Дата входящего документа YYYY-MM-DD"),

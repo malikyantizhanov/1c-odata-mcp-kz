@@ -704,24 +704,26 @@ describe("7. неподдерживаемый документ — сразу п
 });
 
 describe("8. ЭСФ и счёт-фактура полученный", () => {
-  it("входящий номер СФ полученного не похож на номер ЭСФ — предупреждение с инструментом", async () => {
+  it("входящий номер СФ полученного: пустой — подсказка, номер ЭСФ (цифры или ESF-…) — без предупреждения", async () => {
     const store = baseStore();
     store["Document_СчетФактураПолученный"] = [];
     const entities = docMeta("Document_СчетФактураПолученный", ["НомерВходящегоДокумента", "Поставщик_Key"]);
-    const res = await fake1C({ store, entities }).call("write.document.create_document", {
+    const empty = await fake1C({ store, entities }).call("write.document.create_document", {
       entitySet: "Document_СчетФактураПолученный",
-      fields: { НомерВходящегоДокумента: "15" },
+      fields: { Поставщик_Key: "11111111-2222-3333-4444-555555555555" },
     });
-    expect(res.isError, text(res)).toBeFalsy();
-    const notes = (sc(res)["notes"] as string[]).join(" ");
-    expect(notes).toMatch(/не похож на регистрационный номер ЭСФ/);
+    expect(empty.isError, text(empty)).toBeFalsy();
+    const notes = (sc(empty)["notes"] as string[]).join(" ");
+    expect(notes).toMatch(/НомерВходящегоДокумента пуст/);
     expect(notes).toContain("read.esf.list_esf");
 
-    const esf = await fake1C({ store, entities }).call("write.document.create_document", {
-      entitySet: "Document_СчетФактураПолученный",
-      fields: { НомерВходящегоДокумента: "ESF-990140000483-20261008-1234567-890" },
-    });
-    expect((sc(esf)["notes"] as string[]).join(" ")).not.toMatch(/регистрационный номер ЭСФ/);
+    for (const num of ["004903974928", "ESF-990140000483-20261008-1234567-890"]) {
+      const res = await fake1C({ store, entities }).call("write.document.create_document", {
+        entitySet: "Document_СчетФактураПолученный",
+        fields: { НомерВходящегоДокумента: num },
+      });
+      expect((sc(res)["notes"] as string[]).join(" ")).not.toMatch(/НомерВходящегоДокумента/);
+    }
   });
 
   it("описание create_draft говорит про статус «Черновик»", () => {

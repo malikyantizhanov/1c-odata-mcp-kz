@@ -5,6 +5,7 @@ import { NotPublishedError, publicationHelp } from "../odata/publication.js";
 import { AggregateOverflowError } from "../odata/aggregate.js";
 import { InputError } from "../errors.js";
 import { logger } from "../logger.js";
+import { scopeConnections, withCallScope } from "../odata/call-scope.js";
 
 /** Общее поле выбора базы — добавляется во все инструменты. */
 export const databaseField = z
@@ -69,32 +70,63 @@ export function fail(message: string): CallToolResult {
  * в аккуратный isError-результат. Сервер не должен падать из-за одного вызова.
  */
 export async function guard(toolName: string, fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
-  try {
-    return await fn();
-  } catch (e) {
-    if (e instanceof NotPublishedError) {
-      logger.warn({ tool: toolName, missing: e.missing.map((m) => m.label) }, "not published");
-      return fail(publicationHelp(e.missing));
+  return withCallScope(async () => {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof NotPublishedError && (await publishedAfterAll(toolName, e))) {
+        // чтение — повторить по свежей карте; запись — не повторять сами (могла начаться), попросить повторить
+        if (!toolName.startsWith("read.")) {
+          return fail(
+            "Состав OData этой базы 1С изменился после загрузки карты объектов — карта обновлена. Повторите операцию.",
+          );
+        }
+        try {
+          return await fn();
+        } catch (again) {
+          return failure(toolName, again);
+        }
+      }
+      return failure(toolName, e);
     }
-    if (e instanceof InputError) {
-      // Неверные аргументы вызова — отдаём текст как есть: это чинится уточнением
-      // запроса, а не разбирательством с сервером.
-      logger.info({ tool: toolName }, e.message);
-      return fail(e.message);
+  });
+}
+
+/** Отказ «не опубликовано» по устаревшей карте: сверить состав баз вызова; объекты есть — карта перечитана, true. */
+async function publishedAfterAll(toolName: string, e: NotPublishedError): Promise<boolean> {
+  for (const conn of scopeConnections()) {
+    try {
+      if (await conn.recheckPublished(e.missing)) return true;
+    } catch (err) {
+      logger.warn({ tool: toolName, err: (err as Error).message }, "publication recheck failed");
     }
-    if (e instanceof AggregateOverflowError) {
-      // Громкий, но аккуратный отказ — лучше явная ошибка, чем неполная сумма.
-      logger.warn({ tool: toolName, entitySet: e.entitySet, cap: e.cap }, "aggregate overflow");
-      return fail(e.message);
-    }
-    if (e instanceof ODataError) {
-      logger.warn({ tool: toolName, kind: e.kind }, e.message);
-      return fail(`[${e.kind}] ${e.message}`);
-    }
-    const msg = e instanceof Error ? e.message : String(e);
-    logger.error({ tool: toolName }, msg);
-    return fail(`Внутренняя ошибка инструмента ${toolName}: ${msg}`);
   }
+  return false;
+}
+
+function failure(toolName: string, e: unknown): CallToolResult {
+  if (e instanceof NotPublishedError) {
+    logger.warn({ tool: toolName, missing: e.missing.map((m) => m.label) }, "not published");
+    return fail(publicationHelp(e.missing));
+  }
+  if (e instanceof InputError) {
+    // Неверные аргументы вызова — отдаём текст как есть: это чинится уточнением
+    // запроса, а не разбирательством с сервером.
+    logger.info({ tool: toolName }, e.message);
+    return fail(e.message);
+  }
+  if (e instanceof AggregateOverflowError) {
+    // Громкий, но аккуратный отказ — лучше явная ошибка, чем неполная сумма.
+    logger.warn({ tool: toolName, entitySet: e.entitySet, cap: e.cap }, "aggregate overflow");
+    return fail(e.message);
+  }
+  if (e instanceof ODataError) {
+    logger.warn({ tool: toolName, kind: e.kind }, e.message);
+    return fail(`[${e.kind}] ${e.message}`);
+  }
+  const msg = e instanceof Error ? e.message : String(e);
+  logger.error({ tool: toolName }, msg);
+  return fail(`Внутренняя ошибка инструмента ${toolName}: ${msg}`);
 }
 
 /** Помечает усечённый по лимиту результат, чтобы модель это видела. */

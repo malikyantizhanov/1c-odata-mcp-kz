@@ -3,6 +3,7 @@ import { ODataClient } from "./odata/client.js";
 import { loadMetadata } from "./odata/metadata.js";
 import { readMetadataCache, setsFingerprint, writeMetadataCache } from "./odata/metadata-cache.js";
 import { ODataError } from "./odata/errors.js";
+import { noteConnection } from "./odata/call-scope.js";
 import { logger } from "./logger.js";
 import type { MetadataMap } from "./types/odata.js";
 import type { SharedMode } from "./write-status.js";
@@ -106,6 +107,24 @@ export class Connection {
     return meta;
   }
 
+  /**
+   * Отказ «не опубликовано» по карте в памяти: карта могла устареть — объект добавили в «Состав OData» уже после её
+   * загрузки (подключение живёт в пуле часами, фоновая сверка была один раз при загрузке). Служебный документ OData
+   * (~100 КБ) называет каждый недостающий объект (любым из кандидатов) — $metadata перечитывается, true. Нет — объект
+   * и правда не опубликован, false (без скачивания мегабайт $metadata). Прод 08.12.2026: регистр опубликован, а
+   * подготовка выписки падала «не опубликован».
+   */
+  async recheckPublished(missing: ReadonlyArray<{ candidates: readonly string[] }>): Promise<boolean> {
+    const doc = await this.client.getCollection<{ name?: string; url?: string }>("?$format=json");
+    const listed = new Set((doc.value ?? []).map((v) => String(v.name ?? v.url ?? "")).filter(Boolean));
+    if (!missing.length || !missing.every((m) => m.candidates.some((c) => listed.has(c)))) return false;
+    const meta = await this.getMetadata();
+    if (missing.every((m) => m.candidates.some((c) => meta.entities.has(c)))) return false; // карта уже свежая
+    logger.info({ base: this.cfg.name }, "not published by stale metadata: reloading");
+    const fresh = await this.refreshMetadata();
+    return missing.every((m) => m.candidates.some((c) => fresh.entities.has(c)));
+  }
+
   private async revalidate(cachedHash: string): Promise<void> {
     try {
       const doc = await this.client.getCollection<{ name?: string; url?: string }>("?$format=json");
@@ -174,6 +193,7 @@ export class ServerContext {
         message: `База "${name}" не настроена. Доступные базы: ${known}. См. list_databases.`,
       });
     }
+    noteConnection(conn);
     return conn;
   }
 

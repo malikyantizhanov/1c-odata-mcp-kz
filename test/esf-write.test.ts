@@ -213,6 +213,51 @@ describe("write.esf.link_invoice", () => {
     expect(Object.keys(d["fields"])).toEqual(["СчетФактура", "СчетФактура_Type"]);
   });
 
+  it("goods: пустые строки «Товары» ЭСФ сопоставляются с номенклатурой; другая номенклатура — отказ", async () => {
+    const NOM = id(320);
+    const NOM_OLD = id(321);
+    const goodsRow = (n: number, o: Row = {}): Row => ({
+      LineNumber: n,
+      ТоварНаименование: `Услуга ${n}`,
+      Товар: "",
+      Товар_Type: "StandardODATA.Undefined",
+      Сумма: 100,
+      ...o,
+    });
+    const nomenclature = [
+      { Ref_Key: NOM, Description: "Сопровождение ПО Ноябрь 2026", DeletionMark: false },
+      { Ref_Key: NOM_OLD, Description: "Сопровождение ПО Октябрь 2026", DeletionMark: false },
+    ];
+    const f = make({ Catalog_Номенклатура: nomenclature });
+    f.store["Document_ЭСФ"]![0]!["Товары"] = [goodsRow(1), goodsRow(2)];
+    const preview = await link(f, { goods: [{ line: 1, nomenclatureRef: NOM }] });
+    expect(preview.isError).toBeFalsy();
+    const d = preview.structuredContent as Record<string, any>;
+    expect(d["fields"]["Товары"][0]).toMatchObject({
+      LineNumber: 1,
+      Товар: NOM,
+      Товар_Type: "StandardODATA.Catalog_Номенклатура",
+    });
+    expect(d["fields"]["Товары"][1]).toMatchObject({ LineNumber: 2, Товар: "" });
+    expect(text(preview)).toMatch(/Сопровождение ПО Ноябрь 2026/);
+    expect(f.patches).toHaveLength(0);
+
+    const done = await link(f, { goods: [{ line: 1, nomenclatureRef: NOM }], confirm: true });
+    expect(done.isError).toBeFalsy();
+    expect(f.store["Document_ЭСФ"]![0]!["Товары"]).toMatchObject([{ Товар: NOM }, { Товар: "" }]);
+
+    // строка уже сопоставлена бухгалтером с другой номенклатурой — не перетираем
+    const g = make({ Catalog_Номенклатура: nomenclature });
+    g.store["Document_ЭСФ"]![0]!["Товары"] = [
+      goodsRow(1, { Товар: NOM_OLD, Товар_Type: "StandardODATA.Catalog_Номенклатура" }),
+    ];
+    const refused = await link(g, { goods: [{ line: 1, nomenclatureRef: NOM }] });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toMatch(/уже сопоставлена с другой номенклатурой/);
+    const missing = await link(g, { goods: [{ line: 5, nomenclatureRef: NOM }] });
+    expect(text(missing)).toMatch(/нет строки 5/);
+  });
+
   it("contractFromInvoice берёт договор из счёта-фактуры", async () => {
     const d = (await link(make(), { contractFromInvoice: true })).structuredContent as Record<string, any>;
     expect(d["fields"]["ДоговорПоставки_Key"]).toBe(CTR);

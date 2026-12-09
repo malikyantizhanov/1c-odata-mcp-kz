@@ -10,6 +10,7 @@ import { databaseField, fail, guard, ok } from "./_shared.js";
 import { counterpartyByBin } from "./esf-avr.js";
 import { confirmField, patchOrPreview } from "./write.js";
 import { buildPreviewView, humanize } from "./preview-view.js";
+import { rowForPatch } from "./esf-update.js";
 import { writeBlockedMessage, notWritableMessage } from "../write-status.js";
 
 /**
@@ -209,9 +210,10 @@ function buildChanges(
   texts: Record<string, { was?: string; will?: string }>,
 ): Change[] {
   return Object.entries(fields)
-    .filter(
-      ([k, v]) =>
-        !sameValue(current[k], v) && !(k.endsWith("_Type") && sameValue(typeOf(current[k]), typeOf(v))),
+    .filter(([k, v]) =>
+      Array.isArray(v) // табличная часть (goods) — в fields только при реальной правке строк
+        ? true
+        : !sameValue(current[k], v) && !(k.endsWith("_Type") && sameValue(typeOf(current[k]), typeOf(v))),
     )
     .map(([k, v]) => ({
       field: k,
@@ -220,6 +222,61 @@ function buildChanges(
       ...(texts[k]?.was ? { wasText: texts[k]!.was } : {}),
       ...(texts[k]?.will ? { willText: texts[k]!.will } : {}),
     }));
+}
+
+const NOMENCLATURE = "Catalog_Номенклатура";
+
+/**
+ * Строки «Товары» ЭСФ → номенклатура 1С (поле «Товар»). Табличная часть пишется целиком (1С заменяет ТЧ), меняются
+ * только «Товар»/«Товар_Type» названных строк. Строка уже с другой номенклатурой — отказ: сопоставление бухгалтера не
+ * перетираем. Номенклатура должна быть в справочнике и не помечена на удаление.
+ */
+async function mapGoods(
+  conn: Connection,
+  esf: Row,
+  goods: ReadonlyArray<{ line: number; nomenclatureRef: string }>,
+  fields: Record<string, unknown>,
+  texts: Record<string, { was?: string; will?: string }>,
+  refuse: string[],
+  checks: string[],
+): Promise<void> {
+  const rows = ((esf["Товары"] as Row[] | undefined) ?? []).map((r, i) => rowForPatch(r, i));
+  const names = new Map<string, string>();
+  for (const ref of new Set(goods.map((g) => guidOf(g.nomenclatureRef)))) {
+    const n = await getDoc(
+      conn,
+      NOMENCLATURE,
+      ref,
+      ["Ref_Key", "Description", "DeletionMark"],
+      "Номенклатура",
+    );
+    if (n["DeletionMark"] === true)
+      refuse.push(`Номенклатура «${String(n["Description"] ?? ref)}» помечена на удаление.`);
+    names.set(ref, String(n["Description"] ?? ref));
+  }
+  const done: string[] = [];
+  for (const g of goods) {
+    const row = rows[g.line - 1];
+    const ref = guidOf(g.nomenclatureRef);
+    if (!row) {
+      refuse.push(`В ЭСФ нет строки ${g.line} (строк: ${rows.length}).`);
+      continue;
+    }
+    if (isRef(row["Товар"]) && typeOf(row["Товар_Type"]) !== "Undefined") {
+      if (sameValue(row["Товар"], ref)) continue;
+      refuse.push(
+        `Строка ${g.line} ЭСФ уже сопоставлена с другой номенклатурой (${String(row["Товар"])}) — не меняем.`,
+      );
+      continue;
+    }
+    row["Товар"] = ref;
+    row["Товар_Type"] = `StandardODATA.${NOMENCLATURE}`;
+    done.push(`строка ${g.line} — «${names.get(ref)}»`);
+  }
+  if (!done.length) return;
+  fields["Товары"] = rows;
+  texts["Товары"] = { will: `номенклатура: ${done.join("; ")}` };
+  checks.push(`строк ЭСФ сопоставлено с номенклатурой: ${done.length}`);
 }
 
 /** Договор должен принадлежать контрагенту; организация договора, если указана, должна совпасть. */
@@ -740,7 +797,9 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         "(регистры АктуальныеЭСФ, ИсторияЭСФ, ОчередьОтправкиЭСФ); организация или контрагент СФ не совпадают; СФ уже " +
         "привязана к другому ЭСФ; договор не принадлежит контрагенту. Расхождение суммы и даты — предупреждения. " +
         "Предпросмотр «было → станет» по умолчанию; запись — confirm=true после согласия бухгалтера. Кандидатов " +
-        "подбирает read.esf.find_esf_invoice.",
+        "подбирает read.esf.find_esf_invoice. goods — сопоставить строки «Товары» ЭСФ с номенклатурой 1С (поле «Товар», " +
+        "как делает бухгалтер в форме ЭСФ): только пустые или уже с той же номенклатурой; строка с другой номенклатурой — " +
+        "отказ, ничего не меняется.",
       inputSchema: {
         database: databaseField,
         esfRef: GUID.describe("Ref_Key ЭСФ"),
@@ -760,11 +819,33 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           .describe(
             "Для проведённого ЭСФ: отменить проведение → записать связь → провести заново (по умолчанию отказ)",
           ),
+        goods: z
+          .array(
+            z.object({
+              line: z.number().int().positive().describe("Номер строки «Товары» ЭСФ (LineNumber, с 1)"),
+              nomenclatureRef: GUID.describe("Ref_Key номенклатуры (Catalog_Номенклатура)"),
+            }),
+          )
+          .max(500)
+          .optional()
+          .describe(
+            "Номенклатура строк ЭСФ (поле «Товар»): только пустые строки или уже с той же номенклатурой",
+          ),
         confirm: confirmField,
       },
       outputSchema: resultSchema,
     },
-    ({ database, esfRef, invoiceRef, contractRef, contractFromInvoice, replaceExisting, repost, confirm }) =>
+    ({
+      database,
+      esfRef,
+      invoiceRef,
+      contractRef,
+      contractFromInvoice,
+      replaceExisting,
+      repost,
+      goods,
+      confirm,
+    }) =>
       guard("write.esf.link_invoice", async () => {
         const conn = ctx.db(database);
         const set = await requireEntity(conn, [ESF], "Документ «ЭСФ»");
@@ -793,6 +874,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
             "ДоговорПоставки_Key",
             "ДоговорПоставкиНомер",
             "ДоговорПоставкиДата",
+            ...(goods?.length ? ["Товары"] : []),
           ],
           "ЭСФ",
         );
@@ -1031,6 +1113,8 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
               `В ЭСФ заполнены реквизиты договора поставки из ИС (№ ${String(esf["ДоговорПоставкиНомер"])} от ${day(esf["ДоговорПоставкиДата"])}) — они не меняются.`,
             );
         }
+
+        if (goods?.length) await mapGoods(conn, esf, goods, fields, texts, refuse, checks);
 
         if (refuse.length) return refusal("Привязка счёта-фактуры к ЭСФ", refuse, warnings, checks);
         const changes = buildChanges(esf, fields, texts);

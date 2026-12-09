@@ -13,6 +13,7 @@ import { confirmField, createOrPreview, patchOrPreview, resolveOrg } from "./wri
 import { isKazakhstan } from "./write-kz.js";
 import { fillCompositeTypes, fillSubcontoTypes } from "./subconto.js";
 import { fillSettlementRates } from "./settlement-rate.js";
+import { fillLineUnits } from "./line-units.js";
 import { payrollSumNotes } from "./payroll-sums.js";
 import {
   enumNotes,
@@ -321,6 +322,9 @@ export async function prepareDocument(
   const rates = await fillSettlementRates(conn, em, payload);
   payload = rates.payload;
   notes.push(...rates.notes);
+  const units = await fillLineUnits(conn, em, payload);
+  payload = units.payload;
+  notes.push(...units.notes);
   const subconto = await fillSubcontoTypes(conn, em, payload);
   payload = subconto.payload;
   notes.push(...subconto.notes);
@@ -431,6 +435,10 @@ export async function prepareDocumentPatch(
   }
   const notes: string[] = [];
   notes.push(...(await keepRowColumns(conn, em, entitySet, guid, patch)));
+  // единица и «К» строк по номенклатуре — после переноса прежних колонок (там могли быть пустая единица и К = 0)
+  const units = await fillLineUnits(conn, em, patch);
+  Object.assign(patch, units.payload);
+  notes.push(...units.notes);
   if (entitySet === "Document_ПлатежноеПоручениеИсходящее") {
     const codes = Object.keys(patch).some(
       (k) => k === "КодБК" || k === "КодНазначенияПлатежа" || k === "ВидОперации",

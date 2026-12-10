@@ -1257,7 +1257,7 @@ export function fillFromSample(
   payload: Record<string, unknown>,
   sample: ODataEntity,
   serviceSamples: Array<ODataEntity | undefined> = [],
-  serviceAccounting: Array<Record<string, string> | undefined> = [],
+  serviceAccounting: Array<Record<string, unknown> | undefined> = [],
 ): { payload: Record<string, unknown>; filled: string[] } {
   const filled: string[] = [];
   const out: Record<string, unknown> = { ...payload };
@@ -1283,7 +1283,10 @@ export function fillFromSample(
       for (const f of rowFields) {
         const stage = /^СубконтоЗатрат(БУ|НУ)[1-3]$/.exec(f)?.[1];
         const approved = p.name === "Услуги" ? serviceAccounting[index] : undefined;
-        const source = approved && (stage || /^СчетЗатрат(?:БУ|НУ)_Key$/.test(f)) ? approved : src;
+        const source =
+          approved && (Object.hasOwn(approved, f) || stage || /^СчетЗатрат(?:БУ|НУ)_Key$/.test(f))
+            ? approved
+            : src;
         // Если бухгалтер сменил счет, его аналитика может иметь другой состав и порядок.
         if (
           stage &&

@@ -2,11 +2,12 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
+import { currentWriteRequestHash } from "../odata/write-operation-context.js";
 import { ensurePublished } from "../odata/publication.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, guard, organizationField } from "./_shared.js";
 import { resolveCatalogItem } from "./catalog-lookup.js";
-import { resolveAccountCodes } from "./kz-flow.js";
+import { resolveAccountCodes, setupFields } from "./kz-flow.js";
 import { accountLayout, placeAnalytics, STAGES, type Stage } from "./subconto.js";
 import { confirmField, createOrPreview } from "./write.js";
 import { prepareDocument } from "./write-documents.js";
@@ -56,11 +57,17 @@ const line = z.object({
   content: z.string().optional().describe("Содержание услуги (печатается в документе)"),
   sampleAccounting: z
     .record(
-      z.string().regex(/^(?:СчетЗатрат(?:БУ|НУ)_Key|СубконтоЗатрат(?:БУ|НУ)[1-3](?:_Type)?)$/),
-      z.string(),
+      z
+        .string()
+        .regex(
+          /^(?:Счет|Субконто|ВидУчетаНУ|НДСВид|АкцизВид|СпособОтраженияРасходов|СтатьяЗатрат)[А-Яа-яЁёA-Za-z0-9_]*$/,
+        ),
+      z.union([z.string(), z.number(), z.boolean(), z.null()]),
     )
     .optional()
-    .describe("Согласованные счета и субконто строки образца с типами"),
+    .describe(
+      "Согласованные реквизиты учёта строки образца: счета БУ/НУ, субконто и их типы, вид учёта НУ и настройки НДС",
+    ),
   costSample: z
     .object({ ref: z.string(), lineNumber: z.number().int().positive() })
     .optional()
@@ -80,6 +87,28 @@ const line = z.object({
 
 type Line = z.infer<typeof line>;
 type Row = Record<string, unknown>;
+
+// Старые клиенты повторяют предпросмотр без operationId, иногда с частичным снимком.
+// Храним только настройки учёта незавершённого запроса данного подключения.
+type ReceiptAccounting = { rows: Row[]; header: Row; expires: number };
+const pendingAccounting = new WeakMap<Connection, Map<string, ReceiptAccounting>>();
+
+function accountingFields(row: Row, fields: Set<string>): Row {
+  const result: Row = {};
+  for (const key of fields) {
+    if (key in row) result[key] = row[key];
+    if (key + "_Type" in row) result[key + "_Type"] = row[key + "_Type"];
+  }
+  return result;
+}
+
+function replaceAccounting(row: Row, fields: Set<string>, agreed: Row): void {
+  for (const key of fields) {
+    delete row[key];
+    delete row[key + "_Type"];
+  }
+  Object.assign(row, agreed);
+}
 
 export function registerServicesReceiptTool(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
@@ -281,7 +310,52 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         notes.push(
           `СуммаДокумента = ${total} (сумма строк; НДС сверх суммы 1С не добавляет — проверьте sumIncludesVat и vatAmount).`,
         );
-        return createOrPreview(conn, RECEIPT, prepared.payload, a.confirm ?? false, notes);
+        const request = currentWriteRequestHash();
+        if (!request || (!a.sampleRef && !a.lines.some((l) => l.costSample)))
+          return createOrPreview(conn, RECEIPT, prepared.payload, a.confirm ?? false, notes);
+
+        const headerFields = setupFields(em);
+        const lineFields = setupFields(rowMeta);
+        const services = prepared.payload.Услуги as Row[];
+        const now = Date.now();
+        const pending = pendingAccounting.get(conn) ?? new Map<string, ReceiptAccounting>();
+        pendingAccounting.set(conn, pending);
+        for (const [key, entry] of pending) if (entry.expires <= now) pending.delete(key);
+        const current = {
+          header: accountingFields(prepared.payload, headerFields),
+          rows: services.map((row) => accountingFields(row, lineFields)),
+          expires: now + 30 * 60_000,
+        };
+        const previous = pending.get(request);
+        if (previous) {
+          if (
+            JSON.stringify(previous.header) !== JSON.stringify(current.header) ||
+            current.rows.some(
+              (row, i) =>
+                !a.lines[i]?.sampleAccounting && JSON.stringify(row) !== JSON.stringify(previous.rows[i]),
+            )
+          ) {
+            pending.delete(request);
+            throw new InputError(
+              "Изменились настройки образца. Получите новый предпросмотр и согласуйте его.",
+            );
+          }
+          for (const [i, row] of services.entries())
+            if (a.lines[i]?.sampleAccounting) replaceAccounting(row, lineFields, previous.rows[i]!);
+        }
+        const agreed = previous ?? current;
+        if (!previous && !a.confirm) {
+          if (pending.size >= 256) pending.delete(pending.keys().next().value!);
+          pending.set(request, agreed);
+        }
+        try {
+          const result = await createOrPreview(conn, RECEIPT, prepared.payload, a.confirm ?? false, notes);
+          if ((a.confirm || result.isError) && pending.get(request) === agreed) pending.delete(request);
+          return result;
+        } catch (error) {
+          if (pending.get(request) === agreed) pending.delete(request);
+          throw error;
+        }
       }),
   );
 }

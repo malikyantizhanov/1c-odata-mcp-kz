@@ -1434,7 +1434,7 @@
             "description": "Сколько строк пропустить (постранично: nextOffset)",
             "type": "integer",
             "minimum": 0,
-            "maximum": 100000
+            "maximum": 9007199254740991
           },
           "limit": {
             "default": 50,
@@ -14618,14 +14618,19 @@
                   "type": "string"
                 },
                 "sampleAccounting": {
-                  "description": "Согласованные счета и субконто строки образца с типами",
+                  "description": "Согласованные реквизиты учёта строки образца: счета БУ/НУ, субконто и их типы, вид учёта НУ и настройки НДС",
                   "type": "object",
                   "propertyNames": {
                     "type": "string",
-                    "pattern": "^(?:СчетЗатрат(?:БУ|НУ)_Key|СубконтоЗатрат(?:БУ|НУ)[1-3](?:_Type)?)$"
+                    "pattern": "^(?:Счет|Субконто|ВидУчетаНУ|НДСВид|АкцизВид|СпособОтраженияРасходов|СтатьяЗатрат)[А-Яа-яЁёA-Za-z0-9_]*$"
                   },
                   "additionalProperties": {
-                    "type": "string"
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean",
+                      "null"
+                    ]
                   }
                 },
                 "costSample": {

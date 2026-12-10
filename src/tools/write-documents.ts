@@ -259,7 +259,7 @@ export interface PrepareDocumentArgs {
   sampleRef?: string | undefined;
   sampleEntitySet?: string | undefined;
   serviceSamples?: Array<{ ref: string; lineNumber: number } | undefined>;
-  serviceAccounting?: Array<Record<string, string> | undefined>;
+  serviceAccounting?: Array<Record<string, Scalar> | undefined>;
 }
 
 /**

@@ -90,7 +90,6 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           .number()
           .int()
           .min(0)
-          .max(100000)
           .default(0)
           .describe("Сколько строк пропустить (постранично: nextOffset)"),
         limit: z.number().int().positive().max(500).default(50).describe("Сколько документов вернуть"),
@@ -217,6 +216,10 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         let consumed = 0;
         let hasMore = false;
         while (!hasMore) {
+          if (!Number.isSafeInteger(offset + consumed)) {
+            hasMore = true;
+            break;
+          }
           const top = Math.min(conn.behavior.pageSize, scanLimit - consumed + 1);
           const query = buildQuery({
             filter: filter || undefined,
@@ -262,7 +265,10 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         const result = withTruncationNote(items, hasMore, limit);
         return ok({
           ...result,
-          ...(hasMore ? { nextOffset: offset + consumed } : {}),
+          ...(hasMore && Number.isSafeInteger(offset + consumed) ? { nextOffset: offset + consumed } : {}),
+          ...(hasMore && !Number.isSafeInteger(offset + consumed)
+            ? { note: "Достигнут предел смещения поиска. Сузьте период или отбор, чтобы продолжить." }
+            : {}),
           ...(cpNote ? { counterpartyFilter: cpNote } : {}),
           ...(unsupportedFilters.length ? { unsupportedFilters } : {}),
           ...(notes.length ? { filterNotes: notes } : {}),

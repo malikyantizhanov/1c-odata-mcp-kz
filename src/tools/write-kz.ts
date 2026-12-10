@@ -8,8 +8,8 @@
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import { CATALOGS } from "../config/mapping.js";
-import { fetchAll } from "../odata/pagination.js";
-import { cmp, odataGuid, odataString, or } from "../odata/query.js";
+import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import { cmp, odataString, or } from "../odata/query.js";
 import { requireEntity } from "../odata/publication.js";
 import { KZ_FLOW } from "./kz-flow.js";
 
@@ -239,16 +239,9 @@ export async function kzInvoiceRows(
 }> {
   const set = await requireEntity(conn, CATALOGS.nomenclature, "Справочник «Номенклатура»");
   const refs = [...new Set(lines.map((l) => l.nomenclatureRef.replace(/[{}]/g, "")))];
-  const { rows } = await fetchAll(
-    conn.client,
-    set,
-    {
-      filter: or(...refs.map((r) => cmp("Ref_Key", "eq", odataGuid(r)))),
-      select: ["Ref_Key", "Description", "Услуга", "БазоваяЕдиницаИзмерения_Key"],
-    },
-    50,
-    refs.length,
-  );
+  const { rows } = await fetchByKeys(conn.client, set, refs, {
+    select: ["Ref_Key", "Description", "Услуга", "БазоваяЕдиницаИзмерения_Key"],
+  });
   const items = new Map(rows.map((r) => [String(r["Ref_Key"]), r]));
   const missing = refs.filter((r) => !items.has(r));
   if (missing.length) throw new InputError(`Номенклатура не найдена: ${missing.join(", ")}.`);

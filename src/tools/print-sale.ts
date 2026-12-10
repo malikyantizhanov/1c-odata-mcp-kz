@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, guard, databaseField, dateField } from "./_shared.js";
 import { requireEntity } from "../odata/publication.js";
-import { fetchAll } from "../odata/pagination.js";
-import { and, buildQuery, cmp, odataGuid, or } from "../odata/query.js";
+import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { CATALOGS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -135,16 +135,9 @@ export async function salePrintData(
         ])
       : Promise.resolve({} as ODataEntity),
     nomRefs.length
-      ? fetchAll(
-          conn.client,
-          nomSet,
-          {
-            filter: or(...nomRefs.map((r) => cmp("Ref_Key", "eq", odataGuid(r)))),
-            select: ["Ref_Key", "Code", "Description", "НаименованиеПолное", "БазоваяЕдиницаИзмерения_Key"],
-          },
-          50,
-          nomRefs.length,
-        ).then((r) => r.rows)
+      ? fetchByKeys(conn.client, nomSet, nomRefs, {
+          select: ["Ref_Key", "Code", "Description", "НаименованиеПолное", "БазоваяЕдиницаИзмерения_Key"],
+        }).then((r) => r.rows)
       : Promise.resolve([] as ODataEntity[]),
   ]);
   const nom = new Map(noms.map((x) => [String(x["Ref_Key"]), x]));
@@ -164,16 +157,9 @@ export async function salePrintData(
   ];
   const [unitRows, person, position, orgContacts, buyerContacts] = await Promise.all([
     unitSet && unitKeys.length
-      ? fetchAll(
-          conn.client,
-          unitSet,
-          {
-            filter: or(...unitKeys.map((k) => cmp("Ref_Key", "eq", odataGuid(k)))),
-            select: ["Ref_Key", "Description"],
-          },
-          50,
-          unitKeys.length,
-        ).then((r) => r.rows)
+      ? fetchByKeys(conn.client, unitSet, unitKeys, { select: ["Ref_Key", "Description"] }).then(
+          (r) => r.rows,
+        )
       : Promise.resolve([] as ODataEntity[]),
     available.has("Catalog_ФизическиеЛица")
       ? cached(conn, memo, "Catalog_ФизическиеЛица", userPerson, ["Description"])

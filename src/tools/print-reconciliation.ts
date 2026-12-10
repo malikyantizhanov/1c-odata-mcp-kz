@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, guard, databaseField, dateField } from "./_shared.js";
 import { requireEntity } from "../odata/publication.js";
-import { fetchAll } from "../odata/pagination.js";
-import { buildQuery, cmp, odataGuid, or } from "../odata/query.js";
+import { fetchByKeys } from "../odata/pagination.js";
+import { buildQuery } from "../odata/query.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
 import { isKazakhstan } from "./write-kz.js";
@@ -64,27 +64,20 @@ export async function documentNames(conn: Connection, rows: ODataEntity[]): Prom
     }
   }
   const out = new Map<string, string>();
-  await Promise.all(
-    [...byType].map(async ([type, keys]) => {
-      const { rows: docs } = await fetchAll(
-        conn.client,
-        type,
-        {
-          filter: or(...[...keys].map((k) => cmp("Ref_Key", "eq", odataGuid(k)))),
-          select: ["Ref_Key", "Number", "Date"],
-        },
-        50,
-        keys.size,
+  // Пачками ссылок и по видам по очереди: за год у контрагента бывает 190+ реализаций — все ссылки одним $filter
+  // 1С не принимает (fetchByKeys).
+  for (const [type, keys] of byType) {
+    const { rows: docs } = await fetchByKeys(conn.client, type, keys, {
+      select: ["Ref_Key", "Number", "Date"],
+    });
+    for (const x of docs) {
+      const dt = date10(x["Date"]);
+      out.set(
+        String(x["Ref_Key"]),
+        `${documentTitle(type)} ${trimNumber(str(x["Number"]))}${dt ? ` от ${dt.split("-").reverse().join(".")}` : ""}`,
       );
-      for (const x of docs) {
-        const dt = date10(x["Date"]);
-        out.set(
-          String(x["Ref_Key"]),
-          `${documentTitle(type)} ${trimNumber(str(x["Number"]))}${dt ? ` от ${dt.split("-").reverse().join(".")}` : ""}`,
-        );
-      }
-    }),
-  );
+    }
+  }
   return out;
 }
 

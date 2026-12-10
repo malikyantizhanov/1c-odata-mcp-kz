@@ -6,9 +6,9 @@ import type { Connection, ServerContext } from "../context.js";
 import { DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { and, buildQuery, cmp, odataGuid, odataString, or } from "../odata/query.js";
+import { and, buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, dateField, guard, ok } from "./_shared.js";
@@ -217,16 +217,9 @@ async function precedentMode(
       ...new Set(rows.map((r) => refOf(r["ДокументОснование"])).filter((r): r is string => !!r)),
     ];
     if (!basisRefs.length) return undefined;
-    const { rows: sales } = await fetchAll(
-      conn.client,
-      saleSet,
-      {
-        filter: or(...basisRefs.map((r) => cmp("Ref_Key", "eq", odataGuid(r)))),
-        select: ["Ref_Key", "ВалютаДокумента_Key"],
-      },
-      50,
-      basisRefs.length,
-    );
+    const { rows: sales } = await fetchByKeys(conn.client, saleSet, basisRefs, {
+      select: ["Ref_Key", "ВалютаДокумента_Key"],
+    });
     const saleCurrency = new Map(
       sales.map((s) => [str(s["Ref_Key"]).toLowerCase(), refOf(s["ВалютаДокумента_Key"])]),
     );

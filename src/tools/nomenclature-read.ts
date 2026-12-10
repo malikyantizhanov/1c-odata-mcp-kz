@@ -4,8 +4,8 @@ import type { ServerContext } from "../context.js";
 import { ok, guard, databaseField } from "./_shared.js";
 import { requireEntity } from "../odata/publication.js";
 import { CATALOGS } from "../config/mapping.js";
-import { fetchAll } from "../odata/pagination.js";
-import { and, contains, cmp, or, odataGuid, buildQuery } from "../odata/query.js";
+import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import { and, contains, cmp } from "../odata/query.js";
 import { catalogFields } from "../odata/catalog-fields.js";
 
 export function registerNomenclatureRead(server: McpServer, ctx: ServerContext): void {
@@ -92,15 +92,11 @@ export function registerNomenclatureRead(server: McpServer, ctx: ServerContext):
         if (refs.length && unitSet) {
           try {
             const uf = await catalogFields(conn, unitSet);
-            const page = await conn.client.getCollection(
-              unitSet +
-                buildQuery({
-                  select: [uf.ref, uf.name],
-                  filter: or(...refs.map((r) => cmp(uf.ref, "eq", odataGuid(r)))),
-                  top: refs.length,
-                }),
-            );
-            for (const u of page.value ?? []) unitNames.set(String(u[uf.ref]), String(u[uf.name]));
+            const { rows: units } = await fetchByKeys(conn.client, unitSet, refs, {
+              field: uf.ref,
+              select: [uf.ref, uf.name],
+            });
+            for (const u of units) unitNames.set(String(u[uf.ref]), String(u[uf.name]));
           } catch {
             unitWarning = true;
           }

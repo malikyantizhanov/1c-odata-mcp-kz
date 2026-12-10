@@ -6,8 +6,8 @@ import type { Connection, ServerContext } from "../context.js";
 import { ok, guard, databaseField, organizationField, dateField } from "./_shared.js";
 import { requireEntity } from "../odata/publication.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
-import { fetchAll } from "../odata/pagination.js";
-import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
+import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import { and, buildQuery, cmp, contains, odataGuid, odataString } from "../odata/query.js";
 import { resolveNames } from "../odata/accounting.js";
 import { CATALOGS, resolveEntity } from "../config/mapping.js";
 import { InputError } from "../errors.js";
@@ -227,18 +227,22 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
           priceTypeRef = String(rows[0]["Ref_Key"]);
         }
         const path = `${owner}/SliceLast(${asOf ? `Period=datetime'${asOf}T23:59:59'` : ""})`;
-        const { rows } = await fetchAll(
-          conn.client,
-          path,
-          {
-            filter: and(
-              refs.length ? or(...refs.map((r) => cmp("Номенклатура_Key", "eq", odataGuid(r)))) : undefined,
-              priceTypeRef ? cmp("ТипЦен_Key", "eq", odataGuid(priceTypeRef)) : undefined,
-            ),
-          },
-          conn.behavior.pageSize,
-          conn.behavior.maxRows,
-        );
+        const byPriceType = priceTypeRef ? cmp("ТипЦен_Key", "eq", odataGuid(priceTypeRef)) : undefined;
+        // номенклатура — пачками ссылок (fetchByKeys): длинный or 1С не принимает
+        const { rows } = refs.length
+          ? await fetchByKeys(conn.client, path, refs, {
+              field: "Номенклатура_Key",
+              filter: byPriceType,
+              pageSize: conn.behavior.pageSize,
+              maxRows: conn.behavior.maxRows,
+            })
+          : await fetchAll(
+              conn.client,
+              path,
+              { filter: byPriceType },
+              conn.behavior.pageSize,
+              conn.behavior.maxRows,
+            );
         const nomNames = await resolveNames(
           conn,
           nomSet,

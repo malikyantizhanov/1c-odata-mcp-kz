@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, guard, databaseField, dateField } from "./_shared.js";
 import { requireEntity } from "../odata/publication.js";
-import { fetchAll } from "../odata/pagination.js";
-import { buildQuery, cmp, odataGuid, or } from "../odata/query.js";
+import { fetchByKeys } from "../odata/pagination.js";
+import { buildQuery } from "../odata/query.js";
 import { CATALOGS, resolveEntity } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -127,13 +127,7 @@ export async function taxInvoicePrintData(conn: Connection, docRef: string): Pro
   const byKeys = async (set: string | undefined, keys: Array<string | undefined>, select: string[]) => {
     const list = [...new Set(keys.filter((k): k is string => !!k))];
     if (!set || !list.length || !available.has(set)) return new Map<string, ODataEntity>();
-    const { rows: found } = await fetchAll(
-      conn.client,
-      set,
-      { filter: or(...list.map((k) => cmp("Ref_Key", "eq", odataGuid(k)))), select: ["Ref_Key", ...select] },
-      50,
-      list.length,
-    );
+    const { rows: found } = await fetchByKeys(conn.client, set, list, { select: ["Ref_Key", ...select] });
     return new Map(found.map((x) => [String(x["Ref_Key"]), x]));
   };
   const [noms, units, vatRates, exciseRates] = await Promise.all([

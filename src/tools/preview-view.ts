@@ -1,6 +1,6 @@
 import type { Connection } from "../context.js";
-import { fetchAll } from "../odata/pagination.js";
-import { buildQuery, cmp, odataGuid, or } from "../odata/query.js";
+import { fetchByKeys } from "../odata/pagination.js";
+import { buildQuery } from "../odata/query.js";
 import { documentTitle } from "../print/doc-titles.js";
 import type { ODataEntity } from "../types/odata.js";
 
@@ -222,13 +222,7 @@ export async function buildPreviewView(
       const select = ["Ref_Key", ...[...NAME_FIELDS, "Date"].filter((f) => f !== "Ref_Key" && has(f))].filter(
         (f, i, a) => a.indexOf(f) === i,
       );
-      const { rows } = await fetchAll(
-        conn.client,
-        target,
-        { filter: or(...[...guids].map((g) => cmp("Ref_Key", "eq", odataGuid(g)))), select },
-        50,
-        guids.size,
-      );
+      const { rows } = await fetchByKeys(conn.client, target, guids, { select });
       for (const r of rows as ODataEntity[]) {
         const text = rowText(r);
         if (text) texts.set(normGuid(str(r["Ref_Key"])), text);

@@ -636,6 +636,20 @@ export function fake1C(
   vi.spyOn(conn.client, "request").mockImplementation((async (path: string, method = "GET", body?: Row) => {
     const p = decodeURIComponent(path);
     const set = /^[^(?]+/.exec(p)![0];
+    // Как 1С на 1cfresh (замер 10.12.2026): $filter из 75+ условий or — 500 «Превышение допустимой вложенности
+    // операций», адрес длиннее ~8 КБ — 414 от веб-сервера. Ссылки списком читаются пачками (fetchByKeys).
+    if (method === "GET") {
+      if (path.length > 8000)
+        throw new ODataError({ kind: "unknown", status: 414, message: "Неожиданный ответ OData (414)" });
+      const where =
+        new URLSearchParams(p.slice(p.indexOf("?") + 1).replace(/\+/g, "%2B")).get("$filter") ?? "";
+      if (where.split(" or ").length > 70)
+        throw new ODataError({
+          kind: "unknown",
+          status: 500,
+          message: "Ошибка 1С: Превышение допустимой вложенности операций",
+        });
+    }
     // Набор записей регистра по регистратору: AccountingRegister_X(Recorder=guid'…',Recorder_Type='…').
     const recorder = /\(Recorder=guid'([^']+)'/.exec(p)?.[1];
     // Запись набора записей регистра — как стандартный OData 1С (проверено на 1cfresh.kz 10.11.2026):

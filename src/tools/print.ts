@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, guard, databaseField, dateField } from "./_shared.js";
 import { requireEntity } from "../odata/publication.js";
-import { fetchAll } from "../odata/pagination.js";
-import { and, buildQuery, cmp, contains, odataGuid, or } from "../odata/query.js";
+import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import { and, buildQuery, cmp, contains } from "../odata/query.js";
 import { resolveNames } from "../odata/accounting.js";
 import { CATALOGS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
 import { InputError } from "../errors.js";
@@ -96,16 +96,9 @@ export async function invoicePrintData(conn: Connection, docRef: string): Promis
       "ПараметрыПрописиНаРусском",
     ]),
     nomRefs.length
-      ? fetchAll(
-          conn.client,
-          nomSet,
-          {
-            filter: or(...nomRefs.map((r) => cmp("Ref_Key", "eq", odataGuid(r)))),
-            select: ["Ref_Key", "Code", "Description", "НаименованиеПолное", "БазоваяЕдиницаИзмерения_Key"],
-          },
-          50,
-          nomRefs.length,
-        )
+      ? fetchByKeys(conn.client, nomSet, nomRefs, {
+          select: ["Ref_Key", "Code", "Description", "НаименованиеПолное", "БазоваяЕдиницаИзмерения_Key"],
+        })
       : Promise.resolve({ rows: [] as ODataEntity[] }),
   ]);
   // Счёт организации — из документа (СтруктурнаяЕдиница), иначе основной счёт организации.

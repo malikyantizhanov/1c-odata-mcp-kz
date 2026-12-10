@@ -5,9 +5,9 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { CATALOGS, DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { and, buildQuery, cmp, contains, odataGuid, or } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, odataGuid } from "../odata/query.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
 import { ODataError } from "../odata/errors.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -460,16 +460,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
   const groupsFor = (rows: Array<Record<string, unknown>>): Promise<ODataEntity[]> => {
     const refs = [...new Set(rows.map((r) => refOf(r["Номенклатура_Key"])).filter((r): r is string => !!r))];
     if (!refs.length) return Promise.resolve([]);
-    return fetchAll(
-      conn.client,
-      nomSet,
-      {
-        filter: or(...refs.map((r) => cmp("Ref_Key", "eq", odataGuid(r)))),
-        select: ["Ref_Key", "НоменклатурнаяГруппа_Key"],
-      },
-      50,
-      refs.length,
-    )
+    return fetchByKeys(conn.client, nomSet, refs, { select: ["Ref_Key", "НоменклатурнаяГруппа_Key"] })
       .then((r) => r.rows)
       .catch(() => [] as ODataEntity[]);
   };

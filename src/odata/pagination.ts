@@ -1,6 +1,58 @@
 import type { ODataClient } from "./client.js";
-import { buildQuery, type QueryOptions } from "./query.js";
+import { and, buildQuery, cmp, odataGuid, or, type QueryOptions } from "./query.js";
 import type { ODataEntity } from "../types/odata.js";
+
+/**
+ * Сколько ключей класть в один $filter «поле eq guid'…' or …». 1С разворачивает or во вложенные скобки и на ~75
+ * условиях отвечает 500 «Превышение допустимой вложенности операций», а адрес длиннее ~8 КБ веб-сервер 1cfresh
+ * отклоняет с 414 Request-URI Too Large (замер на базе 1cfresh 10.12.2026: 70 ссылок — ответ, 75 — 500, 193 — 414).
+ * 20 — с запасом и для фильтров, где к ссылкам добавлены другие условия.
+ */
+export const KEY_FILTER_BATCH = 20;
+
+/**
+ * Строки набора по списку GUID-ключей (по умолчанию Ref_Key) — пачками по KEY_FILTER_BATCH, по очереди: 1cfresh
+ * держит запросы одного пользователя в очереди, одновременные пачки упираются в тайм-аут. Пустые ключи и повторы
+ * отброшены; filter — дополнительное условие к каждой пачке. maxRows — потолок строк по всем пачкам (по умолчанию —
+ * число ключей: по Ref_Key на ключ одна строка); больше строк — truncated.
+ */
+export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
+  client: ODataClient,
+  entitySet: string,
+  keys: Iterable<string | null | undefined>,
+  opts: {
+    field?: string;
+    select?: string[];
+    filter?: string | undefined;
+    pageSize?: number;
+    maxRows?: number;
+  } = {},
+): Promise<{ rows: T[]; truncated: boolean }> {
+  const field = opts.field ?? "Ref_Key";
+  const list = [...new Set([...keys].filter((k): k is string => typeof k === "string" && k.trim() !== ""))];
+  const maxRows = opts.maxRows ?? list.length;
+  const rows: T[] = [];
+  for (let i = 0; i < list.length; i += KEY_FILTER_BATCH) {
+    const part = list.slice(i, i + KEY_FILTER_BATCH);
+    // +1 строка сверх потолка — отличить «ровно потолок» от «больше потолка»
+    const page = await fetchAll<T>(
+      client,
+      entitySet,
+      {
+        filter: and(or(...part.map((k) => cmp(field, "eq", odataGuid(k)))), opts.filter),
+        ...(opts.select ? { select: opts.select } : {}),
+      },
+      opts.pageSize ?? 50,
+      maxRows - rows.length + 1,
+    );
+    rows.push(...page.rows);
+    if (rows.length > maxRows) {
+      rows.length = maxRows;
+      return { rows, truncated: true };
+    }
+  }
+  return { rows, truncated: false };
+}
 
 /**
  * Тянет страницы через $top/$skip, пока не достигнут конец данных

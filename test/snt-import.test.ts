@@ -116,7 +116,8 @@ describe("СНТ на ввоз", () => {
     expect(ek[0]).toMatchObject({
       Товар: ekRef,
       КодТНВЭД: "8481801100",
-      GTIN: "00200",
+      // как 1С при заполнении по поступлению: в разделе ЭК GTIN не ставится
+      GTIN: "",
       НомерСтрокиСНТ: 1,
       ПризнакПроисхождения: "1",
       ВесНетто: 0.45,
@@ -256,6 +257,124 @@ describe("СНТ на ввоз", () => {
     const lines = rows(result.payload as Row, "ТоварыЭкспортныйКонтроль");
     expect(lines.map((l) => l.Товар)).toEqual([vsRef, ekRef]);
     expect(lines[0]?.ПризнакПроисхождения).toBe("2");
+  });
+  it("раздел решают последние СНТ с кодом: старое правило и давний перенос не дают вопроса", async () => {
+    const fresh = id(441),
+      old = id(442),
+      other = id(443);
+    const line = (item: string, code: string, origin: string) => ({
+      LineNumber: "1",
+      НомерСтрокиСНТ: 1,
+      Товар: item,
+      КодТНВЭД: code,
+      ПризнакПроисхождения: origin,
+    });
+    const f = base((s) => {
+      const sample = s[SNT]![0]!;
+      const past = (n: number, date: string, vs: Row[], ek: Row[]) =>
+        s[SNT]!.push({
+          ...sample,
+          Ref_Key: id(450 + n),
+          Number: `-И-0000${n}`,
+          НомерСНТ: String(n),
+          Date: date,
+          Статус: "Подтвержден",
+          ТоварыВС: vs,
+          ТоварыЭкспортныйКонтроль: ek,
+        });
+      // До смены правила код клапанов шёл в ВС, в последних СНТ — только в ЭК.
+      for (const [n, date] of [
+        [1, "2023-05-01T10:00:00"],
+        [2, "2023-06-01T10:00:00"],
+        [3, "2023-07-01T10:00:00"],
+      ] as const)
+        past(n, date, [line(old, "8481801100", "1")], []);
+      past(4, "2026-02-01T10:00:00", [], [line(ekRef, "8481801100", "1")]);
+      past(5, "2026-02-15T10:00:00", [], [line(ekRef, "8481801100", "1")]);
+      // Давний разовый перенос этого же товара в ЭК; последние СНТ с кодом — в ВС.
+      past(6, "2023-08-01T10:00:00", [], [line(other, "3922100000", "2")]);
+      past(7, "2026-02-20T10:00:00", [line(vsRef, "3922100000", "2")], []);
+      past(8, "2026-01-20T10:00:00", [line(vsRef, "3922100000", "2")], []);
+      const items = s[ITEM]!;
+      items.push(
+        { ...items[1]!, Ref_Key: fresh, Артикул: "500", Description: "Клапан новый (500)" },
+        { ...items[0]!, Ref_Key: other, Артикул: "600", Description: "Деталь другая (600)" },
+      );
+      const goods = rows(s[RECEIPT]![0]!, "Товары");
+      goods[0]!.Номенклатура_Key = other;
+      goods[1]!.Номенклатура_Key = fresh;
+    });
+    const p = data(await f.call(DRAFT, draftArgs)).payload as Row;
+    expect(rows(p, "ТоварыВС").map((l) => l.Товар)).toEqual([other]);
+    expect(rows(p, "ТоварыЭкспортныйКонтроль").map((l) => l.Товар)).toEqual([fresh]);
+  });
+  it("признак происхождения нового товара берёт из последних СНТ с его кодом в том же разделе, не из другого раздела", async () => {
+    const fresh = id(446);
+    const f = base((s) => {
+      const sample = s[SNT]![0]!;
+      // Образец (последняя СНТ поставщика) — только ВС с признаком 2; код клапанов в ЭК раньше шёл с признаком 1.
+      s[SNT]!.push({
+        ...sample,
+        Ref_Key: id(461),
+        Date: "2026-02-01T10:00:00",
+        Статус: "Подтвержден",
+        ТоварыВС: [],
+        ТоварыЭкспортныйКонтроль: [
+          {
+            LineNumber: "1",
+            НомерСтрокиСНТ: 1,
+            Товар: id(447),
+            КодТНВЭД: "8481801100",
+            ПризнакПроисхождения: "1",
+          },
+        ],
+      });
+      sample.ТоварыЭкспортныйКонтроль = [];
+      const items = s[ITEM]!;
+      items.push({ ...items[1]!, Ref_Key: fresh, Артикул: "800", Description: "Клапан новый (800)" });
+      rows(s[RECEIPT]![0]!, "Товары")[1]!.Номенклатура_Key = fresh;
+    });
+    const p = data(await f.call(DRAFT, draftArgs)).payload as Row;
+    expect(rows(p, "ТоварыЭкспортныйКонтроль")[0]).toMatchObject({
+      Товар: fresh,
+      ПризнакПроисхождения: "1",
+      GTIN: "",
+    });
+    expect(rows(p, "ТоварыВС")[0]).toMatchObject({ Товар: vsRef, ПризнакПроисхождения: "2", GTIN: "00100" });
+  });
+  it("при расхождении последних СНТ решает этот же товар, у нового спрашивает с причиной", async () => {
+    const fresh = id(444);
+    const f = (withFresh: boolean) =>
+      base((s) => {
+        const sample = s[SNT]![0]!;
+        s[SNT]!.push({
+          ...sample,
+          Ref_Key: id(460),
+          Date: "2026-03-01T10:00:00",
+          Статус: "Подтвержден",
+          ТоварыВС: [],
+          ТоварыЭкспортныйКонтроль: [
+            {
+              LineNumber: "1",
+              НомерСтрокиСНТ: 1,
+              Товар: id(445),
+              КодТНВЭД: "3922100000",
+              ПризнакПроисхождения: "2",
+            },
+          ],
+        });
+        if (withFresh) {
+          const items = s[ITEM]!;
+          items.push({ ...items[0]!, Ref_Key: fresh, Артикул: "700", Description: "Деталь новая (700)" });
+          rows(s[RECEIPT]![0]!, "Товары")[0]!.Номенклатура_Key = fresh;
+        }
+      });
+    const p = data(await f(false).call(DRAFT, draftArgs)).payload as Row;
+    expect(rows(p, "ТоварыВС").map((l) => l.Товар)).toEqual([vsRef]);
+    fails(
+      await f(true).call(DRAFT, draftArgs),
+      /Уточните раздел.*строки 1.*в последних СНТ этот код был в обоих разделах/,
+    );
   });
   it("параллельные подтверждения с разными operationId создают один черновик", async () => {
     const f = importBase();

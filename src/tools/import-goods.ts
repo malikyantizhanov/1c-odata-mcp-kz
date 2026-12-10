@@ -169,7 +169,26 @@ const VS = "ТоварыВС";
 const EK = "ТоварыЭкспортныйКонтроль";
 type Section = typeof VS | typeof EK;
 const sections = [VS, EK] as const;
-// Наблюдавшиеся однозначные коды служат запасным вариантом после истории этой организации.
+type Evidence = { section: Section; row: ODataEntity; doc: ODataEntity };
+// Раздел задаёт код ТН ВЭД, но правило менялось: коды смесителей шли в ВС до осени 2023 г., потом — только в ЭК,
+// а разовые ручные переносы встречаются и позже. Поэтому решают последние СНТ с этим кодом, а не вся история.
+const RECENT_SNTS = 3;
+const newest = (a: Evidence, b: Evidence) => stringOf(b.doc.Date).localeCompare(stringOf(a.doc.Date));
+/** Значение, единое для всех строк последних СНТ с этими свидетельствами; разнобой — undefined. */
+function recentValue(evidence: Evidence[], value: (e: Evidence) => string): string | undefined {
+  const known = evidence.filter((e) => value(e));
+  const docs = [...new Set([...known].sort(newest).map((e) => e.doc))].slice(0, RECENT_SNTS);
+  const values = new Set(known.filter((e) => docs.includes(e.doc)).map(value));
+  return values.size === 1 ? [...values][0] : undefined;
+}
+function sectionByHistory(byCode: Evidence[], ref: string): Section | undefined {
+  // Свежие СНТ расходятся — решает последнее размещение этого же товара.
+  return (
+    (recentValue(byCode, (e) => e.section) as Section | undefined) ??
+    byCode.filter((e) => refOf(e.row.Товар) === ref).sort(newest)[0]?.section
+  );
+}
+// Наблюдавшиеся однозначные коды служат запасным вариантом, когда кода нет в истории этой организации.
 const observed = new Map<string, Section>([
   ...["8481801100", "8481900000", "8481801900", "7020008000"].map((c) => [c, EK] as const),
   ...["7324900009", "3922900000", "7418200000", "6910900000", "3922100000"].map((c) => [c, VS] as const),
@@ -189,11 +208,11 @@ export function importTables(
   const byLine = new Map(decisions.map((d) => [d.line, d]));
   if (byLine.size !== decisions.length || decisions.some((d) => !weights.has(d.line)))
     throw new InputError("Сверьте номера строк с уточнениями по разделу или происхождению.");
-  const evidence = history.flatMap((doc) =>
+  const evidence: Evidence[] = history.flatMap((doc) =>
     sections.flatMap((section) => rowsOf(doc, section).map((row) => ({ section, row, doc }))),
   );
-  const perItem = new Map<string, typeof evidence>();
-  const perCode = new Map<string, typeof evidence>();
+  const perItem = new Map<string, Evidence[]>();
+  const perCode = new Map<string, Evidence[]>();
   for (const e of evidence) {
     for (const [index, key] of [
       [perItem, refOf(e.row.Товар)],
@@ -221,14 +240,8 @@ export function importTables(
       throw new InputError(`Уточните код ТН ВЭД для строки ${n} «${name}» в номенклатуре.`);
     const sameItem = (perItem.get(ref) ?? []).filter((e) => stringOf(e.row.КодТНВЭД) === code);
     const byCode = perCode.get(code) ?? [];
-    const choices = new Set((sameItem.length ? sameItem : byCode).map((e) => e.section));
-    // Код с известными разными разделами нельзя классифицировать по другому товару.
     const decision = byLine.get(n);
-    let section: Section | undefined;
-    if (sameItem.length || code !== "6810990000") {
-      if (choices.size === 1) section = [...choices][0];
-      if (!choices.size) section = observed.get(code);
-    }
+    let section = byCode.length ? sectionByHistory(byCode, ref) : observed.get(code);
     if (decision?.section) {
       const selected = decision.section === "ЭК" ? EK : VS;
       if (section && section !== selected)
@@ -239,7 +252,10 @@ export function importTables(
     }
     if (!section)
       throw new InputError(
-        `Уточните раздел ВС или экспортный контроль для строки ${n} «${name}», ТН ВЭД ${code}: нет однозначного образца.`,
+        `Уточните раздел ВС или экспортный контроль для строки ${n} «${name}», ТН ВЭД ${code}: ` +
+          (byCode.length
+            ? "в последних СНТ этот код был в обоих разделах."
+            : "в прошлых СНТ организации этого кода нет."),
       );
     const sampleRows = rowsOf(sample, section);
     const origins = (rows: ODataEntity[]) => [
@@ -251,10 +267,16 @@ export function importTables(
         `Уточнённый признак происхождения строки ${n} расходится с прошлой СНТ по этому товару.`,
       );
     let candidates = origins(sampleRows.filter((r) => stringOf(r.КодТНВЭД) === code));
+    // Признак другого раздела не подходит: в ЭК и ВС он у одних и тех же кодов разный.
     if (!candidates.length) candidates = origins(sampleRows);
-    if (!candidates.length) candidates = origins(sections.flatMap((s) => rowsOf(sample, s)));
+    // Признак, как и раздел, задаёт код: в последних СНТ он един для кода в разделе, а у самого товара бывал другим.
+    const codeOrigin = recentValue(
+      byCode.filter((e) => e.section === section),
+      (e) => stringOf(e.row.ПризнакПроисхождения),
+    );
     const origin =
       decision?.origin ??
+      codeOrigin ??
       (exactOrigin
         ? stringOf(exactOrigin.row.ПризнакПроисхождения)
         : candidates.length === 1
@@ -280,7 +302,9 @@ export function importTables(
       ЕдиницаИзмерения_Key: unit,
       ЕдиницаИзмеренияКод: unitCode,
       КодТНВЭД: code,
-      GTIN: stringOf(item.КодНацКаталога),
+      // 1С при заполнении СНТ по поступлению ставит GTIN из карточки только в раздел ВС: в разделе ЭК он пуст
+      // и при заполненном коде национального каталога (сверка с СНТ, созданными в 1С, 12.2026).
+      GTIN: section === VS ? stringOf(item.КодНацКаталога) : "",
       КоэффициентПересчета: 1,
       Количество: line.qty,
       Цена: line.price,

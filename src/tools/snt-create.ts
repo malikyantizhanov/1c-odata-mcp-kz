@@ -122,9 +122,9 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         const cp = isRef(sale["Контрагент_Key"]) ? String(sale["Контрагент_Key"]) : undefined;
         if (!org) refuse.push("В реализации не указана организация.");
         if (!cp) refuse.push("В реализации не указан контрагент.");
-        const goods = ((sale["Товары"] as ODataEntity[] | undefined) ?? []).filter((r) =>
-          isRef(r["Номенклатура_Key"]),
-        );
+        const goods = (sale["Товары"] as ODataEntity[] | undefined) ?? [];
+        if (goods.some((row) => !isRef(row.Номенклатура_Key)))
+          refuse.push("Уточните номенклатуру в строках реализации: у одного из товаров отсутствует ссылка.");
         if (!goods.length) refuse.push("В реализации нет строк товаров — СНТ оформляют на товары.");
         if (refuse.length)
           throw new InputError(`СНТ не создана — проверки не пройдены:\n- ${refuse.join("\n- ")}`);
@@ -135,6 +135,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           {
             filter: and(
               cmp("DeletionMark", "eq", "false"),
+              cmp("Организация_Key", "eq", odataGuid(guidOf(org!))),
               cmp("Контрагент_Key", "eq", odataGuid(guidOf(cp!))),
             ),
             // Без $select: строки ТоварыВС нужны, чтобы выбрать образец со всеми товарами реализации.
@@ -142,7 +143,10 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           conn.behavior.pageSize,
           conn.behavior.maxRows,
         );
-        if (truncated) warnings.push("СНТ покупателя больше лимита строк — проверка на дубль неполная.");
+        if (truncated)
+          throw new InputError(
+            "Не удалось проверить все СНТ покупателя на дубли и выбрать образец по реализации.",
+          );
         const live = ofBuyer.filter(
           (r) => same(r["ДокументОснование"], basisRef) && !DEAD_STATUSES.has(str(r["Статус"])),
         );
@@ -157,24 +161,48 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           );
         checks.push("по реализации живой СНТ ещё нет");
 
+        const sections = ["ТоварыВС", "ТоварыЭкспортныйКонтроль"] as const;
+        const sampleRows = (s: ODataEntity, section: string) =>
+          (s[section] as ODataEntity[] | undefined) ?? [];
+        const requestedOperation =
+          str(sale.ВидОперацииСНТ) ||
+          (["Вывоз", "Реализация"].includes(str(sale.ВидОперации)) ? str(sale.ВидОперации) : "");
+        const matchesSale = (s: ODataEntity) =>
+          !s.DeletionMark &&
+          s.Направление === "Исходящий" &&
+          SAMPLE_STATUSES.has(str(s.Статус)) &&
+          same(s.Организация_Key, org) &&
+          same(s.Контрагент_Key, cp) &&
+          (!requestedOperation || str(s.ВидОперации) === requestedOperation) &&
+          s.ВидОперации !== "Ввоз" &&
+          s.ДокументОснование_Type === "StandardODATA." + SALE &&
+          (!isRef(s.Поставщик) || same(s.Поставщик, org)) &&
+          (!isRef(s.Получатель) || same(s.Получатель, cp));
         let sample: ODataEntity | undefined;
-        if (sampleRef) sample = await getDoc(conn, set, sampleRef, "СНТ-образец");
-        else {
-          // Образец — самая свежая подходящая СНТ покупателя, где есть строки на все товары реализации; иначе
-          // самая свежая (отказ ниже назовёт недостающие товары). Прод 12.11.2026, Ю-Агро: товар был только в СНТ № 3
-          // от 2025-06-24 — 23-й по свежести из 25 СНТ покупателя, поэтому смотрим все, а не первые N.
-          const picks = ofBuyer
-            .filter((r) => str(r["Направление"]) === "Исходящий" && SAMPLE_STATUSES.has(str(r["Статус"])))
-            .sort((a, b) => str(b["Date"]).localeCompare(str(a["Date"])));
-          const need = goods.map((g) => guidOf(str(g["Номенклатура_Key"])));
-          const covers = (r: ODataEntity): boolean => {
-            const has = new Set(
-              ((r["ТоварыВС"] as ODataEntity[] | undefined) ?? []).map((x) => guidOf(str(x["Товар"]))),
+        if (sampleRef) {
+          sample = await getDoc(conn, set, sampleRef, "СНТ-образец");
+          if (!matchesSale(sample))
+            throw new InputError(
+              "Образец должен быть исходящей СНТ по реализации этой организации этому покупателю.",
             );
-            return need.every((n) => has.has(n));
-          };
-          const pick = picks.find(covers) ?? picks[0];
-          if (pick) sample = await getDoc(conn, set, str(pick["Ref_Key"]), "СНТ-образец");
+        } else {
+          const picks = ofBuyer.filter(matchesSale).sort((a, b) => str(b.Date).localeCompare(str(a.Date)));
+          if (new Set(picks.map((r) => str(r.ВидОперации))).size > 1)
+            throw new InputError(
+              "У покупателя есть СНТ по реализации с разными видами операции. Укажите СНТ-образец (sampleRef).",
+            );
+          const operation = picks[0]?.ВидОперации;
+          const pick =
+            picks.find(
+              (r) =>
+                r.ВидОперации === operation &&
+                goods.every((g) =>
+                  sections.some((section) =>
+                    sampleRows(r, section).some((x) => same(x.Товар, g.Номенклатура_Key)),
+                  ),
+                ),
+            ) ?? picks[0];
+          if (pick) sample = pick;
         }
         if (!sample)
           throw new InputError(
@@ -201,19 +229,32 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
             "Номер СНТ (поле «Номер СНТ») не заполнен: формат образца не распознан — впишите в 1С.",
           );
 
-        const baseRows = new Map(
-          ((sample["ТоварыВС"] as ODataEntity[] | undefined) ?? []).map(
-            (r) => [guidOf(str(r["Товар"])), r] as const,
-          ),
-        );
+        const baseRows = new Map<string, { section: (typeof sections)[number]; row: ODataEntity }>();
+        for (const section of sections) {
+          for (const row of sampleRows(sample, section)) {
+            const ref = guidOf(str(row.Товар));
+            if (
+              baseRows.has(ref) &&
+              baseRows.get(ref)!.section !== section &&
+              goods.some((g) => same(g.Номенклатура_Key, ref))
+            )
+              throw new InputError("Уточните раздел товара реализации: он есть в двух разделах образца.");
+            baseRows.set(ref, { section, row });
+          }
+        }
+        const grouped: Record<(typeof sections)[number], ODataEntity[]> = {
+          ТоварыВС: [],
+          ТоварыЭкспортныйКонтроль: [],
+        };
         const includesVat = sale["СуммаВключаетНДС"] === true;
         const missing: string[] = [];
         const rows = goods.map((g, i) => {
-          const base = baseRows.get(guidOf(str(g["Номенклатура_Key"])));
-          if (!base) {
+          const match = baseRows.get(guidOf(str(g["Номенклатура_Key"])));
+          if (!match) {
             missing.push(`строка ${i + 1} (Номенклатура_Key ${str(g["Номенклатура_Key"])})`);
             return {};
           }
+          const { row: base, section } = match;
           const qty = Number(g["Количество"] ?? 0);
           const vat = money(g["СуммаНДС"]);
           const sum = money(g["Сумма"]);
@@ -224,8 +265,8 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
                 ([k]) => !["Ref_Key", "LineNumber"].includes(k) && !k.includes("@"),
               ),
             ),
-            LineNumber: i + 1,
-            НомерСтрокиСНТ: i + 1,
+            LineNumber: grouped[section].length + 1,
+            НомерСтрокиСНТ: grouped[section].length + 1,
             Товар: guidOf(str(g["Номенклатура_Key"])),
             Количество: qty,
             Цена: qty ? money(without / qty) : money(g["Цена"]),
@@ -235,6 +276,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           };
           if (isRef(g["СтавкаНДС_Key"])) row["СтавкаНДС_Key"] = g["СтавкаНДС_Key"];
           if ("СуммаНДС" in base) row["СуммаНДС"] = vat;
+          grouped[section].push(row);
           return row;
         });
         if (missing.length)
@@ -264,12 +306,12 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
             "Договор поставки — из реализации (в образце был другой): проверьте условия поставки и оплаты.",
           );
         }
-        for (const [k, v] of Object.entries(payload))
-          if (Array.isArray(v) && v.length && !["ТоварыВС", "Ошибки"].includes(k))
-            warnings.push(
-              `Таблица «${k}» скопирована из образца (${v.length} стр.) — проверьте, что она верна для этой отгрузки.`,
-            );
-
+        for (const [key, value] of Object.entries(payload)) {
+          if (key.startsWith("Товары") && Array.isArray(value)) payload[key] = [];
+          else if (Array.isArray(value) && value.length)
+            warnings.push("Проверьте таблицу «" + key + "» из образца для этой отгрузки.");
+          if (key.startsWith("ЕстьТовары")) payload[key] = false;
+        }
         Object.assign(payload, {
           Number: planned.number,
           Date: docDate(docDay),
@@ -283,7 +325,13 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           ДокументОснование_Type: `StandardODATA.${SALE}`,
           ДатаОтгрузкиТовара: `${shipmentDate ?? day(sale["Date"])}T00:00:00`,
           КурсВалюты: Number(sale["КурсВзаиморасчетов"] ?? 1) || 1,
-          ТоварыВС: rows,
+          ТоварыВС: grouped.ТоварыВС,
+          ...(grouped.ТоварыЭкспортныйКонтроль.length || "ТоварыЭкспортныйКонтроль" in payload
+            ? {
+                ТоварыЭкспортныйКонтроль: grouped.ТоварыЭкспортныйКонтроль,
+                ЕстьТоварыЭК: !!grouped.ТоварыЭкспортныйКонтроль.length,
+              }
+            : {}),
           СуммаДокумента: total,
         });
         warnings.push(

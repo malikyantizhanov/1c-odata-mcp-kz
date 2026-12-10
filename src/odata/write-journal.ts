@@ -161,7 +161,7 @@ export class WriteOperationJournal {
         ...entry,
         state: "succeeded",
         updatedAt: new Date().toISOString(),
-        result: resultSummary(result),
+        result: resultSummary(entitySet === "Document_СНТ" ? { ...payload, ...result } : result),
       };
       try {
         await this.replace(completed);
@@ -513,9 +513,14 @@ function canonicalize(value: unknown): unknown {
 
 function resultSummary(result: ODataEntity): Record<string, string> {
   const summary: Record<string, string> = {};
-  for (const key of ["Ref_Key", "Code", "Number"] as const) {
+  for (const key of ["Ref_Key", "Code", "Number", "НомерСНТ"] as const) {
     const value = result[key];
     if (typeof value === "string") summary[key] = value;
+  }
+  if (result.ВидОперации === "Ввоз" && result.НомерСНТ) {
+    summary.Date = String(result.Date ?? "").slice(0, 10);
+    if (result.СуммаДокумента != null) summary.СуммаДокумента = String(result.СуммаДокумента);
+    if (typeof result.Posted === "boolean") summary.Posted = String(result.Posted);
   }
   return summary;
 }

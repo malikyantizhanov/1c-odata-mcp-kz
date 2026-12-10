@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -121,6 +122,41 @@ export const invoiceLineSchema = z.object({
 });
 type InvoiceLine = z.infer<typeof invoiceLineSchema>;
 
+export function invoiceIdentity(doc: ODataEntity) {
+  const marker = /ТОРГ-12 № ([^\r\n]+?) от (\d{4}-\d{2}-\d{2})(?=[\s,;.)]|$)/iu.exec(
+    stringOf(doc.Комментарий),
+  );
+  if (marker) return { number: marker[1], date: marker[2] };
+  if (doc.ВидВходящегоДокумента === "СНТ") return undefined;
+  const number = stringOf(doc.НомерВходящегоДокумента),
+    date = stringOf(doc.ДатаВходящегоДокумента).slice(0, 10);
+  return number && date && !date.startsWith("0001") ? { number, date } : undefined;
+}
+
+export function invoiceOrder(lines: InvoiceLine[]) {
+  return (
+    "Порядок строк " +
+    createHash("sha256")
+      .update(JSON.stringify(lines.map((l) => [l.article, l.quantity, l.price, l.amount, l.grossKg])))
+      .digest("hex")
+  );
+}
+
+export function goodsSignature(goods: ODataEntity[], itemKey: string) {
+  return JSON.stringify(
+    goods
+      .map((r) =>
+        [
+          requiredRef(r[itemKey], "номенклатуру"),
+          positive(r.Количество, "количество"),
+          positive(r.Цена, "цену"),
+          moneyCents(r.Сумма, "сумму строки"),
+        ].join("|"),
+      )
+      .sort(),
+  );
+}
+
 /** Сверка по артикулу и учётным данным также работает при другом порядке строк в накладной. */
 export function invoiceWeights(
   goods: ODataEntity[],
@@ -128,6 +164,8 @@ export function invoiceWeights(
   lines: InvoiceLine[],
   total: unknown,
   invoiceTotal: unknown,
+  weights: Weight[] = [],
+  knownOrder = false,
 ): Weight[] {
   if (lines.length !== goods.length || moneyCents(invoiceTotal, "итог ТОРГ-12") !== cents(Number(total)))
     throw new InputError("Число строк или итог ТОРГ-12 расходятся с поступлением. Сверьте основание.");
@@ -140,13 +178,29 @@ export function invoiceWeights(
     if (group) group.push(l.grossKg);
     else grouped.set(k, [l.grossKg]);
   }
-  return goods.map((g) => {
+  const explicit = weights.length ? weightsByLine(goods, weights) : undefined;
+  return goods.map((g, index) => {
     const article = stringOf(items.get(refOf(g.Номенклатура_Key))?.Артикул);
     const matches = grouped.get(signature(article, g.Количество, g.Цена, g.Сумма));
     if (!matches?.length)
       throw new InputError(
         `Строка поступления ${g.LineNumber}, артикул ${article}: нет совпадения по количеству, цене и сумме в ТОРГ-12.`,
       );
+    const ordered = lines[index]!;
+    const desired =
+      explicit?.get(Number(g.LineNumber)) ??
+      (knownOrder &&
+      signature(article, g.Количество, g.Цена, g.Сумма) ===
+        signature(ordered.article, ordered.quantity, ordered.price, ordered.amount)
+        ? ordered.grossKg
+        : undefined);
+    if (desired !== undefined) {
+      const found = matches.indexOf(desired);
+      if (found < 0)
+        throw new InputError("Уточнённая масса брутто не совпадает с массой этой строки ТОРГ-12.");
+      matches.splice(found, 1);
+      return { line: Number(g.LineNumber), grossKg: desired };
+    }
     if (new Set(matches).size > 1)
       throw new InputError(
         `Артикул ${article} повторяется с разными массами. Укажите массу брутто по номерам строк поступления.`,
@@ -261,27 +315,20 @@ export function importTables(
     const origins = (rows: ODataEntity[]) => [
       ...new Set(rows.map((r) => stringOf(r.ПризнакПроисхождения)).filter(Boolean)),
     ];
-    const exactOrigin = sameItem.find((e) => stringOf(e.row.ПризнакПроисхождения));
-    if (decision?.origin && exactOrigin && stringOf(exactOrigin.row.ПризнакПроисхождения) !== decision.origin)
-      throw new InputError(
-        `Уточнённый признак происхождения строки ${n} расходится с прошлой СНТ по этому товару.`,
-      );
     let candidates = origins(sampleRows.filter((r) => stringOf(r.КодТНВЭД) === code));
     // Признак другого раздела не подходит: в ЭК и ВС он у одних и тех же кодов разный.
     if (!candidates.length) candidates = origins(sampleRows);
     // Признак, как и раздел, задаёт код: в последних СНТ он един для кода в разделе, а у самого товара бывал другим.
-    const codeOrigin = recentValue(
-      byCode.filter((e) => e.section === section),
-      (e) => stringOf(e.row.ПризнакПроисхождения),
-    );
+    const inSection = byCode.filter((e) => e.section === section && stringOf(e.row.ПризнакПроисхождения));
+    const attribute = (e: Evidence) => stringOf(e.row.ПризнакПроисхождения);
     const origin =
       decision?.origin ??
-      codeOrigin ??
-      (exactOrigin
-        ? stringOf(exactOrigin.row.ПризнакПроисхождения)
-        : candidates.length === 1
-          ? candidates[0]
-          : undefined);
+      recentValue(inSection, attribute) ??
+      recentValue(
+        sameItem.filter((e) => e.section === section),
+        attribute,
+      ) ??
+      (!inSection.length && candidates.length === 1 ? candidates[0] : undefined);
     if (!origin) throw new InputError(`Уточните признак происхождения строки ${n} «${name}».`);
     const unit = requiredRef(
       refOf(g.ЕдиницаИзмерения_Key) || item.БазоваяЕдиницаИзмерения_Key,

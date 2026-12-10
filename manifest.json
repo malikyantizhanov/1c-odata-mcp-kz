@@ -6730,6 +6730,34 @@
             "type": "string",
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
+          "inspectExisting": {
+            "description": "Вернуть фактическое состояние цепочки в предпросмотре",
+            "type": "boolean"
+          },
+          "invoiceNumber": {
+            "type": "string",
+            "minLength": 1
+          },
+          "invoiceDate": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+            "description": "Дата исходной ТОРГ-12 (YYYY-MM-DD)"
+          },
+          "expectedReceipt": {
+            "description": "Отпечаток поступления из согласованного предпросмотра",
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "matchedReceiptRef": {
+            "description": "Проверенное бухгалтером поступление без номера исходной накладной",
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "warehouseSampleRef": {
+            "description": "СНТ с подтверждённым адресом и виртуальным складом",
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
           "weights": {
             "type": "array",
             "items": {
@@ -6948,6 +6976,24 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "description": "Ref_Key записанной СНТ"
           },
+          "expectedReceipt": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "expectedSnt": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "invoiceNumber": {
+            "description": "Номер сверенной ТОРГ-12",
+            "type": "string",
+            "minLength": 1
+          },
+          "invoiceDate": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+            "description": "Дата сверенной ТОРГ-12 (YYYY-MM-DD)"
+          },
           "confirm": {
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
@@ -7065,6 +7111,23 @@
             "type": "string",
             "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
             "description": "Дата поступления, по умолчанию сегодня (YYYY-MM-DD)"
+          },
+          "inspectExisting": {
+            "description": "Вернуть найденное поступление или кандидатов в предпросмотре",
+            "type": "boolean"
+          },
+          "warehouseSampleRef": {
+            "description": "СНТ с подтверждённым адресом и виртуальным складом",
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "separateFrom": {
+            "description": "Поступления без номера накладной, проверенные бухгалтером как другие поставки",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
           },
           "checkSnt": {
             "description": "До первой записи цепочки проверить заполнение СНТ на ввоз",
@@ -9874,6 +9937,11 @@
             "description": "Дата документа YYYY-MM-DD — уточняет поиск по номеру (номера в 1С повторяются по годам)",
             "type": "string",
             "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "expectedImport": {
+            "description": "Отпечаток согласованного поступления «Импорт»",
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "post": {
             "default": true,

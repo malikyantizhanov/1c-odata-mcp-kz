@@ -210,6 +210,13 @@ export function importBase(link = false) {
       ...store[SNT]![0],
       Ref_Key: newSntRef,
       СуммаДокумента: store[RECEIPT]![0]!.СуммаДокумента,
+      КурсВалюты: store[RECEIPT]![0]!.КурсВзаиморасчетов,
+      ...Object.fromEntries(
+        ["ТоварыВС", "ТоварыЭкспортныйКонтроль"].map((section, i) => {
+          const { Количество, Цена, Сумма } = (store[RECEIPT]![0]!.Товары as Row[])[i]!;
+          return [section, [{ ...(store[SNT]![0]![section] as Row[])[0], Количество, Цена, Сумма }]];
+        }),
+      ),
       НомерСНТ: "5",
       Number: "-И-00005",
       Date: on + "T09:00:00",

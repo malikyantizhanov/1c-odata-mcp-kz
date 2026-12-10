@@ -331,18 +331,30 @@ export async function readDocumentCard(
   conn: Connection,
   entitySet: string,
   ref: string,
-): Promise<{ date?: string | undefined; total?: number | undefined; posted?: boolean | undefined }> {
+  includeSntNumber = false,
+): Promise<{
+  sntNumber?: string;
+  date?: string | undefined;
+  total?: number | undefined;
+  posted?: boolean | undefined;
+}> {
   try {
     const props = new Set(
       ((await conn.getMetadata()).entities.get(entitySet)?.properties ?? []).map((p) => p.name),
     );
     const totalField = TOTAL_FIELDS.find((f) => props.has(f)) ?? "СуммаДокумента";
-    const wanted = ["Number", "Date", "Posted", totalField];
+    const wanted = ["Number", "Date", "Posted", totalField, ...(includeSntNumber ? ["НомерСНТ"] : [])];
     const select = props.size ? wanted.filter((f) => props.has(f)) : wanted;
     const doc = await conn.client.getEntity(
       `${entitySet}(guid'${ref.replace(/[{}]/g, "")}')${buildQuery({ select })}`,
     );
-    const out: { date?: string | undefined; total?: number | undefined; posted?: boolean | undefined } = {};
+    const out: {
+      sntNumber?: string;
+      date?: string | undefined;
+      total?: number | undefined;
+      posted?: boolean | undefined;
+    } = {};
+    if (includeSntNumber && str(doc.НомерСНТ)) out.sntNumber = str(doc.НомерСНТ);
     const date = str(doc["Date"]).slice(0, 10);
     if (date) out.date = date;
     const total = doc[totalField] == null ? NaN : Number(doc[totalField]);

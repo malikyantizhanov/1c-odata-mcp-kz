@@ -169,7 +169,9 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
               : numberWanted
             : queryText;
         const numberServer = needle ? contains(DOC_FIELDS.number, needle) : undefined;
+        const importReceipts = entitySet === "Document_ПоступлениеТоваровУслуг" && operationKind === "Импорт";
         const filter = and(
+          importReceipts ? "DeletionMark eq false" : undefined,
           from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
           to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
           orgKey ? cmp(DOC_FIELDS.organization, "eq", odataGuid(orgKey)) : undefined,
@@ -201,6 +203,9 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           },
           conn.behavior.pageSize,
           fetchMax,
+          importReceipts && opWanted && !numberWanted && !cpClientRef && limit === 1 && !offset
+            ? (batch) => batch.some((r) => r.ВидОперации === opWanted)
+            : undefined,
         );
         const byCp = cpClientRef
           ? rows.filter(

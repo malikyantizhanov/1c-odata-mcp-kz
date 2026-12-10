@@ -69,6 +69,7 @@ export async function fetchAll<T extends ODataEntity = ODataEntity>(
   opts: QueryOptions,
   pageSize: number,
   maxRows: number,
+  enough?: (batch: T[]) => boolean,
 ): Promise<{ rows: T[]; truncated: boolean }> {
   const rows: T[] = [];
   let skip = opts.skip ?? 0;
@@ -88,6 +89,7 @@ export async function fetchAll<T extends ODataEntity = ODataEntity>(
 
     // Конец данных: вернулось меньше, чем просили.
     if (batch.length < top) break;
+    if (enough?.(batch)) return { rows, truncated: true };
     skip += batch.length;
   }
 

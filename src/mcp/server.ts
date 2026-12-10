@@ -182,11 +182,25 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
           if (settled) {
             // Повтор создания документа: та же карточка, что у записи, — если документ читается.
             let card: Record<string, unknown> = {};
-            if (isCreateTool && settled.entitySet.startsWith("Document_")) {
+            const original = settled.result;
+            const importDraft = name === "write.snt.create_import_draft";
+            if (importDraft && original.НомерСНТ && original.Date && original.СуммаДокумента) {
+              card = {
+                sntNumber: original.НомерСНТ,
+                date: original.Date,
+                total: Number(original.СуммаДокумента),
+                ...(original.Posted ? { posted: original.Posted === "true" } : {}),
+              };
+            } else if (isCreateTool && settled.entitySet.startsWith("Document_")) {
               const ref = String(settled.result["Ref_Key"] ?? "").replace(/[{}]/g, "");
               if (ref) {
                 // та же карточка, что после записи: поля — по составу документа (у ЭАВР нет Posted/СуммаДокумента)
-                const read = await readDocumentCard(conn, settled.entitySet, ref);
+                const read = await readDocumentCard(
+                  conn,
+                  settled.entitySet,
+                  ref,
+                  name === "write.snt.create_import_draft",
+                );
                 card = Object.fromEntries(Object.entries(read).filter(([, v]) => v !== undefined));
               }
             }
@@ -198,7 +212,11 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
               entitySet: settled.entitySet,
               ref: settled.result["Ref_Key"],
               ...(settled.result["Code"] ? { code: settled.result["Code"] } : {}),
+              ...(name === "write.snt.create_import_draft" || name === "write.purchase.create_import_receipt"
+                ? { currency: "RUB" }
+                : {}),
               ...card,
+              ...(importDraft && settled.result.НомерСНТ ? { sntNumber: settled.result.НомерСНТ } : {}),
               operationId,
             });
           }

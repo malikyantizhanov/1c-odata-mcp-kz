@@ -35,6 +35,7 @@ import {
   operationStatusSchema,
 } from "../schemas/output.js";
 import { currentWriteOperationId } from "../odata/write-operation-context.js";
+import { receiptFingerprint } from "./import-state.js";
 import { InputError } from "../errors.js";
 import { kzContactApply, kzContactPlan, kzContactPreview, type KzContactInput } from "./contact-info-kz.js";
 import {
@@ -2229,17 +2230,33 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .describe(
             "Дата документа YYYY-MM-DD — уточняет поиск по номеру (номера в 1С повторяются по годам)",
           ),
+        expectedImport: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .optional()
+          .describe("Отпечаток согласованного поступления «Импорт»"),
         post: z.boolean().default(true).describe("true — провести, false — отменить проведение"),
         confirm: confirmField,
       },
       outputSchema: postDocumentResultSchema,
     },
-    ({ database, entitySet, ref, number, date, post, confirm }) =>
+    ({ database, entitySet, ref, number, date, post, confirm, expectedImport }) =>
       guard("write.document.post_document", async () => {
         const conn = ctx.db(database);
         ensurePublished(await conn.available(), entitySet);
         const target = await postTarget(conn, entitySet, ref, number, date);
         const guid = target.guid;
+        if (expectedImport) {
+          if (entitySet !== "Document_ПоступлениеТоваровУслуг" || !post)
+            throw new InputError("Выберите проведение поступления «Импорт».");
+          const receipt = await conn.client.getEntity(entitySet + "(guid'" + guid + "')?$format=json");
+          if (
+            receipt.DeletionMark ||
+            receipt.ВидОперации !== "Импорт" ||
+            receiptFingerprint(receipt) !== expectedImport
+          )
+            throw new InputError("Поступление изменилось после согласования. Нужен новый предпросмотр.");
+        }
         const action = post ? "Post" : "Unpost";
         const path = `${entitySet}(guid'${guid}')/${action}?$format=json`;
         if (!confirm) {

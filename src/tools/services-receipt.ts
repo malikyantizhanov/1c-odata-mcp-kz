@@ -54,6 +54,13 @@ const analyticsFields = {
 const line = z.object({
   nomenclatureRef: z.string().describe("Ref_Key номенклатуры (услуги)"),
   content: z.string().optional().describe("Содержание услуги (печатается в документе)"),
+  sampleAccounting: z
+    .record(
+      z.string().regex(/^(?:СчетЗатрат(?:БУ|НУ)_Key|СубконтоЗатрат(?:БУ|НУ)[1-3](?:_Type)?)$/),
+      z.string(),
+    )
+    .optional()
+    .describe("Согласованные счета и субконто строки образца с типами"),
   costSample: z
     .object({ ref: z.string(), lineNumber: z.number().int().positive() })
     .optional()
@@ -264,6 +271,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           tables: { Услуги: rows as Array<Record<string, string | number | boolean | null>> },
           sampleRef: a.sampleRef ?? a.lines.find((item) => item.costSample)?.costSample?.ref,
           serviceSamples: a.lines.map((item) => item.costSample),
+          serviceAccounting: a.lines.map((item) => item.sampleAccounting),
         });
         notes.push(...prepared.notes);
         if (!a.settlementAccount && !a.sampleRef)

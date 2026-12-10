@@ -1372,6 +1372,17 @@
             "type": "string",
             "maxLength": 50
           },
+          "numbers": {
+            "description": "Список номеров с теми же правилами совпадения, до 20 за запрос",
+            "minItems": 1,
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 50
+            }
+          },
           "query": {
             "description": "Подстрока номера документа",
             "type": "string",
@@ -14605,6 +14616,17 @@
                 "content": {
                   "description": "Содержание услуги (печатается в документе)",
                   "type": "string"
+                },
+                "sampleAccounting": {
+                  "description": "Согласованные счета и субконто строки образца с типами",
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "pattern": "^(?:СчетЗатрат(?:БУ|НУ)_Key|СубконтоЗатрат(?:БУ|НУ)[1-3](?:_Type)?)$"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
                 },
                 "costSample": {
                   "description": "Проведённое поступление и номер строки Услуги, из которой взять счета и аналитику этой услуги",

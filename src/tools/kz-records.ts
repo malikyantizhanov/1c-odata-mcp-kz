@@ -96,7 +96,7 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
         const conn = ctx.db(database);
         const set = await requireEntity(conn, ["Document_ЭСФ"], "Документ «ЭСФ»");
         const org = await orgKey(conn, organization);
-        const { rows, truncated } = await fetchAll(
+        const page = await fetchAll(
           conn.client,
           set,
           {
@@ -123,12 +123,14 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
               "СуммаДокумента",
               "Причина",
             ],
-            orderby: "Date desc",
+            orderby: "Date desc,Ref_Key",
             skip: offset,
           },
           conn.behavior.pageSize,
-          limit,
+          limit + 1,
         );
+        const rows = page.rows.slice(0, limit);
+        const truncated = page.rows.length > limit;
         const cpSet = resolveEntity(CATALOGS.counterparties, await conn.available());
         const names = cpSet
           ? await resolveNames(

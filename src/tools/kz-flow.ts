@@ -1257,6 +1257,7 @@ export function fillFromSample(
   payload: Record<string, unknown>,
   sample: ODataEntity,
   serviceSamples: Array<ODataEntity | undefined> = [],
+  serviceAccounting: Array<Record<string, string> | undefined> = [],
 ): { payload: Record<string, unknown>; filled: string[] } {
   const filled: string[] = [];
   const out: Record<string, unknown> = { ...payload };
@@ -1280,9 +1281,19 @@ export function fillFromSample(
       if (!src) return row;
       const next = { ...row };
       for (const f of rowFields) {
-        if (isEmpty(next[f]) && !isEmpty(src[f])) {
-          next[f] = src[f];
-          if (src[`${f}_Type`] !== undefined) next[`${f}_Type`] = src[`${f}_Type`];
+        const stage = /^СубконтоЗатрат(БУ|НУ)[1-3]$/.exec(f)?.[1];
+        const approved = p.name === "Услуги" ? serviceAccounting[index] : undefined;
+        const source = approved && (stage || /^СчетЗатрат(?:БУ|НУ)_Key$/.test(f)) ? approved : src;
+        // Если бухгалтер сменил счет, его аналитика может иметь другой состав и порядок.
+        if (
+          stage &&
+          !isEmpty(row[`СчетЗатрат${stage}_Key`]) &&
+          row[`СчетЗатрат${stage}_Key`] !== source[`СчетЗатрат${stage}_Key`]
+        )
+          continue;
+        if (isEmpty(next[f]) && !isEmpty(source[f])) {
+          next[f] = source[f];
+          if (source[`${f}_Type`] !== undefined) next[`${f}_Type`] = source[`${f}_Type`];
           n++;
         }
       }

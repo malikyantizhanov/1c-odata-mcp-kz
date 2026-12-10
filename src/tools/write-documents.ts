@@ -259,6 +259,7 @@ export interface PrepareDocumentArgs {
   sampleRef?: string | undefined;
   sampleEntitySet?: string | undefined;
   serviceSamples?: Array<{ ref: string; lineNumber: number } | undefined>;
+  serviceAccounting?: Array<Record<string, string> | undefined>;
 }
 
 /**
@@ -276,6 +277,7 @@ export async function prepareDocument(
     sampleRef,
     sampleEntitySet,
     serviceSamples,
+    serviceAccounting,
   }: PrepareDocumentArgs,
 ): Promise<{ payload: Record<string, unknown>; notes: string[] }> {
   const em = await documentMeta(conn, entitySet);
@@ -340,7 +342,14 @@ export async function prepareDocument(
       if (!selected) throw new InputError(`В образце отсутствует строка услуг № ${choice.lineNumber}.`);
       selectedRows.push(selected);
     }
-    const filled = fillFromSample(await conn.getMetadata(), em, payload, sample, selectedRows);
+    const filled = fillFromSample(
+      await conn.getMetadata(),
+      em,
+      payload,
+      sample,
+      selectedRows,
+      serviceAccounting,
+    );
     payload = filled.payload;
     notes.push(
       filled.filled.length

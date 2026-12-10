@@ -3,8 +3,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
 import { ok, guard, withTruncationNote, databaseField, organizationField } from "./_shared.js";
-import { fetchAll } from "../odata/pagination.js";
-import { and, cmp, contains, odataGuid, buildQuery } from "../odata/query.js";
+import { KEY_FILTER_BATCH } from "../odata/pagination.js";
+import { and, or, cmp, contains, odataGuid, buildQuery } from "../odata/query.js";
 import { sameDocNumber } from "./print.js";
 import { CATALOGS, DOC_FIELDS, resolveEntity } from "../config/mapping.js";
 import { resolveNames } from "../odata/accounting.js";
@@ -54,6 +54,12 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           .max(50)
           .optional()
           .describe("Точный номер документа как в 1С: «3», «00000000003» или с префиксом"),
+        numbers: z
+          .array(z.string().trim().min(1).max(50))
+          .min(1)
+          .max(KEY_FILTER_BATCH)
+          .optional()
+          .describe("Список номеров с теми же правилами совпадения, до 20 за запрос"),
         query: z.string().max(50).optional().describe("Подстрока номера документа"),
         counterpartyRef: z.string().optional().describe("Ref_Key контрагента для фильтра"),
         postedOnly: z.boolean().default(false).describe("Только проведённые документы"),
@@ -98,6 +104,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
       from,
       to,
       number,
+      numbers,
       query,
       counterpartyRef,
       postedOnly,
@@ -161,17 +168,14 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
 
         // Номер: query — подстрока (естественный для OData substringof по Number); number — точное совпадение
         // с учётом префиксов и ведущих нулей (как sameDocNumber): сервер даёт кандидатов, точный отбор — на коннекторе.
+        const requested = [...new Set(numbers ?? [])];
         const numberWanted = number?.trim();
-        const queryText = query?.trim();
-        // Точный номер: цифры без ведущих нулей («00000000003» → «3») — сервер даёт кандидатов по подстроке;
-        // подстрока query — как ввели.
-        const needle =
-          numberWanted != null && numberWanted !== ""
-            ? /^\d+$/.test(numberWanted)
-              ? String(Number(numberWanted))
-              : numberWanted
-            : queryText;
-        const numberServer = needle ? contains(DOC_FIELDS.number, needle) : undefined;
+        const numberNeedle = (value: string) => contains(DOC_FIELDS.number, value.replace(/^0+(?=\d+$)/, ""));
+        const numberServer = and(
+          numberWanted ? numberNeedle(numberWanted) : undefined,
+          or(...requested.map(numberNeedle)),
+          query?.trim() ? contains(DOC_FIELDS.number, query.trim()) : undefined,
+        );
         const filter = and(
           from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
           to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
@@ -194,38 +198,44 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           }
         }
 
-        // При клиентской фильтрации тянем больше строк (до maxRows), затем режем до limit.
-        const clientFiltered = cpClientRef || numberWanted || opWanted;
-        const fetchMax = clientFiltered ? conn.behavior.maxRows : limit + 1; // +1 — узнать, есть ли следующая страница
-        const { rows, truncated } = await fetchAll(
-          conn.client,
-          entitySet,
-          {
+        const clientFiltered = cpClientRef || numberWanted || requested.length || opWanted;
+        const scanLimit = clientFiltered ? conn.behavior.maxRows : limit;
+        const matches = (row: ODataEntity) => {
+          const number = String(row[DOC_FIELDS.number] ?? "");
+          return (
+            (!cpClientRef ||
+              String(row["Контрагент"] ?? "")
+                .replace(/[{}]/g, "")
+                .trim()
+                .toLowerCase() === cpClientRef) &&
+            (!opWanted || row["ВидОперации"] === opWanted) &&
+            (!numberWanted || sameDocNumber(number, numberWanted)) &&
+            (!requested.length || requested.some((n) => sameDocNumber(number, n)))
+          );
+        };
+        const page: ODataEntity[] = [];
+        let consumed = 0;
+        let hasMore = false;
+        while (!hasMore) {
+          const top = Math.min(conn.behavior.pageSize, scanLimit - consumed + 1);
+          const query = buildQuery({
             filter: filter || undefined,
-            orderby: `${DOC_FIELDS.date} desc`,
-            ...(clientFiltered ? {} : { skip: offset }),
-          },
-          conn.behavior.pageSize,
-          fetchMax,
-        );
-        const byCp = cpClientRef
-          ? rows.filter(
-              (r) =>
-                String(r["Контрагент"] ?? "")
-                  .replace(/[{}]/g, "")
-                  .trim()
-                  .toLowerCase() === cpClientRef,
-            )
-          : rows;
-        const byNumber =
-          numberWanted != null && numberWanted !== ""
-            ? byCp.filter((r) => sameDocNumber(String(r[DOC_FIELDS.number] ?? ""), numberWanted))
-            : byCp;
-        const matched = opWanted
-          ? byNumber.filter((r) => String(r["ВидОперации"] ?? "") === opWanted)
-          : byNumber;
-        const start = clientFiltered ? offset : 0; // без клиентского отбора offset уже применён в $skip
-        const page = matched.slice(start, start + limit);
+            orderby: `${DOC_FIELDS.date} desc,${DOC_FIELDS.ref}`,
+            skip: offset + consumed,
+            top,
+          });
+          const batch = (await conn.client.getCollection<ODataEntity>(entitySet + query)).value ?? [];
+          for (const row of batch) {
+            const match = matches(row);
+            if (consumed === scanLimit || (match && page.length === limit)) {
+              hasMore = true;
+              break;
+            }
+            if (match) page.push(row);
+            consumed++;
+          }
+          if (batch.length < top) break;
+        }
         const items: Array<DocumentSummary & { fields?: Record<string, unknown>; counterparty?: string }> =
           page.map((r) => {
             const base = toSummary(r, entitySet);
@@ -249,11 +259,10 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             if (name) i.counterparty = name;
           }
         }
-        const hasMore = truncated || matched.length > start + limit;
         const result = withTruncationNote(items, hasMore, limit);
         return ok({
           ...result,
-          ...(hasMore ? { nextOffset: offset + items.length } : {}),
+          ...(hasMore ? { nextOffset: offset + consumed } : {}),
           ...(cpNote ? { counterpartyFilter: cpNote } : {}),
           ...(unsupportedFilters.length ? { unsupportedFilters } : {}),
           ...(notes.length ? { filterNotes: notes } : {}),

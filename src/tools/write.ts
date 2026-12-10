@@ -1390,8 +1390,11 @@ export async function createOrPreview(
   payload: Record<string, unknown>,
   confirm: boolean,
   notes?: string[],
+  options: { verifiedContract?: boolean } = {},
 ) {
-  const contract = await withDefaultContract(conn, entitySet, payload);
+  const contract = options.verifiedContract
+    ? { payload, notes: [], contractAutoSelected: undefined }
+    : await withDefaultContract(conn, entitySet, payload);
   payload = await withOperationMarker(conn, entitySet, contract.payload);
   const allNotes = [...(notes ?? []), ...contract.notes];
   const extra = {

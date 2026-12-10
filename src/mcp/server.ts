@@ -33,6 +33,8 @@ import { registerVatNoticeTools } from "../tools/vat-notices.js";
 import { registerVatNoticeDraftTools } from "../tools/vat-notice-draft.js";
 import { registerEsfWriteTools } from "../tools/esf-write.js";
 import { registerEsfCreateTools } from "../tools/esf-create.js";
+import { registerSntImportTools } from "../tools/snt-import.js";
+import { registerImportReceiptTools } from "../tools/import-receipt.js";
 import { registerSntCreateTools } from "../tools/snt-create.js";
 import { registerEsfUpdateTools } from "../tools/esf-update.js";
 import { registerChartTools } from "../tools/chart.js";
@@ -255,6 +257,8 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
   registerEsfWriteTools(server, ctx);
   registerEsfCreateTools(server, ctx);
   registerSntCreateTools(server, ctx);
+  registerSntImportTools(server, ctx);
+  registerImportReceiptTools(server, ctx);
   registerVatNoticeDraftTools(server, ctx);
   registerEsfUpdateTools(server, ctx);
   registerChartTools(server, ctx);

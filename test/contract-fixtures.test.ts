@@ -1,3 +1,4 @@
+import { importBase, draftArgs, receiptArgs, copyArgs, basisRef, newSntRef } from "./support/snt-import.js";
 import { describe, expect, it } from "vitest";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1250,6 +1251,15 @@ const servicesArgs = {
 };
 
 const writeCases: WriteCase[] = [
+  { kind: "write", tool: "write.snt.create_import_draft", args: draftArgs, build: importBase },
+  {
+    kind: "write",
+    tool: "write.snt.link_import_receipt",
+    args: { basisRef, sntRef: newSntRef },
+    build: () => importBase(true),
+  },
+  { kind: "write", tool: "write.purchase.create_import_receipt", args: receiptArgs, build: importBase },
+  { kind: "write", tool: "write.catalog.copy_import_item", args: copyArgs, build: importBase },
   {
     kind: "write",
     tool: "write.catalog.create_bank",

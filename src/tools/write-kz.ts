@@ -57,6 +57,10 @@ export const KZ_WRITE_TOOLS = [
   "write.esf.update_draft",
   "write.avr.create_draft",
   "write.snt.create_draft",
+  "write.snt.create_import_draft",
+  "write.snt.link_import_receipt",
+  "write.purchase.create_import_receipt",
+  "write.catalog.copy_import_item",
   "write.vat.create_offset_notice_draft",
   "write.accounting.set_operation_entries",
   "write.catalog.create_security",
@@ -123,7 +127,7 @@ export async function vatRateRefs(conn: Connection, rates: readonly string[]): P
   const byName = new Map(
     rows
       .filter((r) => r["DeletionMark"] !== true)
-      .map((r) => [normalize(String(r["Description"] ?? "")), String(r["Ref_Key"])]),
+      .map((r) => [vatKey(String(r["Description"] ?? "")), String(r["Ref_Key"])]),
   );
   const out = new Map<string, string>();
   for (const rate of rates) {

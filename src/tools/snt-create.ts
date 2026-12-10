@@ -36,9 +36,9 @@ const str = (v: unknown) => (v === undefined || v === null ? "" : String(v).trim
 const day = (v: unknown) => str(v).slice(0, 10);
 
 /** СНТ, по которым новую по тому же основанию не создаём (живые): всё, кроме отозванных, аннулированных и ошибочных. */
-const DEAD_STATUSES = new Set(["Отозван", "Аннулирован", "Ошибочный"]);
+export const DEAD_STATUSES = new Set(["Отозван", "Аннулирован", "Ошибочный"]);
 /** Образец — исходящая СНТ, принятая ИС или черновик: её реквизиты проверены (ошибочная — нет). */
-const SAMPLE_STATUSES = new Set(["Подтвержден", "НеПросмотрен", "Доставленный", "Черновик"]);
+export const SAMPLE_STATUSES = new Set(["Подтвержден", "НеПросмотрен", "Доставленный", "Черновик"]);
 /** Поля обмена с ИС ЭСФ и прошлого состояния — в новый черновик не переносим. */
 export const SNT_EXCHANGE_FIELDS = [
   "Идентификатор",
@@ -53,7 +53,12 @@ export const SNT_EXCHANGE_FIELDS = [
 ];
 const EXCHANGE_PREFIXES = ["ЭЦП", "ДатаПодпис", "ДатаПодтвержд"];
 
-async function getDoc(conn: Connection, set: string, ref: string, label: string): Promise<ODataEntity> {
+export async function getDoc(
+  conn: Connection,
+  set: string,
+  ref: string,
+  label: string,
+): Promise<ODataEntity> {
   try {
     return await conn.client.getEntity(`${set}(guid'${guidOf(ref)}')${buildQuery({})}`);
   } catch (e) {

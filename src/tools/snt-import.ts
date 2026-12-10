@@ -484,18 +484,28 @@ export async function prepareImportSnt(
   let delivery = sample;
   const basisOf = (r: Row) =>
     r.ДокументОснование_Type === "StandardODATA." + RECEIPT ? refOf(r.ДокументОснование) : "";
-  const locations = new Set(history.map(warehouseKey));
+  // адрес получателя — по последним СНТ организации: старые СНТ (живая база: 2022 г.) хранят тот же склад в другой
+  // записи адреса — это не второй вариант
+  const locations = new Set(history.slice(0, RECENT_SNTS).map(warehouseKey));
   const latestBasis = basisOf(chosen);
   const latestWarehouse =
     locations.size === 1 && latestBasis && !options.warehouseSampleRef
       ? (await fetchByKeys(conn.client, RECEIPT, [latestBasis], { select: ["Ref_Key", "Склад_Key"] })).rows[0]
           ?.Склад_Key
       : undefined;
+  // Один адрес получателя за всю историю — выбирать не из чего: берём его и предупреждаем, если склад поступления
+  // другой (живые СНТ № 51, 52 и 34 — «Уточните образец» с единственным вариантом на каждый запрос).
+  const deliveryNotes: string[] = [];
   if (
-    options.warehouseSampleRef ||
-    locations.size > 1 ||
-    (latestWarehouse && refOf(latestWarehouse) !== physical)
-  ) {
+    !options.warehouseSampleRef &&
+    locations.size === 1 &&
+    latestWarehouse &&
+    refOf(latestWarehouse) !== physical
+  )
+    deliveryNotes.push(
+      "Виртуальный склад и адрес доставки — из прошлых СНТ (у организации один адрес получателя); склад поступления у них был другой — проверьте получателя перед отправкой.",
+    );
+  if (options.warehouseSampleRef || locations.size > 1) {
     const prior = await fetchAll(
       conn.client,
       RECEIPT,
@@ -512,8 +522,8 @@ export async function prepareImportSnt(
       conn.behavior.maxRows,
     );
     const bases = new Set(prior.rows.map((r) => refOf(r.Ref_Key)));
-    const matching = history.filter((r) => bases.has(basisOf(r)));
-    const candidates = matching.length && !prior.truncated ? matching : history;
+    const matching = history.filter((r) => bases.has(basisOf(r))).slice(0, RECENT_SNTS);
+    const candidates = matching.length && !prior.truncated ? matching : history.slice(0, RECENT_SNTS);
     const selected = options.warehouseSampleRef
       ? candidates.find((r) => refOf(r.Ref_Key) === refOf(options.warehouseSampleRef))
       : !prior.truncated && matching.length && new Set(matching.map(warehouseKey)).size === 1
@@ -608,6 +618,7 @@ export async function prepareImportSnt(
     payload: fitted,
     notes: [
       `Образец шапки: СНТ ${label(sample)}. Масса брутто из ТОРГ-12 записывается как вес нетто.`,
+      ...deliveryNotes,
       ...warnings,
     ],
   };

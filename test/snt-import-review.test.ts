@@ -233,6 +233,51 @@ it("different delivery warehouses of the same organization require matching the 
     expect(data(result).payload).toMatchObject({ АдресДоставки: "Склад А", СкладПолучатель: id(814) });
 });
 
+it("one delivery address in the whole history is taken even for another receipt warehouse, with a note", async () => {
+  const store = importStore();
+  const recent = store[SNT]![0]!;
+  const receipt = store[RECEIPT]![0]!;
+  store[RECEIPT]!.push({
+    ...receipt,
+    Ref_Key: recent.ДокументОснование,
+    Number: "71",
+    Date: "2026-03-06T09:00:00",
+    Склад_Key: id(812),
+  });
+  const f = fake1C({ store, honorSelect: true });
+  const result = await f.call(DRAFT, draftArgs);
+  expect(result.isError).not.toBe(true);
+  expect(data(result).payload).toMatchObject({
+    АдресДоставки: recent.АдресДоставки,
+    СкладПолучатель: recent.СкладПолучатель,
+  });
+  expect(JSON.stringify(data(result).notes)).toContain("один адрес получателя");
+});
+
+it("an old SNT with the same warehouse written another way does not make the address ambiguous", async () => {
+  const store = importStore();
+  const recent = store[SNT]![0]!;
+  for (let n = 0; n < 3; n++)
+    store[SNT]!.push({
+      ...recent,
+      Ref_Key: id(830 + n),
+      Number: "-И-0000" + String(n + 5),
+      НомерСНТ: String(n + 5),
+      Date: `2026-0${n + 1}-01T11:00:00`,
+      ...(n === 0
+        ? {
+            АдресДоставки: "Казахстан, обл., с. Село, ул. Улица 7 д. 3",
+            СкладДоставкиИдентификатор: "OLD",
+            Date: "2022-10-13T11:00:00",
+          }
+        : {}),
+    });
+  const f = fake1C({ store, honorSelect: true });
+  const result = await f.call(DRAFT, draftArgs);
+  expect(result.isError).not.toBe(true);
+  expect(data(result).payload).toMatchObject({ АдресДоставки: recent.АдресДоставки });
+});
+
 it("conflicting origin attributes of the very same item need a decision", async () => {
   const store = importStore();
   const recent = store[SNT]![0]!;

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
 import { BIN, BUYER, CONTRACT, ORG, baseStore, fake1C, id, type Row, type Store } from "./support/fake-1c.js";
-import { reconciliationFromRegister, settlementAccounts } from "../src/tools/quick-reconciliation.js";
+import {
+  reconciliationFromRegister,
+  settlementAccounts,
+  settlementLayout,
+} from "../src/tools/quick-reconciliation.js";
 
 /**
  * Акт сверки «в один вызов»: расчёт как кнопка «Заполнить» 1С (счета с субконто «Контрагенты» и «Договоры», движения по
@@ -166,6 +170,55 @@ describe("расчёт акта по регистру — как «Заполн�
         credit: 400,
       },
     ]);
+  });
+});
+
+describe("отбор остатков по контрагенту — только в его субконто", () => {
+  const filterOf = (gets: string[], part: string) =>
+    decodeURIComponent(gets.find((g) => g.includes(part)) ?? "").replace(/\+/g, " ");
+
+  it("сальдо на начало и обороты — по Субконто1, где у счетов расчётов «Контрагенты»", async () => {
+    const f = fake1C({ store: store() });
+    expect((await settlementLayout(f.conn)).counterpartySlots).toEqual([1]);
+    const r = await reconciliationFromRegister(f.conn, {
+      org: ORG,
+      counterparty: BUYER,
+      from: "2026-10-01",
+      to: "2026-10-09",
+    });
+    expect(r.opening).toBe(250);
+    const balance = filterOf(f.gets, "/Balance(");
+    expect(balance).toContain("ExtDimension1 eq cast(");
+    expect(balance).not.toMatch(/ExtDimension[23] eq/);
+    const records = filterOf(f.gets, "/RecordsWithExtDimensions(");
+    expect(records).toContain("ExtDimensionDr1 eq cast(");
+    expect(records).toContain("ExtDimensionCr1 eq cast(");
+    expect(records).not.toMatch(/ExtDimension(Dr|Cr)[23] eq/);
+  });
+
+  it("«Контрагенты» вторым субконто (LineNumber 2) — отбор по Субконто2", async () => {
+    const s = store();
+    s["ChartOfAccounts_Типовой"] = [
+      {
+        Ref_Key: A1210,
+        Code: "1210",
+        ExtDimensionTypes: [
+          { LineNumber: "1", ExtDimensionType_Key: id(599) },
+          { LineNumber: "2", ExtDimensionType_Key: T_CP },
+          { LineNumber: "3", ExtDimensionType_Key: T_CONTRACT },
+        ],
+      },
+    ];
+    const f = fake1C({ store: s });
+    expect((await settlementLayout(f.conn)).counterpartySlots).toEqual([2]);
+    await reconciliationFromRegister(f.conn, {
+      org: ORG,
+      counterparty: BUYER,
+      from: "2026-10-01",
+      to: "2026-10-09",
+    });
+    expect(filterOf(f.gets, "/Balance(")).toMatch(/ExtDimension2 eq cast\(/);
+    expect(filterOf(f.gets, "/Balance(")).not.toMatch(/ExtDimension[13] eq/);
   });
 });
 

@@ -56,6 +56,17 @@ const MAX_RECORDS = 20000;
 
 /** Счета расчётов: у счёта есть субконто «Контрагенты» и «Договоры» — как «Список счетов» акта в 1С. */
 export async function settlementAccounts(conn: Connection): Promise<Map<string, string>> {
+  return (await settlementLayout(conn)).accounts;
+}
+
+/**
+ * Счета расчётов и номера субконто, в которых у них стоит «Контрагенты» (в типовом плане РК — у всех 78 счетов
+ * первое, проверено на двух базах 11.12.2026). Отбор остатков по контрагенту только в этих субконто: «холодный»
+ * Balance с or по трём субконто 1С считает 23–42 с (таймаут попытки — 25 с, акт не собирался), по одному — 0,5–0,8 с.
+ */
+export async function settlementLayout(
+  conn: Connection,
+): Promise<{ accounts: Map<string, string>; counterpartySlots: number[] }> {
   const { rows: types } = await fetchAll(
     conn.client,
     SUBCONTO_TYPES,
@@ -84,13 +95,16 @@ export async function settlementAccounts(conn: Connection): Promise<Map<string, 
     5000,
   );
   const out = new Map<string, string>();
+  const slots = new Set<number>();
   for (const a of rows) {
-    const kinds = ((a["ExtDimensionTypes"] as ODataEntity[] | undefined) ?? []).map((t) =>
-      str(t["ExtDimensionType_Key"]),
-    );
-    if (kinds.includes(cpType) && kinds.includes(contractType)) out.set(str(a["Ref_Key"]), str(a["Code"]));
+    const dims = (a["ExtDimensionTypes"] as ODataEntity[] | undefined) ?? [];
+    const kinds = dims.map((t) => str(t["ExtDimensionType_Key"]));
+    if (!kinds.includes(cpType) || !kinds.includes(contractType)) continue;
+    out.set(str(a["Ref_Key"]), str(a["Code"]));
+    const at = kinds.indexOf(cpType);
+    slots.add(Number(dims[at]?.["LineNumber"]) || at + 1);
   }
-  return out;
+  return { accounts: out, counterpartySlots: [...slots].filter((n) => n >= 1 && n <= 3).sort() };
 }
 
 export interface RegisterRow {
@@ -115,7 +129,8 @@ export async function reconciliationFromRegister(
     to: string;
   },
 ): Promise<{ opening: number; rows: RegisterRow[]; truncated: boolean; accounts: Map<string, string> }> {
-  const accounts = await settlementAccounts(conn);
+  const { accounts, counterpartySlots } = await settlementLayout(conn);
+  const slots = counterpartySlots.length ? counterpartySlots : [1, 2, 3];
   const cp = `cast(${odataGuid(p.counterparty)}, 'Catalog_Контрагенты')`;
   const anyCp = (fields: string[]) => or(...fields.map((f) => cmp(f, "eq", cp)));
   const sideFields = (side: "Dr" | "Cr") => [1, 2, 3].map((i) => `ExtDimension${side}${i}`);
@@ -133,7 +148,7 @@ export async function reconciliationFromRegister(
       {
         filter: and(
           cmp("Организация_Key", "eq", odataGuid(p.org)),
-          anyCp(["ExtDimension1", "ExtDimension2", "ExtDimension3"]),
+          anyCp(slots.map((i) => `ExtDimension${i}`)),
         ),
       },
       500,
@@ -152,7 +167,7 @@ export async function reconciliationFromRegister(
     {
       filter: and(
         cmp("Организация_Key", "eq", odataGuid(p.org)),
-        anyCp([...sideFields("Dr"), ...sideFields("Cr")]),
+        anyCp(["Dr", "Cr"].flatMap((side) => slots.map((i) => `ExtDimension${side}${i}`))),
       ),
     },
     500,

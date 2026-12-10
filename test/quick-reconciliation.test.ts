@@ -6,6 +6,7 @@ import {
   settlementAccounts,
   settlementLayout,
 } from "../src/tools/quick-reconciliation.js";
+import { reconciliationTotals } from "../src/print/reconciliation-pdf.js";
 
 /**
  * Акт сверки «в один вызов»: расчёт как кнопка «Заполнить» 1С (счета с субконто «Контрагенты» и «Договоры», движения по
@@ -219,6 +220,22 @@ describe("отбор остатков по контрагенту — тольк
     });
     expect(filterOf(f.gets, "/Balance(")).toMatch(/ExtDimension2 eq cast\(/);
     expect(filterOf(f.gets, "/Balance(")).not.toMatch(/ExtDimension[13] eq/);
+  });
+});
+
+describe("итоги акта — в тиынах", () => {
+  it("сумма строк без хвостов float: 0,1 + 0,2 = 0,3", () => {
+    const row = (debit: number, credit: number) => ({ debit, credit }) as never;
+    const t = reconciliationTotals({
+      opening: 0.1,
+      organizationRows: [row(0.1, 0), row(0.2, 0), row(0, 0.3)],
+    });
+    expect(t).toEqual({ debit: 0.3, credit: 0.3, closing: 0.1 });
+    const many = reconciliationTotals({
+      opening: 0,
+      organizationRows: Array.from({ length: 193 }, () => row(252_682.54, 0)),
+    });
+    expect(many.debit).toBe(48_767_730.22);
   });
 });
 

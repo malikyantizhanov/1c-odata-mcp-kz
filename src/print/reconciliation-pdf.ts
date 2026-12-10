@@ -63,9 +63,11 @@ const amount = (n: number): string => (n ? money(n) : "");
 
 /** Итог акта по данным организации: сальдо на конец, обороты. */
 export function reconciliationTotals(d: Pick<ReconciliationData, "opening" | "organizationRows">) {
-  const debit = d.organizationRows.reduce((a, r) => a + r.debit, 0);
-  const credit = d.organizationRows.reduce((a, r) => a + r.credit, 0);
-  return { debit, credit, closing: Math.round((d.opening + debit - credit) * 100) / 100 };
+  // Суммы в тиынах: сложение float даёт хвосты (обороты 48 767 730,32000002 в предпросмотре — прод, 11.12.2026).
+  const cents = (n: number): number => Math.round(n * 100) / 100;
+  const debit = cents(d.organizationRows.reduce((a, r) => a + r.debit, 0));
+  const credit = cents(d.organizationRows.reduce((a, r) => a + r.credit, 0));
+  return { debit, credit, closing: cents(d.opening + debit - credit) };
 }
 
 /**

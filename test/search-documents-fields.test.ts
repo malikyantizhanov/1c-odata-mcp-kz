@@ -77,3 +77,20 @@ describe("search_documents: поля и отборы", () => {
     expect(second["nextOffset"]).toBeUndefined();
   });
 });
+
+it("отличает неподдерживаемые отборы от отсутствующих полей результата", async () => {
+  const store = baseStore();
+  const entitySet = "Document_ТестовыйДокумент";
+  store[entitySet] = [{ Ref_Key: id(980), Number: "1", Date: "2026-10-01T10:00:00", Posted: true }];
+  const f = fake1C({ store });
+  const result = sc(
+    await f.call("read.document.search_documents", {
+      entitySet,
+      counterpartyRef: BUYER,
+      operationKind: "Возврат",
+      fields: ["Комментарий"],
+    }),
+  );
+  expect(result["unsupportedFilters"]).toEqual(["Контрагент", "ВидОперации"]);
+  expect(result["filterNotes"].join(" ")).toContain("Комментарий");
+});

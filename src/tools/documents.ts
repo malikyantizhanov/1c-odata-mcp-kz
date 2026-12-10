@@ -120,9 +120,11 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           ? new Set(((await conn.getMetadata()).entities.get(entitySet)?.properties ?? []).map((p) => p.name))
           : new Set<string>();
         const notes: string[] = [];
+        const unsupportedFilters: string[] = [];
         const fieldFilter = (field: string, value: string | undefined, how: "contains" | "eq") => {
           if (!value?.trim()) return undefined;
           if (!props.has(field)) {
+            unsupportedFilters.push(field);
             notes.push(`В этом виде документа нет поля ${field} — отбор по нему не применён.`);
             return undefined;
           }
@@ -152,6 +154,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             cpNote =
               "Контрагент в этом документе хранится полиморфно — фильтр применён на стороне коннектора.";
           } else {
+            unsupportedFilters.push("Контрагент");
             cpNote = "В этом типе документа нет поля контрагента — фильтр по контрагенту проигнорирован.";
           }
         }
@@ -185,7 +188,10 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         let opWanted: string | undefined;
         if (operationKind?.trim()) {
           if (props.has("ВидОперации")) opWanted = operationKind.trim();
-          else notes.push("В этом виде документа нет поля ВидОперации — отбор по нему не применён.");
+          else {
+            unsupportedFilters.push("ВидОперации");
+            notes.push("В этом виде документа нет поля ВидОперации — отбор по нему не применён.");
+          }
         }
 
         // При клиентской фильтрации тянем больше строк (до maxRows), затем режем до limit.
@@ -249,6 +255,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           ...result,
           ...(hasMore ? { nextOffset: offset + items.length } : {}),
           ...(cpNote ? { counterpartyFilter: cpNote } : {}),
+          ...(unsupportedFilters.length ? { unsupportedFilters } : {}),
           ...(notes.length ? { filterNotes: notes } : {}),
         });
       }),

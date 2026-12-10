@@ -142,6 +142,7 @@ describe("ЭСФ, цены, банк", () => {
     const d = data(
       await call(conn, "read.nomenclature.get_prices", { nomenclatureRefs: [OWNER], asOf: "2026-10-07" }),
     );
+    expect(d["truncated"]).toBe(false);
     expect((d["prices"] as Array<Record<string, unknown>>)[0]).toMatchObject({
       nomenclature: "Одежда",
       price: 2500,
@@ -154,6 +155,22 @@ describe("ЭСФ, цены, банк", () => {
         ),
       ),
     ).toBe(true);
+  });
+
+  it("сообщает об обрезанной выборке цен и объединяет варианты одной ссылки", async () => {
+    const { conn, paths } = connection({
+      "InformationRegister_ЦеныНоменклатуры/SliceLast": [1, 2, 3].map((Цена) => ({
+        Номенклатура_Key: OWNER,
+        Цена,
+      })),
+      Catalog_Номенклатура: [{ Ref_Key: OWNER, Description: "Позиция" }],
+    });
+    conn.behavior.maxRows = 2;
+    const d = data(
+      await call(conn, "read.nomenclature.get_prices", { nomenclatureRefs: [OWNER, OWNER.toUpperCase()] }),
+    );
+    expect(d).toMatchObject({ count: 2, truncated: true });
+    expect(paths.find((p) => p.includes("SliceLast"))?.match(/Номенклатура_Key eq/g)).toHaveLength(1);
   });
 
   it("банк Казахстана входит в документы движения денег", () => {

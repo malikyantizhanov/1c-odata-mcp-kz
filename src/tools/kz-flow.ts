@@ -1256,6 +1256,7 @@ export function fillFromSample(
   em: EntityMeta,
   payload: Record<string, unknown>,
   sample: ODataEntity,
+  serviceSamples: Array<ODataEntity | undefined> = [],
 ): { payload: Record<string, unknown>; filled: string[] } {
   const filled: string[] = [];
   const out: Record<string, unknown> = { ...payload };
@@ -1272,10 +1273,10 @@ export function fillFromSample(
     if (!m || !Array.isArray(out[p.name])) continue;
     const rowFields = setupFields(meta.entities.get(m[1]!));
     const sampleRows = (sample[p.name] as ODataEntity[] | undefined) ?? [];
-    if (!rowFields.size || !sampleRows.length) continue;
+    if (!rowFields.size || (!sampleRows.length && p.name !== "Услуги")) continue;
     let n = 0;
-    out[p.name] = (out[p.name] as Array<Record<string, unknown>>).map((row) => {
-      const src = sampleRowFor(row, sampleRows);
+    out[p.name] = (out[p.name] as Array<Record<string, unknown>>).map((row, index) => {
+      const src = (p.name === "Услуги" ? serviceSamples[index] : undefined) ?? sampleRowFor(row, sampleRows);
       if (!src) return row;
       const next = { ...row };
       for (const f of rowFields) {

@@ -499,3 +499,58 @@ describe("create_document: _Type субконто затрат подставл�
     expect((body(res).notes ?? []).join("\n")).toContain("счёт затрат БУ не задан");
   });
 });
+
+it("берёт счёт БУ и типизированную аналитику каждой услуги из указанной строки образца", async () => {
+  const { call, store, posts } = setup();
+  const ref = id(690);
+  store["Document_ПоступлениеТоваровУслуг"] = [
+    {
+      Ref_Key: ref,
+      Организация_Key: ORG,
+      Posted: true,
+      DeletionMark: false,
+      Услуги: [
+        {
+          LineNumber: "1",
+          Номенклатура_Key: SERVICE,
+          СчетЗатратБУ_Key: ACC_7210,
+          СубконтоЗатратБУ1: ART_PROCHIE,
+          СубконтоЗатратБУ1_Type: TYPE("Catalog_СтатьиЗатрат"),
+        },
+        {
+          LineNumber: "2",
+          Номенклатура_Key: SERVICE,
+          СчетЗатратБУ_Key: ACC_8110,
+          СубконтоЗатратБУ1: ART_BANK,
+          СубконтоЗатратБУ1_Type: TYPE("Catalog_СтатьиЗатрат"),
+          СубконтоЗатратБУ2: GRP,
+          СубконтоЗатратБУ2_Type: TYPE("Catalog_НоменклатурныеГруппы"),
+        },
+      ],
+    },
+  ];
+  const args = (numbers: number[]) => ({
+    ...base,
+    sampleRef: ref,
+    lines: numbers.map((lineNumber) => ({ ...base.lines[0]!, costSample: { ref, lineNumber } })),
+  });
+  const plan = (await call(TOOL, args([2, 1]))) as Res;
+  expect(plan.isError, text(plan)).toBeFalsy();
+  expect(body(plan).payload.Услуги).toMatchObject([
+    {
+      СчетЗатратБУ_Key: ACC_8110,
+      СубконтоЗатратБУ1: ART_BANK,
+      СубконтоЗатратБУ2: GRP,
+      СубконтоЗатратБУ2_Type: TYPE("Catalog_НоменклатурныеГруппы"),
+    },
+    {
+      СчетЗатратБУ_Key: ACC_7210,
+      СубконтоЗатратБУ1: ART_PROCHIE,
+      СубконтоЗатратБУ1_Type: TYPE("Catalog_СтатьиЗатрат"),
+    },
+  ]);
+  const missing = (await call(TOOL, args([3]))) as Res;
+  expect(missing.isError).toBe(true);
+  expect(text(missing)).toContain("строка услуг № 3");
+  expect(posts).toHaveLength(0);
+});

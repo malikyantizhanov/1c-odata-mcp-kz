@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { Connection, ServerContext } from "../src/context.js";
 import type { Behavior, ConnectionConfig } from "../src/config/env.js";
-import { NotPublishedError, publicationHelp, requireEntity } from "../src/odata/publication.js";
+import {
+  NotPublishedError,
+  ensurePublished,
+  publicationHelp,
+  requireEntity,
+  similarPublished,
+} from "../src/odata/publication.js";
 import { guard, ok } from "../src/tools/_shared.js";
 
 describe("вежливый фоллбэк публикации", () => {
@@ -16,6 +22,44 @@ describe("вежливый фоллбэк публикации", () => {
     const e = new NotPublishedError([{ label: "X", candidates: ["Y"] }]);
     expect(e.missing).toHaveLength(1);
     expect(e.name).toBe("NotPublishedError");
+  });
+});
+
+describe("неточное имя объекта — похожие опубликованные, а не «нет доступа»", () => {
+  const available = new Set([
+    "Document_ОплатаОтПокупателяПлатежнойКартой",
+    "Document_ОплатаОтПокупателяПлатежнойКартой_Оплата",
+    "Document_ПлатежноеПоручениеВходящее",
+    "Catalog_ВидыОплатОрганизаций",
+  ]);
+
+  it("имя из другой конфигурации → похожее опубликованное и текст без «добавьте в Состав»", () => {
+    expect(similarPublished(available, "Document_ОплатаПлатежнойКартой")).toEqual([
+      "Document_ОплатаОтПокупателяПлатежнойКартой",
+    ]);
+    let err: unknown;
+    try {
+      ensurePublished(available, "Document_ОплатаПлатежнойКартой");
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(NotPublishedError);
+    const txt = publicationHelp((err as NotPublishedError).missing);
+    expect(txt).toContain("Document_ОплатаОтПокупателяПлатежнойКартой");
+    expect(txt).toContain("не отказ в доступе");
+    expect(txt).not.toContain("Состав");
+  });
+
+  it("табличная часть ищется среди табличных частей; непохожее — прежний текст про «Состав OData»", () => {
+    expect(similarPublished(available, "Document_ОплатаПлатежнойКартой_Оплата")).toEqual([
+      "Document_ОплатаОтПокупателяПлатежнойКартой_Оплата",
+    ]);
+    expect(similarPublished(available, "Document_АвансовыйОтчет")).toEqual([]);
+    expect(similarPublished(available, "Catalog_Оплата")).toEqual([]);
+    const txt = publicationHelp([
+      { label: "Document_АвансовыйОтчет", candidates: ["Document_АвансовыйОтчет"] },
+    ]);
+    expect(txt).toContain("Состав");
   });
 });
 

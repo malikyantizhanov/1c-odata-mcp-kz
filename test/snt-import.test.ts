@@ -376,6 +376,42 @@ describe("СНТ на ввоз", () => {
       /Уточните раздел.*строки 1.*в последних СНТ этот код был в обоих разделах/,
     );
   });
+  it("НДС строк — как в последних СНТ организации: «Без НДС» там, где так оформляют; разнобой — 0 %", async () => {
+    const without = id(448);
+    const history = (flags: boolean[]) =>
+      base((s) => {
+        s.Catalog_СтавкиНДС!.push({ Ref_Key: without, Description: "Без НДС" });
+        const sample = s[SNT]![0]!;
+        const mark = (doc: Row, flag: boolean) => {
+          for (const k of ["ТоварыВС", "ТоварыЭкспортныйКонтроль"])
+            for (const r of rows(doc, k))
+              Object.assign(r, { БезНДС: flag, СтавкаНДС_Key: flag ? without : zeroVat });
+        };
+        flags.forEach((flag, i) => {
+          if (i === 0) return mark(sample, flag);
+          const doc = structuredClone(sample);
+          Object.assign(doc, { Ref_Key: id(470 + i), Date: `2026-02-0${i}T10:00:00`, Статус: "Подтвержден" });
+          mark(doc, flag);
+          s[SNT]!.push(doc);
+        });
+      });
+    const lines = async (flags: boolean[]) => {
+      const p = data(await history(flags).call(DRAFT, draftArgs)).payload as Row;
+      return [...rows(p, "ТоварыВС"), ...rows(p, "ТоварыЭкспортныйКонтроль")];
+    };
+    for (const l of await lines([true, true, true]))
+      expect(l).toMatchObject({ БезНДС: true, СтавкаНДС_Key: without });
+    for (const l of await lines([true, false, true]))
+      expect(l).toMatchObject({ БезНДС: false, СтавкаНДС_Key: zeroVat });
+  });
+  it("предупреждает о пустой перевозке, если в последних СНТ организации был автомобильный транспорт", async () => {
+    const note = /автомобильный транспорт; в черновике перевозка пуста/;
+    expect(JSON.stringify(data(await importBase().call(DRAFT, draftArgs)))).toMatch(note);
+    const f = base((s) => {
+      s[SNT]![0]!.АвтомобильныйТранспорт = false;
+    });
+    expect(JSON.stringify(data(await f.call(DRAFT, draftArgs)))).not.toMatch(note);
+  });
   it("параллельные подтверждения с разными operationId создают один черновик", async () => {
     const f = importBase();
     const p = data(await f.call(DRAFT, draftArgs));

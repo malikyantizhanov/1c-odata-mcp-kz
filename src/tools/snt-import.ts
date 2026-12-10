@@ -185,10 +185,14 @@ async function importHeader(
     if (country.КодАльфа2 !== "RU" && stringOf(country.Code) !== "643")
       throw new InputError("У поставщика в карточке страна резидентства отличается от РФ.");
   }
+  // В подтверждённой СНТ-образце ИНН поставщика бывает пуст (есть только у грузоотправителя), а у нерезидента
+  // он хранится в карточке как номер налоговой регистрации в стране резидентства.
   const inn =
     stringOf(supplier.ПоставщикИдентификатор) ||
+    stringOf(supplier.ГрузоотправительИдентификатор) ||
     stringOf(party.ИдентификационныйКодЛичности) ||
     stringOf(party.ИНН) ||
+    stringOf(party.НомерНалоговойРегистрацииВСтранеРезидентства) ||
     supplierInn;
   if (!inn || !/^(?:\d{10}|\d{12})$/.test(inn) || (supplierInn && supplierInn !== inn))
     throw new InputError(
@@ -295,6 +299,27 @@ async function importHeader(
   return header;
 }
 
+const RECENT_SNTS = 3;
+/**
+ * НДС строк — как в последних СНТ организации на ввоз: в одних базах «Без НДС», в других ставка 0 %.
+ * Разнобой или ставка, которой больше нет, — 0 % без отметки «Без НДС» (так в инструкции бухгалтера).
+ */
+async function historyVat(conn: Connection, history: Row[]) {
+  const sections = ["ТоварыВС", "ТоварыЭкспортныйКонтроль"];
+  const recent = history.filter((d) => sections.some((s) => rowsOf(d, s).length)).slice(0, RECENT_SNTS);
+  const seen = new Set(
+    recent.flatMap((d) =>
+      sections.flatMap((s) => rowsOf(d, s).map((r) => `${r.БезНДС === true}|${refOf(r.СтавкаНДС_Key)}`)),
+    ),
+  );
+  if (seen.size !== 1) return undefined;
+  const [flag, key] = [...seen][0]!.split("|") as [string, string];
+  const without = flag === "true";
+  if (!key) return without ? { key: "00000000-0000-0000-0000-000000000000", without } : undefined;
+  const rate = (await fetchByKeys(conn.client, "Catalog_СтавкиНДС", [key])).rows[0];
+  return rate && !rate.DeletionMark ? { key: refOf(rate.Ref_Key), without } : undefined;
+}
+
 export async function prepareImportSnt(
   conn: Connection,
   receipt: Row,
@@ -356,6 +381,7 @@ export async function prepareImportSnt(
           "Контрагент_Key",
           "ДоговорПоставки_Key",
           ...Object.keys(kinds),
+          "АвтомобильныйТранспорт",
           "ТоварыВС",
           "ТоварыЭкспортныйКонтроль",
         ],
@@ -413,7 +439,10 @@ export async function prepareImportSnt(
       stringOf(r.Code),
     ]),
   );
-  const vat = requiredRef((await vatRateRefs(conn, ["0%"])).get("0%"), "ставку НДС 0 %");
+  const vat = (await historyVat(conn, history)) ?? {
+    key: requiredRef((await vatRateRefs(conn, ["0%"])).get("0%"), "ставку НДС 0 %"),
+    without: false,
+  };
   const tables = importTables(
     goods,
     items,
@@ -459,6 +488,11 @@ export async function prepareImportSnt(
         `Публикация СНТ не содержит всех полей строк ${section}. Проверьте метаданные: ${warnings.join(" ")}`,
       );
   }
+  const recent = history.slice(0, RECENT_SNTS);
+  if (recent.length && recent.every((d) => d.АвтомобильныйТранспорт === true))
+    warnings.push(
+      "В прошлых СНТ организации указан автомобильный транспорт; в черновике перевозка пуста — заполните её по документам перевозки перед отправкой.",
+    );
   return {
     payload: fitted,
     notes: [

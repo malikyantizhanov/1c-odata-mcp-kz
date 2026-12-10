@@ -62,6 +62,11 @@ export class ODataClient {
     }
   }
 
+  /** Таймаут записи: не меньше таймаута чтения (см. Behavior.writeTimeoutMs). */
+  private writeTimeoutMs(): number {
+    return Math.max(this.behavior.writeTimeoutMs ?? this.behavior.timeoutMs, this.behavior.timeoutMs);
+  }
+
   /** Абсолютный URL: базовый URL + относительный путь (path уже с query). */
   private url(path: string): string {
     return new URL(path, this.conn.baseUrl).toString();
@@ -78,11 +83,12 @@ export class ODataClient {
     // запрос мог дойти до 1С. Повторяется только чтение.
     const isWrite = !READ_METHODS.has(method);
     const maxAttempts = isWrite ? 1 : this.behavior.retries + 1;
+    const timeoutMs = isWrite ? this.writeTimeoutMs() : this.behavior.timeoutMs;
 
     let lastErr: ODataError | undefined;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.behavior.timeoutMs);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       const started = performance.now();
       try {
         logger.debug({ url, method, attempt }, "odata request");
@@ -311,7 +317,7 @@ export class ODataClient {
     this.assertWritable("POST");
     const url = this.url(path);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.behavior.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), this.writeTimeoutMs());
     try {
       const res = await this.send(url, {
         method: "POST",

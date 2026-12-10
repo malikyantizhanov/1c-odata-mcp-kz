@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { Connection, ServerContext } from "../src/context.js";
 import type { Behavior, ConnectionConfig } from "../src/config/env.js";
-import { NotPublishedError, publicationHelp, requireEntity } from "../src/odata/publication.js";
+import {
+  NotPublishedError,
+  ensurePublished,
+  publicationHelp,
+  requireEntity,
+  similarPublished,
+} from "../src/odata/publication.js";
 import { guard, ok } from "../src/tools/_shared.js";
 
 describe("вежливый фоллбэк публикации", () => {
@@ -16,6 +22,54 @@ describe("вежливый фоллбэк публикации", () => {
     const e = new NotPublishedError([{ label: "X", candidates: ["Y"] }]);
     expect(e.missing).toHaveLength(1);
     expect(e.name).toBe("NotPublishedError");
+  });
+});
+
+describe("неизвестное имя объекта — похожие опубликованные", () => {
+  const published = new Set([
+    "Document_ОплатаОтПокупателяПлатежнойКартой",
+    "Document_ОплатаОтПокупателяПлатежнойКартой_РасшифровкаПлатежа",
+    "Document_ПлатежноеПоручениеВходящее",
+    "Document_ПриходныйКассовыйОрдер",
+    "Catalog_Номенклатура",
+    "Catalog_ВидыНоменклатуры",
+    "Catalog_ДоговорыЭквайринга",
+  ]);
+  const help = (entitySet: string): string => {
+    try {
+      ensurePublished(published, entitySet);
+    } catch (e) {
+      expect(e).toBeInstanceOf(NotPublishedError);
+      return publicationHelp((e as NotPublishedError).missing);
+    }
+    throw new Error("ожидался отказ");
+  };
+
+  it("имя из БП РФ → вид базы РК (прод 09.12.2026: «нет доступа к оплатам картами»)", () => {
+    expect(similarPublished(published, "Document_ОплатаПлатежнойКартой")).toEqual([
+      "Document_ОплатаОтПокупателяПлатежнойКартой",
+    ]);
+    const txt = help("Document_ОплатаПлатежнойКартой");
+    expect(txt).toContain("вероятно, имя неточное");
+    expect(txt).toContain("Похожие опубликованные: Document_ОплатаОтПокупателяПлатежнойКартой.");
+    expect(txt).toContain("Состав");
+    expect(txt).not.toContain("Эти объекты 1С не опубликованы");
+  });
+
+  it("ближе по смыслу — раньше; другой класс и табличные части — только к своим", () => {
+    expect(similarPublished(published, "Catalog_Номенклатуры")).toEqual([
+      "Catalog_Номенклатура",
+      "Catalog_ВидыНоменклатуры",
+    ]);
+    expect(similarPublished(published, "Document_Номенклатура")).toEqual([]);
+    expect(similarPublished(published, "Document_ОплатаПлатежнойКартой_РасшифровкаПлатежа")).toEqual([
+      "Document_ОплатаОтПокупателяПлатежнойКартой_РасшифровкаПлатежа",
+    ]);
+  });
+
+  it("ничего похожего — прежняя подсказка про «Состав OData»", () => {
+    expect(similarPublished(published, "Document_СписаниеСРасчетногоСчета")).toEqual([]);
+    expect(help("Document_СписаниеСРасчетногоСчета")).toContain("Эти объекты 1С не опубликованы в OData");
   });
 });
 

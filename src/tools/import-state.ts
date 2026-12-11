@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ODataEntity } from "../types/odata.js";
 
 export const importEntities: Record<string, string> = {
+  "write.snt.create_draft": "Document_СНТ",
   "write.snt.create_import_draft": "Document_СНТ",
   "write.purchase.create_import_receipt": "Document_ПоступлениеТоваровУслуг",
   "write.catalog.copy_import_item": "Catalog_Номенклатура",
@@ -98,6 +99,7 @@ function digest(data: unknown) {
 }
 export function receiptFingerprint(doc: ODataEntity) {
   return digest([
+    invoiceIdentity(doc),
     values(doc, [
       ...receiptHeaderFields,
       "Date",
@@ -111,6 +113,9 @@ export function receiptFingerprint(doc: ODataEntity) {
       "Номенклатура_Key",
       "ЕдиницаИзмерения_Key",
       "СтавкаНДС_Key",
+      "СуммаНДС",
+      "СтавкаНДСЧисло",
+      "БезНДС",
       "Количество",
       "Цена",
       "Сумма",
@@ -236,9 +241,9 @@ export const sntHeaderFields = [
 export const sntState = (doc: ODataEntity) => sntFingerprint(doc, sntHeaderFields);
 
 export function invoiceSources(doc: ODataEntity) {
-  const marker = /(?:Источник поступления:\s*)?ТОРГ-12 № ([^\r\n]+?) от (\d{4}-\d{2}-\d{2})(?=[\s,;.)]|$)/giu;
-  const matches = [...String(doc.Комментарий ?? "").matchAll(marker)];
-  const saved = matches.find((m) => /^Источник/i.test(m[0])) ?? matches[0];
+  const marker = /ТОРГ-12 № ([^\r\n]+?) от (\d{4}-\d{2}-\d{2})(?=[\s,;.)]|$)/iu;
+  const note = String(doc.Комментарий ?? "");
+  const saved = new RegExp("Источник поступления:\\s*" + marker.source, "iu").exec(note) ?? marker.exec(note);
   const comment = saved ? { number: saved[1]!, date: saved[2]! } : undefined;
   const number = String(doc.НомерВходящегоДокумента ?? "").trim(),
     date = String(doc.ДатаВходящегоДокумента ?? "").slice(0, 10);
@@ -258,10 +263,21 @@ export function invoiceIdentity(doc: ODataEntity) {
   return header ?? comment;
 }
 
+export function invoiceKey(doc: ODataEntity) {
+  const invoice = invoiceIdentity(doc);
+  if (invoice)
+    return ["Document_СНТ", doc.Организация_Key, doc.Контрагент_Key, invoice.number, invoice.date].map((v) =>
+      String(v ?? "")
+        .trim()
+        .normalize()
+        .toUpperCase(),
+    );
+}
+
 export function importFingerprint(entitySet: string, doc: ODataEntity) {
   if (entitySet === "Document_СНТ") return sntState(doc);
   if (entitySet === "Document_ПоступлениеТоваровУслуг")
-    return digest([receiptFingerprint(doc), invoiceIdentity(doc), invoiceSources(doc).conflict]);
+    return digest([receiptFingerprint(doc), invoiceSources(doc).conflict]);
   return digest(
     values(doc, [
       "Артикул",

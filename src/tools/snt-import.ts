@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
+import { sntNumberConflict } from "../odata/snt-series.js";
 import { ODataError } from "../odata/errors.js";
 import { docDate, kzNow } from "../odata/kz-time.js";
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
@@ -11,7 +12,7 @@ import { createResultSchema, patchResultSchema } from "../schemas/output.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, dateField, ok } from "./_shared.js";
 import { fitToMetadata } from "./esf-create.js";
-import { addressOf, planEsfNumber, splitNumber, formatNumber } from "./esf-fill.js";
+import { addressOf } from "./esf-fill.js";
 import {
   cents,
   CONTRACT,
@@ -37,7 +38,15 @@ import {
   weightSchema,
   type Weight,
 } from "./import-goods.js";
-import { DEAD_STATUSES, getDoc, SAMPLE_STATUSES, SNT, sntNumberLike } from "./snt-create.js";
+import {
+  DEAD_STATUSES,
+  getDoc,
+  SAMPLE_STATUSES,
+  SNT,
+  sntNumberLike,
+  planSntNumber,
+  sntsOnBases,
+} from "./snt-create.js";
 import {
   entityTag,
   receiptFingerprint,
@@ -48,6 +57,7 @@ import {
   sntHeaderFields,
   invoiceIdentity,
   invoiceSources,
+  invoiceKey,
 } from "./import-state.js";
 import { vatKey, vatRateRefs } from "./write-kz.js";
 import { confirmField, createOrPreview, patchOrPreview } from "./write.js";
@@ -66,13 +76,13 @@ function checkReceipt(doc: Row) {
 async function linkedSnts(conn: Connection, doc: Row, invoice = invoiceIdentity(doc)) {
   const ref = requiredRef(doc.Ref_Key, "ссылку поступления");
   const bases = new Set([ref]);
+  const receiptsByRef = new Map([[ref, doc]]);
   if (invoice) {
     const receipts = await fetchAll(
       conn.client,
       RECEIPT,
       {
         filter: and(
-          cmp("Организация_Key", "eq", odataGuid(stringOf(doc.Организация_Key))),
           cmp("Контрагент_Key", "eq", odataGuid(stringOf(doc.Контрагент_Key))),
           or(
             cmp("НомерВходящегоДокумента", "eq", odataString(invoice.number)),
@@ -81,6 +91,9 @@ async function linkedSnts(conn: Connection, doc: Row, invoice = invoiceIdentity(
         ),
         select: [
           "Ref_Key",
+          "Date",
+          "Number",
+          "DeletionMark",
           "ВидОперации",
           "ВидВходящегоДокумента",
           "НомерВходящегоДокумента",
@@ -93,65 +106,25 @@ async function linkedSnts(conn: Connection, doc: Row, invoice = invoiceIdentity(
     );
     if (receipts.truncated) throw new InputError("Не удалось проверить все поступления по этой ТОРГ-12.");
     for (const r of receipts.rows) {
-      const source = invoiceIdentity(r);
-      if (r.ВидОперации === "Импорт" && source?.number === invoice.number && source.date === invoice.date)
+      const { header, comment } = invoiceSources(r);
+      if (
+        r.ВидОперации === "Импорт" &&
+        [header, comment].some((source) => source?.number === invoice.number && source.date === invoice.date)
+      ) {
         bases.add(refOf(r.Ref_Key));
+        if (!r.DeletionMark) receiptsByRef.set(refOf(r.Ref_Key), r);
+      }
     }
   }
-  const select = [
-    "Ref_Key",
-    "Number",
-    "НомерСНТ",
-    "Date",
-    "Статус",
-    "DeletionMark",
-    "ВидОперации",
-    "ВидВвоза",
-    "Направление",
-    "Организация_Key",
-    "Контрагент_Key",
-    "ДокументОснование",
-    "ДокументОснование_Type",
-  ];
-  const load = (filter: string) =>
-    fetchAll(
-      conn.client,
-      SNT,
-      {
-        select,
-        filter,
-      },
-      conn.behavior.pageSize,
-      conn.behavior.maxRows,
-    );
-  let page;
-  try {
-    page = await load(
-      or(...[...bases].map((r) => "ДокументОснование eq cast(" + odataGuid(r) + ", '" + RECEIPT + "')")),
-    );
-  } catch (e) {
-    if (!(e instanceof ODataError && (e.kind === "bad_request" || e.kind === "server"))) throw e;
-  }
-  const matches = (r: Row) =>
-    bases.has(refOf(r.ДокументОснование)) &&
-    r.ВидОперации === "Ввоз" &&
-    r.Направление === "Исходящий" &&
-    r.ВидВвоза === "Импорт" &&
-    r.ДокументОснование_Type === "StandardODATA." + RECEIPT;
-  const inactive = (r: Row) => !!r.DeletionMark || DEAD_STATUSES.has(stringOf(r.Статус));
-  if (!page?.rows.some((r) => matches(r) && !inactive(r)) || bases.size > 1) {
-    page = await load(
-      and(
-        cmp("Организация_Key", "eq", odataGuid(requiredRef(doc.Организация_Key, "организацию"))),
-        cmp("Контрагент_Key", "eq", odataGuid(requiredRef(doc.Контрагент_Key, "поставщика"))),
-      ),
-    );
-  }
-  if (page.truncated) throw new InputError("Не удалось проверить все СНТ по этому поступлению.");
-  const candidates = page.rows.filter(matches);
+  const candidates = await sntsOnBases(conn, RECEIPT, bases);
   return {
-    live: candidates.filter((r) => !inactive(r)),
-    retired: candidates.filter(inactive).map((r) => refOf(r.Ref_Key)),
+    receipts: [...receiptsByRef.values()].map((r) => ({
+      ref: r.Ref_Key,
+      number: r.Number,
+      date: stringOf(r.Date).slice(0, 10),
+    })),
+    live: candidates.filter((r) => !r.DeletionMark),
+    retired: candidates.filter((r) => r.DeletionMark).map((r) => refOf(r.Ref_Key)),
   };
 }
 
@@ -168,6 +141,134 @@ const partyInn = (party: Row) =>
   stringOf(party.ИдентификационныйКодЛичности) ||
   stringOf(party.ИНН) ||
   stringOf(party.НомерНалоговойРегистрацииВСтранеРезидентства);
+
+const warehouseKey = (r: Row) =>
+  JSON.stringify([
+    refOf(r.СкладПолучатель),
+    stringOf(r.СкладДоставкиИдентификатор),
+    stringOf(r.АдресДоставки),
+  ]);
+
+async function recipientOf(conn: Connection, org: string, snt: Row, fill = false) {
+  if (
+    refOf(snt.Получатель) !== org ||
+    refOf(snt.Грузополучатель) !== org ||
+    [snt.Получатель_Type, snt.Грузополучатель_Type].some((t) => t && t !== "StandardODATA." + orgSet) ||
+    !refOf(snt.СкладПолучатель) ||
+    snt.СкладПолучатель_Type !== "StandardODATA.Catalog_ВиртуальныеСклады" ||
+    !stringOf(snt.СкладДоставкиИдентификатор) ||
+    !stringOf(snt.АдресДоставки)
+  )
+    throw new InputError("Уточните грузополучателя и его виртуальный склад в СНТ.");
+  const warehouseSet = "Catalog_ВиртуальныеСклады";
+  const [orgCard, warehouse] = await Promise.all([
+    getDoc(conn, orgSet, org, "Организация-получатель"),
+    (await conn.available()).has(warehouseSet)
+      ? getDoc(conn, warehouseSet, requiredRef(snt.СкладПолучатель, "виртуальный склад"), "Виртуальный склад")
+      : undefined,
+  ]);
+  const owners = warehouse
+    ? [
+        warehouse.Организация_Key,
+        warehouse.Владелец_Type === "StandardODATA." + orgSet
+          ? (warehouse.Владелец ?? warehouse.Владелец_Key)
+          : undefined,
+        warehouse.Owner_Type === "StandardODATA." + orgSet
+          ? (warehouse.Owner ?? warehouse.Owner_Key)
+          : undefined,
+      ]
+        .map(refOf)
+        .filter(Boolean)
+    : [];
+  if (warehouse?.DeletionMark || owners.some((owner) => owner !== org))
+    throw new InputError(
+      "Виртуальный склад в СНТ не принадлежит организации-грузополучателю. Сверьте склад.",
+    );
+  if (!fill && !owners.length) {
+    // Когда склад не опубликован или в карточке нет владельца, проверяем ссылку и идентификатор склада по тем же образцам.
+    const isImport = (r: Row) =>
+      r.ВидОперации === "Ввоз" &&
+      r.ВидВвоза === "Импорт" &&
+      r.Направление === "Исходящий" &&
+      SAMPLE_STATUSES.has(stringOf(r.Статус)) &&
+      r.Ref_Key !== snt.Ref_Key;
+    let count = 0;
+    const { rows } = await fetchAll(
+      conn.client,
+      SNT,
+      {
+        filter: and(
+          "DeletionMark eq false",
+          cmp("Организация_Key", "eq", odataGuid(org)),
+          cmp("Date", "le", "datetime'" + stringOf(snt.Date).slice(0, 10) + "T23:59:59'"),
+        ),
+        orderby: "Date desc",
+        select: [
+          "Ref_Key",
+          "ВидОперации",
+          "ВидВвоза",
+          "Направление",
+          "Статус",
+          "Получатель",
+          "Грузополучатель",
+          "СкладПолучатель",
+          "СкладДоставкиИдентификатор",
+          "АдресДоставки",
+        ],
+      },
+      Math.min(20, conn.behavior.pageSize),
+      conn.behavior.maxRows,
+      (batch) => (count += batch.filter(isImport).length) >= RECENT_SNTS,
+    );
+    if (
+      !rows
+        .filter(isImport)
+        .slice(0, RECENT_SNTS)
+        .some(
+          (r) =>
+            refOf(r.Получатель) === org &&
+            refOf(r.Грузополучатель) === org &&
+            refOf(r.СкладПолучатель) === refOf(snt.СкладПолучатель) &&
+            stringOf(r.СкладДоставкиИдентификатор) === stringOf(snt.СкладДоставкиИдентификатор),
+        )
+    )
+      throw new InputError(
+        "Реквизиты виртуального склада в записанной СНТ не подтверждаются карточкой склада или последними СНТ организации. Сверьте грузополучателя.",
+      );
+  }
+  const names = [
+    orgCard.Description,
+    orgCard.НаименованиеПолное,
+    orgCard.НаименованиеСокращенное,
+    orgCard.НаименованиеДляПечати,
+  ]
+    .filter(Boolean)
+    .map(partyText);
+  const orgInn = stringOf(orgCard.ИдентификационныйКодЛичности || orgCard.БИН || orgCard.ИИН);
+  const result: Row = {};
+  for (const role of ["Получатель", "Грузополучатель"]) {
+    const nameField = role + "Наименование",
+      idField = role + "Идентификатор";
+    const name =
+      stringOf(snt[nameField]) || (fill ? stringOf(orgCard.НаименованиеПолное || orgCard.Description) : "");
+    const inn = stringOf(snt[idField]) || (fill ? orgInn : "");
+    if (
+      orgCard.DeletionMark ||
+      !name ||
+      !names.includes(partyText(name)) ||
+      !inn ||
+      (orgInn && orgInn !== inn)
+    )
+      throw new InputError(
+        "Уточните наименование и идентификатор грузополучателя и его виртуальный склад по выбранной СНТ.",
+      );
+    result[nameField] = name;
+    result[idField] = inn;
+  }
+  if (result.ПолучательИдентификатор !== result.ГрузополучательИдентификатор)
+    throw new InputError("Идентификаторы получателя и грузополучателя в СНТ расходятся.");
+  return result;
+}
 
 async function importHeader(
   conn: Connection,
@@ -234,9 +335,7 @@ async function importHeader(
       "Сверьте ИНН поставщика в ТОРГ-12 и в 1С. Укажите ИНН из ТОРГ-12, если в карточке он пуст.",
     );
   const name =
-    stringOf(supplier.ПоставщикНаименование) ||
-    stringOf(party.НаименованиеПолное) ||
-    stringOf(party.Description);
+    stringOf(party.НаименованиеПолное) || stringOf(party.Description) || stringOf(source?.supplierName);
   if (!supplier.АдресОтправки)
     supplier.АдресОтправки =
       stringOf(party.ЮридическийАдрес) ||
@@ -257,16 +356,6 @@ async function importHeader(
     if (agreement[src] && !stringOf(agreement[src]).startsWith("0001-")) terms[dest] = agreement[src];
   if (source?.contractNumber && partyText(source.contractNumber) !== partyText(terms.ДоговорПоставкиНомер))
     throw new InputError("Договор поступления отличается от контракта в ТОРГ-12. Сверьте документы.");
-  if (
-    !supplierInn &&
-    source?.supplierName &&
-    ![name, party.Description, party.НаименованиеПолное].some(
-      (v) => partyText(v) === partyText(source.supplierName),
-    )
-  )
-    throw new InputError(
-      "Поставщик в ТОРГ-12 отличается от поставщика поступления. Уточните ИНН по накладной.",
-    );
   const header: Row = {
     ...picked(sample, recipientFields),
     ...supplier,
@@ -294,7 +383,7 @@ async function importHeader(
     Грузоотправитель_Type: `StandardODATA.${PARTY}`,
     ГрузоотправительНерезидент: true,
     ГрузоотправительИдентификатор: inn,
-    ГрузоотправительНаименование: stringOf(supplier.ГрузоотправительНаименование) || name,
+    ГрузоотправительНаименование: name,
     ГрузоотправительКодСтраныОтправки: "RU",
     Получатель: org,
     Получатель_Type: `StandardODATA.${orgSet}`,
@@ -307,6 +396,7 @@ async function importHeader(
     Перевозчик_Type: "StandardODATA.Undefined",
     ...picked(doc, ["Автор_Key"]),
   };
+  verifySupplier(cp, party, header, { ...source, supplierInn });
   const required = [
     "АдресОтправки",
     "АдресДоставки",
@@ -476,8 +566,6 @@ export async function prepareImportSnt(
     (sameTerms.Ref_Key === sample.Ref_Key
       ? sample
       : await getDoc(conn, SNT, String(sameTerms.Ref_Key), "СНТ по договору"));
-  const warehouseKey = (r: Row) =>
-    JSON.stringify([r.СкладПолучатель, r.СкладДоставкиИдентификатор, r.АдресДоставки]);
   const physical = requiredRef(receipt.Склад_Key, "склад поступления");
   let delivery = sample;
   const basisOf = (r: Row) =>
@@ -531,43 +619,14 @@ export async function prepareImportSnt(
         ? sample
         : await getDoc(conn, SNT, String(selected.Ref_Key), "СНТ по складу поступления");
   }
-  if (
-    refOf(delivery.Получатель) !== org ||
-    refOf(delivery.Грузополучатель) !== org ||
-    [delivery.Получатель_Type, delivery.Грузополучатель_Type].some(
-      (t) => t && t !== "StandardODATA." + orgSet,
-    ) ||
-    stringOf(delivery.ПолучательИдентификатор) !== stringOf(delivery.ГрузополучательИдентификатор)
-  ) {
-    throw new InputError(
-      "Уточните грузополучателя и его виртуальный склад: в выбранной СНТ ссылка и реквизиты получателя относятся к разным сторонам.",
-    );
-  }
-  const orgCard = await getDoc(conn, orgSet, org, "Организация-получатель");
-  const names = [
-    orgCard.Description,
-    orgCard.НаименованиеПолное,
-    orgCard.НаименованиеСокращенное,
-    orgCard.НаименованиеДляПечати,
-  ]
-    .filter(Boolean)
-    .map(partyText);
-  const orgInn = stringOf(orgCard.ИдентификационныйКодЛичности || orgCard.БИН || orgCard.ИИН);
-  if (
-    (orgInn && orgInn !== stringOf(delivery.ПолучательИдентификатор)) ||
-    ![delivery.ПолучательНаименование, delivery.ГрузополучательНаименование].every((n) =>
-      names.includes(partyText(n)),
-    )
-  )
-    throw new InputError(
-      "Уточните наименование и идентификатор грузополучателя и его виртуальный склад по выбранной СНТ.",
-    );
+  const recipient = await recipientOf(conn, org, delivery, true);
   const header = await importHeader(
     conn,
     receipt,
     {
       ...Object.fromEntries(Object.entries(sample).filter(([k]) => !recipientFields.includes(k))),
       ...picked(delivery, recipientFields),
+      ...recipient,
     },
     terms,
     options.supplierInn,
@@ -596,45 +655,10 @@ export async function prepareImportSnt(
     receipt.СуммаДокумента,
     options.lineDecisions,
   );
-  let number = reference ? stringOf(reference.Number) : (await planEsfNumber(conn, SNT, on, org)).number;
-  if (!reference) {
-    const pending = await conn.client.pendingSntNumbers(org, on.slice(0, 4));
-    const parts = splitNumber(number);
-    if (!parts) throw new InputError("Уточните серию и номер СНТ.");
-    let value = parts.value;
-    const year = on.slice(0, 4);
-    while (Number.isSafeInteger(value)) {
-      number = formatNumber(parts.prefix, value, parts.width);
-      const short = sntNumberLike(sample, number);
-      if (!short) throw new InputError("Сверьте формат короткого номера СНТ в образце.");
-      if (!pending.has(short)) {
-        const occupied = await fetchAll(
-          conn.client,
-          SNT,
-          {
-            filter: and(
-              cmp("Организация_Key", "eq", odataGuid(org)),
-              cmp("Date", "ge", "datetime'" + year + "-01-01T00:00:00'"),
-              cmp("Date", "lt", "datetime'" + (Number(year) + 1) + "-01-01T00:00:00'"),
-              or(cmp("Number", "eq", odataString(number)), cmp("НомерСНТ", "eq", odataString(short))),
-            ),
-            select: ["Направление", "Number", "НомерСНТ"],
-          },
-          conn.behavior.pageSize,
-          conn.behavior.maxRows,
-        );
-        if (occupied.truncated) throw new InputError("Не удалось сверить серию номеров СНТ.");
-        if (
-          !occupied.rows.some(
-            (r) => r.Направление === "Исходящий" && (r.Number === number || stringOf(r.НомерСНТ) === short),
-          )
-        )
-          break;
-      }
-      value++;
-    }
-    if (!Number.isSafeInteger(value)) throw new InputError("Уточните серию номера СНТ.");
-  }
+  const identity = ["write.snt.create_import_draft", stringOf(receipt.Ref_Key).toUpperCase()];
+  const number = reference
+    ? stringOf(reference.Number)
+    : (await planSntNumber(conn, on, org, sample, identity)).number;
   const short = sntNumberLike(sample, number);
   if (!short) throw new InputError("Формат номера СНТ в образце не распознан. Уточните нумерацию.");
   const payload: Row = {
@@ -731,26 +755,45 @@ async function savedTax(conn: Connection, snt: Row) {
     throw new InputError("Проверьте ставку НДС в записанных строках ВС и ЭК: требуется нулевая ставка.");
 }
 
-async function savedPartyMatches(
+function verifySupplier(
+  cp: string,
+  party: Row,
+  snt: Row,
+  source: { supplierInn?: string | undefined; supplierName?: string | undefined } = {},
+) {
+  const names = [party.Description, party.НаименованиеПолное].map(partyText).filter(Boolean);
+  if (source.supplierName && !names.includes(partyText(source.supplierName)))
+    throw new InputError(
+      "Поставщик в ТОРГ-12 отличается от карточки поступления. Сверьте наименование и ИНН.",
+    );
+  const inn = partyInn(party) || stringOf(source.supplierInn) || stringOf(snt.ПоставщикИдентификатор);
+  if (
+    party.DeletionMark ||
+    !/^(?:\d{10}|\d{12})$/.test(inn) ||
+    (source.supplierInn && source.supplierInn !== inn) ||
+    ["Поставщик", "Грузоотправитель"].some(
+      (role) =>
+        refOf(snt[role]) !== cp ||
+        !names.includes(partyText(snt[role + "Наименование"])) ||
+        stringOf(snt[role + "Идентификатор"]) !== inn ||
+        (snt[role + "_Type"] && snt[role + "_Type"] !== "StandardODATA." + PARTY),
+    )
+  )
+    throw new InputError(
+      "Поставщик или грузоотправитель СНТ расходится с карточкой контрагента или ТОРГ-12. Сверьте наименование и идентификатор.",
+    );
+}
+
+async function verifyParties(
   conn: Connection,
   doc: Row,
   snt: Row,
   source: { supplierInn?: string | undefined; supplierName?: string | undefined } = {},
 ) {
-  const party = await getDoc(conn, PARTY, requiredRef(doc.Контрагент_Key, "поставщика"), "Поставщик");
-  const names = [party.Description, party.НаименованиеПолное].map(partyText).filter(Boolean);
-  const printed = partyText(source.supplierName),
-    written = partyText(snt.ПоставщикНаименование);
-  const currentInn = partyInn(party);
-  const inn = stringOf(snt.ПоставщикИдентификатор || snt.ГрузоотправительИдентификатор);
-  return (
-    !party.DeletionMark &&
-    !!written &&
-    (!names.length || names.includes(written)) &&
-    (!currentInn || currentInn === inn) &&
-    (!source.supplierInn || source.supplierInn === inn) &&
-    (!printed || !!source.supplierInn || printed === written || names.includes(printed))
-  );
+  const cp = requiredRef(doc.Контрагент_Key, "поставщика");
+  const org = requiredRef(doc.Организация_Key, "организацию");
+  const [party] = await Promise.all([getDoc(conn, PARTY, cp, "Поставщик"), recipientOf(conn, org, snt)]);
+  verifySupplier(cp, party, snt, source);
 }
 
 export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
@@ -844,7 +887,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
           a.invoiceNumber && a.invoiceDate
             ? { number: a.invoiceNumber, date: a.invoiceDate }
             : invoiceIdentity(doc);
-        const { live, retired } = await linkedSnts(conn, doc, waybill);
+        const { live, retired, receipts } = await linkedSnts(conn, doc, waybill);
         const reference = a.comparisonRef
           ? live.find(
               (r) =>
@@ -888,12 +931,6 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
 
           if (live.length === 1) {
             const existing = await getDoc(conn, SNT, String(live[0]!.Ref_Key), "СНТ");
-            if (
-              existing.ВидОперации !== "Ввоз" ||
-              existing.Организация_Key !== doc.Организация_Key ||
-              existing.Контрагент_Key !== doc.Контрагент_Key
-            )
-              throw new InputError("Сверьте стороны и вид операции существующей СНТ.");
             const fact = {
               dryRun: !a.confirm,
               created: false,
@@ -917,19 +954,28 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
               },
             };
             try {
+              if (
+                DEAD_STATUSES.has(stringOf(existing.Статус)) ||
+                existing.ВидОперации !== "Ввоз" ||
+                existing.ВидВвоза !== "Импорт" ||
+                existing.ДокументОснование_Type !== "StandardODATA." + RECEIPT ||
+                existing.Организация_Key !== doc.Организация_Key ||
+                existing.Контрагент_Key !== doc.Контрагент_Key
+              )
+                throw new InputError(
+                  "Найденная СНТ по поступлению имеет другой статус, вид операции или стороны. Сверьте её в 1С.",
+                );
               const difference = a.confirm ? await conn.client.agreedImportDifference(existing) : undefined;
               if (difference) throw new InputError(difference);
+              const collision = await sntNumberConflict(conn.client, existing);
+              if (collision) throw new InputError(collision);
               verifyContents(doc, existing);
-              await savedTax(conn, existing);
+              await Promise.all([savedTax(conn, existing), verifyParties(conn, doc, existing, a)]);
             } catch (error) {
               if (error instanceof InputError) return ok({ ready: false, ...fact, problem: error.message });
               throw error;
             }
-            const differentParty = !(await savedPartyMatches(conn, doc, existing, a));
-            if (
-              differentParty ||
-              (a.contractNumber && partyText(a.contractNumber) !== partyText(existing.ДоговорПоставкиНомер))
-            )
+            if (a.contractNumber && partyText(a.contractNumber) !== partyText(existing.ДоговорПоставкиНомер))
               return ok({
                 ready: false,
                 ...fact,
@@ -1021,6 +1067,17 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
               ". Дубль не создаём.",
           );
         }
+        if (!reference && receipts.length > 1)
+          return ok({
+            dryRun: !a.confirm,
+            ready: false,
+            receipt: receiptState,
+            possibleDuplicates: receipts,
+            problem:
+              "По одной ТОРГ-12 найдены поступления " +
+              receipts.map((r) => "№ " + r.number + " от " + r.date).join(", ") +
+              ". Сверьте их перед созданием СНТ.",
+          });
         if (!doc.Posted && (!a.inspectExisting || a.confirm))
           throw new InputError("Сначала проведите поступление «Импорт».");
         const day = reference ? stringOf(reference.Date).slice(0, 10) : (a.date ?? kzNow().date);
@@ -1044,18 +1101,32 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
             notes,
             note: "Сравнение с существующей СНТ. Запись недоступна.",
           });
-        const savedInvoice = invoiceIdentity(doc);
-        const invoiceKey =
-          savedInvoice &&
-          [SNT, doc.Организация_Key, doc.Контрагент_Key, savedInvoice.number, savedInvoice.date].map((v) =>
-            stringOf(v).normalize().toUpperCase(),
-          );
         const result = await conn.client.withImportClaim(
           identity,
           a.confirm,
-          () => createOrPreview(conn, SNT, payload, a.confirm, notes),
-          invoiceKey,
+          () =>
+            createOrPreview(conn, SNT, payload, a.confirm, notes, {
+              findExisting: async () => {
+                const basis = await getDoc(conn, RECEIPT, a.basisRef, "Поступление");
+                if (
+                  !basis.Posted ||
+                  basis.DeletionMark ||
+                  receiptFingerprint(basis) !== receiptFingerprint(doc)
+                )
+                  throw new InputError(
+                    "Поступление изменилось после согласования. Сверьте новый предпросмотр.",
+                  );
+                const found = await linkedSnts(conn, basis, waybill);
+                if (found.live.length > 1 || (found.receipts.length > 1 && !found.live.length))
+                  throw new InputError(
+                    "По этой ТОРГ-12 несколько документов. Сверьте основание до записи СНТ.",
+                  );
+                return found.live[0] ? getDoc(conn, SNT, String(found.live[0].Ref_Key), "СНТ") : undefined;
+              },
+            }),
+          invoiceKey(doc) ?? identity,
           retired,
+          payload,
         );
         return result.isError
           ? result
@@ -1136,12 +1207,10 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
           throw new InputError(
             "СНТ или поступление изменились после согласования. Нужен новый предпросмотр.",
           );
+        const collision = await sntNumberConflict(conn.client, snt);
+        if (collision) throw new InputError(collision);
         verifyContents(doc, snt);
-        await savedTax(conn, snt);
-        if (!(await savedPartyMatches(conn, doc, snt)))
-          throw new InputError(
-            "Наименование или идентификатор поставщика в СНТ отличается от карточки контрагента. Сверьте документы.",
-          );
+        await Promise.all([savedTax(conn, snt), verifyParties(conn, doc, snt)]);
         const number = stringOf(snt.НомерСНТ),
           day = stringOf(snt.Date).slice(0, 10);
         if (!number || !/^\d{4}-\d{2}-\d{2}$/.test(day))
@@ -1160,25 +1229,20 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
             (a.invoiceNumber !== original.number || a.invoiceDate !== original.date))
         )
           throw new InputError("Номер или дата ТОРГ-12 отличаются от источника поступления.");
-        const source = a.invoiceNumber
-          ? { number: a.invoiceNumber, date: a.invoiceDate }
-          : /накладн|торг.?12/i.test(stringOf(doc.ВидВходящегоДокумента))
-            ? original
-            : undefined;
+        const source = a.invoiceNumber ? { number: a.invoiceNumber, date: a.invoiceDate } : original;
         const comment = stringOf(doc.Комментарий);
+        const recordedSource = invoiceSources(doc).comment;
         const sourceField =
-          !invoiceSources(doc).conflict && comment.includes("Источник поступления: ТОРГ-12 № ")
-            ? { Комментарий: comment }
-            : source && (!comment.includes("ТОРГ-12 № ") || invoiceSources(doc).conflict)
-              ? {
-                  Комментарий: [
-                    comment.replace(/Источник поступления:\s*/giu, ""),
-                    "Источник поступления: ТОРГ-12 № " + source.number + " от " + source.date,
-                  ]
-                    .filter(Boolean)
-                    .join(" "),
-                }
-              : {};
+          source && (source.number !== recordedSource?.number || source.date !== recordedSource?.date)
+            ? {
+                Комментарий: [
+                  comment.replace(/Источник поступления:\s*/giu, ""),
+                  "Источник поступления: ТОРГ-12 № " + source.number + " от " + source.date,
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
+              }
+            : {};
         const fields = {
           ...sourceField,
           ВидВходящегоДокумента: "СНТ",
@@ -1196,13 +1260,25 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
         const path = `${RECEIPT}(${odataGuid(a.basisRef)})`;
         const read = () => getDoc(conn, RECEIPT, a.basisRef, "Поступление");
         const receiptSignature = a.expectedReceipt ?? receiptFingerprint(doc);
+        const linkedSignature = receiptFingerprint({ ...doc, ...fields });
         const sntSignature = a.expectedSnt ?? sntState(snt);
         const incomingUnchanged = (r: Row) =>
           Object.keys(fields).every((k) => stringOf(r[k]) === stringOf(doc[k]));
         const verifyReceipt = (r: Row) => {
-          if (r.DeletionMark || receiptFingerprint(r) !== receiptSignature)
+          if (r.DeletionMark || receiptFingerprint(r) !== (matches(r) ? linkedSignature : receiptSignature))
             throw new InputError("Поступление изменилось после согласования.");
           verifyContents(r, snt);
+        };
+        const verifySnt = async () => {
+          const currentSnt = await getDoc(conn, SNT, a.sntRef, "СНТ");
+          if (
+            currentSnt.DeletionMark ||
+            sntState(currentSnt) !== sntSignature ||
+            (entityTag(snt) && entityTag(currentSnt) !== entityTag(snt))
+          )
+            throw new InputError("СНТ изменилась после согласования.");
+          const conflict = await sntNumberConflict(conn.client, currentSnt);
+          if (conflict) throw new InputError(conflict);
         };
         const postVerified = async (r: Row, restoring: boolean, patchVersion?: string) => {
           verifyReceipt(r);
@@ -1211,13 +1287,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
             !(matches(r) || (restoring && incomingUnchanged(r)))
           )
             throw new InputError("Версия или входящие реквизиты поступления изменились после согласования.");
-          const currentSnt = await getDoc(conn, SNT, a.sntRef, "СНТ");
-          if (
-            currentSnt.DeletionMark ||
-            sntState(currentSnt) !== sntSignature ||
-            (entityTag(snt) && entityTag(currentSnt) !== entityTag(snt))
-          )
-            throw new InputError("СНТ изменилась после согласования.");
+          await verifySnt();
           if (!r.Posted) await conn.client.action(path + "/Post?$format=json", entityTag(r));
         };
         const statusLine = (r?: Row, draft?: Row) =>
@@ -1255,6 +1325,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
                 throw new InputError("Входящие реквизиты изменились после согласования.");
             }
             writeVersion = entityTag(current);
+            await verifySnt();
             const patched = await conn.client.patch(path + "?$format=json", fields, writeVersion);
             writeVersion = patched && entityTag(patched);
           } catch (error) {
@@ -1271,6 +1342,18 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
               state = await read().catch(() => undefined);
             }
             const currentSnt = await getDoc(conn, SNT, a.sntRef, "СНТ").catch(() => undefined);
+            if (restored && state?.Posted) {
+              try {
+                verifyReceipt(state);
+              } catch (diff) {
+                throw new InputError(
+                  "Расхождение после проведения: " +
+                    (diff as Error).message +
+                    " " +
+                    statusLine(state, currentSnt),
+                );
+              }
+            }
             throw new InputError(
               statusLine(state, currentSnt) +
                 "\n" +
@@ -1294,6 +1377,15 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
           getDoc(conn, SNT, a.sntRef, "СНТ").catch(() => undefined),
         ]);
         const fact = statusLine(saved, actualSnt);
+        const conflict = actualSnt && (await sntNumberConflict(conn.client, actualSnt));
+        if (conflict) throw new InputError(conflict + " " + fact);
+        if (saved) {
+          try {
+            verifyReceipt(saved);
+          } catch (e) {
+            throw new InputError("Расхождение после проведения: " + (e as Error).message + " " + fact);
+          }
+        }
         if (
           !saved ||
           !actualSnt ||
@@ -1309,11 +1401,6 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
               "\nПричина: перепроведение поступления не подтверждено. Проверьте проведение в 1С. " +
               (postError || "Состояние или реквизиты документов изменились после согласования."),
           );
-        try {
-          verifyReceipt(saved);
-        } catch (e) {
-          throw new InputError(fact + "\n" + (e as Error).message);
-        }
         return ok({
           updated: true,
           ref: a.basisRef,

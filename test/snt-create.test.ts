@@ -146,7 +146,7 @@ describe("write.snt.create_draft", () => {
     expect(f.posts).toHaveLength(0); // только предпросмотр
   });
 
-  it("живая СНТ по той же реализации — отказ; отозванная — не мешает", async () => {
+  it("возвращает существующую СНТ по реализации, в том числе отозванную без пометки удаления", async () => {
     const live = snt({
       Ref_Key: id(210),
       Number: "-И-000000000000000000000000016",
@@ -162,7 +162,12 @@ describe("write.snt.create_draft", () => {
       date: "2026-11-12",
     });
     expect(r.isError, text(r)).toBeFalsy();
-    expect((sc(r)["payload"] as Row)["Number"]).toBe("-И-000000000000000000000000017");
+    expect(sc(r)).toMatchObject({
+      existing: true,
+      created: false,
+      ref: live.Ref_Key,
+      payload: { Number: live.Number, Статус: "Отозван" },
+    });
   });
 
   it("товара нет в последней СНТ покупателя — образец берётся из более ранней, где он есть", async () => {

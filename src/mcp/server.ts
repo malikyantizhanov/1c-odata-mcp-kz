@@ -1,3 +1,4 @@
+import { importFactFields } from "../odata/write-journal.js";
 import { importEntities } from "../tools/import-state.js";
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -190,7 +191,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
             // Повтор создания документа: та же карточка, что у записи, — если документ читается.
             let card: Record<string, unknown> = {};
             const original = settled.result;
-            const importDraft = name === "write.snt.create_import_draft";
+            const importDraft = name === "write.snt.create_import_draft" || name === "write.snt.create_draft";
             if (importDraft && original.НомерСНТ && original.Date && original.СуммаДокумента) {
               card = {
                 sntNumber: original.НомерСНТ,
@@ -213,7 +214,11 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
               }
             }
             replay = ok({
-              ...(isCreateTool ? { created: true } : { updated: true }),
+              ...(isCreateTool
+                ? settled.problem
+                  ? { created: false, existing: true }
+                  : { created: true }
+                : { updated: true }),
               replayed: true,
               note: "Операция с этим operationId уже выполнена; повторный запрос в 1С не отправлялся.",
               database: conn.cfg.name,
@@ -224,7 +229,8 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
                 ? { currency: "RUB" }
                 : {}),
               ...card,
-              ...(settled.problem ? { problem: settled.problem } : {}),
+              ...(settled.problem ? { problem: settled.problem, note: settled.problem } : {}),
+              ...(settled.recorded ? { recorded: importFactFields(settled.recorded) } : {}),
               ...(importDraft && settled.result.НомерСНТ ? { sntNumber: settled.result.НомерСНТ } : {}),
               operationId,
             });

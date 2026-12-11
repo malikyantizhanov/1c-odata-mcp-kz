@@ -1393,7 +1393,7 @@ export async function createOrPreview(
   payload: Record<string, unknown>,
   confirm: boolean,
   notes?: string[],
-  options: { verifiedContract?: boolean } = {},
+  options: { verifiedContract?: boolean; findExisting?: () => Promise<ODataEntity | undefined> } = {},
 ) {
   const contract = options.verifiedContract
     ? { payload, notes: [], contractAutoSelected: undefined }
@@ -1422,7 +1422,7 @@ export async function createOrPreview(
   }
   let created: ODataEntity;
   try {
-    created = await conn.client.create<ODataEntity>(entitySet, payload);
+    created = await conn.client.create<ODataEntity>(entitySet, payload, options.findExisting);
   } catch (e) {
     throw await withEnumValues(conn, e);
   }
@@ -1434,7 +1434,12 @@ export async function createOrPreview(
       : {};
   return ok({
     created: !created._import_existing,
-    ...(created._import_existing ? { existing: true } : {}),
+    ...(created._import_existing
+      ? {
+          existing: true,
+          payload: Object.fromEntries(Object.entries(created).filter(([key]) => !key.startsWith("_import_"))),
+        }
+      : {}),
     ...(created._import_problem ? { problem: created._import_problem } : {}),
     ...(created["_operation_replayed"] === true
       ? {
@@ -1711,6 +1716,37 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           });
         }
         const common = { ...base, entitySet: entry.entitySet };
+        const importCreate =
+          !!entry.refKey &&
+          !entry.check &&
+          Object.values(importEntities).includes(entry.entitySet) &&
+          (entry.importKey || entry.agreedSnt || entry.state !== "succeeded");
+        if (importCreate && ["succeeded", "executing", "outcome_unknown"].includes(entry.state)) {
+          const outcome = await conn.client.readImportOutcome(entry);
+          if (!outcome)
+            return ok({
+              ...common,
+              status: "not_found",
+              note: "В 1С запись пока не найдена. Исход запроса не подтверждён.",
+            });
+          const { actual, problem } = outcome;
+          if (!problem && entry.state !== "succeeded")
+            await conn.client.reconcileOperation(operationId, actual);
+          return ok({
+            ...common,
+            ref: actual.Ref_Key,
+            number: actual.Number,
+            ...importFactFields(actual),
+            status:
+              problem && !outcome.numberOnly
+                ? "unverifiable"
+                : entry.state === "succeeded"
+                  ? "succeeded"
+                  : "found_reconciled",
+            ...(problem ? { problem } : {}),
+            note: problem || "Согласованная запись найдена в 1С.",
+          });
+        }
         if (entry.state === "succeeded") {
           return ok({
             ...common,
@@ -2335,8 +2371,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const after = await conn.client.getEntity(guardedImport ? importPath : docPath);
         if (expectedImport && receiptFingerprint(after) !== expectedImport)
           throw new InputError(
-            "Состав поступления изменился после согласования. " +
-              (after.Posted ? "Поступление проведено." : "Поступление не проведено."),
+            "Расхождение после проведения: изменились реквизиты или строки поступления № " +
+              after.Number +
+              ". В 1С поступление " +
+              (after.Posted ? "проведено." : "не проведено."),
           );
         const postedAfter = after["Posted"] === true;
         const http = {

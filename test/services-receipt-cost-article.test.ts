@@ -7,7 +7,7 @@ const table = entity + "_Услуги";
 const chart = "ChartOfAccounts_Типовой";
 const strings = (...names: string[]) => names.map((name) => ({ name, type: "Edm.String" }));
 
-it.each([false, true])("фактическая статья в записанной строке образца, заполнена: %s", async (filled) => {
+it.each(["empty", "sample", "answer"])("обязательная статья затрат перед записью: %s", async (source) => {
   const store = baseStore();
   const account = id(731);
   const article = id(732);
@@ -30,7 +30,7 @@ it.each([false, true])("фактическая статья в записанн�
   ];
   const accounting = {
     СчетЗатратБУ_Key: account,
-    ...(filled
+    ...(source === "sample"
       ? { СубконтоЗатратБУ1: article, СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат" }
       : {}),
   };
@@ -98,6 +98,7 @@ it.each([false, true])("фактическая статья в записанн�
         nomenclatureRef: SERVICE,
         price: 100,
         expenseAccount: account,
+        ...(source === "answer" ? { costArticle: article } : {}),
         costSample: { ref: sample, lineNumber: 1 },
         sampleAccounting: accounting,
       },
@@ -110,10 +111,15 @@ it.each([false, true])("фактическая статья в записанн�
     operationId: preview.structuredContent!.operationId,
     confirm: true,
   });
+  if (source === "empty") {
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toMatch(/строка 1.*статью затрат.*7210/u);
+    expect(db.posts).toHaveLength(0);
+    return;
+  }
   expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
   expect(db.posts).toHaveLength(1);
   const [line] = db.posts[0]!.body.Услуги as Row[];
   expect(line!.СчетЗатратБУ_Key).toBe(account);
-  if (filled) expect(line!.СубконтоЗатратБУ1).toBe(article);
-  else expect(line!.СубконтоЗатратБУ1 || "").toBe("");
+  expect(line!.СубконтоЗатратБУ1).toBe(article);
 });

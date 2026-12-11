@@ -1261,6 +1261,7 @@ const servicesArgs = {
   contractRef: CONTRACT,
   date: "2026-10-15",
   expenseAccount: "7210",
+  costArticle: "00001",
   lines: [{ nomenclatureRef: SERVICE, content: "Вознаграждение по займу", price: 125000 }],
 };
 
@@ -1894,17 +1895,31 @@ describe("контрактные фикстуры: запись", () => {
     });
   });
   it("write.document.update_document_lines — точечная правка аналитики", async () => {
-    const f = fake1C({ store: richStore(), entities: servicesEntities });
-    const created = sc(
-      await f.call("write.purchase.create_services_receipt", {
-        ...servicesArgs,
-        confirm: true,
-        operationId: sc(await f.call("write.purchase.create_services_receipt", servicesArgs))["operationId"],
-      }),
-    );
-    const ref = String(created["ref"]);
+    const store = richStore();
+    const entitySet = "Document_ПоступлениеТоваровУслуг";
+    const ref = id(9175);
+    // Историческое поступление с пустой статьёй можно исправить.
+    store[entitySet] = [
+      {
+        Ref_Key: ref,
+        Posted: false,
+        DeletionMark: false,
+        Услуги: [
+          {
+            Номенклатура_Key: SERVICE,
+            Содержание: servicesArgs.lines[0]!.content,
+            Количество: 1,
+            Цена: 125000,
+            Сумма: 125000,
+            СчетЗатратБУ_Key: A7210,
+            LineNumber: 1,
+          },
+        ],
+      },
+    ];
+    const f = fake1C({ store, entities: servicesEntities });
     const args = {
-      entitySet: "Document_ПоступлениеТоваровУслуг",
+      entitySet,
       ref,
       analytics: [{ lineNumber: 1, costArticle: "00001" }],
     };

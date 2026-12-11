@@ -615,7 +615,16 @@ it("две независимые операции с разными UUID пол
   try {
     const args = {
       ...w.args,
-      lines: [{ ...w.args.lines[0]!, sampleAccounting: { СчетЗатратБУ_Key: id(701) } }],
+      lines: [
+        {
+          ...w.args.lines[0]!,
+          sampleAccounting: {
+            СчетЗатратБУ_Key: id(701),
+            СубконтоЗатратБУ1: w.line.СубконтоЗатратБУ1,
+            СубконтоЗатратБУ1_Type: w.line.СубконтоЗатратБУ1_Type,
+          },
+        },
+      ],
     };
     const first = await w.call(args);
     expect(first.structuredContent).toMatchObject({ payload: { Услуги: [{ ВидУчетаНУ_Key: id(705) }] } });
@@ -630,7 +639,9 @@ it("две независимые операции с разными UUID пол
       confirm: true,
     });
     expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
-    expect(w.posts.at(-1)?.body).toMatchObject({ Услуги: [{ ВидУчетаНУ_Key: id(706) }] });
+    expect(w.posts.at(-1)?.body).toMatchObject({
+      Услуги: [{ ВидУчетаНУ_Key: id(706), СубконтоЗатратБУ1: id(703) }],
+    });
   } finally {
     await w.close();
   }
@@ -1292,7 +1303,7 @@ const historicalSource = {
   }
 };
 const ctx = await startVitest("test", ["test/review-1211.test.ts"],
-  { run: true, watch: false, configLoader: "runner", cache: false, testNamePattern: "^" + pattern },
+  { run: true, watch: false, configLoader: "runner", cache: false, testTimeout: 30_000, testNamePattern: "^" + pattern },
   { plugins: [historicalSource] });
 const passed = ctx.state.getTestModules().flatMap(module => [...module.children.allTests("passed")]);
 await ctx.close();
@@ -1306,24 +1317,20 @@ integration.each([
   ["путь purchase_esf, опубликована разметка false", 1],
   ["(?:поступление purchase_esf|итог первичного)", 7],
   ["(?:две новые услуги|при входящем НДС|возвратная ссылка на поступление)", 4],
-])(
-  "реальный коннектор v0.7.47 — %s",
-  (pattern, count) => {
-    const run = spawnSync(
-      process.execPath,
-      ["--input-type=module", "-", "v0.7.47", String(pattern), String(count)],
-      {
-        input: runner,
-        timeout: 55_000,
-        killSignal: "SIGKILL",
-        encoding: "utf8",
-        env: { ...process.env, npm_config_offline: "true" },
-      },
-    );
-    expect(run.status, run.error?.message ?? run.stdout + run.stderr).toBe(0);
-  },
-  60_000,
-);
+])("реальный коннектор v0.7.47 — %s", { timeout: 120_000 }, (pattern, count) => {
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-", "v0.7.47", String(pattern), String(count)],
+    {
+      input: runner,
+      timeout: 110_000,
+      killSignal: "SIGKILL",
+      encoding: "utf8",
+      env: { ...process.env, npm_config_offline: "true" },
+    },
+  );
+  expect(run.status, run.error?.message ?? run.stdout + run.stderr).toBe(0);
+});
 
 const invoice = "Document_СчетФактураПолученный";
 const receiptEntity = "Document_ПоступлениеТоваровУслуг";

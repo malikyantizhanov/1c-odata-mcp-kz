@@ -17,6 +17,7 @@ export interface DocumentMovements {
   document: string;
   ref: string;
   registersChecked: number;
+  checkedRegisters?: string[];
   withRecords: RegisterMovements[];
   errors: Array<{ register: string; error: string }>;
   note: string;
@@ -89,6 +90,7 @@ export async function getDocumentMovements(
     document: documentEntity,
     ref,
     registersChecked: sets.length,
+    ...(sets.length ? { checkedRegisters: sets.map((set) => set.replace(/_RecordType$/, "")) } : {}),
     withRecords,
     errors,
     note:

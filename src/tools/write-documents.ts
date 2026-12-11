@@ -260,6 +260,7 @@ export interface PrepareDocumentArgs {
   sampleEntitySet?: string | undefined;
   serviceSamples?: Array<{ ref: string; lineNumber: number } | undefined>;
   serviceAccounting?: Array<Record<string, Scalar> | undefined>;
+  requireServiceArticles?: boolean;
 }
 
 /**
@@ -278,6 +279,7 @@ export async function prepareDocument(
     sampleEntitySet,
     serviceSamples,
     serviceAccounting,
+    requireServiceArticles,
   }: PrepareDocumentArgs,
 ): Promise<{ payload: Record<string, unknown>; notes: string[] }> {
   const em = await documentMeta(conn, entitySet);
@@ -365,7 +367,7 @@ export async function prepareDocument(
   const units = await fillLineUnits(conn, em, payload);
   payload = units.payload;
   notes.push(...units.notes);
-  const subconto = await fillSubcontoTypes(conn, em, payload);
+  const subconto = await fillSubcontoTypes(conn, em, payload, requireServiceArticles);
   payload = subconto.payload;
   notes.push(...subconto.notes);
   // Прочие составные поля (СубконтоДоходовБУn, СубконтоРасходов…): _Type по субконто счёта или справочнику ссылки.
@@ -598,6 +600,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
           tables: plain.tables,
           sampleRef,
           sampleEntitySet,
+          requireServiceArticles: confirm && entitySet === "Document_ПоступлениеТоваровУслуг",
         });
         notes.push(...payrollSumNotes(entitySet, payload));
         return createOrPreview(conn, entitySet, payload, confirm, notes);

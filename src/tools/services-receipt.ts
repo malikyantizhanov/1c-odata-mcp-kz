@@ -328,6 +328,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           sampleRef: a.sampleRef ?? a.lines.find((item) => item.costSample)?.costSample?.ref,
           serviceSamples: a.lines.map((item) => item.costSample),
           serviceAccounting: a.lines.map((item) => item.sampleAccounting),
+          requireServiceArticles: a.confirm ?? false,
         });
         notes.push(...prepared.notes);
         if (!a.settlementAccount && !a.sampleRef)

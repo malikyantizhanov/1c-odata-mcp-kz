@@ -7584,7 +7584,7 @@
     {
       "name": "read.warehouse.prepare_kitting_edvs",
       "title": "Подготовить ЭДВС по комплектации",
-      "description": "Подбирает партии ВС и стоимость по проведённой комплектации на дату ЭДВС.",
+      "description": "Подбирает партии ЭДВС. answers — ответы формы, proposedPlan — исправленная карточка с исходной basisVersion для проверки до подтверждения.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -7618,12 +7618,123 @@
             },
             "additionalProperties": {
               "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "minLength": 1
+            }
+          },
+          "answers": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
             }
           },
           "warehouse": {
             "type": "string"
+          },
+          "proposedPlan": {
+            "type": "object",
+            "properties": {
+              "basisVersion": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "catalogChanges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": [
+                        "string",
+                        "boolean"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "item",
+                    "name",
+                    "field",
+                    "value"
+                  ]
+                }
+              },
+              "reviewItems": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "document": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              "batches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string"
+                    },
+                    "number": {
+                      "type": "string"
+                    },
+                    "available": {
+                      "type": "object",
+                      "properties": {
+                        "onDate": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "now": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "onDate",
+                        "now"
+                      ]
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    }
+                  },
+                  "required": [
+                    "ref",
+                    "number",
+                    "lines"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "document",
+              "batches"
+            ]
           }
         },
         "required": [
@@ -7649,6 +7760,42 @@
           "plan": {
             "type": "object",
             "properties": {
+              "basisVersion": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "catalogChanges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": [
+                        "string",
+                        "boolean"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "item",
+                    "name",
+                    "field",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              },
               "reviewItems": {
                 "type": "array",
                 "items": {
@@ -7717,6 +7864,119 @@
             ],
             "additionalProperties": false
           },
+          "currentPlan": {
+            "type": "object",
+            "properties": {
+              "basisVersion": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "catalogChanges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": [
+                        "string",
+                        "boolean"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "item",
+                    "name",
+                    "field",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "reviewItems": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "document": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              "batches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string"
+                    },
+                    "number": {
+                      "type": "string"
+                    },
+                    "available": {
+                      "type": "object",
+                      "properties": {
+                        "onDate": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "now": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "onDate",
+                        "now"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    }
+                  },
+                  "required": [
+                    "ref",
+                    "number",
+                    "lines"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "document",
+              "batches"
+            ],
+            "additionalProperties": false
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "warehouses": {
             "type": "array",
             "items": {
@@ -7743,6 +8003,9 @@
               "properties": {
                 "field": {
                   "type": "string"
+                },
+                "allow_custom": {
+                  "type": "boolean"
                 },
                 "question": {
                   "type": "string"
@@ -7845,13 +8108,56 @@
             },
             "additionalProperties": {
               "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "minLength": 1
+            }
+          },
+          "answers": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
             }
           },
           "plan": {
             "type": "object",
             "properties": {
+              "basisVersion": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "catalogChanges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": [
+                        "string",
+                        "boolean"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "item",
+                    "name",
+                    "field",
+                    "value"
+                  ]
+                }
+              },
               "reviewItems": {
                 "type": "array",
                 "items": {

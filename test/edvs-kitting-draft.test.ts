@@ -203,6 +203,59 @@ it("при ручной записи внутри HTTP POST называет о�
   expect(data(await f.call(WRITE, req))).toMatchObject({ existing: true, ref: manual!.Ref_Key });
 });
 
+it("два сеанса 1С: чужой POST завершился, когда запрос агента уже отправлен", async () => {
+  const f = fixture(),
+    manual = fake1C({ store: f.store, honorSelect: true }),
+    req = await button(f);
+  let received!: () => void, commit!: () => void;
+  const inServer = new Promise<void>((resolve) => {
+    received = resolve;
+  });
+  const release = new Promise<void>((resolve) => {
+    commit = resolve;
+  });
+  const transport = vi.mocked(f.conn.client.request).getMockImplementation()!;
+  vi.mocked(f.conn.client.request).mockImplementation(async (...args) => {
+    if (args[0].startsWith(EDVS + "?") && args[1] === "POST") {
+      expect(decodeURIComponent(f.gets.at(-1)!)).toContain("ДокументОснование");
+      received();
+      await release;
+    }
+    return transport(...args);
+  });
+  const pending = f.call(WRITE, req);
+  await inServer;
+  const reads = f.gets.length,
+    manualRef = id(9103);
+  try {
+    await manual.conn.client.create(EDVS, {
+      ...req.plan.document,
+      Ref_Key: manualRef,
+      Number: "MANUAL-PARALLEL",
+      Posted: false,
+    });
+    expect(documents(f).map((r) => r.Ref_Key)).toEqual([manualRef]);
+    expect(f.gets).toHaveLength(reads);
+  } finally {
+    commit();
+  }
+  const answer = await pending;
+  const [other, own] = documents(f);
+  expect(documents(f)).toHaveLength(2);
+  expect(other!.Ref_Key).toBe(manualRef);
+  expect(own!.Ref_Key).not.toBe(manualRef);
+  expect(f.posts).toHaveLength(1);
+  expect(manual.posts).toHaveLength(1);
+  expect(answer.isError).toBe(true);
+  expect(answer.structuredContent).toMatchObject({ manualReview: true });
+  const message = answer.content[0]!.type === "text" ? answer.content[0].text : "";
+  expect(message).toContain(other!.Number);
+  expect(message).toContain("Пометьте на удаление созданный агентом черновик № " + own!.Number);
+  expect(message).toContain(own!.Ref_Key);
+  expect(f.actions).toEqual([]);
+  expect(f.patches).toEqual([]);
+});
+
 it.each([
   ["КодТНВЭД", ""],
   ["ГСВС_Key", ZERO],

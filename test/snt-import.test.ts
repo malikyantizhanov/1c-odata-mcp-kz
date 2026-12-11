@@ -139,14 +139,22 @@ describe("СНТ на ввоз", () => {
     expect(saved.sntNumber).toBe("5");
     data(await f.call(DRAFT, { ...draftArgs, confirm: true, operationId: result.operationId }));
     expect(f.posts).toHaveLength(1);
-    fails(await f.call(DRAFT, { basisRef }), /уже есть СНТ № 5/);
+    expect(data(await f.call(DRAFT, { basisRef }))).toMatchObject({
+      existing: true,
+      sntNumber: "5",
+      note: expect.stringMatching(/уже есть СНТ № 5/),
+    });
   });
   it("пересчитывает существующую СНТ по предыдущим образцам и внешним массам, сравнение недоступно для записи", async () => {
     const f = importBase(true);
     const target = f.store[SNT]![1]!;
     target.ТоварыВС = [{ Товар: ekRef, КодТНВЭД: "8481801100", ПризнакПроисхождения: "9", ВесНетто: 111 }];
     target.ТоварыЭкспортныйКонтроль = [];
-    fails(await f.call(DRAFT, { basisRef }), /уже есть СНТ № 5/);
+    expect(data(await f.call(DRAFT, { basisRef }))).toMatchObject({
+      existing: true,
+      sntNumber: "5",
+      note: expect.stringMatching(/уже есть СНТ № 5/),
+    });
     const args = { ...draftArgs, comparisonRef: newSntRef },
       result = data(await f.call(DRAFT, args));
     const p = result.payload as Row;
@@ -419,11 +427,10 @@ describe("СНТ на ввоз", () => {
     const calls = await Promise.all(
       [p, q].map((x) => f.call(DRAFT, { ...draftArgs, confirm: true, operationId: x.operationId })),
     );
-    expect(calls.filter((x) => !x.isError)).toHaveLength(1);
-    fails(
-      calls.find((x) => x.isError)!,
-      /уже есть СНТ/,
-    );
+    const facts = calls.map(data);
+    expect(facts.filter((x) => x.created)).toHaveLength(1);
+    expect(facts.filter((x) => x.existing)).toHaveLength(1);
+    expect(facts[0]!.ref).toBe(facts[1]!.ref);
     expect(f.posts.map((x) => x.set)).toEqual([SNT]);
   });
   it("при сбое записи восстанавливает проведение; при сбое проведения повторяет только незавершённый шаг", async () => {
@@ -498,7 +505,11 @@ describe("ТОРГ-12 и входящий документ", () => {
       НомерВходящегоДокумента: "5",
       Комментарий: expect.stringContaining("T-2"),
     });
-    fails(await f.call(PURCHASE, args), /уже есть поступление/);
+    expect(data(await f.call(PURCHASE, args))).toMatchObject({
+      existing: true,
+      ref: f.store[RECEIPT]!.at(-1)!.Ref_Key,
+      note: expect.stringMatching(/уже есть поступление/),
+    });
     expect(f.posts.map((x) => x.set)).toEqual([ITEM, RECEIPT, SNT]);
   });
   it("готовит полный проект СНТ до создания нового артикула и останавливается при закрытой публикации", async () => {

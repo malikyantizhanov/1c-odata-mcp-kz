@@ -1,19 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  mkdir,
-  mkdtemp,
-  open,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  rmdir,
-  stat,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, join } from "node:path";
 import { InputError } from "../errors.js";
+import { importEntities, importFingerprint } from "../tools/import-state.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ODataError } from "./errors.js";
 
@@ -21,6 +11,7 @@ const OPERATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f
 const TERMINAL_RETENTION_MS = 90 * 24 * 60 * 60 * 1_000;
 const UNCERTAIN_RETENTION_MS = 365 * 24 * 60 * 60 * 1_000;
 const STALE_FILE_MS = 24 * 60 * 60 * 1_000;
+const IMPORT_PENDING_MS = 120_000;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
 
 export type OperationState = "prepared" | "executing" | "succeeded" | "rejected" | "outcome_unknown";
@@ -52,7 +43,12 @@ export interface JournalEntry {
   check?: OperationCheck;
   /** Ref_Key, который MCP задаёт создаваемому объекту: по нему сверка — простым GET. */
   refKey?: string;
+  /** Ключ прежнего формата журнала, только для чтения. */
   importClaim?: string;
+  importKey?: string;
+  series?: string;
+  agreedFingerprint?: string;
+  problem?: string;
   agreedSnt?: Record<string, string>;
 }
 
@@ -63,89 +59,123 @@ export interface JournalEntry {
 export class WriteOperationJournal {
   private readonly directory: string;
   private lastPrunedAt = 0;
+  private readonly scope = new AsyncLocalStorage<{ key: string; ref: string }>();
+  private readonly namespace: string;
+  private readonly legacy: JournalEntry[] = [];
+  private loaded: Promise<void> | undefined;
+  private static readonly sent = new Map<string, JournalEntry>();
 
   constructor(rootDirectory: string, database: string, baseUrl: string) {
     const namespace = createHash("sha256").update(`${database}\n${baseUrl}`).digest("hex").slice(0, 24);
+    this.namespace = createHash("sha256").update(baseUrl.replace(/\/+$/, "")).digest("hex");
     this.directory = join(rootDirectory, namespace);
     this.database = database;
   }
 
   private readonly database: string;
 
-  private async releaseImportClaim(digest: string, id: string) {
-    const path = join(this.directory, "import-" + digest);
-    // Удаляем только собственное имя. Одновременная сверка не снимет блокировку следующей карточки.
-    try {
-      await unlink(join(path, id));
-    } catch (e) {
-      if (isNodeError(e, "ENOENT")) return;
-      throw e;
+  // Для повторной записи учитываем короткую задержку видимости. Для нумерации — все известные незавершённые СНТ серии.
+  private async pending(forNumbers = false): Promise<JournalEntry[]> {
+    const sent = WriteOperationJournal.sent;
+    const now = Date.now();
+    const active = (e: JournalEntry) =>
+      (e.state === "executing" || e.state === "outcome_unknown") &&
+      now - Date.parse(e.updatedAt) < IMPORT_PENDING_MS;
+    const hasNumber = (e: JournalEntry) =>
+      !!e.agreedSnt?.НомерСНТ && now - Date.parse(e.updatedAt) < UNCERTAIN_RETENTION_MS;
+    if (!this.loaded)
+      this.loaded = (async () => {
+        const files = await readdir(this.directory).catch((e: unknown) => {
+          if (isNodeError(e, "ENOENT")) return [];
+          throw e;
+        });
+        for (const f of files.filter((f) => f.endsWith(".json") && OPERATION_ID_RE.test(f.slice(0, -5)))) {
+          const entry = await this.lookup(f.slice(0, -5));
+          if (!entry || (entry.state !== "executing" && entry.state !== "outcome_unknown")) continue;
+          if (!entry.importKey && entry.refKey) this.legacy.push(entry);
+          if (active(entry) || hasNumber(entry)) sent.set(this.namespace + "/" + entry.operationId, entry);
+        }
+      })().catch((e) => {
+        this.loaded = undefined;
+        throw e;
+      });
+    await this.loaded;
+    const entries: JournalEntry[] = [];
+    for (const [key, e] of sent) {
+      if (!active(e) && !hasNumber(e)) sent.delete(key);
+      else if (key.startsWith(this.namespace + "/") && (forNumbers || active(e))) entries.push(e);
     }
-    await rmdir(path).catch((e: unknown) => {
-      if (!isNodeError(e, "ENOENT") && !isNodeError(e, "ENOTEMPTY")) throw e;
-    });
+    return entries;
   }
 
-  /** Одна незавершённая запись на основание, накладную или артикул во всех процессах этой базы. */
+  async pendingNumbers(org: string, year: string): Promise<Set<string>> {
+    return new Set(
+      (await this.pending(true))
+        .filter((e) => e.entitySet === "Document_СНТ" && (!e.series || e.series === org + "/" + year))
+        .map((e) => e.agreedSnt?.НомерСНТ)
+        .filter((n): n is string => !!n),
+    );
+  }
+
+  /** Проверяется после поиска по естественному ключу в самой 1С. Предпросмотр место не занимает. */
   async withImportClaim<T>(
     identity: string[],
     confirmation: { id: string; hash: string } | undefined,
-    reconcile: (entry: JournalEntry) => Promise<boolean>,
+    reconcile: (entry: JournalEntry) => Promise<ODataEntity | undefined>,
     work: () => Promise<T>,
+    stableIdentity = identity,
+    requestHash?: string,
+    retired: string[] = [],
   ): Promise<T> {
-    const digest = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
-    const path = join(this.directory, "import-" + digest);
-    const owners = await readdir(path).catch((e: unknown) => {
-      if (isNodeError(e, "ENOENT")) return [];
-      throw e;
-    });
-    for (const owner of owners) {
-      const entry = await this.lookup(owner);
+    const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+    let ref = naturalRef(createHash("sha256").update(JSON.stringify(stableIdentity)).digest("hex"));
+    const set = importEntities[identity[0]!];
+    for (const e of await this.pending()) {
       if (
-        entry &&
-        (entry.state === "succeeded" ||
-          entry.state === "rejected" ||
-          ((entry.state === "outcome_unknown" || entry.state === "executing") && (await reconcile(entry))))
-      ) {
-        await this.releaseImportClaim(digest, owner);
-      } else {
-        throw new InputError(
-          "Результат предыдущей записи по этому документу или артикулу ещё не установлен. Проверьте операцию " +
-            owner +
-            " через write.operation.status.",
-        );
+        e.entitySet !== set ||
+        ((e.importKey || e.importClaim) && (e.importKey || e.importClaim) !== key && e.refKey !== ref)
+      )
+        continue;
+      const found = await reconcile(e);
+      if (found) {
+        WriteOperationJournal.sent.delete(this.namespace + "/" + e.operationId);
+        if (
+          e.importKey === key ||
+          e.importClaim === key ||
+          e.refKey === ref ||
+          e.requestHash === requestHash
+        ) {
+          throw new ReconciledImport(found);
+        }
+        continue;
       }
+      throw new InputError(
+        "Результат предыдущей записи ещё не установлен. Проверьте операцию " +
+          e.operationId +
+          " через write.operation.status.",
+      );
     }
-    if (!confirmation) return work();
-    const { id, hash } = confirmation;
-    const entry = await this.lookup(id);
-    // Незаписываемые предпросмотры (сравнение или ещё нет артикула) объяснит сам инструмент.
-    // При попытке POST execute обязательно проверит наличие подтверждённой записи журнала.
-    if (!entry) return work();
-    if (entry.state !== "prepared" || entry.requestHash !== hash)
-      throw new InputError("Параметры подтверждения отличаются от предпросмотра или операция уже выполнена.");
-    const temporary = await mkdtemp(join(this.directory, ".import-"));
-    try {
-      await writeFile(join(temporary, id), "", { mode: 0o600 });
-      try {
-        await rename(temporary, path);
-      } catch (e) {
-        if (!isNodeError(e, "EEXIST") && !isNodeError(e, "ENOTEMPTY")) throw e;
+    const legacy = this.legacy.find(
+      (e) => e.entitySet === set && e.refKey && (e.importClaim === key || e.requestHash === requestHash),
+    );
+    if (legacy?.refKey) ref = legacy.refKey;
+    // Удалённая карточка или отозванная СНТ продолжает занимать свой Ref_Key в 1С.
+    const occupied = new Set(retired);
+    while (occupied.delete(ref)) ref = naturalRef(createHash("sha256").update(ref).digest("hex"));
+    if (confirmation) {
+      const e = await this.lookup(confirmation.id);
+      if (e && ((e.state !== "prepared" && !canRetryUnsent(e)) || e.requestHash !== confirmation.hash))
         throw new InputError(
-          "Результат предыдущей записи по этому документу или артикулу ещё не установлен. Повторите проверку статуса.",
+          "Параметры подтверждения отличаются от предпросмотра или операция уже выполнена.",
         );
-      }
-    } finally {
-      await rm(temporary, { recursive: true, force: true });
+      if (e?.importKey && e.refKey !== ref)
+        throw new InputError(
+          "Запись по естественному ключу изменилась после согласования. Нужен новый предпросмотр.",
+        );
+      if (e && (canRetryUnsent(e) || !e.importKey))
+        await this.replace({ ...e, state: "prepared", importKey: key, refKey: ref });
     }
-    try {
-      await this.replace({ ...entry, importClaim: digest });
-      return await work();
-    } finally {
-      const saved = await this.read(id);
-      if (saved.state !== "executing" && saved.state !== "outcome_unknown")
-        await this.releaseImportClaim(digest, id);
-    }
+    return this.scope.run({ key, ref }, work);
   }
 
   async prepare(
@@ -160,6 +190,7 @@ export class WriteOperationJournal {
     await this.pruneExpired();
 
     const now = new Date().toISOString();
+    const scope = this.scope.getStore();
     const entry: JournalEntry = {
       version: 1,
       operationId,
@@ -168,9 +199,18 @@ export class WriteOperationJournal {
       payloadHash: this.payloadHash(entitySet, payload),
       requestHash,
       state: "prepared",
+      ...agreedSeries(entitySet, payload),
       createdAt: now,
       updatedAt: now,
-      ...(refKey ? { refKey } : {}),
+      ...(scope
+        ? {
+            importKey: scope.key,
+            refKey: scope.ref,
+            agreedFingerprint: importFingerprint(entitySet, payload),
+          }
+        : refKey
+          ? { refKey }
+          : {}),
     };
 
     try {
@@ -197,9 +237,9 @@ export class WriteOperationJournal {
     if (existingResult !== undefined) return existingResult;
 
     const lockPath = this.lockPath(operationId);
-    let lock: Awaited<ReturnType<typeof open>>;
+    let lock: Awaited<ReturnType<typeof open>> | undefined;
     try {
-      lock = await open(lockPath, "wx", 0o600);
+      if (!entry.importKey) lock = await open(lockPath, "wx", 0o600);
     } catch (error) {
       if (!isNodeError(error, "EEXIST")) throw error;
       entry = await this.read(operationId);
@@ -220,13 +260,14 @@ export class WriteOperationJournal {
       entry = {
         ...entry,
         state: "executing",
-        ...(entitySet === "Document_СНТ" && payload.ВидОперации === "Ввоз"
-          ? { agreedSnt: resultSummary(payload) }
-          : {}),
+        ...(this.scope.getStore() ? { importKey: this.scope.getStore()!.key } : {}),
+        ...agreedSeries(entitySet, payload),
         updatedAt: new Date().toISOString(),
         ...(check ? { check } : {}),
       };
       await this.replace(entry);
+      const pendingKey = this.namespace + "/" + operationId;
+      WriteOperationJournal.sent.set(pendingKey, entry);
       requestStarted = true;
 
       let result: T;
@@ -238,7 +279,9 @@ export class WriteOperationJournal {
           ...entry,
           state: rejected ? "rejected" : "outcome_unknown",
           updatedAt: new Date().toISOString(),
-          ...(cause instanceof ODataError ? { errorKind: cause.kind } : {}),
+          ...(cause instanceof ODataError
+            ? { errorKind: cause.notForwarded ? "not_forwarded" : cause.kind }
+            : {}),
         };
         try {
           await this.replace(failed);
@@ -246,7 +289,11 @@ export class WriteOperationJournal {
           throw this.unknownResult(operationId, journalError);
         }
         await rm(lockPath, { force: true }).catch(() => undefined);
-        if (rejected) throw cause;
+        if (rejected) {
+          WriteOperationJournal.sent.delete(pendingKey);
+          throw cause;
+        }
+        WriteOperationJournal.sent.set(pendingKey, failed);
         throw this.unknownResult(operationId, cause);
       }
 
@@ -254,7 +301,7 @@ export class WriteOperationJournal {
         ...entry,
         state: "succeeded",
         updatedAt: new Date().toISOString(),
-        result: resultSummary(entitySet === "Document_СНТ" ? { ...payload, ...result } : result),
+        ...recordedResult(entry, result),
       };
       try {
         await this.replace(completed);
@@ -263,12 +310,13 @@ export class WriteOperationJournal {
         throw this.unknownResult(operationId, journalError);
       }
       await rm(lockPath, { force: true }).catch(() => undefined);
+      WriteOperationJournal.sent.delete(pendingKey);
       return result;
     } catch (error) {
       if (!requestStarted) await rm(lockPath, { force: true }).catch(() => undefined);
       throw error;
     } finally {
-      await lock.close().catch(() => undefined);
+      await lock?.close().catch(() => undefined);
     }
   }
 
@@ -332,9 +380,9 @@ export class WriteOperationJournal {
       ...entry,
       state: "succeeded",
       updatedAt: new Date().toISOString(),
-      result: { ...resultSummary(result), ...entry.agreedSnt },
+      ...recordedResult(entry, result),
     });
-    if (entry.importClaim) await this.releaseImportClaim(entry.importClaim, operationId);
+    WriteOperationJournal.sent.delete(this.namespace + "/" + operationId);
     await rm(this.lockPath(operationId), { force: true }).catch(() => undefined);
   }
 
@@ -351,6 +399,7 @@ export class WriteOperationJournal {
       errorKind: "not_applied",
       updatedAt: new Date().toISOString(),
     });
+    WriteOperationJournal.sent.delete(this.namespace + "/" + operationId);
     await rm(this.lockPath(operationId), { force: true }).catch(() => undefined);
   }
 
@@ -362,8 +411,9 @@ export class WriteOperationJournal {
   async settled(
     operationId: string,
     requestHash: string,
-  ): Promise<{ entitySet: string; result: Record<string, string> } | undefined> {
-    const entry = await this.lookup(operationId);
+    known?: JournalEntry,
+  ): Promise<{ entitySet: string; result: Record<string, string>; problem?: string } | undefined> {
+    const entry = known ?? (await this.lookup(operationId));
     if (!entry || entry.state === "prepared") return undefined;
     if (entry.database !== this.database || entry.requestHash !== requestHash) {
       throw new InputError(
@@ -371,7 +421,11 @@ export class WriteOperationJournal {
       );
     }
     this.resultForExisting(entry); // неизвестный/отклонённый исход — ошибкой
-    return { entitySet: entry.entitySet, result: entry.result ?? {} };
+    return {
+      entitySet: entry.entitySet,
+      result: entry.result ?? {},
+      ...(entry.problem ? { problem: entry.problem } : {}),
+    };
   }
 
   private resultForExisting<T extends ODataEntity>(entry: JournalEntry): T | undefined {
@@ -513,12 +567,7 @@ export class WriteOperationJournal {
             const entry = JSON.parse(await readFile(join(this.directory, file), "utf8")) as JournalEntry;
             const age = now - Date.parse(entry.updatedAt);
             const uncertain = entry.state === "executing" || entry.state === "outcome_unknown";
-            if (
-              !(entry.importClaim && (uncertain || entry.state === "prepared")) &&
-              age > (uncertain ? UNCERTAIN_RETENTION_MS : TERMINAL_RETENTION_MS)
-            ) {
-              if (entry.importClaim && !uncertain && entry.state !== "prepared")
-                await this.releaseImportClaim(entry.importClaim, entry.operationId);
+            if (age > (uncertain ? UNCERTAIN_RETENTION_MS : TERMINAL_RETENTION_MS)) {
               await remove(file);
               await remove(`${id}.lock`);
               return;
@@ -584,8 +633,28 @@ export class WriteOperationJournal {
   }
 }
 
+// UUIDv8 из естественного ключа. Две установки получают тот же уникальный первичный ключ 1С.
+function naturalRef(hash: string): string {
+  const bytes = Buffer.from(hash.slice(0, 32), "hex");
+  bytes[6] = (bytes[6]! & 15) | 128;
+  bytes[8] = (bytes[8]! & 63) | 128;
+  const h = bytes.toString("hex");
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
+}
+
+export function canRetryUnsent(entry: JournalEntry) {
+  return (
+    !!entry.importKey &&
+    entry.state === "rejected" &&
+    (entry.errorKind === "not_forwarded" || entry.errorKind === "rate_limit")
+  );
+}
+
 function isDefinitiveRejection(error: unknown): boolean {
-  return error instanceof ODataError && ["auth", "not_found", "bad_request"].includes(error.kind);
+  return (
+    error instanceof ODataError &&
+    (error.notForwarded || ["auth", "not_found", "bad_request", "rate_limit"].includes(error.kind))
+  );
 }
 
 function isNodeError(error: unknown, code: string): error is NodeJS.ErrnoException {
@@ -610,16 +679,64 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
+function agreedSeries(entitySet: string, payload: ODataEntity) {
+  return entitySet === "Document_СНТ" && payload.ВидОперации === "Ввоз"
+    ? {
+        agreedSnt: resultSummary(payload),
+        series: String(payload.Организация_Key) + "/" + String(payload.Date).slice(0, 4),
+      }
+    : {};
+}
+
 function resultSummary(result: ODataEntity): Record<string, string> {
   const summary: Record<string, string> = {};
   for (const key of ["Ref_Key", "Code", "Number", "НомерСНТ"] as const) {
     const value = result[key];
     if (typeof value === "string") summary[key] = value;
   }
-  if (result.ВидОперации === "Ввоз" && result.НомерСНТ) {
+  if (result.ВидОперации === "Импорт" || (result.ВидОперации === "Ввоз" && result.НомерСНТ)) {
     summary.Date = String(result.Date ?? "").slice(0, 10);
+    if (result.ВалютаКод) summary.ВалютаКод = String(result.ВалютаКод);
     if (result.СуммаДокумента != null) summary.СуммаДокумента = String(result.СуммаДокумента);
     if (typeof result.Posted === "boolean") summary.Posted = String(result.Posted);
   }
   return summary;
+}
+
+export function importDifference(entry: JournalEntry, actual: ODataEntity): string | undefined {
+  if (!entry.agreedFingerprint && !entry.agreedSnt) return undefined;
+  const agreedNumber = entry.agreedSnt?.НомерСНТ;
+  const number = String(actual.НомерСНТ ?? "");
+  if (agreedNumber && agreedNumber !== number)
+    return (
+      "В 1С записана СНТ № " +
+      (number || "(не указан)") +
+      ". В карточке согласована СНТ № " +
+      agreedNumber +
+      ". Сверьте документы перед продолжением."
+    );
+  if (entry.agreedFingerprint && entry.agreedFingerprint !== importFingerprint(entry.entitySet, actual))
+    return "Строки или реквизиты найденной записи 1С отличаются от согласованных. Сверьте запись и подтвердите актуальные данные.";
+  return undefined;
+}
+function recordedResult(entry: JournalEntry, actual: ODataEntity) {
+  const problem = importDifference(entry, actual);
+  return { result: resultSummary(actual), ...(problem ? { problem } : {}) };
+}
+
+export function importFactFields(row: ODataEntity) {
+  return {
+    ...(row.ВалютаКод ? { currency: String(row.ВалютаКод) } : {}),
+    ...(row.НомерСНТ ? { sntNumber: String(row.НомерСНТ) } : {}),
+    ...(row.Date ? { date: String(row.Date).slice(0, 10) } : {}),
+    ...(row.СуммаДокумента != null ? { total: Number(row.СуммаДокумента) } : {}),
+    ...(row.Posted != null ? { posted: String(row.Posted) === "true" } : {}),
+  };
+}
+
+/** Запись стала видна по Ref_Key между поиском по реквизитам и самим POST. */
+export class ReconciledImport extends Error {
+  constructor(readonly actual: ODataEntity) {
+    super("Запись найдена по ссылке в 1С.");
+  }
 }

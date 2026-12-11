@@ -1,3 +1,4 @@
+import { importEntities } from "../tools/import-state.js";
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -180,7 +181,11 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         let replay: CallToolResult | undefined;
         const checked = await guard(name, async () => {
           const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
-          const settled = await conn.client.operationSettled(operationId, requestHash);
+          const settled = await conn.client.operationSettled(
+            operationId,
+            requestHash,
+            name in importEntities,
+          );
           if (settled) {
             // Повтор создания документа: та же карточка, что у записи, — если документ читается.
             let card: Record<string, unknown> = {};
@@ -189,6 +194,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
             if (importDraft && original.НомерСНТ && original.Date && original.СуммаДокумента) {
               card = {
                 sntNumber: original.НомерСНТ,
+                ...(original.ВалютаКод ? { currency: original.ВалютаКод } : {}),
                 date: original.Date,
                 total: Number(original.СуммаДокумента),
                 ...(original.Posted ? { posted: original.Posted === "true" } : {}),
@@ -218,6 +224,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
                 ? { currency: "RUB" }
                 : {}),
               ...card,
+              ...(settled.problem ? { problem: settled.problem } : {}),
               ...(importDraft && settled.result.НомерСНТ ? { sntNumber: settled.result.НомерСНТ } : {}),
               operationId,
             });

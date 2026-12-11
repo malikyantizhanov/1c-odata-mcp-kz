@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { guard } from "./_shared.js";
+import { ReconciledImport, importFactFields } from "../odata/write-journal.js";
+import { guard, ok } from "./_shared.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
 
@@ -12,7 +13,7 @@ export function importTool(
   ctx: ServerContext,
   name: string,
   args: { database?: string | undefined; confirm: boolean } & Record<string, unknown>,
-  work: (conn: Connection) => Promise<CallToolResult>,
+  work: (conn: Connection, identity: string[], confirm: boolean) => Promise<CallToolResult>,
 ) {
   return guard(name, async () => {
     const conn = ctx.db(args.database);
@@ -24,16 +25,41 @@ export function importTool(
           : name === "write.catalog.copy_import_item"
             ? ["article"]
             : [];
-    const run = () =>
-      fields.length
-        ? conn.client.withImportClaim(
-            [name, ...fields.map((k) => String(args[k]).trim().normalize().toUpperCase())],
-            args.confirm,
-            () => work(conn),
-          )
-        : work(conn);
+    const identity = [name, ...fields.map((k) => stringOf(args[k]).normalize().toUpperCase())];
+    const run = async () => {
+      try {
+        return await work(conn, identity, args.confirm);
+      } catch (error) {
+        if (!(error instanceof ReconciledImport)) throw error;
+        const actual = error.actual;
+        const fact = await work(conn, identity, false).catch(() => undefined);
+        if (fact?.structuredContent?.existing) {
+          const problem = args.confirm ? await conn.client.agreedImportDifference(actual) : undefined;
+          return ok({ ...fact.structuredContent, dryRun: !args.confirm, ...(problem ? { problem } : {}) });
+        }
+        return ok({
+          existing: true,
+          created: false,
+          ready: false,
+          dryRun: !args.confirm,
+          ref: actual.Ref_Key,
+          number: actual.Number,
+          code: actual.Code,
+          ...importFactFields(actual),
+          payload: actual,
+          problem:
+            "В 1С найдена предыдущая запись " +
+            stringOf(actual.НомерСНТ || actual.Number || actual.Code) +
+            " по ссылке. Сверьте её реквизиты с накладной.",
+        });
+      }
+    };
     if (!args.confirm) return run();
-    const key = conn.cfg.baseUrl;
+    // Номера СНТ одной базы назначаются последовательно. Остальные записи независимы по ключу.
+    const key = JSON.stringify([
+      conn.cfg.baseUrl,
+      name === "write.snt.create_import_draft" ? name : identity,
+    ]);
     const result = (confirmations.get(key) ?? Promise.resolve()).then(run);
     const finished = result.then(
       () => {},
@@ -137,29 +163,6 @@ export const invoiceLineSchema = z.object({
   grossKg: z.number().positive(),
 });
 type InvoiceLine = z.infer<typeof invoiceLineSchema>;
-
-export function invoiceSources(doc: ODataEntity) {
-  const marker = /(?:Источник поступления:\s*)?ТОРГ-12 № ([^\r\n]+?) от (\d{4}-\d{2}-\d{2})(?=[\s,;.)]|$)/giu;
-  const matches = [...stringOf(doc.Комментарий).matchAll(marker)];
-  const saved = matches.find((m) => /^Источник/i.test(m[0])) ?? matches[0];
-  const comment = saved ? { number: saved[1]!, date: saved[2]! } : undefined;
-  const number = stringOf(doc.НомерВходящегоДокумента),
-    date = stringOf(doc.ДатаВходящегоДокумента).slice(0, 10);
-  const header =
-    doc.ВидВходящегоДокумента !== "СНТ" && number && date && !date.startsWith("0001")
-      ? { number, date }
-      : undefined;
-  return {
-    comment,
-    header,
-    conflict: !!(header && comment && (header.number !== comment.number || header.date !== comment.date)),
-  };
-}
-
-export function invoiceIdentity(doc: ODataEntity) {
-  const { header, comment } = invoiceSources(doc);
-  return header ?? comment;
-}
 
 export function invoiceOrder(lines: InvoiceLine[]) {
   return (

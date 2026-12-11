@@ -4,7 +4,8 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { vatKey, vatPercent, isWithoutVat } from "./write-kz.js";
+import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
@@ -249,6 +250,14 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         };
         const continuous = continuousSntNumbers(sample);
         const includesVat = sale["СуммаВключаетНДС"] === true;
+        const rateRefs = goods.map((g) => g.СтавкаНДС_Key).filter(isRef);
+        const rates = new Map(
+          (await fetchByKeys(conn.client, "Catalog_СтавкиНДС", rateRefs)).rows.map((r) => [
+            str(r.Ref_Key),
+            vatKey(str(r.Description)),
+          ]),
+        );
+
         const missing: string[] = [];
         const rows = goods.map((g, i) => {
           const match = baseRows.get(guidOf(str(g["Номенклатура_Key"])));
@@ -276,8 +285,26 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
             ОборотПоРеализации: without,
             Сумма: money(without + vat),
           };
-          if (isRef(g["СтавкаНДС_Key"])) row["СтавкаНДС_Key"] = g["СтавкаНДС_Key"];
-          if ("СуммаНДС" in base) row["СуммаНДС"] = vat;
+          const rateRef = str(g.СтавкаНДС_Key);
+          const rate = isRef(rateRef)
+            ? rates.get(rateRef)
+            : g.БезНДС === true || sale.УчитыватьНДС === false
+              ? "без ндс"
+              : g.СтавкаНДСЧисло != null && g.БезНДС === false
+                ? str(g.СтавкаНДСЧисло) + "%"
+                : undefined;
+          if (
+            !rate ||
+            (!isWithoutVat(rate) && !/^\d+(?:[.,]\d+)?%$/.test(rate)) ||
+            (vat !== 0 && vatPercent(rate) === 0) ||
+            (g.СтавкаНДСЧисло != null && Number(g.СтавкаНДСЧисло) !== vatPercent(rate)) ||
+            (typeof g.БезНДС === "boolean" && g.БезНДС !== isWithoutVat(rate))
+          )
+            throw new InputError("Сверьте ставку и сумму НДС строки реализации " + (i + 1) + ".");
+          row.СтавкаНДС_Key = rateRef || EMPTY_GUID;
+          row.СуммаНДС = vat;
+          row.СтавкаНДСЧисло = vatPercent(rate);
+          row.БезНДС = isWithoutVat(rate);
           grouped[section].push(row);
           return row;
         });

@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import type { ODataEntity } from "../types/odata.js";
 
+export const importEntities: Record<string, string> = {
+  "write.snt.create_import_draft": "Document_СНТ",
+  "write.purchase.create_import_receipt": "Document_ПоступлениеТоваровУслуг",
+  "write.catalog.copy_import_item": "Catalog_Номенклатура",
+};
+
 export const receiptHeaderFields = [
   "Организация_Key",
   "Контрагент_Key",
@@ -139,6 +145,136 @@ export function sntFingerprint(doc: ODataEntity, header: string[]) {
   ];
   return digest([
     values(doc, header),
+    (Array.isArray(doc.СведенияОГрузе) ? (doc.СведенияОГрузе as ODataEntity[]) : []).map((r) =>
+      Object.entries(r)
+        .filter(([k]) => k !== "Ref_Key" && !k.includes("@") && !k.startsWith("odata."))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key]) => [key, ...values(r, [key])]),
+    ),
     ...["ТоварыВС", "ТоварыЭкспортныйКонтроль", "Товары"].map((section) => rows(doc, section, keys)),
   ]);
+}
+
+export const recipientFields = [
+  "Получатель",
+  "Получатель_Type",
+  "Грузополучатель",
+  "Грузополучатель_Type",
+  "ПолучательИдентификатор",
+  "ПолучательНаименование",
+  "ГрузополучательИдентификатор",
+  "ГрузополучательНаименование",
+  "АдресДоставки",
+  "СкладДоставкиИдентификатор",
+  "СкладПолучатель",
+  "СкладПолучатель_Type",
+  "ИдентификаторТерриторииСЭЗ",
+  "КодОГДПолучателя",
+  "УдалитьПунктВвозаВывоза",
+];
+export const supplierFields = [
+  "ПоставщикНаименование",
+  "ПоставщикИдентификатор",
+  "ГрузоотправительНаименование",
+  "ГрузоотправительИдентификатор",
+  "АдресОтправки",
+  "СкладОтправкиИдентификатор",
+  "КодОГДПоставщика",
+];
+export const termsFields = [
+  "ДоговорПоставкиДата",
+  "ДоговорПоставкиНомер",
+  "ДоговорПоставкиУсловияОплаты",
+  "ДоговорПоставкиУсловияПоставки",
+  "УникальныйНомерВалютногоКонтроля",
+];
+
+export const sntHeaderFields = [
+  ...recipientFields,
+  ...supplierFields,
+  ...termsFields,
+  "НомерСНТ",
+  "Date",
+  "ДатаОтгрузкиТовара",
+  "Статус",
+  "Состояние",
+  "ТипСНТ",
+  "Направление",
+  "ВидОперации",
+  "ВидВвоза",
+  "Валюта_Key",
+  "ВалютаКод",
+  "КурсВалюты",
+  "Организация_Key",
+  "Контрагент_Key",
+  "ДоговорПоставки_Key",
+  "Поставщик",
+  "Грузоотправитель",
+  "ПоставщикНерезидент",
+  "ГрузоотправительНерезидент",
+  "ПолучательНерезидент",
+  "ГрузополучательНерезидент",
+  "Поставщик_Type",
+  "Грузоотправитель_Type",
+  "ПоставщикКодСтраны",
+  "ПоставщикКодСтраныОтправки",
+  "ГрузоотправительКодСтраныОтправки",
+  "ПолучательКодСтраны",
+  "ПолучательКодСтраныДоставки",
+  "ГрузополучательКодСтраныДоставки",
+  "ГрузополучательКодСтраныОтправки",
+  "ДокументОснование",
+  "ДокументОснование_Type",
+  "СуммаДокумента",
+  "ЕстьТоварыЭК",
+  "АвтомобильныйТранспорт",
+  "Перевозчик",
+  "НомерТС",
+  "ГосномерПрицепа",
+  "Водитель",
+];
+export const sntState = (doc: ODataEntity) => sntFingerprint(doc, sntHeaderFields);
+
+export function invoiceSources(doc: ODataEntity) {
+  const marker = /(?:Источник поступления:\s*)?ТОРГ-12 № ([^\r\n]+?) от (\d{4}-\d{2}-\d{2})(?=[\s,;.)]|$)/giu;
+  const matches = [...String(doc.Комментарий ?? "").matchAll(marker)];
+  const saved = matches.find((m) => /^Источник/i.test(m[0])) ?? matches[0];
+  const comment = saved ? { number: saved[1]!, date: saved[2]! } : undefined;
+  const number = String(doc.НомерВходящегоДокумента ?? "").trim(),
+    date = String(doc.ДатаВходящегоДокумента ?? "").slice(0, 10);
+  const header =
+    doc.ВидВходящегоДокумента !== "СНТ" && number && date && !date.startsWith("0001")
+      ? { number, date }
+      : undefined;
+  return {
+    comment,
+    header,
+    conflict: !!(header && comment && (header.number !== comment.number || header.date !== comment.date)),
+  };
+}
+
+export function invoiceIdentity(doc: ODataEntity) {
+  const { header, comment } = invoiceSources(doc);
+  return header ?? comment;
+}
+
+export function importFingerprint(entitySet: string, doc: ODataEntity) {
+  if (entitySet === "Document_СНТ") return sntState(doc);
+  if (entitySet === "Document_ПоступлениеТоваровУслуг")
+    return digest([receiptFingerprint(doc), invoiceIdentity(doc), invoiceSources(doc).conflict]);
+  return digest(
+    values(doc, [
+      "Артикул",
+      "Description",
+      "НаименованиеПолное",
+      "КодТНВЭД",
+      "ВидНДСПриИмпорте",
+      "Parent_Key",
+      "НоменклатурнаяГруппа_Key",
+      "БазоваяЕдиницаИзмерения_Key",
+      "СтавкаНДС_Key",
+      "ВидНоменклатуры_Key",
+      "КоэффициентРасчетаОблагаемойБазыАкциза",
+    ]),
+  );
 }

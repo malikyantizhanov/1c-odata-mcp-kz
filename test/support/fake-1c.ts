@@ -490,6 +490,10 @@ export type FakeEntityMeta = {
   navigations?: Array<{ name: string; toType: string; collection: boolean }>;
 };
 
+// Два клиента одного Store видят одну публикацию, независимые базы имеют разные URL.
+const storeUrls = new WeakMap<Store, string>();
+let nextDatabase = 0;
+
 export function fake1C(
   opts: {
     writable?: boolean;
@@ -519,6 +523,7 @@ export function fake1C(
   } = {},
 ) {
   const store = opts.store ?? baseStore();
+  if (!storeUrls.has(store)) storeUrls.set(store, "https://1c.test/odata/base-" + ++nextDatabase + "/");
   const behavior: Behavior = {
     timeoutMs: 1000,
     retries: 0,
@@ -535,7 +540,7 @@ export function fake1C(
   const conn = new Connection(
     {
       name: "default",
-      baseUrl: "https://1c.test/odata/",
+      baseUrl: storeUrls.get(store)!,
       username: "u",
       password: "p",
       writable: opts.writable ?? true,
@@ -741,6 +746,12 @@ export function fake1C(
       const err = failNext?.(set);
       if (err) throw err;
       const ref = (body?.["Ref_Key"] as string) ?? id(900 + ++counter);
+      if ((store[set] ?? []).some((row) => row.Ref_Key === ref))
+        throw new ODataError({
+          kind: "bad_request",
+          status: 409,
+          message: "Объект с таким Ref_Key уже существует",
+        });
       const created: Row = { ...body, Ref_Key: ref };
       if (set.startsWith("Document_")) created["Number"] = String(++counter).padStart(11, "0");
       else created["Code"] = String(++counter).padStart(11, "0");

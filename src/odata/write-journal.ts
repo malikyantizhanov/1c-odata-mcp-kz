@@ -51,6 +51,7 @@ export interface JournalEntry {
   series?: string;
   agreedFingerprint?: string;
   standardReceipt?: true;
+  edvsCatalog?: { item: string; field: string; hash: string }[]; // Проверка незавершённого заполнения номенклатуры.
   basisFingerprint?: string;
   problem?: string;
   agreedSnt?: Record<string, string>;
@@ -246,6 +247,7 @@ export class WriteOperationJournal {
     payload: Record<string, unknown>,
     requestHash: string,
     refKey?: string,
+    edvsCatalog?: JournalEntry["edvsCatalog"],
   ): Promise<void> {
     this.validateOperationId(operationId);
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
@@ -262,6 +264,7 @@ export class WriteOperationJournal {
       requestHash,
       state: "prepared",
       ...agreedSeries(entitySet, payload),
+      ...(edvsCatalog?.length ? { edvsCatalog } : {}),
       ...(!scope && entitySet === "Document_ПоступлениеТоваровУслуг" && payload.ВидОперации !== "Импорт"
         ? { standardReceipt: true as const }
         : {}),
@@ -479,11 +482,12 @@ export class WriteOperationJournal {
    * Результат неизвестной операции выяснен сверкой с 1С (объект найден по метке):
    * фиксируем успех, чтобы повторное подтверждение вернуло ссылку, а не блокировалось.
    */
-  async reconcile(operationId: string, result: ODataEntity): Promise<void> {
+  async reconcile(operationId: string, result: ODataEntity, edvsCatalogComplete = false): Promise<void> {
     const entry = await this.read(operationId);
-    if (entry.state === "succeeded") return;
+    if (entry.state === "succeeded" && !(edvsCatalogComplete && entry.edvsCatalog)) return;
     await this.replace({
       ...entry,
+      ...(edvsCatalogComplete ? { edvsCatalog: undefined } : {}),
       state: "succeeded",
       updatedAt: new Date().toISOString(),
       ...recordedResult(entry, result),

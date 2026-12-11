@@ -1,8 +1,8 @@
 import { InputError } from "../errors.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import type { EntityMeta, MetadataMap, ODataEntity as Row } from "../types/odata.js";
-import { validTn } from "./edvs-answers.js";
-import { EDVS, buildEdvs, ref, rows, str, type Plan, type Snapshot } from "./edvs-plan.js";
+import { validGtin, validTn } from "./edvs-answers.js";
+import { EDVS, ZERO, buildEdvs, ref, rows, str, type Plan, type Snapshot } from "./edvs-plan.js";
 
 const hash = (value: unknown) => fingerprintWriteInput("ЭДВС", { value });
 export function version(plan: Plan, postings: Row[]) {
@@ -81,12 +81,7 @@ function validateCodes(row: Row, sample: Row, d: Snapshot, label: string) {
     throw new InputError(label + " — проверьте десятизначный код ТН ВЭД.");
   if (row.GTIN !== sample.GTIN && row.GTIN) {
     const v = str(row.GTIN);
-    const sum = v
-      .split("")
-      .reverse()
-      .reduce((n, x, i) => n + Number(x) * (i % 2 ? 3 : 1), 0);
-    if (!/^(?:\d{8}|\d{12,14})$/.test(v) || sum % 10)
-      throw new InputError(label + " — проверьте длину и контрольную цифру GTIN.");
+    if (!validGtin(v)) throw new InputError(label + " — проверьте длину и контрольную цифру GTIN.");
   }
   if (row.ГСВС_Key !== sample.ГСВС_Key || row.СоставнойКодГСВС !== sample.СоставнойКодГСВС) {
     if (
@@ -96,6 +91,32 @@ function validateCodes(row: Row, sample: Row, d: Snapshot, label: string) {
     )
       throw new InputError(label + " — ссылка и составной код ГСВС должны совпадать со справочником 1С.");
   }
+}
+
+// Согласие на запись относится к полю конкретной номенклатуры. Значение берём из проверяемых строк.
+export function catalogForDocument(normal: Plan, approved: Plan): Plan {
+  const all = [...rows(approved.document.Товары), ...rows(approved.document.ИсходныеТовары)];
+  const next = (normal.catalogChanges ?? []).flatMap((change) => {
+    const lines = all.filter((r) => r.Товар === change.item);
+    if (!lines.length) return [];
+    if (change.field === "ПризнакУчетаНаВиртуальномСкладе")
+      return lines.every((r) => !ref(r.ИсточникПроисхождения_Key)) ? [change] : [];
+    const values = new Set(lines.map((r) => str(r[change.field])));
+    const [value] = values;
+    if (values.size !== 1 || !value || value === ZERO)
+      throw new InputError(
+        change.name + " — для записи поля «" + change.field + "» в справочник согласуйте одно значение.",
+      );
+    return [{ ...change, value }];
+  });
+  const catalogChanges = next.length ? next : undefined;
+  if (
+    hash(approved.catalogChanges) !== hash(normal.catalogChanges) &&
+    hash(approved.catalogChanges) !== hash(catalogChanges)
+  )
+    throw new InputError("Состав записи в справочник не подтверждён. Уточните реквизиты в форме.");
+  const { catalogChanges: _previous, ...plan } = approved;
+  return catalogChanges ? { ...plan, catalogChanges } : plan;
 }
 
 export function validateEditedPlan(d: Snapshot, normal: Plan, approved: Plan, meta: MetadataMap) {
@@ -111,8 +132,7 @@ export function validateEditedPlan(d: Snapshot, normal: Plan, approved: Plan, me
     throw new InputError("Проверьте строку изделия и партии комплектующих.");
   if (hash(approved.reviewItems ?? []) !== hash(normal.reviewItems ?? []))
     throw new InputError("Список комплектующих для проверки происхождения изменился. Обновите карточку.");
-  if (hash(approved.catalogChanges) !== hash(normal.catalogChanges))
-    throw new InputError("Изменилась строка записи в справочник. Согласуйте реквизит через вопрос в форме.");
+
   compareFields(
     doc,
     normal.document,

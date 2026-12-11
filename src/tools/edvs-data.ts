@@ -20,12 +20,13 @@ import {
   rows,
   str,
   validateKit,
+  componentKey,
   type Plan,
   type OriginChoice,
 } from "./edvs-plan.js";
 
 import { goodsAnswer, replacementName, resolveEdvsFields } from "./edvs-answers.js";
-import { validateEditedPlan, version } from "./edvs-edit.js";
+import { catalogForDocument, validateEditedPlan, version } from "./edvs-edit.js";
 import { linkedSource } from "./edvs-source.js";
 
 const WH = "Catalog_ВиртуальныеСклады";
@@ -100,6 +101,7 @@ async function readClassifiers(
   meta: MetadataMap,
   items: Record<string, Row>,
   date: string,
+  suggestions = false,
 ) {
   const register = meta.entities.get("InformationRegister_СведенияОНоменклатуреГСВС");
   const itemField = register?.properties.find((p) =>
@@ -138,6 +140,10 @@ async function readClassifiers(
             .filter((r) => str(r.Period) === latest && Object.hasOwn(r, field))
             .map((r) => (field === "ГСВС_Key" ? ref(r[field]) : str(r[field]))),
         );
+        if (values.size > 1 && suggestions) {
+          card[field] = "";
+          continue;
+        }
         if (values.size > 1)
           throw new InputError(
             "Неоднозначное значение " + field + " на дату ЭДВС для «" + str(card.Description) + "».",
@@ -386,7 +392,7 @@ export async function prepareKitting(
     proposedRows = rows(proposed?.document.ИсходныеТовары),
     itemKeys = [...need.map((r) => str(r.Номенклатура_Key)), ...proposedRows.map((r) => str(r.Товар))];
   for (const [field, value] of Object.entries(req.answers ?? {})) {
-    if (!field.startsWith("edvs_stock_")) continue;
+    if (!field.startsWith("edvs_stock_") && !field.startsWith("edvs_replacement_")) continue;
     const name = replacementName(value);
     if (!name || /^\d+(?:[.,]\d+)?$/.test(name)) continue;
     if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(name)) itemKeys.push(name.toLowerCase());
@@ -450,6 +456,29 @@ export async function prepareKitting(
   // Периодический регистр дополняет данные для ЭДВС. Его поля могут отсутствовать в справочнике.
   const items = Object.fromEntries(Object.entries(catalogItems).map(([key, item]) => [key, { ...item }]));
   await readClassifiers(conn, meta, items, date);
+  const product = items[str(kit.Номенклатура_Key)] ?? {};
+  const relatedProducts: Row[] = [];
+  if (ref(product.Parent_Key) && (!ref(product.ГСВС_Key) || !str(product.КодТНВЭД))) {
+    const group = (
+      await conn.client.getCollection(
+        ITEMS + buildQuery({ filter: linked("Parent_Key", str(product.Parent_Key)), top: 40 }),
+      )
+    ).value;
+    const peers = Object.fromEntries(
+      group
+        .filter(
+          (r) =>
+            r.Ref_Key &&
+            r.Ref_Key !== kit.Номенклатура_Key &&
+            !r.DeletionMark &&
+            !r.IsFolder &&
+            r.Parent_Key === product.Parent_Key,
+        )
+        .map((r) => [str(r.Ref_Key), { ...r }]),
+    );
+    await readClassifiers(conn, meta, peers, date, true);
+    relatedProducts.push(...Object.values(peers));
+  }
   const requestedGoods = Object.entries(req.answers ?? {})
     .filter(([k]) => k.startsWith("edvs_goods_"))
     .map(([, v]) => goodsAnswer(v));
@@ -475,6 +504,7 @@ export async function prepareKitting(
       : byRefs(conn, gsSet, [
           ...[
             ...Object.values(items),
+            ...relatedProducts,
             ...Object.values(sources),
             ...proposedRows,
             ...rows(proposed?.document.Товары),
@@ -501,6 +531,24 @@ export async function prepareKitting(
   const gsMeta = meta.entities.get(gsSet);
   if (gsMeta) {
     const names = gsMeta.properties.map((p) => p.name);
+    const tn = str(req.answers?.["edvs_tn_" + kit.Номенклатура_Key] || product.КодТНВЭД).match(
+      /\d{10}$/u,
+    )?.[0];
+    const codeFields = ["СоставнойКодГСВС", "СоставнойКод", "Code"].filter((f) => names.includes(f));
+    if (tn && !ref(product.ГСВС_Key) && codeFields.length) {
+      const matching = (
+        await conn.client.getCollection(
+          gsSet +
+            buildQuery({
+              filter: or(...codeFields.map((f) => "substringof(" + odataString("-" + tn) + "," + f + ")")),
+              top: 40,
+            }),
+        )
+      ).value;
+      for (const row of matching)
+        if (row.Ref_Key && !row.DeletionMark && codeFields.some((f) => str(row[f]).endsWith("-" + tn)))
+          gsMaster[str(row.Ref_Key)] = row;
+    }
     for (const value of new Set(requestedGoods.filter((v) => !isGuid(v)))) {
       const fields = ["СоставнойКодГСВС", "СоставнойКод", "Code"].filter((f) => names.includes(f));
       if (fields.length)
@@ -533,10 +581,45 @@ export async function prepareKitting(
   ]);
   validateKit(finalKit, org);
   if (str(finalKit.Date) > date) return { status: "review", message: "Дата ЭДВС раньше даты комплектации." };
+  const unitRatios: Record<string, number> = {};
+  const ambiguous = new Set<string>();
+  const addRatio = (item: string, unit: string, factor: unknown) => {
+    const key = componentKey(item, unit),
+      value = Number(factor);
+    if (!item || !unit || !Number.isFinite(value) || value <= 0 || ambiguous.has(key)) return;
+    if (unitRatios[key] !== undefined && unitRatios[key] !== value) {
+      delete unitRatios[key];
+      ambiguous.add(key);
+    } else unitRatios[key] = value;
+  };
+  for (const u of Object.values(unitMaster)) {
+    if (!u.DeletionMark)
+      addRatio(ref(u.Owner_Key || u.Владелец_Key || u.Номенклатура_Key), ref(u.Ref_Key), u.Коэффициент);
+  }
+  // Упаковки со ссылкой на классификатор задают коэффициент только для своего владельца.
+  const packagingSets = Object.keys(req.answers ?? {}).some(
+    (k) => k.startsWith("edvs_stock_") || k.startsWith("edvs_replacement_"),
+  )
+    ? ["Catalog_ЕдиницыИзмерения", "Catalog_УпаковкиЕдиницыИзмерения", "Catalog_УпаковкиНоменклатуры"]
+    : [];
+  for (const set of packagingSets) {
+    const fields = meta.entities.get(set)?.properties.map((p) => p.name) ?? [];
+    const owner = ["Номенклатура_Key", "Owner_Key", "Владелец_Key"].find((f) => fields.includes(f));
+    const u = [
+      "ЕдиницаПоКлассификатору_Key",
+      "ЕдиницаИзмерения_Key",
+      "ЕдиницаИзмеренияПоКлассификатору_Key",
+    ].find((f) => fields.includes(f));
+    if (!owner || !u || !fields.includes("Коэффициент")) continue;
+    for (const row of await collection(conn, set, { filter: or(...ids.map((k) => linked(owner, k))) }))
+      if (!row.DeletionMark) addRatio(ref(row[owner]), ref(row[u]), row.Коэффициент);
+  }
   const snapshot: Snapshot = {
     at: date,
     lotChoices: req.lotChoices,
     kit: finalKit,
+    relatedProducts,
+    unitRatios,
     sender,
     history,
     balances: finalBalances,
@@ -613,8 +696,13 @@ export async function prepareKitting(
   const fresh = { ...normal, basisVersion };
   if (proposed && (!proposed.basisVersion || proposed.basisVersion === basisVersion)) {
     try {
-      const changes = [...fields.notes, ...validateEditedPlan(fields.snapshot, normal, proposed, meta)];
-      return { status: "ready", plan: proposed, ...(changes.length ? { changes } : {}) };
+      const approved = catalogForDocument(normal, proposed);
+      for (const change of approved.catalogChanges ?? []) {
+        if (change.field === "ГСВС_Key" && !directoryGoods[str(change.value)])
+          throw new InputError("ГСВС для записи в номенклатуру не подтверждён справочником 1С.");
+      }
+      const changes = [...fields.notes, ...validateEditedPlan(fields.snapshot, normal, approved, meta)];
+      return { status: "ready", plan: approved, ...(changes.length ? { changes } : {}) };
     } catch (error) {
       if (!(error instanceof InputError)) throw error;
       return { status: "review", message: error.message, currentPlan: fresh };

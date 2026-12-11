@@ -33,6 +33,8 @@ export interface Snapshot {
   esf: Record<string, Row>;
   items: Record<string, Row>;
   unitCodes: Record<string, string>;
+  unitRatios?: Record<string, number>; // Количество базовых единиц для пары номенклатура / единица.
+  relatedProducts?: Row[]; // Кандидаты той же группы только для подсказок в форме.
   goodsCodes: Record<string, string>;
   countryCodes: Record<string, string>;
   kz: string;
@@ -162,6 +164,7 @@ const sourceFields = [
 
 export interface OriginChoice {
   allow_custom?: boolean;
+  input_type?: "number";
   field: string;
   question: string;
   options: { value: string; label: string; hint: string; recommended: boolean }[];
@@ -186,6 +189,79 @@ interface Lot {
   qty: number;
   invoice?: InvoiceLine;
   available?: Batch["available"];
+}
+
+function physicalLots(
+  itemBalances: Row[],
+  item: string,
+  unit: string,
+  lines: Map<string, InvoiceLine>,
+  sources: Snapshot["sources"],
+  hasBatches: boolean,
+) {
+  const eligible = itemBalances.filter(
+    (b) =>
+      b.ЕдиницаИзмерения_Key === unit &&
+      Number.isFinite(Number(b.КоличествоBalance)) &&
+      Number(b.КоличествоBalance) > 0,
+  );
+
+  const lots: Lot[] = [];
+  let incomplete = itemBalances.some(
+    (b) => b.ЕдиницаИзмерения_Key === unit && !Number.isFinite(Number(b.КоличествоBalance)),
+  );
+  for (const b of eligible) {
+    const key = ref(b.ИсточникПроисхождения_Key);
+    const available = {
+      onDate: Number(b.onDate ?? b.КоличествоBalance),
+      now: Number(b.now ?? b.КоличествоBalance),
+    };
+    const source = sources[key],
+      invoice = lines.get(key);
+    if (
+      !key &&
+      !ref(b.ДокументПартии) &&
+      (!b.ДокументПартии_Type || b.ДокументПартии_Type === typeOf("Undefined"))
+    ) {
+      if (!hasBatches) lots.push({ source: {}, key: "", qty: quantity(b.КоличествоBalance), available });
+    } else if (
+      !source ||
+      source.DeletionMark ||
+      source.Номенклатура !== item ||
+      !invoice ||
+      source.ДокументПартии_Type !== typeOf(ESF) ||
+      b.ДокументПартии_Type !== typeOf(ESF) ||
+      b.ДокументПартии !== invoice.batch.ref ||
+      !invoice.lastLine ||
+      !invoice.batch.number ||
+      !invoice.turn ||
+      !str(invoice.row.ПризнакПроисхождения)
+    ) {
+      incomplete = true;
+    } else {
+      lots.push({ source, key, qty: quantity(b.КоличествоBalance), invoice, available });
+    }
+  }
+  return { eligible, incomplete, lots };
+}
+
+// Тот же отбор источника и строки ЭСФ, что и при распределении расхода.
+export function stockByUnit(d: Snapshot) {
+  const lines = invoiceLines(d);
+  const inventory = d.balances.filter(
+    (b) => b.Организация_Key === d.kit.Организация_Key && b.Склад_Key === d.sender.СкладОтправитель_Key,
+  );
+  return (item: string) => {
+    const balances = inventory.filter((b) => b.Номенклатура === item);
+    const hasBatches = balances.some(carriesBatch);
+    const byUnit = new Map<string, number>();
+    for (const u of new Set(balances.map((b) => str(b.ЕдиницаИзмерения_Key)))) {
+      const { lots } = physicalLots(balances, item, u, lines, d.sources, hasBatches);
+      const amount = lots.reduce((n, lot) => n + lot.qty, 0) / 1e6;
+      if (amount) byUnit.set(u, amount);
+    }
+    return { byUnit, hasBatches };
+  };
 }
 
 function allocation(lots: Lot[], remaining: number) {
@@ -369,22 +445,28 @@ export function buildEdvs(d: Snapshot) {
   for (const p of d.postings) {
     if (p.Active === false || p.ExtDimensionDr1 !== productRef) continue;
     const item = str(p.ExtDimensionCr1);
-    const cost = costs.get(item) ?? { sum: 0, qty: 0 };
+    const key = p.edvsUnit ? componentKey(item, p.edvsUnit) : item;
+    const cost = costs.get(key) ?? { sum: 0, qty: 0 };
     cost.sum += cents(p.Сумма);
     cost.qty += quantity(p.КоличествоCr);
-    costs.set(item, cost);
+    costs.set(key, cost);
   }
   const expectedCost = [...costs.values()].reduce((total, p) => total + p.sum, 0);
   const itemsInKit = new Set([...groups.values()].map((g) => g.item));
-  if ([...costs.keys()].some((item) => !itemsInKit.has(item)))
+  if ([...costs.keys()].some((key) => !itemsInKit.has(key.split("/")[0]!)))
     problems.push("В проводках выпуска есть номенклатура, отсутствующая среди комплектующих.");
   for (const { item, unit, qty } of groups.values()) {
     const card = d.items[item] ?? {};
     const prior = previous.get(componentKey(item, unit));
     const name = str(card.Description || prior?.ТоварНаименование);
     const label = name || item;
-    const cost = costs.get(item);
-    if (!cost || cost.qty !== qty || [...groups.values()].some((g) => g.item === item && g.unit !== unit)) {
+    const perUnit = costs.get(componentKey(item, unit));
+    const cost = perUnit ?? costs.get(item);
+    if (
+      !cost ||
+      cost.qty !== qty ||
+      (!perUnit && [...groups.values()].some((g) => g.item === item && g.unit !== unit))
+    ) {
       problems.push("Проводки комплектации не подтверждают стоимость и количество — " + label + ".");
       continue;
     }
@@ -394,52 +476,18 @@ export function buildEdvs(d: Snapshot) {
         b.Склад_Key === d.sender.СкладОтправитель_Key &&
         b.Номенклатура === item,
     );
-    const eligible = itemBalances.filter(
-      (b) =>
-        b.ЕдиницаИзмерения_Key === unit &&
-        Number.isFinite(Number(b.КоличествоBalance)) &&
-        Number(b.КоличествоBalance) > 0,
-    );
-    const hasBatches = itemBalances.some(carriesBatch);
     const priorBatch = lastBatchRow.get(item);
     const lastKey = ref(priorBatch?.ИсточникПроисхождения_Key);
     const last = lines.get(lastKey);
-    const lots: Lot[] = [];
-    let incomplete = itemBalances.some(
-      (b) => b.ЕдиницаИзмерения_Key === unit && !Number.isFinite(Number(b.КоличествоBalance)),
+    const hasBatches = itemBalances.some(carriesBatch);
+    const { eligible, incomplete, lots } = physicalLots(
+      itemBalances,
+      item,
+      unit,
+      lines,
+      d.sources,
+      hasBatches,
     );
-    for (const b of eligible) {
-      const key = ref(b.ИсточникПроисхождения_Key);
-      const available = {
-        onDate: Number(b.onDate ?? b.КоличествоBalance),
-        now: Number(b.now ?? b.КоличествоBalance),
-      };
-      const source = d.sources[key],
-        invoice = lines.get(key);
-      if (
-        !key &&
-        !ref(b.ДокументПартии) &&
-        (!b.ДокументПартии_Type || b.ДокументПартии_Type === typeOf("Undefined"))
-      ) {
-        if (!hasBatches) lots.push({ source: {}, key: "", qty: quantity(b.КоличествоBalance), available });
-      } else if (
-        !source ||
-        source.DeletionMark ||
-        source.Номенклатура !== item ||
-        !invoice ||
-        source.ДокументПартии_Type !== typeOf(ESF) ||
-        b.ДокументПартии_Type !== typeOf(ESF) ||
-        b.ДокументПартии !== invoice.batch.ref ||
-        !invoice.lastLine ||
-        !invoice.batch.number ||
-        !invoice.turn ||
-        !str(invoice.row.ПризнакПроисхождения)
-      ) {
-        incomplete = true;
-      } else {
-        lots.push({ source, key, qty: quantity(b.КоличествоBalance), invoice, available });
-      }
-    }
     lots.sort((a, b) => {
       if (!a.invoice || !b.invoice) return Number(!a.invoice) - Number(!b.invoice);
       return (

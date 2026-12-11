@@ -1,6 +1,7 @@
 import {
   buildEdvs,
-  carriesBatch,
+  componentKey,
+  stockByUnit,
   ref,
   rows,
   str,
@@ -25,6 +26,13 @@ type Answers = Record<string, string>;
 type Option = OriginChoice["options"][number];
 const option = (value: string, label = value): Option => ({ value, label, hint: "", recommended: false });
 export const validTn = (value: string) => /^\d{10}$/.test(value);
+export function validGtin(v: string) {
+  return (
+    /^(?:\d{8}|\d{12,14})$/.test(v) &&
+    [...v].reverse().reduce((sum, digit, i) => sum + Number(digit) * (i % 2 ? 3 : 1), 0) % 10 === 0
+  );
+}
+
 const positive = (value: string) =>
   /^\d+(?:[.,]\d{1,6})?$/.test(value) ? Number(value.replace(",", ".")) : 0;
 
@@ -32,11 +40,26 @@ const fieldFor = (type: string, id: string) => "edvs_" + type + "_" + id;
 type Ask = (field: string, question: string, options?: Option[]) => void;
 type UpdateDirectory = (sku: string, name: string, field: string, value: string | boolean) => void;
 
+function ratioToBase(d: Snapshot, sourceParts: ReturnType<typeof rows>, sku: string, unit: string) {
+  const base = unit === ref(d.items[sku]?.БазоваяЕдиницаИзмерения_Key);
+  const units = sourceParts.filter((r) => r.Номенклатура_Key === sku && r.ЕдиницаИзмерения_Key === unit);
+  const factors = new Set(
+    [
+      base ? 1 : undefined,
+      ...units.map((r) => Number(r.Коэффициент)),
+      d.unitRatios?.[componentKey(sku, unit)],
+    ].filter((n): n is number => n !== undefined && Number.isFinite(n) && n > 0),
+  );
+  return factors.size === 1 ? [...factors][0] : undefined;
+}
+
 function resolveStock(d: Snapshot, answers: Answers, ask: Ask, directory: UpdateDirectory) {
   const notes: string[] = [];
   const productKey = str(d.kit.Номенклатура_Key);
   const replacements = new Set<string>();
-  for (const part of rows(d.kit.Комплектующие)) {
+  const stock = stockByUnit(d);
+  const sourceParts = rows(d.kit.Комплектующие);
+  for (const part of sourceParts) {
     const sku = ref(part.Номенклатура_Key),
       unit = ref(part.ЕдиницаИзмерения_Key),
       group = sku + "_" + unit;
@@ -46,24 +69,17 @@ function resolveStock(d: Snapshot, answers: Answers, ask: Ask, directory: Update
       (r) => r.Номенклатура_Key === sku && r.ЕдиницаИзмерения_Key === unit,
     );
     const needed = parts.reduce((n, r) => n + Number(r.Количество), 0);
-    const stock = d.balances.filter(
-      (b) =>
-        b.Номенклатура === sku &&
-        b.Склад_Key === d.sender.СкладОтправитель_Key &&
-        b.Организация_Key === d.kit.Организация_Key,
-    );
-    const byUnit = new Map<string, number>();
-    for (const b of stock)
-      if (Number(b.КоличествоBalance) > 0)
-        byUnit.set(
-          str(b.ЕдиницаИзмерения_Key),
-          (byUnit.get(str(b.ЕдиницаИзмерения_Key)) ?? 0) + Number(b.КоличествоBalance),
-        );
+    const inventory = stock(sku);
+    let { byUnit } = inventory;
     const avail = byUnit.get(unit) ?? 0,
       item = d.items[sku] ?? {},
       name = str(item.Description) || sku;
     const receipts = d.postings.filter(
-      (p) => p.Active !== false && p.ExtDimensionDr1 === productKey && p.ExtDimensionCr1 === sku,
+      (p) =>
+        p.Active !== false &&
+        p.ExtDimensionDr1 === productKey &&
+        p.ExtDimensionCr1 === sku &&
+        (!p.edvsUnit || p.edvsUnit === unit),
     );
     if (
       !receipts.length ||
@@ -95,17 +111,20 @@ function resolveStock(d: Snapshot, answers: Answers, ask: Ask, directory: Update
     if (avail >= needed) continue;
     const tracking = fieldFor("tracking", sku),
       request = str(answers[tracking]);
-    if (!stock.some(carriesBatch) && !byUnit.size && item.ПризнакУчетаНаВиртуальномСкладе !== true) {
+    if (!inventory.hasBatches && !byUnit.size && item.ПризнакУчетаНаВиртуальномСкладе !== true) {
       if (
-        item.ПризнакУчетаНаВиртуальномСкладе === false ||
-        /^(?:да[, ]+)?(?:без партии|без партий|нет|не учитывается|false|да|подтверждаю(?: расход без партии)?)$/iu.test(
+        (item.ПризнакУчетаНаВиртуальномСкладе === false && !request) ||
+        /^(?:да[, ]+)?(?:без партии|без партий|не учитывается|да|подтверждаю(?: расход без партии)?)$/iu.test(
           request,
         )
       ) {
         if (request) directory(sku, name, "ПризнакУчетаНаВиртуальномСкладе", false);
         continue;
       }
-      if (request !== "замена") {
+      if (
+        !/^(?:замена|нет|не подтверждаю|не согласен|не согласна|false)$/iu.test(request) &&
+        !answers[fieldFor("stock", group)]
+      ) {
         ask(
           tracking,
           name + " — подтвердите, что позиция не учитывается по партиям на ВС, или укажите замену.",
@@ -114,8 +133,12 @@ function resolveStock(d: Snapshot, answers: Answers, ask: Ask, directory: Update
         continue;
       }
     }
-    const field = fieldFor("stock", group),
-      amount = fieldFor("quantity", group);
+    const stockField = fieldFor("stock", group);
+    const availablePart = positive(str(answers[stockField]));
+    const kept = availablePart && availablePart <= avail && availablePart < needed ? availablePart : 0;
+    const outstanding = Math.round((needed - kept) * 1e6) / 1e6;
+    const field = kept ? fieldFor("replacement", group) : stockField;
+    const amount = fieldFor("quantity", group);
     const answer = replacementName(str(answers[field]));
     const unitAnswer = answer.match(/^(?:в\s+)?(?:единиц[ае]|код(?: единицы)?)\s*[:№]?\s*(\d+)$/iu)?.[1];
     const sameUnitLabel = Object.keys(d.unitCodes).filter(
@@ -140,17 +163,7 @@ function resolveStock(d: Snapshot, answers: Answers, ask: Ask, directory: Update
     const substitute = candidateItems[0]?.[0],
       unitField = fieldFor("replacementUnit", group);
     if (substitute) {
-      byUnit.clear();
-      for (const b of d.balances.filter(
-        (b) =>
-          b.Номенклатура === substitute &&
-          b.Организация_Key === d.kit.Организация_Key &&
-          b.Склад_Key === d.sender.СкладОтправитель_Key &&
-          Number(b.КоличествоBalance) > 0,
-      )) {
-        const u = str(b.ЕдиницаИзмерения_Key);
-        byUnit.set(u, (byUnit.get(u) ?? 0) + Number(b.КоличествоBalance));
-      }
+      byUnit = stock(substitute).byUnit;
       if (!byUnit.size) {
         ask(
           field,
@@ -175,47 +188,82 @@ function resolveStock(d: Snapshot, answers: Answers, ask: Ask, directory: Update
       );
       continue;
     }
+    const unitName = (u: string) => d.unitCodes[u] || u;
     const alternative = !!substitute || chosen !== unit;
-    const count = positive(str(answers[amount]) || (!alternative ? answer : ""));
-    if (!count || count > (byUnit.get(chosen) ?? 0) || (!alternative && count > needed)) {
-      const unitName = (u: string) => d.unitCodes[u] || u;
-      if (substitute || chosenByRef || alternative)
+    if (!alternative) {
+      ask(
+        field,
+        name +
+          " — для выпуска требуется " +
+          needed +
+          ", подтверждено " +
+          avail +
+          ". " +
+          (kept
+            ? "Укажите замену для оставшихся " + outstanding + " в единице " + unitName(unit) + "."
+            : "Выберите другую единицу или укажите номенклатуру замены. Стоимость выпуска берётся из проводок."),
+        [...byUnit].flatMap(([u, q]) =>
+          u !== unit
+            ? [option(u, "Единица " + unitName(u) + ", остаток " + q)]
+            : !kept && q < needed
+              ? [
+                  option(
+                    String(q),
+                    "Использовать " + q + " и подобрать замену для " + Math.round((needed - q) * 1e6) / 1e6,
+                  ),
+                ]
+              : [],
+        ),
+      );
+      continue;
+    }
+    const from = ratioToBase(d, sourceParts, sku, unit),
+      to = ratioToBase(d, sourceParts, sku, chosen);
+    const proven = !substitute && from && to ? (outstanding * from) / to : undefined;
+    const entered = str(answers[amount]);
+    const manualRatio = entered.match(/^коэффициент\s*[:=]?\s*(\d+(?:[.,]\d+)?)$/iu)?.[1];
+    const count = manualRatio ? outstanding * positive(manualRatio) : entered ? positive(entered) : proven;
+    const available = byUnit.get(chosen) ?? 0;
+    if (
+      !count ||
+      !Number.isSafeInteger(Math.round(count * 1e6)) ||
+      Math.abs(count * 1e6 - Math.round(count * 1e6)) > 0.00001 ||
+      count > available ||
+      (proven !== undefined && Math.abs(count - proven) > 0.0000005)
+    ) {
+      const label = substitute ? str(d.items[substitute]?.Description) : name;
+      const message =
+        label +
+        " — сколько единиц " +
+        unitName(chosen) +
+        " соответствует " +
+        outstanding +
+        " в единице " +
+        unitName(unit) +
+        "? Подтверждённый остаток " +
+        available +
+        ". ";
+      if (
+        proven !== undefined &&
+        (proven > available || Math.abs(proven * 1e6 - Math.round(proven * 1e6)) > 0.00001)
+      ) {
+        ask(field, message + "По коэффициенту 1С требуется " + proven + ". Укажите другую замену.");
+      } else {
         ask(
           amount,
-          (substitute ? str(d.items[substitute]?.Description) : name) +
-            " — сколько списать в единице " +
-            unitName(chosen) +
-            " вместо " +
-            needed +
-            " в исходной единице? Доступно " +
-            byUnit.get(chosen) +
-            ".",
-          [option(String(byUnit.get(chosen)), "Списать " + byUnit.get(chosen) + " в выбранной единице")],
+          message +
+            (proven !== undefined
+              ? "По коэффициенту 1С требуется " + proven + "."
+              : "Укажите итоговое количество или коэффициент пересчёта (новых единиц в одной исходной), например «коэффициент 0,5»."),
+          proven !== undefined ? [option(String(proven), "По коэффициенту 1С — " + proven)] : [],
         );
-      else
-        ask(
-          field,
-          name +
-            " — нужно " +
-            needed +
-            ", в единице комплектации доступно " +
-            avail +
-            ". Выберите единицу, введите доступное количество или укажите название либо ссылку на номенклатуру замены.",
-          [...byUnit].map(([u, q]) =>
-            u === unit
-              ? option(
-                  String(Math.min(q, needed)),
-                  "Списать имеющиеся " + Math.min(q, needed) + " в единице " + unitName(u),
-                )
-              : option(u, "Единица " + unitName(u) + ", остаток " + q),
-          ),
-        );
+      }
       continue;
     }
     notes.push(
       name +
         " — вместо " +
-        needed +
+        outstanding +
         " " +
         (d.unitCodes[unit] || unit) +
         " согласовано " +
@@ -225,29 +273,49 @@ function resolveStock(d: Snapshot, answers: Answers, ask: Ask, directory: Update
         (substitute ? " · " + str(d.items[substitute]?.Description) : "") +
         ".",
     );
-    d.kit.Комплектующие = rows(d.kit.Комплектующие).filter((r) => !parts.includes(r));
-    rows(d.kit.Комплектующие).push({
-      ...part,
-      Номенклатура_Key: substitute || sku,
-      ЕдиницаИзмерения_Key: chosen,
-      Количество: count,
-    });
+    // Сохраняем привязку исходных проводок к единице, если замена добавляет ещё одну строку того же товара.
+    for (const posting of d.postings) {
+      if (posting.edvsUnit || posting.Active === false) continue;
+      const originalUnits = new Set(
+        rows(d.kit.Комплектующие)
+          .filter((r) => r.Номенклатура_Key === posting.ExtDimensionCr1)
+          .map((r) => r.ЕдиницаИзмерения_Key),
+      );
+      if (originalUnits.size === 1) posting.edvsUnit = [...originalUnits][0];
+    }
     const postings = d.postings.filter(
-      (p) => p.Active !== false && p.ExtDimensionDr1 === productKey && p.ExtDimensionCr1 === sku,
+      (p) =>
+        p.Active !== false &&
+        p.ExtDimensionDr1 === productKey &&
+        p.ExtDimensionCr1 === sku &&
+        (!p.edvsUnit || p.edvsUnit === unit),
     );
-    const total = postings.reduce((n, p) => n + Number(p.Сумма), 0);
     if (
       !postings.length ||
       Math.abs(postings.reduce((n, p) => n + Number(p.КоличествоCr), 0) - needed) > 0.000001
     )
       continue;
+    const cents = postings.reduce((n, p) => n + Math.round(Number(p.Сумма) * 100), 0);
+    const keptCents = Math.round((cents * kept) / needed);
+    d.kit.Комплектующие = rows(d.kit.Комплектующие).filter((r) => !parts.includes(r));
     d.postings = d.postings.filter((p) => !postings.includes(p));
-    d.postings.push({
-      ...postings[0],
-      ExtDimensionCr1: substitute || sku,
-      КоличествоCr: count,
-      Сумма: Math.round(100 * total * (alternative ? 1 : count / needed)) / 100,
-    });
+    const add = (item: string, u: string, qty: number, cost: number) => {
+      rows(d.kit.Комплектующие).push({
+        ...part,
+        Номенклатура_Key: item,
+        ЕдиницаИзмерения_Key: u,
+        Количество: qty,
+      });
+      d.postings.push({
+        ...postings[0],
+        ExtDimensionCr1: item,
+        edvsUnit: u,
+        КоличествоCr: qty,
+        Сумма: cost / 100,
+      });
+    };
+    if (kept) add(sku, unit, kept, keptCents);
+    add(substitute || sku, chosen, Math.round(count * 1e6) / 1e6, cents - keptCents);
   }
   return notes;
 }
@@ -259,7 +327,11 @@ export function resolveEdvsFields(
   catalogItems = original.items,
 ) {
   const initial = buildEdvs(original);
-  if (!initial.problems.length && !Object.keys(answers).length)
+  if (
+    !initial.problems.length &&
+    !rows(initial.plan.document.ИсходныеТовары).some((r) => !r.ЕдиницаИзмеренияКод) &&
+    !Object.keys(answers).length
+  )
     return {
       snapshot: original,
       result: initial,
@@ -280,7 +352,13 @@ export function resolveEdvsFields(
   const catalogChanges: NonNullable<Plan["catalogChanges"]> = [];
   const ask = (field: string, question: string, options: Option[] = []) => {
     if (!questions.some((q) => q.field === field))
-      questions.push({ field, question, options, allow_custom: true });
+      questions.push({
+        field,
+        question,
+        options,
+        allow_custom: true,
+        ...(field.startsWith("edvs_quantity_") ? { input_type: "number" as const } : {}),
+      });
   };
   const doc = initial.plan.document;
   const product = rows(doc.Товары)[0]!;
@@ -303,7 +381,8 @@ export function resolveEdvsFields(
       if (matches.length === 1) {
         const part = matches[0]!;
         const trackingKey = "edvs_tracking_" + part.Номенклатура_Key;
-        if (/без парти|не учитывается/iu.test(v)) answers[trackingKey] = "без партии";
+        if (/^(?:без партии|без партий|не учитывается|подтверждаю расход без партии)$/iu.test(v))
+          answers[trackingKey] = "без партии";
         else {
           answers[trackingKey] = "замена";
           answers["edvs_stock_" + part.Номенклатура_Key + "_" + part.ЕдиницаИзмерения_Key] = v;
@@ -338,9 +417,21 @@ export function resolveEdvsFields(
         if (type === "tn") directory(sku, name, "КодТНВЭД", value);
         else (d.items[sku] ??= {}).Description = value;
       } else {
-        const suggestions = [
-          ...new Set(prior.map((r) => str(r[key])).filter((v) => v && (type !== "tn" || validTn(v)))),
-        ];
+        const suggestions = prior.map((r) => ({
+          value: str(r[key]),
+          source: "из прежнего ЭДВС этой позиции",
+        }));
+        if (type === "tn")
+          for (const product of d.relatedProducts ?? []) {
+            suggestions.push({
+              value: str(product.КодТНВЭД),
+              source: "как у изделия «" + str(product.Description) + "»",
+            });
+          }
+        const options = new Map<string, Option>();
+        for (const { value, source } of suggestions)
+          if (value && (type !== "tn" || validTn(value)) && !options.has(value))
+            options.set(value, option(value, value + " · " + source));
         ask(
           field,
           name +
@@ -348,14 +439,14 @@ export function resolveEdvsFields(
             label +
             (type === "tn" && canWrite(sku, "КодТНВЭД") ? " для карточки номенклатуры и ЭДВС" : " для ЭДВС") +
             ".",
-          suggestions.map((v) => option(v)),
+          [...options.values()].slice(0, 5),
         );
       }
     };
     textField("name", "ТоварНаименование", "наименование");
     if (isProduct) textField("tn", "КодТНВЭД", "десятизначный код ТН ВЭД");
     const unitField = fieldFor("unit", unit);
-    if (unit && !line.ЕдиницаИзмеренияКод && (isProduct || ref(line.ИсточникПроисхождения_Key))) {
+    if (unit && !line.ЕдиницаИзмеренияКод) {
       const value = str(answers[unitField]);
       if (/^\d{2,4}$/.test(value)) d.unitCodes[unit] = value;
       else
@@ -423,20 +514,52 @@ export function resolveEdvsFields(
             .filter((s) => s.Номенклатура === sku)
             .map((s) => ref(s.ГСВС_Key)),
         ]);
+        const tn = fiscalCode(str(answers[fieldFor("tn", sku)])) || str(line.КодТНВЭД);
+        const related = new Map(
+          (isProduct ? (d.relatedProducts ?? []) : []).map((r) => [ref(r.ГСВС_Key), str(r.Description)]),
+        );
         ask(
           gsField,
           name + " — выберите код ГСВС или введите составной код либо ссылку на запись справочника 1С.",
           candidates
-            .filter(
-              ([id, code]) => relevant.has(id) || (line.КодТНВЭД && code.endsWith("-" + str(line.КодТНВЭД))),
-            )
+            .filter(([id, code]) => (tn ? code.endsWith("-" + tn) : relevant.has(id) || related.has(id)))
             .slice(0, 5)
-            .map(([id, code]) => option(id, code)),
+            .map(([id, code]) =>
+              option(
+                id,
+                code +
+                  (related.has(id)
+                    ? " · как у изделия «" + related.get(id) + "»"
+                    : tn
+                      ? " · по ТН ВЭД " + tn
+                      : " · по данным этой позиции"),
+              ),
+            ),
         );
       }
     }
   };
   lineFields(product, true);
+  const gtinField = fieldFor("gtin", productKey),
+    suppliedGtin = str(answers[gtinField]);
+  if (suppliedGtin) {
+    if (validGtin(suppliedGtin) || /^(?:без GTIN|нет GTIN)$/iu.test(suppliedGtin)) {
+      (d.items[productKey] ??= {}).GTIN = validGtin(suppliedGtin) ? suppliedGtin : "";
+    } else
+      ask(gtinField, productName + " — проверьте длину и контрольную цифру GTIN.", [
+        option("без GTIN", "Без GTIN"),
+      ]);
+  } else if (
+    questions.length &&
+    !Object.keys(answers).length &&
+    !Object.hasOwn(d.items[productKey] ?? {}, "GTIN") &&
+    !d.history.some((h) => rows(h.Товары).some((r) => r.Товар === productKey)) &&
+    !product.GTIN
+  ) {
+    ask(gtinField, productName + " — укажите GTIN, если он присвоен изделию.", [
+      option("без GTIN", "Без GTIN"),
+    ]);
+  }
   for (const line of rows(doc.ИсходныеТовары)) lineFields(line, false);
   if (!d.kz) {
     const value = str(answers.edvs_country);
@@ -473,13 +596,13 @@ export function resolveEdvsFields(
   }
   const notes = resolveStock(d, answers, ask, directory);
   const allocated = buildEdvs(d);
-  if (allocated.problems.length && Object.keys(answers).length) {
+  if (Object.keys(answers).length) {
     for (const row of rows(allocated.plan.document.ИсходныеТовары)) lineFields(row, false);
   }
   return {
     snapshot: d,
     notes,
-    result: allocated.problems.length && Object.keys(answers).length ? buildEdvs(d) : allocated,
+    result: Object.keys(answers).length ? buildEdvs(d) : allocated,
     questions,
     catalogChanges: [...new Map(catalogChanges.map((c) => [c.item + "/" + c.field, c])).values()],
   };

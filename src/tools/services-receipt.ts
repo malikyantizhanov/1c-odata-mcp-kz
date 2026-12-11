@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -89,7 +90,13 @@ type Line = z.infer<typeof line>;
 type Row = Record<string, unknown>;
 
 // Подключение может обслуживать несколько MCP-сессий. Ключ снимка — UUID операции.
-type ReceiptAccounting = { request: string; rows: Row[]; header: Row; expires: number };
+type ReceiptAccounting = {
+  request: string;
+  rows: Row[];
+  header: Row;
+  expires: number;
+  needsPreview?: boolean;
+};
 const pendingAccounting = new WeakMap<Connection, Map<string, ReceiptAccounting>>();
 
 function accountingFields(row: Row, fields: Set<string>): Row {
@@ -325,6 +332,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         for (const [key, entry] of pending) if (entry.expires <= now) pending.delete(key);
         const last = lastPreview.get(conn);
         const explicit = "operationId" in a && typeof a.operationId === "string";
+        const legacy = a.lines.some((l) => !l.sampleAccounting);
         const continuation = explicit ? operation : last?.request === request ? last.operation : undefined;
         const previous = continuation ? pending.get(continuation) : undefined;
         if (continuation && (!previous || previous.request !== request)) {
@@ -337,6 +345,28 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           rows: services.map((row) => accountingFields(row, lineFields)),
           expires: now + 30 * 60_000,
         };
+        const remember = (key: string, snapshot: ReceiptAccounting) => {
+          if (pending.size >= 256 && !pending.has(key)) pending.delete(pending.keys().next().value!);
+          pending.set(key, snapshot);
+        };
+        if (!previous && legacy) {
+          // У старого HTTP-клиента повтор без UUID выглядит как новая операция.
+          // При разных реквизитах выдаём UUID для отдельного предпросмотра.
+          const related = [...pending].filter(([, entry]) => entry.request === request);
+          const same = (entry: ReceiptAccounting) =>
+            isDeepStrictEqual(agreed.header, entry.header) && isDeepStrictEqual(agreed.rows, entry.rows);
+          if (related.some(([, entry]) => !entry.needsPreview && !same(entry))) {
+            const waiting = related.find(([, entry]) => entry.needsPreview && same(entry))?.[0];
+            if (!waiting) remember(operation, { ...agreed, needsPreview: true });
+            throw new InputError(
+              `Реквизиты поступления отличаются от первого предпросмотра. Для прежнего согласования передайте его operationId. Для нового выполните предпросмотр с operationId ${waiting ?? operation} и согласуйте его.`,
+            );
+          }
+        }
+        if (previous?.needsPreview && a.confirm)
+          throw new InputError(
+            "Сначала получите отдельный предпросмотр с этим operationId и согласуйте его.",
+          );
         if (previous) {
           replaceAccounting(prepared.payload, headerFields, agreed.header);
           for (const [i, row] of services.entries()) replaceAccounting(row, lineFields, agreed.rows[i]!);
@@ -346,8 +376,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           pending.delete(operation);
           if (last?.operation === operation) lastPreview.delete(conn);
         } else {
-          if (pending.size >= 256 && !pending.has(operation)) pending.delete(pending.keys().next().value!);
-          pending.set(operation, agreed);
+          remember(operation, { ...agreed, needsPreview: false });
           lastPreview.set(conn, { request, operation });
         }
         return result;

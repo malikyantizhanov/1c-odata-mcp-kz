@@ -197,6 +197,7 @@ export async function fillSubcontoTypes(
   conn: Connection,
   em: EntityMeta,
   payload: Record<string, unknown>,
+  requireServiceArticles = false,
 ): Promise<{ payload: Record<string, unknown>; notes: string[] }> {
   const meta = await conn.getMetadata();
   const out: Record<string, unknown> = { ...withTypeNamespace(payload) };
@@ -254,6 +255,10 @@ export async function fillSubcontoTypes(
           const field = `СубконтоЗатрат${stage}${slot.index}`;
           const value = row[field];
           if (!filled(value)) {
+            if (requireServiceArticles && part.name === "Услуги" && slotKind(slot) === KIND_ARTICLE)
+              throw new InputError(
+                `${where}: укажите статью затрат для счёта ${layout.code} (${stage}), субконто ${slot.index}. Затем согласуйте заполненную строку.`,
+              );
             notes.push(
               `${where}: слот ${slot.index} (вид «${slot.kind ?? "не прочитан"}») счёта ${layout.code} (${stage}) не заполнен` +
                 (slotKind(slot) === KIND_ARTICLE

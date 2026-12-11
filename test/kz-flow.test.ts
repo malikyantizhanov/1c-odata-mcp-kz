@@ -360,6 +360,10 @@ describe("движения документа по регистрам", () => {
     } as never;
     const m = await getDocumentMovements(conn, "Document_X", "11111111-1111-1111-1111-111111111111");
     expect(m.registersChecked).toBe(2);
+    expect(m.checkedRegisters).toEqual([
+      "AccumulationRegister_ОплатаСчетов",
+      "AccumulationRegister_РеализацияТМЗ",
+    ]);
     expect(m.withRecords).toEqual([
       { register: "AccumulationRegister_РеализацияТМЗ", count: 1, truncated: false, rows: [{ Сумма: 1000 }] },
     ]);

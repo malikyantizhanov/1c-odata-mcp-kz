@@ -1711,6 +1711,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           });
         }
         const common = { ...base, entitySet: entry.entitySet };
+        if (entry.edvs) {
+          const { edvsStatus } = await import("./edvs-kitting.js");
+          return ok({ ...common, ...(await edvsStatus(conn, entry)) });
+        }
         if (entry.state === "succeeded") {
           return ok({
             ...common,

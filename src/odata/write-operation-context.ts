@@ -1,7 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 
+import type { ODataEntity } from "../types/odata.js";
+
 interface WriteOperationContext {
+  beforeCreate?: () => Promise<ODataEntity | undefined>;
   operationId: string;
   requestHash: string;
 }
@@ -13,8 +16,13 @@ export function withWriteOperation<T>(
   operationId: string,
   requestHash: string,
   fn: () => Promise<T>,
+  beforeCreate?: WriteOperationContext["beforeCreate"],
 ): Promise<T> {
-  return operationContext.run({ operationId, requestHash }, fn);
+  return operationContext.run({ operationId, requestHash, beforeCreate }, fn);
+}
+
+export function currentCreateGuard() {
+  return operationContext.getStore()?.beforeCreate;
 }
 
 export function currentWriteOperationId(): string | undefined {

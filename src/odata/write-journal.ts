@@ -287,22 +287,25 @@ export class WriteOperationJournal {
 
   /** Первый предпросмотр старого клиента переживает смену HTTP-сессии и перезапуск.
    * В индексе та же запись журнала (UUID и хеши), с тем же сроком хранения. */
-  async matchesFirstReceiptPreview(id: string): Promise<boolean> {
+  async matchesFirstReceiptPreview(id: string, receiptRequest: string): Promise<boolean> {
     this.validateOperationId(id);
     const entry = await this.read(id);
-    const index = join(
-      this.directory,
-      `receipt-${createHash("sha256").update(entry.requestHash).digest("hex")}.json`,
-    );
-    try {
-      // Создание ссылки атомарно: две сессии выбирают одну первую операцию.
-      await link(this.recordPath(id), index);
-      return true;
-    } catch (error) {
-      if (!isNodeError(error, "EEXIST")) throw error;
+    // Если старый индекс уже существует, именно его первый снимок должен
+    // попасть в общий индекс для явной базы и базы по умолчанию.
+    let source = this.recordPath(id);
+    let matches = true;
+    for (const hash of new Set([entry.requestHash, receiptRequest])) {
+      const index = join(this.directory, `receipt-${createHash("sha256").update(hash).digest("hex")}.json`);
+      try {
+        await link(source, index);
+      } catch (error) {
+        if (!isNodeError(error, "EEXIST")) throw error;
+        const first: JournalEntry = JSON.parse(await readFile(index, "utf8"));
+        matches &&= first.database === entry.database && first.payloadHash === entry.payloadHash;
+      }
+      source = index;
     }
-    const first: JournalEntry = JSON.parse(await readFile(index, "utf8"));
-    return first.requestHash === entry.requestHash && first.payloadHash === entry.payloadHash;
+    return matches;
   }
 
   async execute<T extends ODataEntity>(

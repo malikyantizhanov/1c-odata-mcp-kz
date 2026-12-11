@@ -458,8 +458,8 @@ export class ODataClient {
     return entry ? importDifference(entry, actual) : undefined;
   }
 
-  matchesFirstReceiptPreview(id: string) {
-    return this.writeJournal.matchesFirstReceiptPreview(id);
+  matchesFirstReceiptPreview(id: string, receiptRequest: string) {
+    return this.writeJournal.matchesFirstReceiptPreview(id, receiptRequest);
   }
 
   /** Запись журнала операции записи (для write.operation.status). */

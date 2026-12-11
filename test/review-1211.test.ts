@@ -4,6 +4,7 @@ import { delimiter, dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
+import { prepareDocumentPatch } from "../src/tools/write-documents.js";
 import { createServer } from "../src/mcp/server.js";
 import { BUYER, CONTRACT, ORG, SERVICE, baseStore, fake1C, id, type Row } from "./support/fake-1c.js";
 
@@ -551,6 +552,7 @@ async function receipt(publishedLayout = true, separateTaxArticle = false, withD
             "ДокументОснование_Type",
             "СуммаДокумента",
             "СуммаВключаетНДС",
+            "УчитыватьНДС",
             "КурсВзаиморасчетов",
             "КратностьВзаиморасчетов",
             "ВалютаДокумента_Key",
@@ -1265,6 +1267,7 @@ integration.each([
   ["путь purchase_esf, опубликована разметка true", 1],
   ["путь purchase_esf, опубликована разметка false", 1],
   ["(?:поступление purchase_esf|итог первичного)", 7],
+  ["(?:две новые услуги|при входящем НДС|возвратная ссылка на поступление)", 4],
 ])(
   "реальный коннектор v0.7.47 — %s",
   (pattern, count) => {
@@ -1280,4 +1283,256 @@ integration.each([
     expect(run.status, run.stdout + run.stderr).toBe(0);
   },
   60_000,
+);
+
+const invoice = "Document_СчетФактураПолученный";
+const receiptEntity = "Document_ПоступлениеТоваровУслуг";
+const writeReceipt = "write.purchase.create_services_receipt";
+
+function chainFixture<T>(call: string): T {
+  return backendInput<T>(
+    `
+import asyncio, json, sys
+sys.path.insert(0, "tests")
+from test_review_1211_esf_chain import connector_chain, connector_vat_receipt
+print(json.dumps(asyncio.run(${call}), default=str))
+`,
+    [],
+  );
+}
+
+const property = (name: string) => ({ name, type: "Edm.String" });
+const collection = (entity: string, name: string) => ({
+  name,
+  type: "Collection(StandardODATA." + entity + "_" + name + "_RowType)",
+});
+type Patch = Parameters<typeof prepareDocumentPatch>[1];
+
+integration.each([true, false])(
+  "возвратная ссылка на поступление готова к записи при Posted=%s",
+  async (posted) => {
+    const { actions, source } = chainFixture<{
+      actions: { id: string; tool: string; args: Row }[];
+      source: Row;
+    }>(`connector_chain(${posted ? "True" : "False"})`);
+    expect(actions.some((a) => a.id === "rcpt")).toBe(true);
+    const store = baseStore();
+    store[invoice] = [{ ...source, Date: "2026-11-30T00:00:00" }];
+    const table = "ДокументыОснования";
+    const db = fake1C({
+      store,
+      entities: {
+        [invoice]: {
+          properties: [
+            ...Object.keys(store[invoice]![0]!)
+              .filter((key) => key !== table)
+              .map(property),
+            collection(invoice, table),
+          ],
+        },
+        [invoice + "_" + table]: {
+          properties: ["LineNumber", "ДокументОснование", "ДокументОснование_Type"].map(property),
+        },
+      },
+    });
+    let receiptRef: string | undefined;
+    for (const step of actions) {
+      if (step.tool === writeReceipt) {
+        const w = receiptFixture();
+        w.db.store["Catalog_Валюты"]![0]!.Ref_Key = step.args.currencyRef;
+        w.db.store["Catalog_ДоговорыКонтрагентов"]![0]!.ВалютаВзаиморасчетов_Key = step.args.currencyRef;
+        const preview = await w.db.call(writeReceipt, step.args);
+        expect(preview.isError, JSON.stringify(preview.content)).not.toBe(true);
+        const created = await w.db.call(writeReceipt, {
+          ...step.args,
+          confirm: true,
+          operationId: preview.structuredContent!.operationId,
+        });
+        expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
+        expect(w.db.posts).toHaveLength(1);
+        const body = w.db.posts[0]!.body;
+        expect(body["ДокументОснование"]).toBe(source.Ref_Key);
+        receiptRef = String(body.Ref_Key);
+        store[receiptEntity] = [body];
+      }
+      if (step.tool === "write.document.post_document" && step.args.ref === source.Ref_Key)
+        store[invoice]![0]!.Posted = step.args.post;
+      if (step.tool === "write.document.update_document" && step.args.ref === source.Ref_Key) {
+        expect(receiptRef).toBeTruthy();
+        const patch: Patch = JSON.parse(JSON.stringify(step.args).replaceAll("@rcpt", receiptRef!));
+        const result = await prepareDocumentPatch(db.conn, patch);
+        expect(result.patch["ДокументОснование"]).toBe(receiptRef);
+      }
+    }
+    expect(receiptRef).toBeTruthy();
+    expect(store[invoice]![0]!.Posted).toBe(posted);
+  },
+);
+
+function receiptFixture() {
+  const { args, sample } = chainFixture<{ args: Row & { lines: Row[]; fields: Row }; sample: Row }>(
+    "connector_vat_receipt()",
+  );
+  const store = baseStore();
+  Object.assign(store["Catalog_Организации"]![0]!, {
+    Ref_Key: sample["Организация_Key"],
+    НомерСвидетельстваПоНДС: "101",
+    ДатаПостановкиНаУчетПоНДС: "2020-01-01T00:00:00",
+  });
+  store["Catalog_Контрагенты"]![0]!.Ref_Key = args.counterpartyRef;
+  Object.assign(store["Catalog_ДоговорыКонтрагентов"]![0]!, {
+    Ref_Key: args.contractRef,
+    Owner_Key: args.counterpartyRef,
+    Организация_Key: sample["Организация_Key"],
+    ВидДоговора: "СПоставщиком",
+    ВалютаВзаиморасчетов_Key: args.currencyRef,
+  });
+  store["Catalog_Номенклатура"]![0]!.Ref_Key = args.lines[0]!.nomenclatureRef;
+  store["Catalog_СтавкиНДС"]![0]!.Ref_Key = args.lines[0]!.vatRateRef;
+  store["Catalog_Валюты"]!.push({ Ref_Key: args.currencyRef, Code: "840", Description: "USD" });
+  store[receiptEntity] = [sample];
+  const keys = (o: Row) => Object.keys(o).filter((k) => !Array.isArray(o[k]));
+  const row = (sample["Услуги"] as Row[])[0]!;
+  row["ВидУчетаНУ_Key"] = id(705);
+  const charts = ["ChartOfAccounts_Типовой", "ChartOfAccounts_Налоговый"] as const;
+  store[charts[0]] = [{ Ref_Key: row["СчетЗатратБУ_Key"], Code: "7210", DeletionMark: false }];
+  store[charts[1]] = [{ Ref_Key: row["СчетЗатратНУ_Key"], Code: "7210Н", DeletionMark: false }];
+  const nav = (name: string, toType: string) => ({ name, toType, collection: false });
+  const required = [
+    "LineNumber",
+    "Номенклатура_Key",
+    "Цена",
+    "Количество",
+    "Сумма",
+    "СтавкаНДС_Key",
+    "СуммаНДС",
+  ];
+  const db = fake1C({
+    store,
+    entities: {
+      [receiptEntity]: {
+        properties: [
+          ...new Set([
+            ...keys(sample),
+            ...keys(args.fields),
+            "СуммаВключаетНДС",
+            "УчитыватьНДС",
+            "ВидОперации",
+            "НомерВходящегоДокумента",
+            "ДатаВходящегоДокумента",
+          ]),
+        ]
+          .map(property)
+          .concat(collection(receiptEntity, "Услуги")),
+      },
+      [receiptEntity + "_Услуги"]: {
+        properties: [...new Set([...keys(row), ...required])].map(property),
+        navigations: [nav("СчетЗатратБУ", charts[0]), nav("СчетЗатратНУ", charts[1])],
+      },
+    },
+  });
+  args.fields = { ...args.fields, ДокументОснование: id(294) };
+  return { db, args, row };
+}
+
+integration("при входящем НДС 16 согласованное УчитыватьНДС доходит до POST поступления услуг", async () => {
+  const { db, args } = receiptFixture();
+  const preview = await db.call(writeReceipt, args);
+  expect(preview.isError, JSON.stringify(preview.content)).not.toBe(true);
+  const done = await db.call(writeReceipt, {
+    ...args,
+    operationId: preview.structuredContent!.operationId,
+    confirm: true,
+  });
+  expect(done.isError, JSON.stringify(done.content)).not.toBe(true);
+  expect(db.posts).toHaveLength(1);
+  const body = db.posts[0]!.body;
+  expect(body).toMatchObject({ СуммаДокумента: 116, Услуги: [{ СуммаНДС: 16 }] });
+  expect(body["УчитыватьНДС"]).toBe(true);
+});
+
+integration("переподключившийся старый клиент не подтверждает новый вид НУ служебным повтором", async () => {
+  const { db, args, row } = receiptFixture();
+  delete args.lines[0]!.sampleAccounting;
+  const server = createServer({
+    db: () => db.conn,
+    defaultName: "default",
+    databases: () => [{ name: "default", isDefault: true }],
+  } as never);
+  const client = new Client({ name: "receipt-test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    await server.connect(a);
+    await client.connect(b);
+    const original = await client.callTool({ name: writeReceipt, arguments: args });
+    expect(original.structuredContent).toMatchObject({ payload: { Услуги: [{ ВидУчетаНУ_Key: id(705) }] } });
+    row["ВидУчетаНУ_Key"] = id(706);
+    clock.mockReturnValue(now + 31 * 60_000);
+    const again = await db.call(writeReceipt, args);
+    if (!again.isError)
+      await db.call(writeReceipt, {
+        ...args,
+        operationId: again.structuredContent!.operationId,
+        confirm: true,
+      });
+    const booked = db.posts.map((s) => s.body);
+    expect(booked).not.toContainEqual(
+      expect.objectContaining({
+        Услуги: [expect.objectContaining({ ВидУчетаНУ_Key: id(706) })],
+      }),
+    );
+  } finally {
+    clock.mockRestore();
+    await client.close();
+    await server.close();
+  }
+});
+
+integration(
+  "две новые услуги используют согласованные затраты образца после создания своих карточек",
+  async () => {
+    const { db, args, row } = receiptFixture();
+    const refs = [id(901), id(902)];
+    for (const ref of refs)
+      db.store["Catalog_Номенклатура"]!.push({
+        ...db.store["Catalog_Номенклатура"]![0],
+        Ref_Key: ref,
+        Description: "Услуга за ноябрь " + ref.slice(-1),
+      });
+    const common = { ...args.lines[0] };
+    delete common.sampleAccounting;
+    common.expenseAccount = row["СчетЗатратБУ_Key"];
+    common.taxExpenseAccount = row["СчетЗатратНУ_Key"];
+    args.lines = refs.map((ref) => ({
+      ...common,
+      nomenclatureRef: ref,
+      quantity: 1,
+      price: 50,
+      amount: 50,
+      vatAmount: 8,
+    }));
+    const preview = await db.call(writeReceipt, args);
+    expect(preview.isError, JSON.stringify(preview.content)).not.toBe(true);
+    const done = await db.call(writeReceipt, {
+      ...args,
+      operationId: preview.structuredContent!.operationId,
+      confirm: true,
+    });
+    expect(done.isError, JSON.stringify(done.content)).not.toBe(true);
+    expect(db.posts).toHaveLength(1);
+    expect(db.posts[0]!.body).toMatchObject({
+      СуммаДокумента: 116,
+      Услуги: refs.map((ref) => ({
+        Номенклатура_Key: ref,
+        Сумма: 50,
+        СуммаНДС: 8,
+        СчетЗатратБУ_Key: row["СчетЗатратБУ_Key"],
+        СубконтоЗатратБУ1: row["СубконтоЗатратБУ1"],
+        СубконтоЗатратБУ1_Type: row["СубконтоЗатратБУ1_Type"],
+        ВидУчетаНУ_Key: id(705),
+      })),
+    });
+  },
 );

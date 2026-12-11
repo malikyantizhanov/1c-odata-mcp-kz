@@ -3,10 +3,15 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
-import { currentWriteOperationId, currentWriteRequestHash } from "../odata/write-operation-context.js";
+import {
+  currentWriteOperationId,
+  currentWriteRequestHash,
+  fingerprintWriteInput,
+  withWriteOperation,
+} from "../odata/write-operation-context.js";
 import { ensurePublished } from "../odata/publication.js";
 import { createResultSchema } from "../schemas/output.js";
-import { databaseField, guard, organizationField } from "./_shared.js";
+import { databaseField, fail, guard, organizationField } from "./_shared.js";
 import { resolveCatalogItem } from "./catalog-lookup.js";
 import { resolveAccountCodes, setupFields } from "./kz-flow.js";
 import { accountLayout, placeAnalytics, STAGES, type Stage } from "./subconto.js";
@@ -348,6 +353,31 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         const continuation = explicit ? operation : last?.request === request ? last.operation : undefined;
         const previous = continuation ? pending.get(continuation) : undefined;
         if (continuation && (!previous || previous.request !== request)) {
+          if (a.confirm && last?.request === request && last.operation !== continuation) {
+            const fresh = pending.get(last.operation);
+            const expired = await conn.client.operationEntry(continuation);
+            if (fresh && expired?.state === "prepared" && expired.requestHash === request) {
+              // На подтверждение старой карточки отвечаем новым предпросмотром. Журнал
+              // проверяет, что заново прочитанные поля совпадают именно с новым UUID.
+              const shown = await withWriteOperation(last.operation, request, () =>
+                createOrPreview(conn, RECEIPT, prepared.payload, false, notes),
+              );
+              if (!shown.isError) {
+                fresh.previewedById = true;
+                const error = fail(
+                  `Снимок операции недоступен. Проверьте новый предпросмотр и подтвердите его operationId ${last.operation}.`,
+                );
+                return {
+                  ...error,
+                  content: [...error.content, ...shown.content],
+                  structuredContent: {
+                    ...shown.structuredContent,
+                    operationId: last.operation,
+                  },
+                };
+              }
+            }
+          }
           if (last?.operation === continuation) lastPreview.delete(conn);
           throw new InputError("Снимок операции недоступен. Получите новый предпросмотр и согласуйте его.");
         }
@@ -377,13 +407,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         }
         // Между HTTP-запросами нет общей MCP-сессии. Сам по себе новый UUID
         // из анонимного dry-run не доказывает, что клиент продолжил согласованную операцию.
-        if (
-          a.confirm &&
-          legacy &&
-          !previous?.previewedById &&
-          !previous?.firstPayload &&
-          last?.operation !== operation
-        )
+        if (a.confirm && legacy && !previous?.previewedById && !previous?.firstPayload)
           throw new InputError(
             "Повторите предпросмотр с operationId из согласованной карточки и сверьте реквизиты перед записью.",
           );
@@ -400,9 +424,17 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           pending.delete(operation);
           if (last?.operation === operation) lastPreview.delete(conn);
         } else {
+          // Журнал разделён по базам. Явное имя той же базы и значения по умолчанию
+          // в повторе не образуют нового согласования.
+          const receiptRequest = fingerprintWriteInput("write.purchase.create_services_receipt", {
+            ...a,
+            database: undefined,
+            fields: a.fields ?? {},
+            lines: a.lines.map((l) => ({ ...l, quantity: l.quantity ?? 1 })),
+          });
           const firstPayload =
             legacy && !explicit
-              ? await conn.client.matchesFirstReceiptPreview(operation)
+              ? await conn.client.matchesFirstReceiptPreview(operation, receiptRequest)
               : agreed.firstPayload;
           remember(operation, {
             ...agreed,

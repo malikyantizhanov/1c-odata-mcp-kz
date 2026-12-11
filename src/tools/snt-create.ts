@@ -1,3 +1,4 @@
+import { basisFingerprint } from "./import-state.js";
 import { sntNumberConflict } from "../odata/snt-series.js";
 import { continuousSntNumbers, importTool } from "./import-goods.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -101,17 +102,17 @@ export async function sntsOnBases(conn: Connection, set: string, bases: Set<stri
     "ДокументОснование_Type",
   ];
   const load = async (filter: string) => {
-    const page = await fetchAll(
-      conn.client,
-      SNT,
-      { filter, select },
-      conn.behavior.pageSize,
-      conn.behavior.maxRows,
-    );
-    if (page.truncated) throw new InputError("Не удалось полностью проверить СНТ по основанию.");
-    return page.rows.filter(
-      (r) => bases.has(guidOf(str(r.ДокументОснование))) && r.Направление === "Исходящий",
-    );
+    const matched: ODataEntity[] = [];
+    const top = conn.behavior.pageSize;
+    for (let skip = 0; ; skip += top) {
+      const { value } = await conn.client.getCollection(
+        SNT + buildQuery({ filter, select, orderby: "Ref_Key", top, skip }),
+      );
+      matched.push(
+        ...value.filter((r) => bases.has(guidOf(str(r.ДокументОснование))) && r.Направление === "Исходящий"),
+      );
+      if (value.length < top) return matched;
+    }
   };
   let linked: ODataEntity[] = [];
   try {
@@ -139,17 +140,30 @@ export async function planSntNumber(
   org: string,
   sample: ODataEntity,
   identity: string[],
+  source = identity,
 ) {
   const planned = await planEsfNumber(conn, SNT, date, org);
   const parts = splitNumber(planned.number);
   if (!parts) throw new InputError("Уточните серию и номер СНТ.");
-  const pending = await conn.client.pendingSntNumbers(org, date.slice(0, 4), identity);
+  const { occupied, reserved } = await conn.client.pendingSntNumbers(org, date.slice(0, 4), identity, source);
+  if (
+    reserved?.Number &&
+    reserved.НомерСНТ &&
+    !occupied.has(reserved.НомерСНТ) &&
+    !(await sntNumberConflict(conn.client, {
+      Организация_Key: org,
+      Date: date,
+      Number: reserved.Number,
+      НомерСНТ: reserved.НомерСНТ,
+    }))
+  )
+    return { ...planned, number: reserved.Number, short: reserved.НомерСНТ };
   for (let n = parts.value; Number.isSafeInteger(n); n++) {
     const number = formatNumber(parts.prefix, n, parts.width);
     const short = sntNumberLike(sample, number);
     if (!short) throw new InputError("Уточните формат короткого номера СНТ по образцу.");
     if (
-      !pending.has(short) &&
+      !occupied.has(short) &&
       !(await sntNumberConflict(conn.client, {
         Организация_Key: org,
         Date: date,
@@ -211,6 +225,20 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         if (refuse.length)
           throw new InputError(`СНТ не создана — проверки не пройдены:\n- ${refuse.join("\n- ")}`);
 
+        const requestedOperation =
+          str(sale.ВидОперацииСНТ) ||
+          (["Вывоз", "Реализация"].includes(str(sale.ВидОперации)) ? str(sale.ВидОперации) : "");
+        const sameSale = (s: ODataEntity) =>
+          !s.DeletionMark &&
+          s.Направление === "Исходящий" &&
+          same(s.Организация_Key, org) &&
+          same(s.Контрагент_Key, cp) &&
+          (!requestedOperation || str(s.ВидОперации) === requestedOperation) &&
+          s.ВидОперации !== "Ввоз" &&
+          s.ДокументОснование_Type === "StandardODATA." + SALE &&
+          (!isRef(s.Поставщик) || same(s.Поставщик, org)) &&
+          (!isRef(s.Получатель) || same(s.Получатель, cp));
+        const matchesSale = (s: ODataEntity) => sameSale(s) && SAMPLE_STATUSES.has(str(s.Статус));
         const lookup = async () => {
           const related = await sntsOnBases(conn, SALE, new Set([guidOf(basisRef)]));
           const refs = related.filter((r) => !r.DeletionMark).map((r) => str(r.Ref_Key));
@@ -219,7 +247,16 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         };
         const live = await lookup();
         if (live) {
-          const problem = confirm ? await conn.client.agreedImportDifference(live) : undefined;
+          const suitable = sameSale(live) && !!str(live.Статус) && !DEAD_STATUSES.has(str(live.Статус));
+          const problem = suitable
+            ? confirm
+              ? await conn.client.agreedImportDifference(live)
+              : undefined
+            : "СНТ № " +
+              (live.НомерСНТ || live.Number) +
+              " по этой реализации имеет другой вид операции, стороны или статус (" +
+              str(live.Статус) +
+              "). Сверьте её в 1С.";
           return ok({
             dryRun: !confirm,
             existing: true,
@@ -262,20 +299,6 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         const sections = ["ТоварыВС", "ТоварыЭкспортныйКонтроль"] as const;
         const sampleRows = (s: ODataEntity, section: string) =>
           (s[section] as ODataEntity[] | undefined) ?? [];
-        const requestedOperation =
-          str(sale.ВидОперацииСНТ) ||
-          (["Вывоз", "Реализация"].includes(str(sale.ВидОперации)) ? str(sale.ВидОперации) : "");
-        const matchesSale = (s: ODataEntity) =>
-          !s.DeletionMark &&
-          s.Направление === "Исходящий" &&
-          SAMPLE_STATUSES.has(str(s.Статус)) &&
-          same(s.Организация_Key, org) &&
-          same(s.Контрагент_Key, cp) &&
-          (!requestedOperation || str(s.ВидОперации) === requestedOperation) &&
-          s.ВидОперации !== "Ввоз" &&
-          s.ДокументОснование_Type === "StandardODATA." + SALE &&
-          (!isRef(s.Поставщик) || same(s.Поставщик, org)) &&
-          (!isRef(s.Получатель) || same(s.Получатель, cp));
         let sample: ODataEntity | undefined;
         if (sampleRef) {
           sample = await getDoc(conn, set, sampleRef, "СНТ-образец");
@@ -347,6 +370,8 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         const includesVat = sale["СуммаВключаетНДС"] === true;
         const exemptRef =
           sale.УчитыватьНДС === false ? (await vatRateRefs(conn, ["без ндс"])).get("без ндс") : undefined;
+        if (sale.УчитыватьНДС === false && !exemptRef)
+          throw new InputError("Для реализации без учёта НДС требуется ставка «Без НДС» в справочнике.");
         const rateRefs = exemptRef ? [] : goods.map((g) => g.СтавкаНДС_Key).filter(isRef);
         const rates = new Map(
           (await fetchByKeys(conn.client, "Catalog_СтавкиНДС", rateRefs)).rows.map((r) => [
@@ -468,6 +493,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         );
         delete payload["Posted"]; // создаётся непроведённой
         const fitted = await fitToMetadata(conn, set, payload, warnings, new Set(["Состояние"]));
+        const agreedBasis = basisFingerprint(sale, true);
         return conn.client.withImportClaim(
           identity,
           confirm,
@@ -478,11 +504,24 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
               fitted,
               confirm,
               [...checks.map((c) => "Проверено: " + c), ...warnings],
-              { findExisting: lookup },
+              {
+                findExisting: async () => {
+                  const [current, found] = await Promise.all([
+                    getDoc(conn, SALE, basisRef, "Реализация"),
+                    lookup(),
+                  ]);
+                  if (basisFingerprint(current, true) !== agreedBasis)
+                    throw new InputError(
+                      "Реализация изменилась после согласования. Сверьте строки, сумму и НДС.",
+                    );
+                  return found;
+                },
+              },
             ),
           identity,
           [],
           fitted,
+          agreedBasis,
         );
       }),
   );

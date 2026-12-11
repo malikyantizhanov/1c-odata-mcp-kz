@@ -333,6 +333,7 @@ export function importTables(
     const n = Number(g.LineNumber);
     const ref = refOf(g.Номенклатура_Key);
     const item = items.get(ref);
+    if (item?.Услуга) throw new InputError("В строке " + n + " поступления указана услуга. Сверьте товар.");
     if (!item || item.DeletionMark || item.IsFolder)
       throw new InputError(`Не найдена номенклатура строки ${n} поступления.`);
     const name = stringOf(item.НаименованиеПолное) || stringOf(item.Description);

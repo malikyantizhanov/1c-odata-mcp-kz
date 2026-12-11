@@ -154,6 +154,15 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
       (handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>) =>
       async (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
         const result = await handler(args, extra);
+        const issue = result?.structuredContent?.problem;
+        if (name in importEntities && args.confirm === true && typeof issue === "string")
+          return {
+            ...result,
+            content: [
+              { type: "text", text: issue },
+              ...result.content.filter((item) => item.type !== "text"),
+            ],
+          };
         return asReadable(ctx, title, args, result);
       };
     const isCreateTool = name.startsWith("write.") && config.outputSchema === createResultSchema;

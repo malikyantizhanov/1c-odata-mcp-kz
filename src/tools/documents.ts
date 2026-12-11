@@ -175,7 +175,9 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           or(...requested.map(numberNeedle)),
           query?.trim() ? contains(DOC_FIELDS.number, query.trim()) : undefined,
         );
+        const importReceipts = entitySet === "Document_ПоступлениеТоваровУслуг" && operationKind === "Импорт";
         const filter = and(
+          importReceipts ? "DeletionMark eq false" : undefined,
           from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
           to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
           orgKey ? cmp(DOC_FIELDS.organization, "eq", odataGuid(orgKey)) : undefined,
@@ -212,6 +214,16 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             (!requested.length || requested.some((n) => sameDocNumber(number, n)))
           );
         };
+        // Последний импорт как образец (limit 1): первая найденная строка по убыванию даты — ответ, старые страницы
+        // не читаем (импортных поступлений среди тысяч обычных бывает несколько).
+        const latestImport =
+          importReceipts &&
+          opWanted &&
+          !numberWanted &&
+          !requested.length &&
+          !cpClientRef &&
+          limit === 1 &&
+          !offset;
         const page: ODataEntity[] = [];
         let consumed = 0;
         let hasMore = false;
@@ -238,6 +250,10 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             consumed++;
           }
           if (batch.length < top) break;
+          if (latestImport && page.length === limit) {
+            hasMore = true;
+            break;
+          }
         }
         const items: Array<DocumentSummary & { fields?: Record<string, unknown>; counterparty?: string }> =
           page.map((r) => {

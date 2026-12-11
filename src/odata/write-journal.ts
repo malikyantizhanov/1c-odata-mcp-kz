@@ -1,5 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -40,6 +52,8 @@ export interface JournalEntry {
   check?: OperationCheck;
   /** Ref_Key, который MCP задаёт создаваемому объекту: по нему сверка — простым GET. */
   refKey?: string;
+  importClaim?: string;
+  agreedSnt?: Record<string, string>;
 }
 
 /**
@@ -57,6 +71,82 @@ export class WriteOperationJournal {
   }
 
   private readonly database: string;
+
+  private async releaseImportClaim(digest: string, id: string) {
+    const path = join(this.directory, "import-" + digest);
+    // Удаляем только собственное имя. Одновременная сверка не снимет блокировку следующей карточки.
+    try {
+      await unlink(join(path, id));
+    } catch (e) {
+      if (isNodeError(e, "ENOENT")) return;
+      throw e;
+    }
+    await rmdir(path).catch((e: unknown) => {
+      if (!isNodeError(e, "ENOENT") && !isNodeError(e, "ENOTEMPTY")) throw e;
+    });
+  }
+
+  /** Одна незавершённая запись на основание, накладную или артикул во всех процессах этой базы. */
+  async withImportClaim<T>(
+    identity: string[],
+    confirmation: { id: string; hash: string } | undefined,
+    reconcile: (entry: JournalEntry) => Promise<boolean>,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const digest = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+    const path = join(this.directory, "import-" + digest);
+    const owners = await readdir(path).catch((e: unknown) => {
+      if (isNodeError(e, "ENOENT")) return [];
+      throw e;
+    });
+    for (const owner of owners) {
+      const entry = await this.lookup(owner);
+      if (
+        entry &&
+        (entry.state === "succeeded" ||
+          entry.state === "rejected" ||
+          ((entry.state === "outcome_unknown" || entry.state === "executing") && (await reconcile(entry))))
+      ) {
+        await this.releaseImportClaim(digest, owner);
+      } else {
+        throw new InputError(
+          "Результат предыдущей записи по этому документу или артикулу ещё не установлен. Проверьте операцию " +
+            owner +
+            " через write.operation.status.",
+        );
+      }
+    }
+    if (!confirmation) return work();
+    const { id, hash } = confirmation;
+    const entry = await this.lookup(id);
+    // Незаписываемые предпросмотры (сравнение или ещё нет артикула) объяснит сам инструмент.
+    // При попытке POST execute обязательно проверит наличие подтверждённой записи журнала.
+    if (!entry) return work();
+    if (entry.state !== "prepared" || entry.requestHash !== hash)
+      throw new InputError("Параметры подтверждения отличаются от предпросмотра или операция уже выполнена.");
+    const temporary = await mkdtemp(join(this.directory, ".import-"));
+    try {
+      await writeFile(join(temporary, id), "", { mode: 0o600 });
+      try {
+        await rename(temporary, path);
+      } catch (e) {
+        if (!isNodeError(e, "EEXIST") && !isNodeError(e, "ENOTEMPTY")) throw e;
+        throw new InputError(
+          "Результат предыдущей записи по этому документу или артикулу ещё не установлен. Повторите проверку статуса.",
+        );
+      }
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
+    try {
+      await this.replace({ ...entry, importClaim: digest });
+      return await work();
+    } finally {
+      const saved = await this.read(id);
+      if (saved.state !== "executing" && saved.state !== "outcome_unknown")
+        await this.releaseImportClaim(digest, id);
+    }
+  }
 
   async prepare(
     operationId: string,
@@ -130,6 +220,9 @@ export class WriteOperationJournal {
       entry = {
         ...entry,
         state: "executing",
+        ...(entitySet === "Document_СНТ" && payload.ВидОперации === "Ввоз"
+          ? { agreedSnt: resultSummary(payload) }
+          : {}),
         updatedAt: new Date().toISOString(),
         ...(check ? { check } : {}),
       };
@@ -161,7 +254,7 @@ export class WriteOperationJournal {
         ...entry,
         state: "succeeded",
         updatedAt: new Date().toISOString(),
-        result: resultSummary(result),
+        result: resultSummary(entitySet === "Document_СНТ" ? { ...payload, ...result } : result),
       };
       try {
         await this.replace(completed);
@@ -239,8 +332,9 @@ export class WriteOperationJournal {
       ...entry,
       state: "succeeded",
       updatedAt: new Date().toISOString(),
-      result: resultSummary(result),
+      result: { ...resultSummary(result), ...entry.agreedSnt },
     });
+    if (entry.importClaim) await this.releaseImportClaim(entry.importClaim, operationId);
     await rm(this.lockPath(operationId), { force: true }).catch(() => undefined);
   }
 
@@ -419,7 +513,12 @@ export class WriteOperationJournal {
             const entry = JSON.parse(await readFile(join(this.directory, file), "utf8")) as JournalEntry;
             const age = now - Date.parse(entry.updatedAt);
             const uncertain = entry.state === "executing" || entry.state === "outcome_unknown";
-            if (age > (uncertain ? UNCERTAIN_RETENTION_MS : TERMINAL_RETENTION_MS)) {
+            if (
+              !(entry.importClaim && (uncertain || entry.state === "prepared")) &&
+              age > (uncertain ? UNCERTAIN_RETENTION_MS : TERMINAL_RETENTION_MS)
+            ) {
+              if (entry.importClaim && !uncertain && entry.state !== "prepared")
+                await this.releaseImportClaim(entry.importClaim, entry.operationId);
               await remove(file);
               await remove(`${id}.lock`);
               return;
@@ -479,7 +578,7 @@ export class WriteOperationJournal {
       kind: "unknown",
       message:
         `Результат записи operationId ${operationId} неизвестен${reason}. Повторная отправка заблокирована. ` +
-        "Проверьте документ в 1С; если он отсутствует, выполните новый dry-run с новым operationId.",
+        "Уточните исход через write.operation.status по указанному operationId.",
       cause,
     });
   }
@@ -513,9 +612,14 @@ function canonicalize(value: unknown): unknown {
 
 function resultSummary(result: ODataEntity): Record<string, string> {
   const summary: Record<string, string> = {};
-  for (const key of ["Ref_Key", "Code", "Number"] as const) {
+  for (const key of ["Ref_Key", "Code", "Number", "НомерСНТ"] as const) {
     const value = result[key];
     if (typeof value === "string") summary[key] = value;
+  }
+  if (result.ВидОперации === "Ввоз" && result.НомерСНТ) {
+    summary.Date = String(result.Date ?? "").slice(0, 10);
+    if (result.СуммаДокумента != null) summary.СуммаДокумента = String(result.СуммаДокумента);
+    if (typeof result.Posted === "boolean") summary.Posted = String(result.Posted);
   }
   return summary;
 }

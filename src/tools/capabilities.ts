@@ -53,7 +53,7 @@ const KZ_DOCUMENT_ALTERNATIVES: ReadonlyArray<[RegExp, string]> = [
   ],
   [
     /СНТ|Сопроводительн/,
-    "СНТ — write.snt.create_draft (черновик по реализации по образцу прошлой СНТ покупателя).",
+    "СНТ по реализации — write.snt.create_draft. Ввоз из РФ по поступлению «Импорт» — write.snt.create_import_draft (масса брутто по строкам). По ТОРГ-12 — write.purchase.create_import_receipt.",
   ],
   [/Доверенност/, "Доверенность — write.document.create_power_of_attorney."],
   [/Комплектаци/, "Комплектация — write.warehouse.create_kitting."],

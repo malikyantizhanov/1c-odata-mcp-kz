@@ -57,6 +57,9 @@ const snt = (o: Row = {}): Row => ({
   ВалютаКод: "KZT",
   Организация_Key: ORG,
   Контрагент_Key: BUYER,
+  ДоговорПоставки_Key: CONTRACT,
+  ДоговорПоставкиНомер: "Д-1",
+  ДоговорПоставкиДата: "2026-01-01T00:00:00",
   ДокументОснование: OLD_SALE,
   ДокументОснование_Type: "StandardODATA.Document_РеализацияТоваровУслуг",
   ДатаОтгрузкиТовара: "2026-11-11T00:00:00",
@@ -98,6 +101,16 @@ const make = (sales: Row[] = [sale()], snts: Row[] = [snt()]) =>
   fake1C({
     store: {
       ...baseStore(),
+      Catalog_ДоговорыКонтрагентов: [
+        {
+          Ref_Key: CONTRACT,
+          Owner_Key: BUYER,
+          Организация_Key: ORG,
+          ВидДоговора: "СПокупателем",
+          НомерДоговора: "Д-1",
+          ДатаДоговора: "2026-01-01T00:00:00",
+        },
+      ],
       Catalog_СтавкиНДС: [{ Ref_Key: VAT0, Description: "0 %" }],
       Catalog_КлассификаторЕдиницИзмерения: [{ Ref_Key: TONNE, Code: "168", Description: "т" }],
       Catalog_Номенклатура: [WHEAT, OTHER].map((ref) => ({

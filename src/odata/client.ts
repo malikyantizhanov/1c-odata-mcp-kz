@@ -43,6 +43,8 @@ import { safeFetch } from "./safe-fetch.js";
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
 const READ_METHODS = new Set(["GET", "HEAD"]);
 
+type ImportBasisState = ReturnType<typeof import("../tools/import-state.js").importBasisState>;
+
 export class ODataClient {
   private readonly authHeader: string;
   private journal: WriteOperationJournal | undefined;
@@ -50,7 +52,10 @@ export class ODataClient {
   constructor(
     private readonly conn: ConnectionConfig,
     private readonly behavior: Behavior,
-    private readonly verifyImportSource?: (basis: ODataEntity, actual: ODataEntity) => Promise<string>,
+    private readonly verifyImportSource?: (
+      basis: ODataEntity,
+      actual: ODataEntity,
+    ) => Promise<ImportBasisState>,
   ) {
     const token = Buffer.from(`${conn.username}:${conn.password}`).toString("base64");
     this.authHeader = `Basic ${token}`;
@@ -405,22 +410,31 @@ export class ODataClient {
     );
   }
 
-  private async compareImport(entry: JournalEntry, actual: ODataEntity) {
+  private async compareImport(
+    entry: JournalEntry,
+    actual: ODataEntity,
+    knownBasis?: ODataEntity,
+    importSource?: ImportBasisState,
+    previousFields?: ODataEntity,
+  ) {
     if (entry.entitySet === "Document_СНТ" && !actual.DeletionMark) {
       const collision = await sntNumberConflict(this, actual);
       if (collision) return { problem: collision, numberOnly: false };
       if (entry.basisFingerprint || (entry.sourceHash && actual.ВидОперации === "Ввоз")) {
         const isImport = actual.ВидОперации === "Ввоз";
         const set = isImport ? "Document_ПоступлениеТоваровУслуг" : "Document_РеализацияТоваровУслуг";
-        const basis = await this.getEntity(
-          set + "(guid'" + actual.ДокументОснование + "')?$format=json",
-        ).catch((error) => {
-          if (error instanceof ODataError && error.kind === "not_found") return undefined;
-          throw error;
-        });
+        const basis =
+          knownBasis ??
+          (await this.getEntity(set + "(guid'" + actual.ДокументОснование + "')?$format=json").catch(
+            (error) => {
+              if (error instanceof ODataError && error.kind === "not_found") return undefined;
+              throw error;
+            },
+          ));
         const source = basis && invoiceKey(basis);
         if (
           !basis ||
+          String(basis.Ref_Key).toLowerCase() !== String(actual.ДокументОснование).toLowerCase() ||
           basis.DeletionMark ||
           (isImport && !basis.Posted) ||
           (isImport && source && keyHash(source) !== entry.sourceHash)
@@ -431,12 +445,17 @@ export class ODataClient {
           };
         if (isImport) {
           try {
-            if (!this.verifyImportSource)
+            if (!importSource && !this.verifyImportSource)
               throw new InputError("Не удалось проверить реквизиты импортной СНТ в базе.");
-            const fingerprint = await this.verifyImportSource(basis, actual);
+            const fingerprint = importSource ?? (await this.verifyImportSource!(basis, actual));
             if (
               entry.basisFingerprint &&
-              entry.basisFingerprint !== fingerprint &&
+              entry.basisFingerprint !== fingerprint.current &&
+              !(
+                source &&
+                keyHash(source) === entry.sourceHash &&
+                entry.basisFingerprint === fingerprint.beforeLink
+              ) &&
               entry.basisFingerprint !== basisFingerprint(basis)
             )
               throw new InputError(
@@ -487,7 +506,10 @@ export class ODataClient {
           numberOnly: false,
         };
     }
-    const problem = importDifference(entry, actual);
+    const problem =
+      previousFields && !importDifference(entry, { ...actual, ...previousFields })
+        ? undefined
+        : importDifference(entry, actual);
     const agreed = entry.agreedSnt?.НомерСНТ;
     const numberOnly = !!(
       problem &&
@@ -523,6 +545,21 @@ export class ODataClient {
     if (await this.operationEntry(entry.operationId))
       await this.reconcileOperation(entry.operationId, outcome.actual);
     return outcome.actual;
+  }
+
+  async savedSntComparison(
+    actual: ODataEntity,
+    basis: ODataEntity,
+    source?: ImportBasisState,
+    previousFields?: ODataEntity,
+  ) {
+    const approved = await this.writeJournal.sntApproval(String(actual.Ref_Key));
+    return approved
+      ? {
+          ...(await this.compareImport(approved, actual, basis, source, previousFields)),
+          sameRequest: approved.requestHash === currentWriteRequestHash(),
+        }
+      : undefined;
   }
 
   async agreedImportDifference(actual: ODataEntity) {

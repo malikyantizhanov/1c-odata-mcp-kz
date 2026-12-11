@@ -1,4 +1,4 @@
-import { lineTariff, SntQuestions, type SntForm } from "./snt-questions.js";
+import { lineOrigin, lineTariff, SntQuestions, type SntForm } from "./snt-questions.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -418,15 +418,15 @@ export function importTables(
     // Признак, как и раздел, задаёт код: в последних СНТ он един для кода в разделе, а у самого товара бывал другим.
     const inSection = byCode.filter((e) => e.section === section && stringOf(e.row.ПризнакПроисхождения));
     const attribute = (e: Evidence) => stringOf(e.row.ПризнакПроисхождения);
-    const origin =
+    const knownOrigin =
       decision?.origin ??
       recentValue(inSection, attribute) ??
       recentValue(
         sameItem.filter((e) => e.section === section),
         attribute,
       ) ??
-      (!inSection.length && candidates.length === 1 ? candidates[0] : undefined) ??
-      form?.field(field + "origin", prompt + "Какой признак происхождения?", ["1", "2", "3", "4", "5", "6"]);
+      (!inSection.length && candidates.length === 1 ? candidates[0] : undefined);
+    const origin = lineOrigin(form, field + "origin", prompt, knownOrigin);
     if (!origin && form) continue;
     if (!origin) throw new InputError(`Уточните признак происхождения строки ${n} «${name}».`);
     const unit = requiredRef(

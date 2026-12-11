@@ -52,6 +52,12 @@ export class SntForm {
   }
 }
 
+export function lineOrigin(form: SntForm | undefined, key: string, label: string, fallback?: string) {
+  const choices = ["1", "2", "3", "4", "5", "6"];
+  if (!form?.answers["snt." + key] && fallback && choices.includes(fallback)) return fallback;
+  return form?.field(key, label + "Какой признак происхождения?", choices) ?? "";
+}
+
 export function lineTariff(
   form: SntForm | undefined,
   key: string,
@@ -122,11 +128,20 @@ export async function catalogField(
     whenEmpty();
     return undefined;
   }
+  const optionLabel = (row: ODataEntity) => {
+    if (set === "Catalog_ДоговорыКонтрагентов" && row.НомерДоговора) {
+      const date = String(row.ДатаДоговора || "").slice(0, 10);
+      return [row.Description, "№ " + row.НомерДоговора, date && !date.startsWith("0001") ? "от " + date : ""]
+        .filter(Boolean)
+        .join(" ");
+    }
+    return String(row.Description || row.Code || row.Ref_Key);
+  };
   const options = rows.map((r) => ({
     id: String(r.Ref_Key),
     label:
-      String(r.Description || r.Code || r.Ref_Key) +
-      (rows.some((other) => other !== r && other.Description === r.Description)
+      optionLabel(r) +
+      (rows.some((other) => other !== r && optionLabel(other) === optionLabel(r))
         ? " · " + (r.Code || r.Ref_Key)
         : ""),
   }));

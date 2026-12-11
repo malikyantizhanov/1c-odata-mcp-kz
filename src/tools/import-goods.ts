@@ -11,14 +11,30 @@ const confirmations = new Map<string, Promise<void>>();
 export function importTool(
   ctx: ServerContext,
   name: string,
-  args: { database?: string | undefined; confirm: boolean },
+  args: { database?: string | undefined; confirm: boolean } & Record<string, unknown>,
   work: (conn: Connection) => Promise<CallToolResult>,
 ) {
   return guard(name, async () => {
     const conn = ctx.db(args.database);
-    if (!args.confirm) return work(conn);
+    const fields =
+      name === "write.snt.create_import_draft"
+        ? ["basisRef"]
+        : name === "write.purchase.create_import_receipt"
+          ? ["organizationRef", "supplierRef", "invoiceDate", "invoiceNumber"]
+          : name === "write.catalog.copy_import_item"
+            ? ["article"]
+            : [];
+    const run = () =>
+      fields.length
+        ? conn.client.withImportClaim(
+            [name, ...fields.map((k) => String(args[k]).trim().normalize().toUpperCase())],
+            args.confirm,
+            () => work(conn),
+          )
+        : work(conn);
+    if (!args.confirm) return run();
     const key = conn.cfg.baseUrl;
-    const result = (confirmations.get(key) ?? Promise.resolve()).then(() => work(conn));
+    const result = (confirmations.get(key) ?? Promise.resolve()).then(run);
     const finished = result.then(
       () => {},
       () => {},
@@ -122,15 +138,27 @@ export const invoiceLineSchema = z.object({
 });
 type InvoiceLine = z.infer<typeof invoiceLineSchema>;
 
-export function invoiceIdentity(doc: ODataEntity) {
-  const marker = /ТОРГ-12 № ([^\r\n]+?) от (\d{4}-\d{2}-\d{2})(?=[\s,;.)]|$)/iu.exec(
-    stringOf(doc.Комментарий),
-  );
-  if (marker) return { number: marker[1], date: marker[2] };
-  if (doc.ВидВходящегоДокумента === "СНТ") return undefined;
+export function invoiceSources(doc: ODataEntity) {
+  const marker = /(?:Источник поступления:\s*)?ТОРГ-12 № ([^\r\n]+?) от (\d{4}-\d{2}-\d{2})(?=[\s,;.)]|$)/giu;
+  const matches = [...stringOf(doc.Комментарий).matchAll(marker)];
+  const saved = matches.find((m) => /^Источник/i.test(m[0])) ?? matches[0];
+  const comment = saved ? { number: saved[1]!, date: saved[2]! } : undefined;
   const number = stringOf(doc.НомерВходящегоДокумента),
     date = stringOf(doc.ДатаВходящегоДокумента).slice(0, 10);
-  return number && date && !date.startsWith("0001") ? { number, date } : undefined;
+  const header =
+    doc.ВидВходящегоДокумента !== "СНТ" && number && date && !date.startsWith("0001")
+      ? { number, date }
+      : undefined;
+  return {
+    comment,
+    header,
+    conflict: !!(header && comment && (header.number !== comment.number || header.date !== comment.date)),
+  };
+}
+
+export function invoiceIdentity(doc: ODataEntity) {
+  const { header, comment } = invoiceSources(doc);
+  return header ?? comment;
 }
 
 export function invoiceOrder(lines: InvoiceLine[]) {
@@ -248,6 +276,16 @@ const observed = new Map<string, Section>([
   ...["7324900009", "3922900000", "7418200000", "6910900000", "3922100000"].map((c) => [c, VS] as const),
 ]);
 
+export function continuousSntNumbers(sample: ODataEntity) {
+  const numbers = sections.map((s) => rowsOf(sample, s).map((r) => Number(r.НомерСтрокиСНТ)));
+  const all = numbers.flat();
+  return (
+    numbers.every((group) => group.length > 0) &&
+    all.every((n) => Number.isInteger(n) && n > 0) &&
+    new Set(all).size === all.length
+  );
+}
+
 export function importTables(
   goods: ODataEntity[],
   items: Map<string, ODataEntity>,
@@ -277,9 +315,7 @@ export function importTables(
       else index.set(key, [e]);
     }
   }
-  const sampleNums = sections.map((s) => rowsOf(sample, s).map((r) => Number(r.НомерСтрокиСНТ)));
-  const numbered = sampleNums.flat();
-  const continuous = sampleNums.every((ns) => ns.length > 0) && new Set(numbered).size === numbered.length;
+  const continuous = continuousSntNumbers(sample);
   const tables: Record<Section, ODataEntity[]> = { [VS]: [], [EK]: [] };
   let sumCents = 0;
   for (const [i, g] of goods.entries()) {
@@ -360,6 +396,8 @@ export function importTables(
       ОборотПоРеализации: line.sum,
       СтавкаНДС_Key: vat.key,
       БезНДС: vat.without,
+      СтавкаНДСЧисло: 0,
+      СуммаНДС: 0,
       ДополнительныйИдентификатор: "0",
       ДополнительныйИдентификаторПолучатель: "0",
       ВесНетто: weights.get(n),

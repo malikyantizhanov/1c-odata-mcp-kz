@@ -105,7 +105,7 @@ const VAT_ALIASES: Record<string, string> = {
 
 const normalize = (rate: string): string => rate.trim().toLowerCase().replace(/\s+/g, " ");
 /** Ключ ставки как в справочнике: «БезНДС» и «без НДС» → «без ндс», «12 %» и «НДС12» → «12%». */
-const vatKey = (rate: string): string => {
+export const vatKey = (rate: string): string => {
   const compact = rate.toLowerCase().replace(/[^а-яёa-z0-9%]/g, "");
   return VAT_ALIASES[compact] ?? (/^\d+%$/.test(compact) ? compact : normalize(rate));
 };

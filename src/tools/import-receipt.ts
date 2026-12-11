@@ -14,6 +14,7 @@ import {
   moneyCents,
   goodsSignature,
   invoiceIdentity,
+  invoiceSources,
   invoiceOrder,
   checkLine,
   importTool,
@@ -169,7 +170,19 @@ async function similarItem(conn: Connection, line: Line, article: string) {
       ].join("|"),
     ),
   );
-  if (truncated || !best.length || signatures.size !== 1 || best[0]!.score < 2)
+  const productName = (name: string, sku: string) =>
+    name
+      .replaceAll("(" + sku + ")", "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLocaleLowerCase("ru");
+  const sameProduct =
+    best.length &&
+    best.every(
+      ({ r }) =>
+        productName(stringOf(r.Description), stringOf(r.Артикул)) === productName(line.name, article),
+    );
+  if (truncated || !sameProduct || signatures.size !== 1 || best[0]!.score < 2)
     throw new InputError(
       `Уточните товар-образец из той же группы для артикула ${article} «${line.name}». ${best
         .slice(0, 4)
@@ -249,6 +262,28 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
     posted: r.Posted === true,
     total: r.СуммаДокумента,
   });
+  const conflicting = candidates.filter((r) => {
+    const { header, comment, conflict } = invoiceSources(r);
+    return (
+      conflict &&
+      [header, comment].some((source) => source?.number === a.invoiceNumber && source.date === a.invoiceDate)
+    );
+  });
+  if (conflicting.length) {
+    if (a.inspectExisting && !a.confirm)
+      return {
+        possibleDuplicates: conflicting.map((r) => {
+          const { header, comment } = invoiceSources(r);
+          return { ...describe(r), headerInvoice: header, commentInvoice: comment };
+        }),
+        sourceConflict: true,
+      };
+    throw new InputError(
+      "В шапке и комментарии найденного поступления разные ТОРГ-12. Сверьте поступление № " +
+        conflicting.map((r) => r.Number).join(", ") +
+        ".",
+    );
+  }
   const exact = candidates.filter((r) => {
     const source = invoiceIdentity(r);
     return source && source.number === a.invoiceNumber && source.date === a.invoiceDate;

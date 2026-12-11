@@ -28,10 +28,36 @@ export const receiptAccountingFields = [
   "НДСВидПоступления_Key",
 ];
 
+const numericFields = new Set([
+  "LineNumber",
+  "НомерСтрокиСНТ",
+  "СуммаДокумента",
+  "КурсВзаиморасчетов",
+  "КратностьВзаиморасчетов",
+  "КурсВалюты",
+  "Количество",
+  "Цена",
+  "Сумма",
+  "Коэффициент",
+  "КоэффициентПересчета",
+  "СуммаБезНалогов",
+  "ОборотПоРеализации",
+  "СтавкаНДСЧисло",
+  "СуммаНДС",
+  "ВесНетто",
+]);
+
+export function entityTag(row: ODataEntity): string | undefined {
+  const tag = row["odata.etag"] ?? row["@odata.etag"];
+  if (typeof tag === "string" && tag) return tag;
+  const version = row.DataVersion;
+  return typeof version === "string" && version ? 'W/"' + version + '"' : undefined;
+}
+
 // 1С дополняет сохранённые строки пустыми полями и отдаёт некоторые числа строками.
 function values(row: ODataEntity, keys: string[]) {
   return keys.map((k) => {
-    const v = row[k];
+    const v = row[k] ?? (k === "СтавкаНДСЧисло" || k === "СуммаНДС" ? 0 : undefined);
     if (
       v == null ||
       v === false ||
@@ -40,7 +66,20 @@ function values(row: ODataEntity, keys: string[]) {
     )
       return "";
     if (k === "Date") return String(v).slice(0, 10);
-    return String(v).trim();
+    const text = String(v).trim();
+    if (numericFields.has(k)) {
+      const decimal = /^([+-]?)(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
+      if (decimal) {
+        const fraction = decimal[3] ?? "";
+        const digits = (decimal[2] + fraction).replace(/^0+/, "");
+        if (!digits) return "0";
+        const significant = digits.replace(/0+$/, "");
+        const exponent =
+          BigInt(decimal[4] ?? 0) + BigInt(digits.length - significant.length - fraction.length);
+        return (decimal[1] === "-" ? "-" : "") + significant + "e" + exponent;
+      }
+    }
+    return text;
   });
 }
 function rows(doc: ODataEntity, section: string, keys: string[]) {
@@ -93,6 +132,8 @@ export function sntFingerprint(doc: ODataEntity, header: string[]) {
     "Сумма",
     "ОборотПоРеализации",
     "СтавкаНДС_Key",
+    "СтавкаНДСЧисло",
+    "СуммаНДС",
     "БезНДС",
     "ВесНетто",
   ];

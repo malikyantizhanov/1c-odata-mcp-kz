@@ -1,3 +1,4 @@
+import { continuousSntNumbers } from "./import-goods.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -246,6 +247,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           ТоварыВС: [],
           ТоварыЭкспортныйКонтроль: [],
         };
+        const continuous = continuousSntNumbers(sample);
         const includesVat = sale["СуммаВключаетНДС"] === true;
         const missing: string[] = [];
         const rows = goods.map((g, i) => {
@@ -266,7 +268,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
               ),
             ),
             LineNumber: grouped[section].length + 1,
-            НомерСтрокиСНТ: grouped[section].length + 1,
+            НомерСтрокиСНТ: continuous ? i + 1 : grouped[section].length + 1,
             Товар: guidOf(str(g["Номенклатура_Key"])),
             Количество: qty,
             Цена: qty ? money(without / qty) : money(g["Цена"]),

@@ -71,7 +71,7 @@ export class ODataClient {
    * Низкоуровневый запрос с таймаутом и retry.
    * Возвращает распарсенный JSON указанного типа.
    */
-  async request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  async request<T>(path: string, method = "GET", body?: unknown, ifMatch?: string): Promise<T> {
     this.assertWritable(method);
     const url = this.url(path);
     // Запись (POST/PATCH/PUT, в том числе действия Post/Unpost без тела) повторять небезопасно — без retry:
@@ -90,6 +90,7 @@ export class ODataClient {
           method,
           headers: {
             Authorization: this.authHeader,
+            ...(ifMatch ? { "If-Match": ifMatch } : {}),
             Accept: "application/json",
             ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           },
@@ -142,7 +143,17 @@ export class ODataClient {
               (page ? ` Текст страницы: «${page}»` : ""),
           });
         }
-        return (text ? JSON.parse(text) : undefined) as T;
+        const value = text ? JSON.parse(text) : undefined;
+        const tag = res.headers?.get?.("ETag");
+        if (tag && (ifMatch || (method === "GET" && value?.Ref_Key))) {
+          const entity = value ?? {};
+          if (typeof entity === "object" && !Array.isArray(entity)) {
+            // Версия ответа (в том числе после PATCH с пустым телом) не является реквизитом для копирования.
+            Object.defineProperty(entity, "odata.etag", { value: tag, configurable: true });
+            return entity as T;
+          }
+        }
+        return value as T;
       } catch (e) {
         const err = normalize(e, url);
         if (err.retryable && attempt < maxAttempts) {
@@ -226,6 +237,32 @@ export class ODataClient {
     );
   }
 
+  async withImportClaim<T>(identity: string[], confirm: boolean, work: () => Promise<T>): Promise<T> {
+    const id = currentWriteOperationId();
+    const hash = currentWriteRequestHash();
+    if (confirm && (!id || !hash))
+      throw new Error("Для записи импорта требуется подтверждённый предпросмотр.");
+    return this.writeJournal.withImportClaim(
+      identity,
+      confirm ? { id: id!, hash: hash! } : undefined,
+      async (entry) => {
+        if (!entry.refKey) return false;
+        try {
+          const found = await this.getEntity<ODataEntity>(
+            entry.entitySet + "(guid'" + entry.refKey + "')?$format=json&$select=Ref_Key",
+          );
+          if (found.Ref_Key !== entry.refKey) return false;
+          await this.reconcileOperation(entry.operationId, found);
+          return true;
+        } catch (e) {
+          if (e instanceof ODataError && e.kind === "not_found") return false;
+          throw e;
+        }
+      },
+      work,
+    );
+  }
+
   /** Запись журнала операции записи (для write.operation.status). */
   operationEntry(operationId: string) {
     return this.writeJournal.lookup(operationId);
@@ -293,13 +330,19 @@ export class ODataClient {
   }
 
   /** Изменяет объект (PATCH) по полному пути с ключом. */
-  async patch<T extends ODataEntity = ODataEntity>(path: string, payload: object): Promise<T> {
-    return this.request<T>(path, "PATCH", payload);
+  async patch<T extends ODataEntity = ODataEntity>(
+    path: string,
+    payload: object,
+    ifMatch?: string,
+  ): Promise<T> {
+    return ifMatch
+      ? this.request<T>(path, "PATCH", payload, ifMatch)
+      : this.request<T>(path, "PATCH", payload);
   }
 
   /** Вызывает bound-действие (напр. .../Post). POST без тела. */
-  async action<T = unknown>(path: string): Promise<T> {
-    return this.request<T>(path, "POST");
+  async action<T = unknown>(path: string, ifMatch?: string): Promise<T> {
+    return ifMatch ? this.request<T>(path, "POST", undefined, ifMatch) : this.request<T>(path, "POST");
   }
 
   /**
@@ -307,7 +350,7 @@ export class ODataClient {
    * Ошибка HTTP (не 2xx) бросается как обычно — с сообщением 1С. Нужен, чтобы post_document
    * мог показать, что именно ответила 1С, когда действие «прошло», а документ не провёлся.
    */
-  async actionRaw(path: string): Promise<{ status: number; body: string }> {
+  async actionRaw(path: string, ifMatch?: string): Promise<{ status: number; body: string }> {
     this.assertWritable("POST");
     const url = this.url(path);
     const controller = new AbortController();
@@ -315,7 +358,11 @@ export class ODataClient {
     try {
       const res = await this.send(url, {
         method: "POST",
-        headers: { Authorization: this.authHeader, Accept: "application/json" },
+        headers: {
+          Authorization: this.authHeader,
+          Accept: "application/json",
+          ...(ifMatch ? { "If-Match": ifMatch } : {}),
+        },
         signal: controller.signal,
       });
       const body = await res.text().catch(() => "");

@@ -35,7 +35,7 @@ import {
   operationStatusSchema,
 } from "../schemas/output.js";
 import { currentWriteOperationId } from "../odata/write-operation-context.js";
-import { receiptFingerprint } from "./import-state.js";
+import { entityTag, receiptFingerprint } from "./import-state.js";
 import { InputError } from "../errors.js";
 import { kzContactApply, kzContactPlan, kzContactPreview, type KzContactInput } from "./contact-info-kz.js";
 import {
@@ -1686,8 +1686,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "по числу строк документа. Нашёл — фиксирует " +
         "успех, и повторное подтверждение вернёт результат без второго запроса; правка не дошла — закрывает " +
         "операцию, нужен новый предпросмотр. " +
-        "Ничего не создаёт в 1С. Если объект не найден — безопасно сделать новый предпросмотр с новым id " +
-        "(но дайте 1С время: запрос мог ещё выполняться).",
+        "Ничего не создаёт в 1С. Если объект пока не найден, повторите сверку по этому id. Для ввоза другая запись по той же накладной, основанию или артикулу заблокирована до выяснения исхода.",
       inputSchema: {
         database: databaseField,
         operationId: z.string().uuid().describe("operationId из предпросмотра создания"),
@@ -1764,18 +1763,17 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         // Создание с назначенным Ref_Key — сверка простым GET по ссылке (справочники тоже).
         if (entry.refKey) {
-          let exists: boolean;
+          let found: ODataEntity | undefined;
           try {
-            await conn.client.getEntity(
-              `${entry.entitySet}(guid'${entry.refKey}')?$format=json&$select=Ref_Key`,
+            const select = entry.entitySet === "Document_СНТ" && !entry.agreedSnt ? "" : "&$select=Ref_Key";
+            found = await conn.client.getEntity(
+              entry.entitySet + "(guid'" + entry.refKey + "')?$format=json" + select,
             );
-            exists = true;
           } catch (e) {
             if (!(e instanceof ODataError && e.kind === "not_found")) throw e;
-            exists = false;
           }
-          if (exists) {
-            await conn.client.reconcileOperation(operationId, { Ref_Key: entry.refKey });
+          if (found) {
+            await conn.client.reconcileOperation(operationId, { ...found, Ref_Key: entry.refKey });
             return ok({
               ...common,
               status: "found_reconciled",
@@ -1783,7 +1781,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               note: "Объект с назначенной ссылкой есть в 1С; операция зафиксирована как успешная. Повторное подтверждение вернёт эту ссылку.",
             });
           }
-          if (ageSec >= 120) {
+          if (ageSec >= 120 && !entry.importClaim) {
             await conn.client.markOperationNotApplied(operationId);
             return ok({
               ...common,
@@ -2235,28 +2233,40 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .regex(/^[a-f0-9]{64}$/)
           .optional()
           .describe("Отпечаток согласованного поступления «Импорт»"),
+        expectedImportVersion: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Версия согласованного поступления «Импорт»"),
         post: z.boolean().default(true).describe("true — провести, false — отменить проведение"),
         confirm: confirmField,
       },
       outputSchema: postDocumentResultSchema,
     },
-    ({ database, entitySet, ref, number, date, post, confirm, expectedImport }) =>
+    ({ database, entitySet, ref, number, date, post, confirm, expectedImport, expectedImportVersion }) =>
       guard("write.document.post_document", async () => {
         const conn = ctx.db(database);
         ensurePublished(await conn.available(), entitySet);
         const target = await postTarget(conn, entitySet, ref, number, date);
         const guid = target.guid;
-        if (expectedImport) {
-          if (entitySet !== "Document_ПоступлениеТоваровУслуг" || !post)
-            throw new InputError("Выберите проведение поступления «Импорт».");
-          const receipt = await conn.client.getEntity(entitySet + "(guid'" + guid + "')?$format=json");
+        const importPath = entitySet + "(guid'" + guid + "')?$format=json";
+        const guardedImport = !!(expectedImport || expectedImportVersion);
+        const verifyImport = (receipt: ODataEntity) => {
+          if (entitySet !== "Document_ПоступлениеТоваровУслуг" || !post || !expectedImport)
+            throw new InputError("Выберите проведение согласованного поступления «Импорт».");
           if (
             receipt.DeletionMark ||
             receipt.ВидОперации !== "Импорт" ||
-            receiptFingerprint(receipt) !== expectedImport
+            receiptFingerprint(receipt) !== expectedImport ||
+            (expectedImportVersion && entityTag(receipt) !== expectedImportVersion)
           )
-            throw new InputError("Поступление изменилось после согласования. Нужен новый предпросмотр.");
-        }
+            throw new InputError(
+              "Поступление изменилось после согласования. Сейчас " +
+                (receipt.Posted ? "проведено." : "не проведено.") +
+                " Нужен новый предпросмотр.",
+            );
+        };
+        if (guardedImport && !confirm) verifyImport(await conn.client.getEntity(importPath));
         const action = post ? "Post" : "Unpost";
         const path = `${entitySet}(guid'${guid}')/${action}?$format=json`;
         if (!confirm) {
@@ -2299,9 +2309,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         // Состояние до и после действия: 1С может ответить 2xx, но документ не провести
         // (напр. платёжка без «Оплачено» записывается без проведения). Успех — только по Posted.
         const docPath = `${entitySet}(guid'${guid}')?$format=json&$select=Posted,DataVersion`;
-        const before = await conn.client.getEntity(docPath);
-        const raw = await conn.client.actionRaw(path);
-        const after = await conn.client.getEntity(docPath);
+        const before = await conn.client.getEntity(guardedImport ? importPath : docPath);
+        if (guardedImport) verifyImport(before);
+        const raw = await conn.client.actionRaw(path, guardedImport ? entityTag(before) : undefined);
+        const after = await conn.client.getEntity(guardedImport ? importPath : docPath);
+        if (expectedImport && receiptFingerprint(after) !== expectedImport)
+          throw new InputError(
+            "Состав поступления изменился после согласования. " +
+              (after.Posted ? "Поступление проведено." : "Поступление не проведено."),
+          );
         const postedAfter = after["Posted"] === true;
         const http = {
           status: raw.status,

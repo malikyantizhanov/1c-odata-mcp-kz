@@ -80,10 +80,16 @@ function checkReceipt(doc: Row) {
     throw new InputError("Для СНТ нужно поступление только с товарными строками. Уточните основание.");
 }
 
-async function linkedSnts(conn: Connection, doc: Row, invoice = invoiceIdentity(doc)) {
+async function linkedSnts(
+  conn: Connection,
+  doc: Row,
+  invoice = invoiceIdentity(doc),
+  answers?: Record<string, string>,
+) {
   const ref = requiredRef(doc.Ref_Key, "ссылку поступления");
   const bases = new Set([ref]);
   const receiptsByRef = new Map([[ref, doc]]);
+  const form = new SntForm(answers);
   // При замене через F9 номер первички иногда появляется только в копии.
   const primary = invoice
     ? or(
@@ -117,6 +123,7 @@ async function linkedSnts(conn: Connection, doc: Row, invoice = invoiceIdentity(
         "Товары",
         "СуммаДокумента",
         "ВалютаДокумента_Key",
+        "ДоговорКонтрагента_Key",
       ],
     },
     conn.behavior.pageSize,
@@ -137,12 +144,36 @@ async function linkedSnts(conn: Connection, doc: Row, invoice = invoiceIdentity(
       Number(r.СуммаДокумента) === Number(doc.СуммаДокумента) &&
       goodsSignature(rowsOf(r, "Товары"), "Номенклатура_Key") ===
         goodsSignature(rowsOf(doc, "Товары"), "Номенклатура_Key");
+    if (
+      !sameInvoice &&
+      probable &&
+      (refOf(r.ДоговорКонтрагента_Key) !== refOf(doc.ДоговорКонтрагента_Key) ||
+        stringOf(r.Date).slice(0, 10) !== stringOf(doc.Date).slice(0, 10))
+    ) {
+      const match = form.field(
+        "f9." + refOf(r.Ref_Key),
+        "У помеченного поступления № " +
+          r.Number +
+          " от " +
+          stringOf(r.Date).slice(0, 10) +
+          " те же товары и сумма. Дата или договор различаются. Это та же поставка или отдельная?",
+        ["Та же поставка", "Отдельная поставка"],
+      );
+      if (match !== "Та же поставка") continue;
+    }
     if (sameInvoice || probable) {
       bases.add(refOf(r.Ref_Key));
       if (!r.DeletionMark) receiptsByRef.set(refOf(r.Ref_Key), r);
     }
   }
+  form.check();
   const candidates = await sntsOnBases(conn, RECEIPT, bases);
+  if (!candidates.some((row) => !row.DeletionMark))
+    await conn.client.checkRelatedImport(
+      [...bases]
+        .filter((basis) => basis !== ref)
+        .map((basis) => ["write.snt.create_import_draft", basis.toUpperCase()]),
+    );
   return {
     receipts: [...receiptsByRef.values()].map((r) => ({
       ref: r.Ref_Key,
@@ -773,6 +804,52 @@ export async function prepareImportSnt(
         ? sample
         : await getDoc(conn, SNT, String(selected.Ref_Key), "СНТ по складу поступления");
   }
+  const addressAnswer = form?.answers["snt.deliveryAddress"];
+  const changedAddress =
+    addressAnswer &&
+    stringOf(delivery.АдресДоставки) &&
+    partyText(addressAnswer) !== partyText(delivery.АдресДоставки);
+  if (changedAddress && form) {
+    const askAddress = () => {
+      const choices = [...new Set(recentLocations.map((r) => stringOf(r.АдресДоставки)).filter(Boolean))];
+      form.field(
+        "deliveryAddress",
+        "По указанному адресу не найден склад получателя в 1С. Какой адрес подтвердить?",
+        choices,
+        (v) => choices.some((choice) => partyText(v) === partyText(choice)),
+      );
+    };
+    const matching = recentLocations.filter((r) => partyText(r.АдресДоставки) === partyText(addressAnswer));
+    if (matching.length && new Set(matching.map(warehouseKey)).size === 1) {
+      delivery = await getDoc(conn, SNT, String(matching[0]!.Ref_Key), "СНТ по выбранному адресу");
+    } else if ((await conn.available()).has("Catalog_ВиртуальныеСклады")) {
+      const warehouse = await catalogField(
+        conn,
+        form,
+        "Catalog_ВиртуальныеСклады",
+        "warehouse",
+        "Какой виртуальный склад получателя относится к указанному адресу доставки?",
+        (r) =>
+          [r.Организация_Key, r.Владелец_Key, r.Owner_Key, r.Владелец, r.Owner].some(
+            (owner) => refOf(owner) === org,
+          ) && partyText(r.Адрес || r.АдресДоставки) === partyText(addressAnswer),
+        true,
+        undefined,
+        "",
+        askAddress,
+      );
+      form.check();
+      delivery = {
+        ...delivery,
+        СкладПолучатель: warehouse!.Ref_Key,
+        СкладДоставкиИдентификатор: "",
+        АдресДоставки: addressAnswer,
+      };
+    } else {
+      askAddress();
+      form.check();
+    }
+  }
   if (
     form &&
     (!refOf(delivery.СкладПолучатель) ||
@@ -814,6 +891,8 @@ export async function prepareImportSnt(
     }
     form.check(chosen ? "" : "Это первая СНТ на ввоз организации.");
   }
+  if (form?.answers["snt.deliveryAddress"])
+    delivery = { ...delivery, АдресДоставки: form.answers["snt.deliveryAddress"] };
   const recipient = await recipientOf(conn, org, delivery, true, undefined, form);
   const header = await importHeader(
     conn,
@@ -1118,7 +1197,23 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
           a.invoiceNumber && a.invoiceDate
             ? { number: a.invoiceNumber, date: a.invoiceDate }
             : invoiceIdentity(doc);
-        const { live, retired, receipts } = await linkedSnts(conn, doc, waybill);
+        if (a.answers?.["snt.receiptWarehouse"]) {
+          const form = new SntForm(a.answers);
+          const warehouse = await catalogField(
+            conn,
+            form,
+            "Catalog_Склады",
+            "receiptWarehouse",
+            "Какой склад указан в поступлении?",
+            (r) => !refOf(r.Организация_Key) || refOf(r.Организация_Key) === refOf(doc.Организация_Key),
+          );
+          form.check();
+          if (refOf(warehouse?.Ref_Key) !== refOf(doc.Склад_Key))
+            throw new InputError(
+              "Склад выбранного поступления расходится с поправкой. Сначала согласуйте изменение поступления в 1С.",
+            );
+        }
+        const { live, retired, receipts } = await linkedSnts(conn, doc, waybill, a.answers);
         if (!live.length && doc.ВидВходящегоДокумента === "СНТ" && doc.НомерВходящегоДокумента && !waybill)
           throw new InputError(
             "В поступлении указан входящий документ СНТ № " +
@@ -1206,6 +1301,13 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
               if (difference) throw new InputError(difference);
               const collision = await sntNumberConflict(conn.client, existing);
               if (collision) throw new InputError(collision);
+              if (
+                a.answers?.["snt.deliveryAddress"] &&
+                partyText(a.answers["snt.deliveryAddress"]) !== partyText(existing.АдресДоставки)
+              )
+                throw new InputError(
+                  "Адрес доставки существующей СНТ отличается от указанного. Сверьте черновик в 1С.",
+                );
               verifyContents(doc, existing);
               await Promise.all([savedTax(conn, existing), verifyParties(conn, doc, existing, a)]);
             } catch (error) {
@@ -1364,7 +1466,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
                     "Поступление изменилось после согласования. Сверьте новый предпросмотр.",
                   );
                 const [found] = await Promise.all([
-                  linkedSnts(conn, basis, waybill),
+                  linkedSnts(conn, basis, waybill, a.answers),
                   verifyTariffs(conn, payload).then((cards) => {
                     if (importBasisFingerprint(basis, cards) !== sourceFingerprint)
                       throw new InputError(

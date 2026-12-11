@@ -326,7 +326,11 @@ export class ODataClient {
   async prepareCreate(
     entitySet: string,
     payload: Record<string, unknown>,
-    { withRefKey = true, refKey }: { withRefKey?: boolean; refKey?: string } = {},
+    {
+      withRefKey = true,
+      refKey,
+      edvsCatalog,
+    }: { withRefKey?: boolean; refKey?: string; edvsCatalog?: JournalEntry["edvsCatalog"] } = {},
   ): Promise<void> {
     // Предпросмотр при выключенной записи ничего не пишет на диск (READ_ONLY=true или база без writable).
     if (this.behavior.readOnly || !this.conn.writable) return;
@@ -340,6 +344,7 @@ export class ODataClient {
       payload,
       requestHash,
       withRefKey ? (refKey ?? uuidV1()) : undefined,
+      edvsCatalog,
     );
   }
 
@@ -517,8 +522,8 @@ export class ODataClient {
   }
 
   /** Фиксирует найденный сверкой результат неизвестной операции. */
-  reconcileOperation(operationId: string, result: ODataEntity): Promise<void> {
-    return this.writeJournal.reconcile(operationId, result);
+  reconcileOperation(operationId: string, result: ODataEntity, edvsCatalogComplete = false): Promise<void> {
+    return this.writeJournal.reconcile(operationId, result, edvsCatalogComplete);
   }
 
   /**

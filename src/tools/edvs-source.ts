@@ -1,10 +1,11 @@
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
+import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { ODataError } from "../odata/errors.js";
 import type { JournalEntry } from "../odata/write-journal.js";
 import type { ODataEntity as Row } from "../types/odata.js";
 import { existingEdvs, getRow } from "./edvs-data.js";
-import { EDVS, SOURCES, ref, rows, str, typeOf } from "./edvs-plan.js";
+import { EDVS, ITEMS, SOURCES, ref, rows, str, typeOf } from "./edvs-plan.js";
 
 export function productSource(doc: Row, row: Row): Row {
   return {
@@ -77,6 +78,8 @@ export async function linkedSource(conn: Connection, doc: Row) {
   return source;
 }
 
+export const catalogValueHash = (value: unknown) => fingerprintWriteInput(ITEMS, { value });
+
 export async function draftStatus(conn: Connection, entry: JournalEntry) {
   const key = entry.result?.Ref_Key || entry.refKey!;
   let doc: Row;
@@ -96,12 +99,29 @@ export async function draftStatus(conn: Connection, entry: JournalEntry) {
     if (visible?.Ref_Key !== key || doc.DeletionMark)
       throw new InputError("ЭДВС больше не найден среди действующих документов основания.");
     await linkedSource(conn, doc);
+    if (entry.edvsCatalog && doc.Ref_Key === entry.refKey) {
+      for (const item of new Set(entry.edvsCatalog.map((c) => c.item))) {
+        const master = await getRow(conn, ITEMS, item);
+        const pending = entry.edvsCatalog.filter(
+          (c) => c.item === item && (master.DeletionMark || catalogValueHash(master[c.field]) !== c.hash),
+        );
+        if (pending.length)
+          throw new InputError(
+            "Черновик записан. В номенклатуре «" +
+              str(master.Description || item) +
+              "» не подтверждены поля: " +
+              pending.map((c) => c.field).join(", ") +
+              ". Продолжите исходную операцию.",
+          );
+      }
+    }
   } catch (error) {
     if (!(error instanceof InputError || (error instanceof ODataError && error.kind === "not_found")))
       throw error;
     return { ...fields, status: "unverifiable", problem: error.message, note: error.message };
   }
-  if (entry.state !== "succeeded") await conn.client.reconcileOperation(entry.operationId, doc);
+  if (entry.state !== "succeeded" || entry.edvsCatalog)
+    await conn.client.reconcileOperation(entry.operationId, doc, true);
   return {
     ...fields,
     status: entry.state === "succeeded" ? "succeeded" : "found_reconciled",

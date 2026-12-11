@@ -8077,6 +8077,10 @@
                 "question": {
                   "type": "string"
                 },
+                "input_type": {
+                  "type": "string",
+                  "const": "number"
+                },
                 "options": {
                   "type": "array",
                   "items": {

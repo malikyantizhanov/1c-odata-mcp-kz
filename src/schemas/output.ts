@@ -253,6 +253,7 @@ export const searchDocumentsResultSchema = z
     truncated: z.boolean(),
     note: z.string().optional(),
     counterpartyFilter: z.string().optional(),
+    unsupportedFilters: z.array(z.string()).optional(),
   })
   .passthrough();
 

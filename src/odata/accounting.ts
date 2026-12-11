@@ -1,11 +1,12 @@
 import type { Connection } from "../context.js";
-import { fetchAll } from "./pagination.js";
+import { fetchAll, fetchByKeys } from "./pagination.js";
 import { and, cmp, endOfDayBalancePeriod, odataGuid, odataString, or } from "./query.js";
 import { ACCOUNT_PREFIX, CATALOGS, REGISTERS, resolveEntity } from "../config/mapping.js";
 import { ensurePublished, requireEntity } from "./publication.js";
 import { buildQuery } from "./query.js";
 import {
   AggregateOverflowError,
+  ANALYTICS_PAGE,
   addMeta,
   emptyMeta,
   fetchAllForAggregation,
@@ -46,13 +47,11 @@ export interface Account {
 export async function resolveAccounts(conn: Connection, prefixes: readonly string[]): Promise<Account[]> {
   const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов «Хозрасчётный»");
   const filter = or(...prefixes.map((p) => `startswith(Code, ${odataString(p)})`));
-  const { rows } = await fetchAll(
-    conn.client,
-    chart,
-    { filter, select: ["Ref_Key", "Code", "Description"], orderby: "Code" },
-    conn.behavior.pageSize,
-    conn.behavior.maxRows,
-  );
+  const { rows } = await fetchAllForAggregation(conn, chart, {
+    filter,
+    select: ["Ref_Key", "Code", "Description"],
+    orderby: "Code",
+  });
   return rows.map((r) => ({
     key: String(r["Ref_Key"] ?? ""),
     code: String(r["Code"] ?? ""),
@@ -200,23 +199,20 @@ export async function balanceByAccounts(
 ): Promise<ODataEntity[]> {
   if (accountKeys.length === 0) return [];
   const reg = await requireEntity(conn, REGISTERS.accounting, "Регистр бухгалтерии «Хозрасчётный»");
-  const filter =
-    and(
-      or(...accountKeys.map((k) => cmp("Account_Key", "eq", odataGuid(k)))),
-      orgKey ? cmp("Организация_Key", "eq", odataGuid(orgKey)) : undefined,
-    ) || undefined;
   // Параметр Period — НЕ через $filter, а path-параметром у виртуальной таблицы:
   // .../AccountingRegister_Хозрасчетный/Balance(Period=datetime'<следующий день>T00:00:00') — сальдо на конец asOf
   // (см. endOfDayBalancePeriod). Без него виртуальная таблица возвращает текущее сальдо.
   const balancePath = asOf ? `${reg}/Balance(Period=${endOfDayBalancePeriod(asOf)})` : `${reg}/Balance`;
   // Через безопасную выборку: сальдо берём ПОЛНОСТЬЮ (иначе дебиторка/остатки
   // занижаются), с громким переполнением вместо тихой обрезки.
-  const { rows } = await fetchAllForAggregation(
-    conn,
-    balancePath,
-    { filter },
-    `сальдо на ${asOf ?? "сейчас"}`,
-  );
+  const cap = conn.behavior.analyticsMaxRows;
+  const { rows, truncated } = await fetchByKeys(conn.client, balancePath, accountKeys, {
+    field: "Account_Key",
+    filter: orgKey ? cmp("Организация_Key", "eq", odataGuid(orgKey)) : undefined,
+    pageSize: ANALYTICS_PAGE,
+    maxRows: cap,
+  });
+  if (truncated) throw new AggregateOverflowError(balancePath, cap, `сальдо на ${asOf ?? "сейчас"}`);
   return rows;
 }
 

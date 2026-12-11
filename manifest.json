@@ -1372,6 +1372,17 @@
             "type": "string",
             "maxLength": 50
           },
+          "numbers": {
+            "description": "Список номеров с теми же правилами совпадения, до 20 за запрос",
+            "minItems": 1,
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 50
+            }
+          },
           "query": {
             "description": "Подстрока номера документа",
             "type": "string",
@@ -1389,6 +1400,41 @@
           "minAmount": {
             "description": "Минимальная сумма документа",
             "type": "number"
+          },
+          "maxAmount": {
+            "description": "Максимальная сумма документа",
+            "type": "number"
+          },
+          "purposeContains": {
+            "description": "Подстрока назначения платежа (НазначениеПлатежа) — у платёжных документов",
+            "type": "string",
+            "maxLength": 200
+          },
+          "commentContains": {
+            "description": "Подстрока комментария документа",
+            "type": "string",
+            "maxLength": 200
+          },
+          "operationKind": {
+            "description": "Вид операции (ВидОперации) точно, напр. «ОплатаПокупателя», «ПрочиеРасчетыСКонтрагентами»",
+            "type": "string",
+            "maxLength": 100
+          },
+          "fields": {
+            "description": "Доп. поля шапки в каждой строке (rows[].fields), напр. [\"Контрагент_Key\",\"НазначениеПлатежа\",\"ВидОперации\",\"Комментарий\",\"ДоговорКонтрагента_Key\"]; у Контрагент_Key — ещё counterparty (название)",
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          "offset": {
+            "default": 0,
+            "description": "Сколько строк пропустить (постранично: nextOffset)",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "limit": {
             "default": 50,
@@ -1461,6 +1507,12 @@
           },
           "counterpartyFilter": {
             "type": "string"
+          },
+          "unsupportedFilters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -5220,6 +5272,9 @@
           "count": {
             "type": "number"
           },
+          "truncated": {
+            "type": "boolean"
+          },
           "prices": {
             "type": "array",
             "items": {
@@ -5243,6 +5298,7 @@
         "required": [
           "database",
           "count",
+          "truncated",
           "prices"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#",
@@ -14469,7 +14525,7 @@
             "type": "string"
           },
           "incomingNumber": {
-            "description": "Номер входящего документа поставщика (акт/накладная). Не номер ЭСФ: регистрационный номер ЭСФ пишут во входящий номер счёта-фактуры полученного (Document_СчетФактураПолученный)",
+            "description": "Номер входящего документа поставщика (акт/накладная). Не номер ЭСФ: номер ЭСФ пишут во входящий номер счёта-фактуры полученного (Document_СчетФактураПолученный)",
             "type": "string"
           },
           "incomingDate": {
@@ -14560,6 +14616,40 @@
                 "content": {
                   "description": "Содержание услуги (печатается в документе)",
                   "type": "string"
+                },
+                "sampleAccounting": {
+                  "description": "Согласованные реквизиты учёта строки образца: счета БУ/НУ, субконто и их типы, вид учёта НУ и настройки НДС",
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "pattern": "^(?:Счет|Субконто|ВидУчетаНУ|НДСВид|АкцизВид|СпособОтраженияРасходов|СтатьяЗатрат)[А-Яа-яЁёA-Za-z0-9_]*$"
+                  },
+                  "additionalProperties": {
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                },
+                "costSample": {
+                  "description": "Проведённое поступление и номер строки Услуги, из которой взять счета и аналитику этой услуги",
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string"
+                    },
+                    "lineNumber": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ref",
+                    "lineNumber"
+                  ]
                 },
                 "quantity": {
                   "default": 1,

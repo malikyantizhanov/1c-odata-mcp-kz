@@ -182,15 +182,15 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
         to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
       );
-      const { rows, truncated: t } = await fetchAll(
+      const { rows } = await fetchAll(
         conn.client,
         set,
         { filter, orderby: `${DOC_FIELDS.date} desc` },
         conn.behavior.pageSize,
-        limit,
+        limit + 1,
       );
-      truncated ||= t;
-      for (const r of rows) {
+      truncated ||= rows.length > limit;
+      for (const r of rows.slice(0, limit)) {
         docs.push({
           ref: String(r[DOC_FIELDS.ref] ?? ""),
           type: set,
@@ -203,7 +203,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
       }
     }
     docs.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
-    return { docs: docs.slice(0, limit), truncated, usedSets };
+    return { docs: docs.slice(0, limit), truncated: truncated || docs.length > limit, usedSets };
   }
 
   async function orgKeyOf(conn: Connection, organization?: string): Promise<string | undefined> {

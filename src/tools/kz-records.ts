@@ -17,7 +17,7 @@ import { InputError } from "../errors.js";
  * цены и файлы устроены одинаково в казахстанской и российской конфигурациях (БСП).
  */
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
-const guidOf = (s: string) => s.replace(/[{}]/g, "");
+const guidOf = (s: string) => s.trim().replace(/[{}]/g, "").toLowerCase();
 
 async function orgKey(conn: Connection, organization: string | undefined): Promise<string | undefined> {
   return organization ? (await resolveOrgOrDefault(conn, organization)).ref : undefined;
@@ -96,7 +96,7 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
         const conn = ctx.db(database);
         const set = await requireEntity(conn, ["Document_ЭСФ"], "Документ «ЭСФ»");
         const org = await orgKey(conn, organization);
-        const { rows, truncated } = await fetchAll(
+        const page = await fetchAll(
           conn.client,
           set,
           {
@@ -123,12 +123,14 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
               "СуммаДокумента",
               "Причина",
             ],
-            orderby: "Date desc",
+            orderby: "Date desc,Ref_Key",
             skip: offset,
           },
           conn.behavior.pageSize,
-          limit,
+          limit + 1,
         );
+        const rows = page.rows.slice(0, limit);
+        const truncated = page.rows.length > limit;
         const cpSet = resolveEntity(CATALOGS.counterparties, await conn.available());
         const names = cpSet
           ? await resolveNames(
@@ -184,6 +186,7 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
         .object({
           database: z.string(),
           count: z.number(),
+          truncated: z.boolean(),
           prices: z.array(z.object({ nomenclature: z.string(), price: z.number() }).passthrough()),
         })
         .passthrough(),
@@ -201,15 +204,17 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
         const owner = available.has(`${base}_RecordType`) ? `${base}_RecordType` : base;
         const nomSet = await requireEntity(conn, CATALOGS.nomenclature, "Справочник «Номенклатура»");
         let refs = (nomenclatureRefs ?? []).map(guidOf);
+        let morePositions = false;
         if (!refs.length && query?.trim()) {
           const { rows } = await fetchAll(
             conn.client,
             nomSet,
             { filter: contains("Description", query.trim()), select: ["Ref_Key"] },
             50,
-            50,
+            51,
           );
-          refs = rows.map((r) => String(r["Ref_Key"]));
+          morePositions = rows.length > 50;
+          refs = rows.slice(0, 50).map((r) => String(r["Ref_Key"]));
           if (!refs.length) throw new InputError(`Номенклатура «${query}» не найдена.`);
         }
         let priceTypeRef: string | undefined;
@@ -229,7 +234,7 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
         const path = `${owner}/SliceLast(${asOf ? `Period=datetime'${asOf}T23:59:59'` : ""})`;
         const byPriceType = priceTypeRef ? cmp("ТипЦен_Key", "eq", odataGuid(priceTypeRef)) : undefined;
         // номенклатура — пачками ссылок (fetchByKeys): длинный or 1С не принимает
-        const { rows } = refs.length
+        const page = refs.length
           ? await fetchByKeys(conn.client, path, refs, {
               field: "Номенклатура_Key",
               filter: byPriceType,
@@ -241,8 +246,10 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
               path,
               { filter: byPriceType },
               conn.behavior.pageSize,
-              conn.behavior.maxRows,
+              conn.behavior.maxRows + 1,
             );
+        const rows = page.rows.slice(0, conn.behavior.maxRows);
+        const truncated = morePositions || page.truncated || page.rows.length > rows.length;
         const nomNames = await resolveNames(
           conn,
           nomSet,
@@ -276,9 +283,14 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
           ...(asOf ? { asOf } : {}),
           count: prices.length,
           prices,
-          ...(prices.length
-            ? {}
-            : { note: "Цен не найдено: в регистре нет записей для выбранных позиций/типа цен на эту дату." }),
+          truncated,
+          ...(truncated
+            ? { note: "Показана часть цен. Уточните номенклатуру или тип цен." }
+            : prices.length
+              ? {}
+              : {
+                  note: "Цен не найдено: в регистре нет записей для выбранных позиций/типа цен на эту дату.",
+                }),
         });
       }),
   );

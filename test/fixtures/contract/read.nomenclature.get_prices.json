@@ -8,6 +8,7 @@
   "result": {
     "database": "default",
     "count": 1,
+    "truncated": false,
     "prices": [
       {
         "nomenclature": "Разработка программного обеспечения",

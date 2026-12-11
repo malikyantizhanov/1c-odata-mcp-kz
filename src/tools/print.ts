@@ -176,7 +176,7 @@ export function sameDocNumber(docNumber: string, wanted: string): boolean {
   if (a === b) return true;
   if (!/^\d+$/.test(b)) return false;
   const tail = /(\d+)$/.exec(a)?.[1];
-  return tail !== undefined && Number(tail) === Number(b);
+  return tail !== undefined && tail.replace(/^0+/, "") === b.replace(/^0+/, "");
 }
 
 export interface InvoiceMatch {

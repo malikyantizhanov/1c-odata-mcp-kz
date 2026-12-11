@@ -258,6 +258,8 @@ export interface PrepareDocumentArgs {
   tables?: Record<string, Array<Record<string, Scalar>>>;
   sampleRef?: string | undefined;
   sampleEntitySet?: string | undefined;
+  serviceSamples?: Array<{ ref: string; lineNumber: number } | undefined>;
+  serviceAccounting?: Array<Record<string, Scalar> | undefined>;
 }
 
 /**
@@ -274,6 +276,8 @@ export async function prepareDocument(
     tables = {},
     sampleRef,
     sampleEntitySet,
+    serviceSamples,
+    serviceAccounting,
   }: PrepareDocumentArgs,
 ): Promise<{ payload: Record<string, unknown>; notes: string[] }> {
   const em = await documentMeta(conn, entitySet);
@@ -309,7 +313,43 @@ export async function prepareDocument(
         "Образец помечен на удаление — такие документы не используют. Возьмите другой проведённый документ того же вида.",
       );
     }
-    const filled = fillFromSample(await conn.getMetadata(), em, payload, sample);
+    const selectedRows: Array<ODataEntity | undefined> = [];
+    const samples = new Map([[sguid.toLowerCase(), sample]]);
+    for (const choice of serviceSamples ?? []) {
+      if (!choice) {
+        selectedRows.push(undefined);
+        continue;
+      }
+      const guid = odataGuid(choice.ref);
+      const key = choice.ref.replace(/[{}]/g, "").trim().toLowerCase();
+      let source = samples.get(key);
+      if (!source) {
+        source = await conn.client.getEntity(`${entitySet}(${guid})`);
+        samples.set(key, source);
+      }
+      if (
+        source["Posted"] !== true ||
+        source["DeletionMark"] !== false ||
+        String(source["Организация_Key"] ?? "").toLowerCase() !==
+          String(payload["Организация_Key"] ?? "").toLowerCase()
+      ) {
+        throw new InputError("Для затрат нужен проведённый образец той же организации.");
+      }
+      const rows = source["Услуги"] as ODataEntity[] | undefined;
+      const selected = rows?.find(
+        (row, index) => Number(row["LineNumber"] ?? index + 1) === choice.lineNumber,
+      );
+      if (!selected) throw new InputError(`В образце отсутствует строка услуг № ${choice.lineNumber}.`);
+      selectedRows.push(selected);
+    }
+    const filled = fillFromSample(
+      await conn.getMetadata(),
+      em,
+      payload,
+      sample,
+      selectedRows,
+      serviceAccounting,
+    );
     payload = filled.payload;
     notes.push(
       filled.filled.length

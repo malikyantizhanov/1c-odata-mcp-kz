@@ -29,7 +29,12 @@ export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
   } = {},
 ): Promise<{ rows: T[]; truncated: boolean }> {
   const field = opts.field ?? "Ref_Key";
-  const list = [...new Set([...keys].filter((k): k is string => typeof k === "string" && k.trim() !== ""))];
+  const distinct = new Set<string>();
+  for (const key of keys) {
+    const normalized = key?.trim().replace(/[{}]/g, "").toLowerCase();
+    if (normalized) distinct.add(normalized);
+  }
+  const list = [...distinct];
   const maxRows = opts.maxRows ?? list.length;
   const rows: T[] = [];
   for (let i = 0; i < list.length; i += KEY_FILTER_BATCH) {

@@ -134,8 +134,8 @@ const sameValue = (a: unknown, b: unknown): boolean =>
   String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 
 /**
- * Строит читаемый вид полезной нагрузки записи. Ссылки `*_Key` разрешаются в названия пакетно: один запрос на
- * набор сущностей (`Ref_Key in (…)`), всего не больше 50 ссылок. Пустая ссылка — без строки. Ошибки чтения
+ * Строит читаемый вид полезной нагрузки записи. Обычные ссылки и составные ссылки строк с полем `*_Type`
+ * разрешаются пачками по набору сущностей, всего не больше 50 ссылок. Пустая ссылка — без строки. Ошибки чтения
  * названий и метаданных вид не роняют: подписи остаются, text пропускается.
  */
 export async function buildPreviewView(
@@ -176,30 +176,43 @@ export async function buildPreviewView(
 
   // Ссылки для разрешения в названия: поля шапки + ячейки таблиц (шапка и «до» для changes).
   const wanted = new Map<string, Set<string>>();
-  const want = (base: string, value: unknown) => {
-    if (!isGuid(value)) return;
-    const target = navOf(base);
-    if (!target) return;
-    if ([...wanted.values()].reduce((n, s) => n + s.size, 0) >= 50) return;
-    let s = wanted.get(target);
-    if (!s) wanted.set(target, (s = new Set()));
-    s.add(normGuid(value as string));
+  const simpleRefs = new Set<string>();
+  let requested = 0;
+  const want = (target: string | undefined, value: unknown, typed = false) => {
+    if (!target || !isGuid(value)) return;
+    const ref = normGuid(value);
+    let refs = wanted.get(target);
+    if (!refs?.has(ref)) {
+      if (requested >= 50) return;
+      if (!refs) wanted.set(target, (refs = new Set()));
+      refs.add(ref);
+      requested++;
+    }
+    if (!typed) simpleRefs.add(target + "/" + ref);
   };
-  for (const [name, value] of fieldEntries) if (name.endsWith("_Key")) want(name.slice(0, -4), value);
+  for (const [name, value] of fieldEntries) if (name.endsWith("_Key")) want(navOf(name.slice(0, -4)), value);
+  // У составного субконто набор может отличаться даже у двух строк одного столбца.
+  const typedTarget = (name: string, row: unknown[], columns: Map<string, number>) => {
+    const index = columns.get(name + "_Type");
+    const type = index === undefined ? "" : str(row[index]).replace(/^StandardODATA\./, "");
+    return /^(Catalog|Document|ChartOfAccounts|ChartOfCharacteristicTypes|ChartOfCalculationTypes)_[\p{L}\p{N}_]+$/u.test(
+      type,
+    )
+      ? type
+      : undefined;
+  };
+  const columnIndices = new Map(tables.map((t) => [t.name, new Map(t.columns.map((c, i) => [c.name, i]))]));
   for (const t of tables) {
     const rm = rowMetaOf(t.name);
     for (const row of t.rows)
       t.columns.forEach((c, i) => {
-        if (!c.name.endsWith("_Key")) return;
-        const base = c.name.slice(0, -4);
-        const target = rm?.navigations.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base];
-        if (!target) return;
-        const v = row[i];
-        if (isGuid(v)) {
-          if ([...wanted.values()].reduce((n, s) => n + s.size, 0) >= 50) return;
-          let s = wanted.get(target);
-          if (!s) wanted.set(target, (s = new Set()));
-          s.add(normGuid(v as string));
+        const value = row[i];
+        if (!isGuid(value)) return;
+        if (c.name.endsWith("_Key")) {
+          const base = c.name.slice(0, -4);
+          want(rm?.navigations.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base], value);
+        } else {
+          want(typedTarget(c.name, row, columnIndices.get(t.name)!), value, true);
         }
       });
   }
@@ -207,10 +220,11 @@ export async function buildPreviewView(
   if (before)
     for (const [name, value] of Object.entries(before)) {
       if (Array.isArray(value) || value === undefined) continue;
-      if (name.endsWith("_Key")) want(name.slice(0, -4), value);
+      if (name.endsWith("_Key")) want(navOf(name.slice(0, -4)), value);
     }
 
   const texts = new Map<string, string>();
+  const typedTexts = new Map<string, string>();
   for (const [target, guids] of wanted) {
     try {
       const props = new Set((meta?.entities.get(target)?.properties ?? []).map((p) => p.name));
@@ -225,7 +239,11 @@ export async function buildPreviewView(
       const { rows } = await fetchByKeys(conn.client, target, guids, { select });
       for (const r of rows as ODataEntity[]) {
         const text = rowText(r);
-        if (text) texts.set(normGuid(str(r["Ref_Key"])), text);
+        if (!text) continue;
+        const ref = normGuid(str(r["Ref_Key"]));
+        const key = target + "/" + ref;
+        typedTexts.set(key, text);
+        if (simpleRefs.has(key)) texts.set(ref, text);
       }
     } catch {
       // Название не прочиталось — поле останется без text.
@@ -243,7 +261,7 @@ export async function buildPreviewView(
     ...(textOf(value) ? { text: textOf(value)! } : {}),
   }));
   for (const t of tables) {
-    const rm = rowMetaOf(t.name);
+    const columns = columnIndices.get(t.name)!;
     t.rows = t.rows.map((row) =>
       row.map((cell, i) => {
         const col = t.columns[i]!.name;
@@ -252,7 +270,10 @@ export async function buildPreviewView(
           return textOf(cell) ?? cell;
         }
         if (col.endsWith("_Type") && typeof cell === "string") return cell.replace(/^StandardODATA\./, "");
-        void rm;
+        if (isGuid(cell)) {
+          const target = typedTarget(col, row, columns);
+          if (target) return typedTexts.get(target + "/" + normGuid(cell)) ?? cell;
+        }
         return cell;
       }),
     );

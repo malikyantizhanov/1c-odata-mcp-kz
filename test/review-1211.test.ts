@@ -12,6 +12,32 @@ const backend = process.env.RECEIPT_REVIEW_BACKEND;
 const integration = it.runIf(Boolean(backend));
 if (!backend) process.stderr.write("Межрепозиторные проверки пропущены: укажите RECEIPT_REVIEW_BACKEND.\n");
 
+it("пин: счёт, виды и значения субконто доступны по ссылкам из предпросмотра", async () => {
+  const store = baseStore();
+  const entities = [
+    ["ChartOfAccounts_Типовой", "Учебный счёт"],
+    ["Catalog_СтатьиЗатрат", "Учебная статья"],
+    ["Catalog_НоменклатурныеГруппы", "Учебная группа"],
+    ["Catalog_ВидыУчетаНУ", "Учебный вид учёта"],
+  ] as const;
+  for (const [i, [entity, name]] of entities.entries()) {
+    store[entity] = [{ Ref_Key: id(1500 + i), Code: String(i + 1), Description: name }];
+  }
+  const db = fake1C({ store });
+  for (const [i, [entitySet, name]] of entities.entries()) {
+    const ref = id(1500 + i);
+    const result = await db.call("read.catalog.list_catalog", {
+      entitySet,
+      limit: 500,
+      offset: 0,
+      includeFolders: true,
+      includeDeleted: true,
+    });
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ entitySet, rows: [{ ref, name, code: String(i + 1) }] });
+  }
+});
+
 function document(n: number): Row {
   return {
     Ref_Key: id(500 + n),
@@ -1235,7 +1261,7 @@ if (passed.length !== Number(count)) throw new Error("Не прошли все �
 `;
 
 integration.each([
-  ["пин:", 7],
+  ["пин:", 8],
   ["путь purchase_esf, опубликована разметка true", 1],
   ["путь purchase_esf, опубликована разметка false", 1],
   ["(?:поступление purchase_esf|итог первичного)", 7],

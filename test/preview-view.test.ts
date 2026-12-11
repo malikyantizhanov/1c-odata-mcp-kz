@@ -1,11 +1,36 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор structuredContent в тестах */
 import { describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { humanize } from "../src/tools/preview-view.js";
+import { buildPreviewView, humanize } from "../src/tools/preview-view.js";
 import { withWriteOperation } from "../src/odata/write-operation-context.js";
 import { createOrPreview, patchOrPreview } from "../src/tools/write.js";
 import { BUYER, CONTRACT, ORG, SERVICE, VAT_NONE, baseStore, fake1C, id } from "./support/fake-1c.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+
+it("подписывает субконто БУ и НУ из справочника, указанного у конкретного значения", async () => {
+  const ref = id(1540);
+  const db = fake1C({
+    store: {
+      ...baseStore(),
+      Catalog_СтатьиЗатрат: [{ Ref_Key: ref, Description: "Учебная статья" }],
+      Catalog_НоменклатурныеГруппы: [{ Ref_Key: ref, Description: "Учебная группа" }],
+    },
+  });
+  const row = {
+    СубконтоЗатратБУ1: ref,
+    СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+    СубконтоЗатратНУ2: ref,
+    СубконтоЗатратНУ2_Type: "StandardODATA.Catalog_НоменклатурныеГруппы",
+  };
+  const view = await buildPreviewView(db.conn, "Document_ПоступлениеТоваровУслуг", { Услуги: [row] });
+  expect(view.tables[0]?.rows[0]).toEqual([
+    "Учебная статья",
+    "Catalog_СтатьиЗатрат",
+    "Учебная группа",
+    "Catalog_НоменклатурныеГруппы",
+  ]);
+  expect(row.СубконтоЗатратБУ1).toBe(ref);
+});
 
 /** Прямой вызов createOrPreview вне MCP-сервера: предпросмотру нужен контекст операции. */
 const previewCreate = (

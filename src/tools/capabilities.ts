@@ -157,6 +157,13 @@ export async function preflightTool(ctx: ServerContext, name: string, args: Reco
     name === "write.operation.status"
   )
     return;
+  if (
+    args.entitySet === "Document_ЭлектронныйДокументВС" &&
+    (name === "write.document.create_document" || name === "write.document.copy_document")
+  )
+    throw new InputError(
+      "Для ЭДВС используйте read.warehouse.prepare_kitting_edvs и write.warehouse.create_kitting_edvs. Они проверяют основание и заполняют источник изделия.",
+    );
   const cap = await capabilities(
     ctx,
     typeof args.database === "string" && args.database ? args.database : undefined,

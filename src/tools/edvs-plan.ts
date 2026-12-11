@@ -42,6 +42,7 @@ export interface Snapshot {
 export interface Batch {
   ref: string;
   number: string;
+  available?: { onDate: number; now: number }; // Остатки партии в единице комплектации.
   lines: number[]; // Несколько строк ЭСФ могут образовать одну партию регистра.
 }
 
@@ -181,6 +182,7 @@ interface Lot {
   key: string;
   qty: number;
   invoice?: InvoiceLine;
+  available?: Batch["available"];
 }
 
 function allocation(lots: Lot[], remaining: number) {
@@ -245,7 +247,18 @@ function chooseOrigin(
   const remaining = qty - (keepFirst ? first.qty : 0);
   if (candidates.length > 2 && candidates.some((lot) => lot.qty < remaining)) return "split";
   if (previous && candidates[0]!.qty >= remaining && profile(candidates[0]!) === previous) return;
-  const recommended = candidates.find((lot) => profile(lot) === previous) ?? candidates[0];
+  // Сначала физическая партия по истории расхода, затем прежнее происхождение и другие
+  // варианты. Несколько ЭСФ с теми же реквизитами дают одну альтернативу.
+  const alternatives = new Map<string, Lot>();
+  for (const lot of candidates) {
+    const key = profile(lot);
+    if (!alternatives.has(key)) alternatives.set(key, lot);
+  }
+  const firstCandidate = candidates[0]!;
+  const previousLot = previous && alternatives.get(previous);
+  const offered = [
+    ...new Set([firstCandidate, ...(previousLot ? [previousLot] : []), ...alternatives.values()]),
+  ].slice(0, 3);
   const availability =
     previous && !profiles.has(previous) ? " Прошлое происхождение с теми же реквизитами недоступно." : "";
   return {
@@ -261,33 +274,36 @@ function chooseOrigin(
           (qty - first.qty) / 1e6 +
           "."
         : "") +
-      availability,
-    options: candidates
-      .map((lot, index) => {
-        const key = profile(lot);
-        const src = lot.source,
-          invoice = lot.invoice!;
-        return {
-          value: lot.key,
-          recommended: lot === recommended,
-          hint: allocation(ordered(lot), qty),
-          label: [
-            index === 0 ? "Исходное распределение" : "",
-            key === previous ? "Как в прошлый раз" : "",
-            "ЭСФ № " + invoice.batch.number,
-            "стр. " + invoice.batch.lines.join(", "),
-            str(src.ТипПроисхождения),
-            d.countryCodes[ref(src.СтранаПроисхожденияТовара_Key)],
-            "признак " + str(invoice.row.ПризнакПроисхождения),
-            str(src.ТипПошлины),
-            src.НомерЗаявленияВРамкахТС && "заявление " + str(src.НомерЗаявленияВРамкахТС),
-            src.НомерПозицииВДекларацииИлиЗаявлении && "поз. " + str(src.НомерПозицииВДекларацииИлиЗаявлении),
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        };
-      })
-      .sort((a, b) => Number(b.recommended) - Number(a.recommended)),
+      availability +
+      (offered.length < candidates.length ? " Другую партию можно выбрать в черновике в 1С." : ""),
+    options: offered.map((lot, index) => {
+      const key = profile(lot);
+      const src = lot.source,
+        invoice = lot.invoice!;
+      return {
+        value: lot.key,
+        recommended: index === 0,
+        hint: allocation(ordered(lot), qty),
+        label: [
+          index === 0 ? "Исходное распределение" : "",
+          key === previous
+            ? lot.key === lastKey
+              ? "Как в прошлый раз"
+              : "Прежние реквизиты происхождения"
+            : "",
+          "ЭСФ № " + invoice.batch.number,
+          "стр. " + invoice.batch.lines.join(", "),
+          str(src.ТипПроисхождения),
+          d.countryCodes[ref(src.СтранаПроисхожденияТовара_Key)],
+          "признак " + str(invoice.row.ПризнакПроисхождения),
+          str(src.ТипПошлины),
+          src.НомерЗаявленияВРамкахТС && "заявление " + str(src.НомерЗаявленияВРамкахТС),
+          src.НомерПозицииВДекларацииИлиЗаявлении && "поз. " + str(src.НомерПозицииВДекларацииИлиЗаявлении),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    }),
   };
 }
 
@@ -359,16 +375,25 @@ export function buildEdvs(d: Snapshot) {
         b.Номенклатура === item,
     );
     const eligible = itemBalances.filter(
-      (b) => b.ЕдиницаИзмерения_Key === unit && Number(b.КоличествоBalance) > 0,
+      (b) =>
+        b.ЕдиницаИзмерения_Key === unit &&
+        Number.isFinite(Number(b.КоличествоBalance)) &&
+        Number(b.КоличествоBalance) > 0,
     );
     const hasBatches = itemBalances.some(carriesBatch);
     const priorBatch = lastBatchRow.get(item);
     const lastKey = ref(priorBatch?.ИсточникПроисхождения_Key);
     const last = lines.get(lastKey);
     const lots: Lot[] = [];
-    let incomplete = false;
+    let incomplete = itemBalances.some(
+      (b) => b.ЕдиницаИзмерения_Key === unit && !Number.isFinite(Number(b.КоличествоBalance)),
+    );
     for (const b of eligible) {
       const key = ref(b.ИсточникПроисхождения_Key);
+      const available = {
+        onDate: Number(b.onDate ?? b.КоличествоBalance),
+        now: Number(b.now ?? b.КоличествоBalance),
+      };
       const source = d.sources[key],
         invoice = lines.get(key);
       if (
@@ -376,7 +401,7 @@ export function buildEdvs(d: Snapshot) {
         !ref(b.ДокументПартии) &&
         (!b.ДокументПартии_Type || b.ДокументПартии_Type === typeOf("Undefined"))
       ) {
-        if (!hasBatches) lots.push({ source: {}, key: "", qty: quantity(b.КоличествоBalance) });
+        if (!hasBatches) lots.push({ source: {}, key: "", qty: quantity(b.КоличествоBalance), available });
       } else if (
         !source ||
         source.DeletionMark ||
@@ -392,7 +417,7 @@ export function buildEdvs(d: Snapshot) {
       ) {
         incomplete = true;
       } else {
-        lots.push({ source, key, qty: quantity(b.КоличествоBalance), invoice });
+        lots.push({ source, key, qty: quantity(b.КоличествоBalance), invoice, available });
       }
     }
     lots.sort((a, b) => {
@@ -404,7 +429,7 @@ export function buildEdvs(d: Snapshot) {
         a.key.localeCompare(b.key)
       );
     });
-    if (!hasBatches && !eligible.length && card.ПризнакУчетаНаВиртуальномСкладе === false) {
+    if (!hasBatches && !eligible.length && !incomplete && card.ПризнакУчетаНаВиртуальномСкладе === false) {
       lots.push({ source: {}, key: "", qty });
     }
     const previousOrigin =
@@ -426,7 +451,9 @@ export function buildEdvs(d: Snapshot) {
       const take = Math.min(lot.qty, left);
       const src = lot.source;
       const country = ref(src.СтранаПроисхожденияТовара_Key || (lot.key ? "" : d.kz));
-      const gs = ref(card.ГСВС_Key) || ref(src.ГСВС_Key) || ref(prior?.ГСВС_Key);
+      const gs = Object.hasOwn(card, "ГСВС_Key")
+        ? ref(card.ГСВС_Key)
+        : ref(src.ГСВС_Key) || ref(prior?.ГСВС_Key);
       const row: Row = {
         ...common,
         LineNumber: inputs.length + 1,
@@ -436,15 +463,17 @@ export function buildEdvs(d: Snapshot) {
         ЕдиницаИзмеренияКод: d.unitCodes[unit] || str(prior?.ЕдиницаИзмеренияКод),
         УдалитьКодКПВЭД: "",
         ТипПроисхождения: "ПроисхождениеНеопределено",
-        КодТНВЭД: str(card.КодТНВЭД) || str(src.КодТНВЭД) || str(prior?.КодТНВЭД),
+        КодТНВЭД: Object.hasOwn(card, "КодТНВЭД")
+          ? str(card.КодТНВЭД)
+          : str(src.КодТНВЭД) || str(prior?.КодТНВЭД),
         ГСВС_Key: gs || ZERO,
         GTIN: Object.hasOwn(card, "GTIN") ? str(card.GTIN) : str(src.GTIN) || str(prior?.GTIN),
         СтранаПроисхожденияТовара_Key: country || ZERO,
         СтранаПроисхожденияТовараКод: d.countryCodes[country] ?? (country && country === d.kz ? "KZ" : ""),
         СоставнойКодГСВС:
-          d.goodsCodes[gs] ||
-          (gs === ref(src.ГСВС_Key) ? str(src.ГСВСТоварПартии) : "") ||
-          (gs === ref(prior?.ГСВС_Key) ? str(prior?.СоставнойКодГСВС) : ""),
+          d.goodsCodes[gs] ??
+          ((gs && gs === ref(src.ГСВС_Key) ? str(src.ГСВСТоварПартии) : "") ||
+            (gs && gs === ref(prior?.ГСВС_Key) ? str(prior?.СоставнойКодГСВС) : "")),
         ИсточникПроисхождения_Key: lot.key || ZERO,
         ПризнакПроисхождения: str(lot.invoice?.row.ПризнакПроисхождения),
         Количество: take / 1e6,
@@ -465,7 +494,8 @@ export function buildEdvs(d: Snapshot) {
       )
         problems.push("Неполные реквизиты комплектующего «" + label + "».");
       inputs.push(row);
-      batches.push(lot.invoice?.batch ?? { ref: "", number: "", lines: [] });
+      const batch = lot.invoice?.batch ?? { ref: "", number: "", lines: [] };
+      batches.push(lot.available ? { ...batch, available: lot.available } : batch);
     }
     if (left)
       problems.push(
@@ -477,7 +507,7 @@ export function buildEdvs(d: Snapshot) {
           eligible.reduce((sum, b) => sum + quantity(b.КоличествоBalance), 0) / 1e6 +
           " в единице комплектации." +
           (incomplete
-            ? " Не удалось подтвердить документ и строку партии. Подтверждено по партиям: " +
+            ? " Не удалось подтвердить количество или реквизиты партии. Подтверждено по партиям: " +
               (qty - left) / 1e6 +
               "."
             : ""),
@@ -486,20 +516,21 @@ export function buildEdvs(d: Snapshot) {
 
   const item = d.items[productRef] ?? {};
   const unit = ref(k.ЕдиницаИзмерения_Key);
-  const gs = ref(item.ГСВС_Key) || ref(previousProduct.ГСВС_Key);
+  const gs = ref(Object.hasOwn(item, "ГСВС_Key") ? item.ГСВС_Key : previousProduct.ГСВС_Key);
   const product: Row = {
     ...common,
     LineNumber: 1,
     Товар: productRef,
-    ТоварНаименование: str(previousProduct.ТоварНаименование || item.Description),
+    ТоварНаименование: str(item.Description || previousProduct.ТоварНаименование),
     ЕдиницаИзмерения_Key: unit,
     ЕдиницаИзмеренияКод:
       d.unitCodes[unit] ||
       (previousProduct.ЕдиницаИзмерения_Key === unit ? str(previousProduct.ЕдиницаИзмеренияКод) : ""),
     ГСВС_Key: gs || ZERO,
     СоставнойКодГСВС:
-      d.goodsCodes[gs] || (gs === ref(previousProduct.ГСВС_Key) ? str(previousProduct.СоставнойКодГСВС) : ""),
-    КодТНВЭД: str(item.КодТНВЭД) || str(previousProduct.КодТНВЭД),
+      d.goodsCodes[gs] ??
+      (gs && gs === ref(previousProduct.ГСВС_Key) ? str(previousProduct.СоставнойКодГСВС) : ""),
+    КодТНВЭД: str(Object.hasOwn(item, "КодТНВЭД") ? item.КодТНВЭД : previousProduct.КодТНВЭД),
     GTIN: str(Object.hasOwn(item, "GTIN") ? item.GTIN : previousProduct.GTIN),
     СтранаПроисхожденияТовараКод: "KZ",
     СтранаПроисхожденияТовара_Key: d.kz || ZERO,
@@ -512,16 +543,22 @@ export function buildEdvs(d: Snapshot) {
     Цена: proportion(expectedCost, 1e6, quantity(k.Количество)) / 100,
     Сумма: expectedCost / 100,
   };
-  if (
-    !product.ТоварНаименование ||
-    !unit ||
-    !product.ЕдиницаИзмеренияКод ||
-    !gs ||
-    !product.СоставнойКодГСВС ||
-    !product.КодТНВЭД ||
-    !d.kz
-  )
-    problems.push("Заполните в карточке изделия наименование, единицу, ГСВС, ТН ВЭД и страну производства.");
+  const missing = [
+    !product.ТоварНаименование && "наименование",
+    (!unit || !product.ЕдиницаИзмеренияКод) && "код единицы измерения",
+    (!gs || !product.СоставнойКодГСВС) && "код ГСВС",
+    !product.КодТНВЭД && "код ТН ВЭД",
+    !d.kz && "страна производства",
+  ].filter(Boolean);
+  if (missing.length)
+    problems.push(
+      "В карточке изделия «" +
+        (product.ТоварНаименование || "комплектация № " + str(k.Number)) +
+        "» " +
+        (missing.length === 1 ? "отсутствует " : "отсутствуют ") +
+        missing.join(", ") +
+        ".",
+    );
   const document: Row = {
     ...d.sender,
     Date: d.at,

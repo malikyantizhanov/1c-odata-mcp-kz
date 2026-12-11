@@ -1,6 +1,7 @@
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import { recorderFilter } from "../odata/accounting.js";
+import { kzNow } from "../odata/kz-time.js";
 import { fetchAll } from "../odata/pagination.js";
 import { and, buildQuery, cmp, or, odataGuid, odataString, type QueryOptions } from "../odata/query.js";
 import type { ODataEntity as Row, MetadataMap } from "../types/odata.js";
@@ -128,10 +129,8 @@ async function readClassifiers(
         if (!periodic && ref(card[field])) continue;
         const values = new Set(
           effective
-            .filter(
-              (r) => str(r.Period) === latest && (field === "GTIN" ? Object.hasOwn(r, field) : ref(r[field])),
-            )
-            .map((r) => str(r[field])),
+            .filter((r) => str(r.Period) === latest && Object.hasOwn(r, field))
+            .map((r) => (field === "ГСВС_Key" ? ref(r[field]) : str(r[field]))),
         );
         if (values.size > 1)
           throw new InputError(
@@ -221,7 +220,52 @@ async function readBalances(conn: Connection, org: string, wh: string, itemKeys:
       VS + "/Balance(Period=datetime'" + date + "',Condition=" + odataString(and(condition, items)) + ")";
     balances.push(...(await collection(conn, path, {})));
   }
-  return balances.filter((b) => b.Организация_Key === org && b.Склад_Key === wh);
+  return balances.filter(
+    (b) => b.Организация_Key === org && b.Склад_Key === wh && ids.includes(str(b.Номенклатура)),
+  );
+}
+
+// Доступно только количество, которое есть у той же партии и на дату ЭДВС, и сейчас.
+// Сохраняем сведения о партиях с нулевым доступным остатком для проверки беспартийного учёта.
+async function availableBalances(
+  conn: Connection,
+  org: string,
+  wh: string,
+  ids: string[],
+  date: string,
+): Promise<Row[]> {
+  const now = kzNow().dateTime;
+  const atDate = readBalances(conn, org, wh, ids, date);
+  const [dated, current] = await Promise.all([
+    atDate,
+    date === now ? atDate : readBalances(conn, org, wh, ids, now),
+  ]);
+  const byLot = (balances: Row[]) => {
+    const result = new Map<string, Row>();
+    for (const row of balances) {
+      const key = JSON.stringify([
+        row.Номенклатура,
+        row.ЕдиницаИзмерения_Key,
+        ref(row.ИсточникПроисхождения_Key),
+        ref(row.ДокументПартии),
+        row.ДокументПартии_Type,
+      ]);
+      const amount = Number(row.КоличествоBalance);
+      const previous = Number(result.get(key)?.КоличествоBalance ?? 0);
+      result.set(key, {
+        ...row,
+        КоличествоBalance: str(row.КоличествоBalance) && Number.isFinite(amount) ? previous + amount : NaN,
+      });
+    }
+    return result;
+  };
+  const before = byLot(dated),
+    live = byLot(current);
+  return [...new Map([...before, ...live])].map(([key, row]) => {
+    const onDate = Number(before.get(key)?.КоличествоBalance ?? 0);
+    const now = Number(live.get(key)?.КоличествоBalance ?? 0);
+    return { ...row, onDate, now, КоличествоBalance: Math.min(onDate, now) };
+  });
 }
 
 export interface Request {
@@ -239,12 +283,17 @@ export type Preparation =
   | { status: "warehouse"; warehouses: { ref: string; name: string }[] }
   | { status: "review"; message: string };
 
-export async function prepareKitting(conn: Connection, req: Request): Promise<Preparation> {
+export async function prepareKitting(
+  conn: Connection,
+  req: Request,
+  check?: { ownDraft?: string },
+): Promise<Preparation> {
   const { basisRef, organizationRef: org, date } = req;
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(date) || !Number.isFinite(Date.parse(date + "Z")))
     throw new InputError("Укажите дату и время ЭДВС.");
   const [kit, existing] = await Promise.all([getRow(conn, KIT, basisRef), existingEdvs(conn, org, basisRef)]);
-  if (existing.length) return { status: "existing", documents: existing };
+  if (existing.some((doc) => doc.Ref_Key !== check?.ownDraft || doc.Posted))
+    return { status: "existing", documents: existing };
   try {
     validateKit(kit, org);
   } catch (e) {
@@ -310,12 +359,9 @@ export async function prepareKitting(conn: Connection, req: Request): Promise<Pr
   const need = rows(kit.Комплектующие),
     itemKeys = need.map((r) => str(r.Номенклатура_Key));
   const ids = [...new Set(itemKeys)];
-  const balances = await readBalances(conn, org, wh, ids, date);
-  const [history, postings, items, meta] = await Promise.all([
+  const balances = await availableBalances(conn, org, wh, ids, date);
+  const [history, items, meta] = await Promise.all([
     historyOf(conn, and(filter, linked("СкладОтправитель_Key", wh)), kit),
-    collection(conn, "AccountingRegister_Типовой/RecordsWithExtDimensions", {
-      filter: recorderFilter(KIT, basisRef),
-    }),
     byRefs(conn, ITEMS, [...itemKeys, kit.Номенклатура_Key]),
     conn.getMetadata(),
   ]);
@@ -389,23 +435,34 @@ export async function prepareKitting(conn: Connection, req: Request): Promise<Pr
     }),
   ]);
   const countryCodes = Object.fromEntries(countries.map((r) => [str(r.Ref_Key), str(r.КодАльфа2)]));
-  const goodsCodes = labels(gsMaster, ["СоставнойКодГСВС", "СоставнойКод"]);
+  const goodsCodes: Record<string, string> = {};
   for (const [id, record] of Object.entries(gsMaster)) {
-    const code = str(record.Code);
-    if (!goodsCodes[id] && /^\d[\d.]+-\d+$/.test(code)) goodsCodes[id] = code;
+    const field = ["СоставнойКодГСВС", "СоставнойКод"].find((field) => Object.hasOwn(record, field));
+    if (field) goodsCodes[id] = str(record[field]);
+    else if (/^\d[\d.]+-\d+$/.test(str(record.Code))) goodsCodes[id] = str(record.Code);
   }
   for (const h of history)
     for (const r of [...rows(h.Товары), ...rows(h.ИсходныеТовары)]) {
       const key = ref(r.ГСВС_Key);
-      if (key && !goodsCodes[key] && r.СоставнойКодГСВС) goodsCodes[key] = str(r.СоставнойКодГСВС);
+      if (key && !Object.hasOwn(goodsCodes, key) && r.СоставнойКодГСВС)
+        goodsCodes[key] = str(r.СоставнойКодГСВС);
     }
+  const [postings, finalKit, finalBalances] = await Promise.all([
+    collection(conn, "AccountingRegister_Типовой/RecordsWithExtDimensions", {
+      filter: recorderFilter(KIT, basisRef),
+    }),
+    check ? getRow(conn, KIT, basisRef) : kit,
+    check ? availableBalances(conn, org, wh, ids, date) : balances,
+  ]);
+  validateKit(finalKit, org);
+  if (str(finalKit.Date) > date) return { status: "review", message: "Дата ЭДВС раньше даты комплектации." };
   const { plan, problems, choices } = buildEdvs({
     at: date,
     lotChoices: req.lotChoices,
-    kit,
+    kit: finalKit,
     sender,
     history,
-    balances,
+    balances: finalBalances,
     postings,
     sources,
     esf,

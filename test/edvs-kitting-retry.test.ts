@@ -80,7 +80,8 @@ it.each([false, true])("unknown document POST across restart, remote write appli
   expect(await f.conn.client.operationEntry(req.operationId)).toMatchObject({ state: "outcome_unknown" });
   const next = restart(f);
   expect(await status(next, req.operationId)).toMatchObject({
-    status: applied ? "found_reconciled" : "not_found",
+    status: applied ? "unverifiable" : "not_found",
+    ...(applied ? { problem: expect.stringMatching(/источник/i) } : {}),
   });
   for (let i = 0; i < 2; i++) {
     expect(success(await next.call(WRITE, req))).toMatchObject({ posted: false });

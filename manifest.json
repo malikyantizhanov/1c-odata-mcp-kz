@@ -7639,6 +7639,24 @@
                     "number": {
                       "type": "string"
                     },
+                    "available": {
+                      "type": "object",
+                      "properties": {
+                        "onDate": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "now": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "onDate",
+                        "now"
+                      ],
+                      "additionalProperties": false
+                    },
                     "lines": {
                       "type": "array",
                       "items": {
@@ -7823,6 +7841,23 @@
                     },
                     "number": {
                       "type": "string"
+                    },
+                    "available": {
+                      "type": "object",
+                      "properties": {
+                        "onDate": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "now": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "onDate",
+                        "now"
+                      ]
                     },
                     "lines": {
                       "type": "array",

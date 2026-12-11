@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
+import { ODataError } from "../odata/errors.js";
 import { InputError } from "../errors.js";
 import { and, cmp, odataGuid, odataString } from "../odata/query.js";
 import {
@@ -12,9 +13,19 @@ import {
 } from "../odata/write-operation-context.js";
 import { createResultSchema } from "../schemas/output.js";
 import type { ODataEntity as Row } from "../types/odata.js";
-import { databaseField, guard, ok } from "./_shared.js";
+import { databaseField, fail, guard, ok } from "./_shared.js";
 import { collection, existingEdvs, getRow, prepareKitting, type Request } from "./edvs-data.js";
-import { EDVS, KIT, SOURCES, ZERO, ref, str, rows, typeOf, validateKit, type Plan } from "./edvs-plan.js";
+import { EDVS, KIT, SOURCES, ZERO, ref, str, rows, typeOf, type Plan } from "./edvs-plan.js";
+import {
+  describe,
+  DuplicateEdvs,
+  InvalidEdvsSource,
+  linkedSource,
+  productSource,
+  requireSource,
+  unique,
+} from "./edvs-source.js";
+export { productSource } from "./edvs-source.js";
 import { entityTag } from "./import-state.js";
 import { subOperationId } from "./quick-invoice.js";
 import { confirmField } from "./write.js";
@@ -32,34 +43,14 @@ const planSchema = z.object({
   reviewItems: z.array(z.string().uuid()).optional(),
   document: z.record(z.string(), z.unknown()),
   batches: z.array(
-    z.object({ ref: z.string(), number: z.string(), lines: z.array(z.number().int().positive()) }),
+    z.object({
+      ref: z.string(),
+      number: z.string(),
+      available: z.object({ onDate: z.number().nonnegative(), now: z.number().nonnegative() }).optional(),
+      lines: z.array(z.number().int().positive()),
+    }),
   ),
 });
-
-export function productSource(doc: Row, row: Row): Row {
-  return {
-    Description: "ЭДВС/" + str(row.ТоварНаименование) + "/" + str(row.КодТНВЭД),
-    Номенклатура: row.Товар,
-    Номенклатура_Type: row.Товар_Type,
-    ДокументПартии: doc.Ref_Key,
-    ДокументПартии_Type: typeOf(EDVS),
-    ТипПроисхождения: "Производство",
-    ГСВСТоварПартии: row.СоставнойКодГСВС,
-    ГСВС_Key: row.ГСВС_Key,
-    КодТНВЭД: row.КодТНВЭД,
-    СтранаПроисхожденияТовара_Key: row.СтранаПроисхожденияТовара_Key,
-    ТипПошлины: row.ТипПошлины,
-    GTIN: row.GTIN,
-  };
-}
-
-function requireSource(source: Row, wanted: Row) {
-  if (
-    source.DeletionMark ||
-    Object.keys(wanted).some((k) => k !== "Description" && str(source[k]) !== str(wanted[k]))
-  )
-    throw new InputError("Источник изделия в 1С расходится с реквизитами ЭДВС. Проверьте партию изделия.");
-}
 
 async function ensureSource(conn: Connection, doc: Row, row: Row) {
   const wanted = productSource(doc, row);
@@ -121,25 +112,9 @@ function checkSaved(doc: Row, plan: Plan) {
     throw new InputError("Записанный ЭДВС расходится с согласованной карточкой. Сверьте документ.");
 }
 
-class DuplicateEdvs extends InputError {}
-
-function describe(doc: Row) {
-  return "№ " + (str(doc.Number) || str(doc.Ref_Key)) + " от " + str(doc.Date);
-}
-
-function unique(docs: Row[]) {
-  if (docs.length > 1)
-    throw new DuplicateEdvs(
-      "По одной комплектации найдено несколько ЭДВС (" +
-        docs.length +
-        "): " +
-        docs.map(describe).join(", ") +
-        ". Сверьте документы в 1С.",
-    );
-  return docs[0];
-}
-
-function existingResult(doc: Row) {
+async function existingResult(conn: Connection, doc: Row, requireFilled = false) {
+  const source = ref(rows(doc.Товары)[0]?.ИсточникПроисхождения_Key);
+  if (source || requireFilled) await linkedSource(conn, doc);
   return ok({
     existing: true,
     created: false,
@@ -152,18 +127,26 @@ function existingResult(doc: Row) {
     note:
       "По комплектации уже есть ЭДВС " +
       describe(doc) +
-      (doc.Posted ? ". В 1С установлена отметка проведения." : ". Черновик доступен в 1С."),
+      (doc.Posted ? ". В 1С установлена отметка проведения." : ". Черновик доступен в 1С.") +
+      (source ? "" : " Источник изделия не заполнен."),
   });
 }
 
 // При повторе перечитываем документ: бухгалтер мог открыть, изменить или провести его вручную.
-async function completeDraft(conn: Connection, doc: Row, plan: Plan) {
+async function completeDraft(conn: Connection, doc: Row, req: Request, plan: Plan) {
   checkSaved(doc, plan);
   let product = rows(doc.Товары)[0]!;
   if (!ref(product.ИсточникПроисхождения_Key)) {
     const source = await ensureSource(conn, doc, product);
+    const existing = await agreedPlan(conn, req, plan, str(doc.Ref_Key));
+    if (existing)
+      return existingResult(
+        conn,
+        await getRow(conn, EDVS, str(existing.Ref_Key)),
+        existing.Ref_Key === doc.Ref_Key,
+      );
     doc = await getRow(conn, EDVS, str(doc.Ref_Key));
-    if (doc.Posted) return existingResult(doc);
+    if (doc.Posted) return existingResult(conn, doc, true);
     checkSaved(doc, plan);
     product = rows(doc.Товары)[0]!;
     if (!ref(product.ИсточникПроисхождения_Key)) {
@@ -173,14 +156,12 @@ async function completeDraft(conn: Connection, doc: Row, plan: Plan) {
         entityTag(doc),
       );
       doc = await getRow(conn, EDVS, str(doc.Ref_Key));
-      if (doc.Posted) return existingResult(doc);
+      if (doc.Posted) return existingResult(conn, doc, true);
       checkSaved(doc, plan);
-      product = rows(doc.Товары)[0]!;
     }
   }
-  const source = ref(product.ИсточникПроисхождения_Key);
-  if (!source) throw new InputError("1С не подтвердила источник изделия в строке черновика.");
-  requireSource(await getRow(conn, SOURCES, source), productSource(doc, product));
+  const source = await linkedSource(conn, doc);
+
   return ok({
     created: true,
     posted: false,
@@ -192,6 +173,54 @@ async function completeDraft(conn: Connection, doc: Row, plan: Plan) {
     productSourceRef: source,
     note: "Черновик ЭДВС создан. Проверьте партии и проведите его в 1С.",
   });
+}
+
+class ChangedEdvs extends InputError {
+  constructor(
+    message: string,
+    readonly freshPlan?: Plan,
+  ) {
+    super(message + " Подготовьте новую карточку ЭДВС.");
+  }
+}
+
+function changedDraft(doc: Row, error: ChangedEdvs) {
+  return {
+    ...fail(
+      "Черновик ЭДВС " +
+        describe(doc) +
+        " уже записан. " +
+        error.message +
+        " Сверьте и исправьте сохранённый черновик в 1С.",
+    ),
+    structuredContent: {
+      needsNewCard: true,
+      savedRef: doc.Ref_Key,
+      ...(error.freshPlan ? { currentPlan: error.freshPlan } : {}),
+    },
+  };
+}
+
+async function agreedPlan(conn: Connection, req: Request, plan: Plan, ownDraft?: string) {
+  let fresh;
+  try {
+    fresh = await prepareKitting(
+      conn,
+      { ...req, warehouseRef: str(plan.document.СкладОтправитель_Key) },
+      { ownDraft },
+    );
+  } catch (error) {
+    if (error instanceof InputError) throw new ChangedEdvs(error.message);
+    throw error;
+  }
+  if (fresh.status === "existing") return unique(fresh.documents, ownDraft);
+  if (fresh.status !== "ready")
+    throw new ChangedEdvs(fresh.status === "review" ? fresh.message : "Изменился выбор склада или партий.");
+  if (
+    fingerprintWriteInput(WRITE, fresh.plan as unknown as Row) !==
+    fingerprintWriteInput(WRITE, plan as unknown as Row)
+  )
+    throw new ChangedEdvs("Изменились партии, реквизиты или стоимость.", fresh.plan);
 }
 
 async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: boolean) {
@@ -230,8 +259,9 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
   if (!entry?.refKey || entry.entitySet !== EDVS || entry.requestHash !== hash)
     throw new InputError("Подтвердите исходный предпросмотр ЭДВС.");
   const key = entry.refKey;
-  const lookup = async () => unique(await existingEdvs(conn, req.organizationRef, req.basisRef));
-  let found = await lookup();
+  const lookup = async (ownRef?: string) =>
+    unique(await existingEdvs(conn, req.organizationRef, req.basisRef), ownRef);
+  let found = await lookup(entry.state === "prepared" ? undefined : key);
   if (found) {
     const doc = await getRow(conn, EDVS, str(found.Ref_Key));
     if (
@@ -240,36 +270,27 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
       doc.Posted ||
       ref(rows(doc.Товары)[0]?.ИсточникПроисхождения_Key)
     ) {
+      const result = await existingResult(conn, doc, doc.Ref_Key === key && entry.state !== "prepared");
       await conn.client.reconcileOperation(op, doc);
-      return existingResult(doc);
+      return result;
+    }
+    // Восстановление дозаполняет только источник. Чужие правки и несогласованную стоимость не перезаписываем.
+    try {
+      const duplicate = await agreedPlan(conn, req, plan, key);
+      if (duplicate) return existingResult(conn, await getRow(conn, EDVS, str(duplicate.Ref_Key)));
+    } catch (error) {
+      if (!(error instanceof ChangedEdvs)) throw error;
+      return changedDraft(doc, error);
     }
   } else {
     if (entry.state === "succeeded")
       throw new InputError("Ранее записанный ЭДВС больше не найден по основанию. Проверьте его в 1С.");
-    const fresh = await prepareKitting(conn, req);
-    if (fresh.status === "existing") {
-      const doc = await getRow(conn, EDVS, str(unique(fresh.documents)!.Ref_Key));
-      await conn.client.reconcileOperation(op, doc);
-      return existingResult(doc);
-    }
-    if (fresh.status !== "ready")
-      throw new InputError(
-        fresh.status === "review"
-          ? fresh.message
-          : "Подготовьте новую карточку с актуальным складом и партиями.",
-      );
-    if (
-      fingerprintWriteInput(WRITE, fresh.plan as unknown as Row) !==
-      fingerprintWriteInput(WRITE, plan as unknown as Row)
-    )
-      throw new InputError("Изменились партии, реквизиты или стоимость. Подготовьте новую карточку ЭДВС.");
     const body = { ...draft, Ref_Key: key };
     const beforeCreate = async () => {
-      const basis = await getRow(conn, KIT, req.basisRef);
-      const existing = await lookup();
-      if (existing) return { ...existing, edvsExisting: true };
-      validateKit(basis, req.organizationRef);
-      return undefined;
+      const already = await agreedPlan(conn, req, plan);
+      // Последнее чтение перед HTTP POST — живые документы именно этого основания.
+      const existing = already || (await lookup());
+      return existing ? { ...existing, edvsExisting: true } : undefined;
     };
     // При потерянном ответе повтор отправляет тот же Ref_Key; уникальность ссылки обеспечивает 1С.
     const attempt = entry.state === "prepared" ? op : randomUUID();
@@ -285,11 +306,15 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
         beforeCreate,
       );
     } catch (error) {
-      const visible = await lookup();
-      if (!visible) throw error;
+      const visible = await lookup(key);
+      if (!visible) {
+        if (error instanceof ODataError && error.cause instanceof ChangedEdvs)
+          return { ...fail(error.cause.message), structuredContent: { needsNewCard: true } };
+        throw error;
+      }
       if (visible.Ref_Key !== key) {
         await conn.client.reconcileOperation(op, visible);
-        return existingResult(await getRow(conn, EDVS, str(visible.Ref_Key)));
+        return existingResult(conn, await getRow(conn, EDVS, str(visible.Ref_Key)));
       }
       throw new InputError(
         "Черновик ЭДВС " +
@@ -297,29 +322,31 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
           " найден в 1С после сбоя записи. Продолжите исходную операцию.",
       );
     }
-    found = await lookup();
+    found = await lookup(created.edvsExisting ? undefined : key);
     if (!found || found.Ref_Key !== created.Ref_Key)
       throw new InputError("1С не подтвердила записанный ЭДВС по основанию.");
     await conn.client.reconcileOperation(op, found);
     if (created.edvsExisting || found.Ref_Key !== key)
-      return existingResult(await getRow(conn, EDVS, str(found.Ref_Key)));
+      return existingResult(conn, await getRow(conn, EDVS, str(found.Ref_Key)));
   }
   const doc = await getRow(conn, EDVS, key);
-  if (doc.Posted) return existingResult(doc);
+  if (doc.Posted) return existingResult(conn, doc, true);
   try {
-    const result = await completeDraft(conn, doc, plan);
-    const live = await lookup();
+    const result = await completeDraft(conn, doc, req, plan);
+    const live = await lookup(key);
     if (live?.Ref_Key !== key) throw new InputError("Черновик больше не найден по основанию.");
     await conn.client.reconcileOperation(op, doc);
-    return live.Posted ? existingResult(await getRow(conn, EDVS, key)) : result;
+    return live.Posted ? existingResult(conn, await getRow(conn, EDVS, key), true) : result;
   } catch (error) {
     if (error instanceof DuplicateEdvs) throw error;
     // Параллельная ручная запись возможна и пока 1С заполняет источник изделия.
     try {
-      await lookup();
+      await lookup(key);
     } catch (readError) {
       if (readError instanceof DuplicateEdvs) throw readError;
     }
+    if (error instanceof ChangedEdvs) return changedDraft(doc, error);
+    if (error instanceof InvalidEdvsSource) throw error;
     throw new InputError(
       "Черновик ЭДВС " +
         describe(doc) +
@@ -373,6 +400,14 @@ export function registerEdvsKitting(server: McpServer, ctx: ServerContext) {
       outputSchema: createResultSchema,
     },
     ({ database, plan, confirm, ...req }) =>
-      guard(WRITE, () => writeEdvs(ctx.db(database), req, plan, confirm)),
+      guard(WRITE, async () => {
+        try {
+          return await writeEdvs(ctx.db(database), req, plan, confirm);
+        } catch (error) {
+          if (error instanceof DuplicateEdvs || error instanceof InvalidEdvsSource)
+            return { ...fail(error.message), structuredContent: { manualReview: true } };
+          throw error;
+        }
+      }),
   );
 }

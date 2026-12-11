@@ -104,11 +104,16 @@ it.each(["empty", "sample", "answer"])("обязательная статья з
       },
     ],
   };
+  const operationId = id(987);
   const preview = await db.call(tool, args);
   expect(preview.isError, JSON.stringify(preview.content)).not.toBe(true);
+  if (source === "empty") {
+    expect(preview.structuredContent?.ready).toBe(false);
+    expect(String(preview.structuredContent?.questions)).toMatch(/строка 1.*статью затрат.*7210/u);
+  }
   const result = await db.call(tool, {
     ...args,
-    operationId: preview.structuredContent!.operationId,
+    operationId: source === "empty" ? operationId : preview.structuredContent!.operationId,
     confirm: true,
   });
   if (source === "empty") {

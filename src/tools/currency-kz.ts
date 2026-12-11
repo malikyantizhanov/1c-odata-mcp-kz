@@ -59,17 +59,32 @@ const toInfo = (r: ODataEntity): CurrencyInfo => ({
   ref: str(r["Ref_Key"]),
   code: str(r["Code"]),
   name: str(r["Description"]),
-  isTenge: str(r["Code"]) === "398",
+  isTenge: ["398", "KZT"].includes(str(r["Code"]).toUpperCase()),
 });
 
 /** Валюта по Ref_Key, цифровому коду (840) или буквенному коду / наименованию (USD). Не нашлась — InputError. */
 export async function resolveCurrency(conn: Connection, query: string): Promise<CurrencyInfo> {
   const q = query.trim();
-  const rows = await currencyRows(conn);
-  const hit =
-    rows.find((r) => GUID_RE.test(q) && low(r["Ref_Key"]) === low(q)) ??
-    rows.find((r) => str(r["Code"]) === q) ??
-    rows.find((r) => str(r["Description"]).toLowerCase() === q.toLowerCase());
+  const numeric: Record<string, string> = {
+    KZT: "398",
+    USD: "840",
+    EUR: "978",
+    RUB: "643",
+    CNY: "156",
+    UZS: "860",
+    GBP: "826",
+    KGS: "417",
+  };
+  const rows = (await currencyRows(conn)).filter((r) => !r.DeletionMark);
+  const codes = [q.toUpperCase(), numeric[q.toUpperCase()]].filter(Boolean);
+  const matches = rows.filter(
+    (r) =>
+      (GUID_RE.test(q) && low(r.Ref_Key) === low(q)) ||
+      codes.includes(str(r.Code).toUpperCase()) ||
+      str(r.Description).toLowerCase() === q.toLowerCase(),
+  );
+  if (matches.length > 1) throw new InputError(`Неоднозначная валюта «${q}». Укажите ссылку карточки 1С.`);
+  const hit = matches[0];
   if (!hit)
     throw new InputError(
       `Валюта «${q}» не найдена в справочнике «Валюты». Укажите цифровой код (398, 840) или буквенный (KZT, USD).`,

@@ -198,10 +198,11 @@ export async function fillSubcontoTypes(
   em: EntityMeta,
   payload: Record<string, unknown>,
   requireServiceArticles = false,
-): Promise<{ payload: Record<string, unknown>; notes: string[] }> {
+): Promise<{ payload: Record<string, unknown>; notes: string[]; missingArticles: string[] }> {
   const meta = await conn.getMetadata();
   const out: Record<string, unknown> = { ...withTypeNamespace(payload) };
   const notes: string[] = [];
+  const missingArticles: string[] = [];
   const layouts = new Map<string, Promise<AccountLayout | undefined>>();
   const names = new Map<string, Promise<string | undefined>>();
   const nameOf = (entity: string, ref: string) => {
@@ -255,10 +256,11 @@ export async function fillSubcontoTypes(
           const field = `СубконтоЗатрат${stage}${slot.index}`;
           const value = row[field];
           if (!filled(value)) {
-            if (requireServiceArticles && part.name === "Услуги" && slotKind(slot) === KIND_ARTICLE)
-              throw new InputError(
-                `${where}: укажите статью затрат для счёта ${layout.code} (${stage}), субконто ${slot.index}. Затем согласуйте заполненную строку.`,
-              );
+            if (part.name === "Услуги" && slotKind(slot) === KIND_ARTICLE) {
+              const question = `${where}: укажите статью затрат для счёта ${layout.code} (${stage}), субконто ${slot.index}. Затем согласуйте заполненную строку.`;
+              if (requireServiceArticles) throw new InputError(question);
+              missingArticles.push(question);
+            }
             notes.push(
               `${where}: слот ${slot.index} (вид «${slot.kind ?? "не прочитан"}») счёта ${layout.code} (${stage}) не заполнен` +
                 (slotKind(slot) === KIND_ARTICLE
@@ -297,7 +299,7 @@ export async function fillSubcontoTypes(
       }
     }
   }
-  return { payload: out, notes };
+  return { payload: out, notes, missingArticles };
 }
 
 /** Справочники, в которых ищем ссылку составного поля без _Type: виды субконто и типовые владельцы. */

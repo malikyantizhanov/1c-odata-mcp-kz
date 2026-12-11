@@ -131,6 +131,49 @@ describe("ЭСФ, цены, банк", () => {
     expect(paths.find((p) => p.startsWith("Document_ЭСФ"))).toContain("Статус eq 'Доставлен'");
   });
 
+  it("признак проведения в журнале ЭСФ читается пачкой и сохраняет неизвестные ссылки", async () => {
+    const sf = "Document_СчетФактураПолученный";
+    const receipt = "Document_ПоступлениеТоваровУслуг";
+    const journal = "Document_ЭСФ";
+    const { conn, paths } = connection({
+      [journal]: [
+        { Ref_Key: PERSON, СчетФактура: OWNER, СчетФактура_Type: "StandardODATA." + sf },
+        { Ref_Key: KIND, СчетФактура: "", СчетФактура_Type: "StandardODATA.Undefined" },
+        { Ref_Key: FILE, СчетФактура: EMPLOYEE, СчетФактура_Type: "StandardODATA." + sf },
+      ],
+      [sf]: [
+        {
+          Ref_Key: OWNER,
+          Posted: true,
+          ДокументыОснования: [
+            { ДокументОснование: FILE, ДокументОснование_Type: "StandardODATA." + receipt },
+          ],
+        },
+      ],
+      [receipt]: [{ Ref_Key: FILE, Posted: true }],
+    });
+    const fields = (...names: string[]) => ({ properties: names.map((name) => ({ name })) });
+    const ctx = {
+      ...conn,
+      getMetadata: async () => ({
+        entities: new Map([
+          [journal, fields("СчетФактура", "СчетФактура_Type")],
+          [sf, fields("ДокументОснование", "ДокументОснование_Type", "ДокументыОснования")],
+          [receipt, fields("Posted")],
+        ]),
+      }),
+    };
+    const result = data(await call(ctx, "read.esf.list_esf", { receiptStatus: true, limit: 10 }));
+    expect(result.esf).toMatchObject([
+      { invoiceRef: OWNER, receiptLinked: true, receiptPosted: true },
+      { invoiceRef: null, receiptLinked: false, receiptPosted: false },
+      { invoiceRef: EMPLOYEE },
+    ]);
+    expect((result.esf as object[])[2]).not.toHaveProperty("receiptPosted");
+    expect(paths.filter((p) => p.startsWith(sf))).toHaveLength(1);
+    expect(paths.filter((p) => p.startsWith(receipt))).toHaveLength(1);
+  });
+
   it("цены: срез последних на наборе записей регистра, подчинённого регистратору", async () => {
     const { conn, paths } = connection({
       "InformationRegister_ЦеныНоменклатуры_RecordType/SliceLast": [

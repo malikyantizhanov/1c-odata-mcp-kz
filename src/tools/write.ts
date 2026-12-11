@@ -53,6 +53,7 @@ import {
   unitRef,
 } from "./write-kz.js";
 import { ODataError, htmlText } from "../odata/errors.js";
+import { resolveCurrency } from "./currency-kz.js";
 import { getDocumentMovements } from "../odata/movements.js";
 import { getDocumentPostings } from "./registers.js";
 import { PAYROLL_SUM_SETS, payrollPostRefusal } from "./payroll-sums.js";
@@ -4197,7 +4198,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const bank = await resolveBankByBik(conn, bik);
         const kz = await isKazakhstan(conn);
         const cur = currency
-          ? await resolveCatalogItem(conn, CATALOGS.currencies, "Справочник «Валюты»", currency)
+          ? await resolveCurrency(conn, currency)
           : kz
             ? {
                 ref:
@@ -4214,6 +4215,46 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Банк_Key: bank.ref,
           ВалютаДенежныхСредств_Key: cur.ref,
         });
+        if (confirm) {
+          const existing = await fetchAll(
+            conn.client,
+            set,
+            {
+              filter: and(
+                cmp("НомерСчета", "eq", odataString(accountNumber)),
+                cmp("DeletionMark", "eq", "false"),
+              ),
+              select: [
+                "Ref_Key",
+                "Owner",
+                "Owner_Type",
+                "НомерСчета",
+                "Банк_Key",
+                "ВалютаДенежныхСредств_Key",
+              ],
+            },
+            20,
+            21,
+          );
+          const matches = existing.rows.filter((row) => row.НомерСчета === accountNumber);
+          if (existing.truncated || matches.length > 1)
+            throw new InputError("В 1С несколько карточек с этим номером счёта. Сверьте их до записи.");
+          const row = matches[0];
+          if (row) {
+            if (
+              !row.Ref_Key ||
+              ["Owner", "Owner_Type", "Банк_Key", "ВалютаДенежныхСредств_Key"].some(
+                (key) => String(row[key] ?? "").toLowerCase() !== String(payload[key]).toLowerCase(),
+              )
+            )
+              throw new InputError(
+                "Этот номер счёта уже есть в 1С с другими реквизитами владельца, банка или валюты. Обновите план.",
+              );
+            throw new InputError(
+              `Счёт ${accountNumber} уже открыт у этого владельца в той же валюте и банке. Используйте существующую карточку ${row.Ref_Key}.`,
+            );
+          }
+        }
         return createSubordinate(
           conn,
           set,

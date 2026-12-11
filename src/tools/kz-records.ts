@@ -2,6 +2,7 @@ import { inflateRawSync, inflateSync } from "node:zlib";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import type { ODataEntity } from "../types/odata.js";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, guard, databaseField, organizationField, dateField } from "./_shared.js";
 import { requireEntity } from "../odata/publication.js";
@@ -18,6 +19,65 @@ import { InputError } from "../errors.js";
  */
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
 const guidOf = (s: string) => s.trim().replace(/[{}]/g, "").toLowerCase();
+
+const INVOICE = "Document_СчетФактураПолученный";
+const RECEIPT = "Document_ПоступлениеТоваровУслуг";
+const emptyGuid = "00000000-0000-0000-0000-000000000000";
+
+function documentRef(row: ODataEntity, field: string, entity: string): string | null | undefined {
+  if (!(field in row)) return undefined;
+  const value = guidOf(String(row[field] ?? ""));
+  if (!value || value === emptyGuid) return null;
+  return GUID.safeParse(value).success &&
+    String(row[field + "_Type"] ?? "").replace(/^StandardODATA\./, "") === entity
+    ? value
+    : undefined;
+}
+
+async function receiptStatuses(
+  conn: Connection,
+  refs: (string | null | undefined)[],
+  org: string | undefined,
+) {
+  const status = new Map<string, { receiptLinked: boolean; receiptPosted?: boolean }>();
+  if (!refs.some(Boolean)) return status;
+  const meta = await conn.getMetadata();
+  const fields = ["ДокументОснование", "ДокументОснование_Type", "ДокументыОснования"];
+  if (!fields.every((key) => meta.entities.get(INVOICE)?.properties.some((p) => p.name === key)))
+    return status;
+  const filter = and(
+    cmp("DeletionMark", "eq", "false"),
+    org ? cmp("Организация_Key", "eq", odataGuid(org)) : undefined,
+  );
+  const invoices = await fetchByKeys(conn.client, INVOICE, refs, {
+    select: ["Ref_Key", "Posted", ...fields],
+    filter,
+  });
+  const bases = new Map<string, string[]>();
+  for (const row of invoices.rows) {
+    const key = guidOf(String(row.Ref_Key));
+    if (!Array.isArray(row.ДокументыОснования)) continue;
+    const found = [row, ...row.ДокументыОснования].flatMap((basis: ODataEntity) => {
+      const ref = documentRef(basis, "ДокументОснование", RECEIPT);
+      return ref ? [ref] : [];
+    });
+    status.set(key, { receiptLinked: found.length > 0 });
+    if (found.length && row.Posted === true) bases.set(key, found);
+    else if (!found.length || row.Posted === false)
+      status.set(key, { receiptLinked: !!found.length, receiptPosted: false });
+  }
+  if (!meta.entities.has(RECEIPT) || !bases.size) return status;
+  const docs = await fetchByKeys(conn.client, RECEIPT, [...bases.values()].flat(), {
+    select: ["Ref_Key", "Posted"],
+    filter,
+  });
+  const posted = new Map(docs.rows.map((row) => [guidOf(String(row.Ref_Key)), row.Posted]));
+  for (const [key, links] of bases) {
+    if (links.every((ref) => typeof posted.get(ref) === "boolean"))
+      status.set(key, { receiptLinked: true, receiptPosted: links.every((ref) => posted.get(ref) === true) });
+  }
+  return status;
+}
 
 async function orgKey(conn: Connection, organization: string | undefined): Promise<string | undefined> {
   return organization ? (await resolveOrgOrDefault(conn, organization)).ref : undefined;
@@ -79,6 +139,10 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
         direction: z.string().max(100).optional().describe("Направление — значение как в 1С"),
         status: z.string().max(100).optional().describe("Статус — значение как в 1С"),
         counterpartyRef: GUID.optional().describe("Ref_Key контрагента"),
+        receiptStatus: z
+          .boolean()
+          .optional()
+          .describe("Для входящих ЭСФ прочитать связи и проведение СФ и поступлений по ссылкам журнала."),
         limit: z.number().int().min(1).max(200).default(50),
         offset: z.number().int().min(0).max(1000000).default(0),
       },
@@ -91,11 +155,26 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
         })
         .passthrough(),
     },
-    ({ database, organization, from, to, direction, status, counterpartyRef, limit = 50, offset = 0 }) =>
+    ({
+      database,
+      organization,
+      from,
+      to,
+      direction,
+      status,
+      counterpartyRef,
+      receiptStatus,
+      limit = 50,
+      offset = 0,
+    }) =>
       guard("read.esf.list_esf", async () => {
         const conn = ctx.db(database);
         const set = await requireEntity(conn, ["Document_ЭСФ"], "Документ «ЭСФ»");
         const org = await orgKey(conn, organization);
+        const fields = receiptStatus ? (await conn.getMetadata()).entities.get(set)?.properties : undefined;
+        const linkFields = ["СчетФактура", "СчетФактура_Type"].filter((f) =>
+          fields?.some((p) => p.name === f),
+        );
         const page = await fetchAll(
           conn.client,
           set,
@@ -122,6 +201,7 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
               "Контрагент_Key",
               "СуммаДокумента",
               "Причина",
+              ...linkFields,
             ],
             orderby: "Date desc,Ref_Key",
             skip: offset,
@@ -139,10 +219,19 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
               rows.map((r) => String(r["Контрагент_Key"] ?? "")),
             )
           : new Map<string, string>();
-        const esf = rows.map((r) => ({
+        const links = receiptStatus ? rows.map((row) => documentRef(row, "СчетФактура", INVOICE)) : [];
+        // Неудача чтения оснований оставляет сведения о проведении неизвестными, журнал ЭСФ при этом доступен.
+        const statuses = receiptStatus
+          ? await receiptStatuses(conn, links, org).catch(() => undefined)
+          : undefined;
+        const esf = rows.map((r, index) => ({
           ref: String(r["Ref_Key"]),
           number: String(r["Number"] ?? ""),
           date: String(r["Date"] ?? "").slice(0, 10),
+          ...(links[index] !== undefined ? { invoiceRef: links[index] } : {}),
+          ...(links[index] === null
+            ? { receiptLinked: false, receiptPosted: false }
+            : statuses?.get(links[index] ?? "")),
           registrationNumber: String(r["РегистрационныйНомер"] ?? "") || undefined,
           direction: String(r["Направление"] ?? "") || undefined,
           status: String(r["Статус"] ?? "") || undefined,

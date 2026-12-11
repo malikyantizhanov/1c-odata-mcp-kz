@@ -1,0 +1,396 @@
+import { InputError } from "../errors.js";
+import type { ODataEntity as Row } from "../types/odata.js";
+
+export const EDVS = "Document_ЭлектронныйДокументВС";
+export const KIT = "Document_КомплектацияНоменклатуры";
+export const ITEMS = "Catalog_Номенклатура";
+export const SOURCES = "Catalog_ИсточникиПроисхождения";
+export const ESF = "Document_ЭСФ";
+export const VS = "AccumulationRegister_ТоварыНаВиртуальныхСкладах";
+export const ZERO = "00000000-0000-0000-0000-000000000000";
+export const typeOf = (set: string) => "StandardODATA." + set;
+export const str = (v: unknown) => String(v ?? "").trim();
+export const ref = (v: unknown) => (str(v) === ZERO ? "" : str(v).toLowerCase());
+export const rows = (v: unknown): Row[] => (Array.isArray(v) ? v : []);
+export const componentKey = (item: unknown, unit: unknown) => str(item) + "/" + str(unit);
+
+export interface Snapshot {
+  at: string;
+  kit: Row;
+  sender: Row;
+  history: Row[]; // Только проведённые детализации этой организации и ВС до at.
+  balances: Row[];
+  postings: Row[]; // Субконто и ресурсы RecordsWithExtDimensions.
+  sources: Record<string, Row>;
+  esf: Record<string, Row>;
+  items: Record<string, Row>;
+  unitCodes: Record<string, string>;
+  goodsCodes: Record<string, string>;
+  countryCodes: Record<string, string>;
+  kz: string;
+}
+
+export interface Batch {
+  ref: string;
+  number: string;
+  lines: number[]; // Несколько строк ЭСФ могут образовать одну партию регистра.
+}
+
+export interface Plan {
+  document: Row;
+  batches: Batch[]; // В порядке ИсходныеТовары. Пустая партия имеет ref="".
+}
+
+function quantity(v: unknown): number {
+  const n = Number(v);
+  if (
+    !Number.isFinite(n) ||
+    !Number.isSafeInteger(Math.round(n * 1e6)) ||
+    n < 0 ||
+    Math.abs(n * 1e6 - Math.round(n * 1e6)) > 0.00001 ||
+    v == null ||
+    v === ""
+  )
+    throw new InputError("Проверьте количество в комплектации, проводках и остатках ВС.");
+  return Math.round(n * 1e6); // целые миллионные для распределения дробных количеств
+}
+
+function cents(v: unknown): number {
+  const n = Number(v);
+  if (v == null || v === "" || !Number.isFinite(n) || n < 0 || !Number.isSafeInteger(Math.round(n * 100)))
+    throw new InputError("Не определена сумма проводки комплектации.");
+  return Math.round(n * 100);
+}
+
+// Половина копейки округляется вверх. Целочисленное деление сохраняет точность и на больших суммах.
+function proportion(sum: number, part: number, whole: number) {
+  const twice = 2n * BigInt(sum) * BigInt(part);
+  return Number((twice + BigInt(whole)) / (2n * BigInt(whole)));
+}
+
+export function validateKit(kit: Row, org: string) {
+  if (kit.Организация_Key !== org) throw new InputError("Комплектация относится к другой организации.");
+  if (kit.DeletionMark || kit.Posted !== true)
+    throw new InputError("Комплектация помечена на удаление или не проведена.");
+  if (kit.ВидОперации !== "Комплектация") throw new InputError("Для ЭДВС требуется операция «Комплектация».");
+  if (!ref(kit.Номенклатура_Key) || !quantity(kit.Количество) || !rows(kit.Комплектующие).length)
+    throw new InputError("В комплектации отсутствуют изделие, количество или комплектующие.");
+}
+
+interface InvoiceLine {
+  batch: Batch;
+  lastLine: number;
+  turn: string;
+  row: Row;
+}
+
+function invoiceLines(d: Snapshot) {
+  const result = new Map<string, InvoiceLine>();
+  for (const [doc, invoice] of Object.entries(d.esf)) {
+    for (const row of [...rows(invoice.Товары)].sort((a, b) => Number(a.LineNumber) - Number(b.LineNumber))) {
+      const source = ref(row.ИсточникПроисхождения_Key);
+      if (!source || d.sources[source]?.ДокументПартии !== doc) continue;
+      const previous = result.get(source);
+      const number = Number(row.LineNumber);
+      const positions = [...(previous?.batch.lines ?? []), number];
+      const sameOrigin =
+        !previous || str(previous.row.ПризнакПроисхождения) === str(row.ПризнакПроисхождения);
+      result.set(source, {
+        batch: { ref: doc, number: str(invoice.Number), lines: positions },
+        lastLine: number,
+        turn: str(invoice.ДатаОборота),
+        row: sameOrigin ? row : { ...row, ПризнакПроисхождения: "" },
+      });
+    }
+  }
+  return result;
+}
+
+function compareInvoice(a: InvoiceLine, b: InvoiceLine) {
+  return (
+    a.turn.localeCompare(b.turn) ||
+    a.batch.number.localeCompare(b.batch.number, "ru", { numeric: true }) ||
+    a.batch.ref.localeCompare(b.batch.ref)
+  );
+}
+
+function priority(line: InvoiceLine, last?: InvoiceLine) {
+  if (!last) return 0;
+  if (line.batch.ref === last.batch.ref) return line.lastLine >= last.lastLine ? 0 : 2;
+  return compareInvoice(line, last) >= 0 ? 1 : 3;
+}
+
+const common = {
+  Товар_Type: typeOf(ITEMS),
+  ВозможенЭкспорт: true,
+  ТипПошлины: "НеУстановлено",
+  ФизическаяМетка: "",
+  НомерЗаявленияВРамкахТС: "",
+  ДатаСертификатаПроисхождения: "0001-01-01T00:00:00",
+  ТоварНаименованиеВРамкахТС: "",
+  НомерПозицииВДекларацииИлиЗаявлении: "",
+  Крепость: 0,
+  ПинКод: "",
+  УдалитьПризнакУчетаНаВиртуальномСкладе: false,
+  ДополнительныйИдентификатор: 0,
+  GTIN: "",
+};
+const sourceFields = [
+  "ТипПошлины",
+  "КодТНВЭД",
+  "ГСВС_Key",
+  "СтранаПроисхожденияТовара_Key",
+  "ТипПроисхождения",
+  "НомерЗаявленияВРамкахТС",
+  "НомерПозицииВДекларацииИлиЗаявлении",
+  "ТоварНаименованиеВРамкахТС",
+  "Крепость",
+  "ПинКод",
+  "GTIN",
+  "ДополнительныйИдентификатор",
+];
+
+export function buildEdvs(d: Snapshot): { plan: Plan; problems: string[] } {
+  const k = d.kit;
+  validateKit(k, str(k.Организация_Key));
+  const problems: string[] = [];
+  const history = d.history
+    .filter((h) => str(h.Date) < d.at)
+    .sort((a, b) => str(b.Date).localeCompare(str(a.Date)) || str(b.Ref_Key).localeCompare(str(a.Ref_Key)));
+  const productRef = str(k.Номенклатура_Key);
+  const previousProduct = history.flatMap((h) => rows(h.Товары)).find((r) => r.Товар === productRef) ?? {};
+  const previous = new Map<string, Row>();
+  const lastSource = new Map<string, string>();
+  for (const h of history) {
+    const sorted = [...rows(h.ИсходныеТовары)].sort((a, b) => Number(b.LineNumber) - Number(a.LineNumber));
+    for (const r of sorted) {
+      const item = str(r.Товар);
+      const key = componentKey(item, r.ЕдиницаИзмерения_Key);
+      if (!previous.has(key)) previous.set(key, r);
+      if (!lastSource.has(item) && ref(r.ИсточникПроисхождения_Key))
+        lastSource.set(item, ref(r.ИсточникПроисхождения_Key));
+    }
+  }
+  const lines = invoiceLines(d);
+  const inputs: Row[] = [];
+  const batches: Batch[] = [];
+  const groups = new Map<string, { item: string; unit: string; qty: number }>();
+  for (const row of rows(k.Комплектующие)) {
+    const item = ref(row.Номенклатура_Key),
+      unit = ref(row.ЕдиницаИзмерения_Key);
+    const qty = quantity(row.Количество);
+    if (!item || !unit || !qty)
+      throw new InputError("В строке комплектации отсутствуют товар, единица или количество.");
+    const key = componentKey(item, unit);
+    const group = groups.get(key) ?? { item, unit, qty: 0 };
+    group.qty += qty;
+    groups.set(key, group);
+  }
+  const costs = new Map<string, { sum: number; qty: number }>();
+  for (const p of d.postings) {
+    if (p.Active === false || p.ExtDimensionDr1 !== productRef) continue;
+    const item = str(p.ExtDimensionCr1);
+    const cost = costs.get(item) ?? { sum: 0, qty: 0 };
+    cost.sum += cents(p.Сумма);
+    cost.qty += quantity(p.КоличествоCr);
+    costs.set(item, cost);
+  }
+  const expectedCost = [...costs.values()].reduce((total, p) => total + p.sum, 0);
+  const itemsInKit = new Set([...groups.values()].map((g) => g.item));
+  if ([...costs.keys()].some((item) => !itemsInKit.has(item)))
+    problems.push("В проводках выпуска есть номенклатура, отсутствующая среди комплектующих.");
+  for (const { item, unit, qty } of groups.values()) {
+    const card = d.items[item] ?? {};
+    const prior = previous.get(componentKey(item, unit));
+    const name = str(card.Description || prior?.ТоварНаименование);
+    const label = name || item;
+    const cost = costs.get(item);
+    if (!cost || cost.qty !== qty || [...groups.values()].some((g) => g.item === item && g.unit !== unit)) {
+      problems.push("Проводки комплектации не подтверждают стоимость и количество — " + label + ".");
+      continue;
+    }
+    const eligible = d.balances.filter(
+      (b) =>
+        b.Организация_Key === k.Организация_Key &&
+        b.Склад_Key === d.sender.СкладОтправитель_Key &&
+        b.Номенклатура === item &&
+        b.ЕдиницаИзмерения_Key === unit &&
+        Number(b.КоличествоBalance) > 0,
+    );
+    const last = lines.get(lastSource.get(item) ?? "");
+    const lots: { source: Row; key: string; qty: number; invoice?: InvoiceLine }[] = [];
+    let incomplete = false;
+    for (const b of eligible) {
+      const key = ref(b.ИсточникПроисхождения_Key);
+      const source = d.sources[key],
+        invoice = lines.get(key);
+      if (
+        !key &&
+        !ref(b.ДокументПартии) &&
+        (!b.ДокументПартии_Type || b.ДокументПартии_Type === typeOf("Undefined"))
+      ) {
+        lots.push({ source: {}, key: "", qty: quantity(b.КоличествоBalance) });
+      } else if (
+        !source ||
+        source.DeletionMark ||
+        source.Номенклатура !== item ||
+        !invoice ||
+        source.ДокументПартии_Type !== typeOf(ESF) ||
+        b.ДокументПартии_Type !== typeOf(ESF) ||
+        b.ДокументПартии !== invoice.batch.ref ||
+        !invoice.lastLine ||
+        !invoice.batch.number ||
+        !invoice.turn ||
+        !str(invoice.row.ПризнакПроисхождения)
+      ) {
+        incomplete = true;
+      } else {
+        lots.push({ source, key, qty: quantity(b.КоличествоBalance), invoice });
+      }
+    }
+    if (incomplete) problems.push("Не удалось подтвердить документ и строку партии для «" + label + "».");
+    lots.sort((a, b) => {
+      if (!a.invoice || !b.invoice) return Number(!a.invoice) - Number(!b.invoice);
+      return (
+        priority(a.invoice, last) - priority(b.invoice, last) ||
+        compareInvoice(a.invoice, b.invoice) ||
+        a.invoice.lastLine - b.invoice.lastLine ||
+        a.key.localeCompare(b.key)
+      );
+    });
+    // Только явный признак карточки либо ранее проведённая пустая строка того же товара и единицы.
+    // Нулевой остаток сам по себе не доказывает, что товар не учитывается по партиям.
+    if (
+      !eligible.length &&
+      (card.ПризнакУчетаНаВиртуальномСкладе === false ||
+        (card.ПризнакУчетаНаВиртуальномСкладе !== true && prior && !ref(prior.ИсточникПроисхождения_Key)))
+    ) {
+      lots.push({ source: {}, key: "", qty });
+    }
+    let left = qty;
+    for (const lot of lots) {
+      if (!left) break;
+      const take = Math.min(lot.qty, left);
+      const src = lot.source;
+      const country = ref(src.СтранаПроисхожденияТовара_Key || (lot.key ? "" : d.kz));
+      const gs = ref(src.ГСВС_Key);
+      const row: Row = {
+        ...common,
+        LineNumber: inputs.length + 1,
+        Товар: item,
+        ТоварНаименование: name || str(lot.invoice?.row.ТоварНаименование),
+        ЕдиницаИзмерения_Key: unit,
+        ЕдиницаИзмеренияКод: d.unitCodes[unit] || str(prior?.ЕдиницаИзмеренияКод),
+        УдалитьКодКПВЭД: "",
+        ТипПроисхождения: "ПроисхождениеНеопределено",
+        КодТНВЭД: "",
+        ГСВС_Key: ZERO,
+        СтранаПроисхожденияТовара_Key: country || ZERO,
+        СтранаПроисхожденияТовараКод: d.countryCodes[country] ?? (country && country === d.kz ? "KZ" : ""),
+        СоставнойКодГСВС: d.goodsCodes[gs] || str(src.ГСВСТоварПартии),
+        ИсточникПроисхождения_Key: lot.key || ZERO,
+        ПризнакПроисхождения: str(lot.invoice?.row.ПризнакПроисхождения),
+        Количество: take / 1e6,
+        Цена: proportion(cost.sum, 1e6, qty) / 100,
+        ФизическаяМетка: str(src.МеткаТовара),
+        ДатаСертификатаПроисхождения:
+          src.ДатаСертификатаПроисхожденияТовара ?? common.ДатаСертификатаПроисхождения,
+      };
+      for (const f of sourceFields) if (src[f] != null) row[f] = src[f];
+      left -= take;
+      // Каждая партия округляется независимо. Итоги двух таблиц могут различаться на копейки.
+      row.Сумма = proportion(cost.sum, take, qty) / 100;
+      if (
+        !row.ТоварНаименование ||
+        (lot.key && !row.ЕдиницаИзмеренияКод) ||
+        (gs && !row.СоставнойКодГСВС) ||
+        (country && !row.СтранаПроисхожденияТовараКод)
+      )
+        problems.push("Неполные реквизиты комплектующего «" + label + "».");
+      inputs.push(row);
+      batches.push(lot.invoice?.batch ?? { ref: "", number: "", lines: [] });
+    }
+    if (left)
+      problems.push(
+        "«" +
+          label +
+          "»: нужно " +
+          qty / 1e6 +
+          ", на виртуальном складе " +
+          eligible.reduce((sum, b) => sum + quantity(b.КоличествоBalance), 0) / 1e6 +
+          " в единице комплектации." +
+          (incomplete ? " Подтверждено по партиям: " + (qty - left) / 1e6 + "." : ""),
+      );
+  }
+
+  const item = d.items[productRef] ?? {};
+  const unit = ref(k.ЕдиницаИзмерения_Key);
+  const gs = ref(previousProduct.ГСВС_Key) || ref(item.ГСВС_Key);
+  const product: Row = {
+    ...common,
+    LineNumber: 1,
+    Товар: productRef,
+    ТоварНаименование: str(previousProduct.ТоварНаименование || item.Description),
+    ЕдиницаИзмерения_Key: unit,
+    ЕдиницаИзмеренияКод:
+      d.unitCodes[unit] ||
+      (previousProduct.ЕдиницаИзмерения_Key === unit ? str(previousProduct.ЕдиницаИзмеренияКод) : ""),
+    ГСВС_Key: gs || ZERO,
+    СоставнойКодГСВС: str(previousProduct.СоставнойКодГСВС || d.goodsCodes[gs]),
+    КодТНВЭД: str(previousProduct.КодТНВЭД || item.КодТНВЭД),
+    GTIN: str(previousProduct.GTIN ?? item.GTIN),
+    СтранаПроисхожденияТовараКод: "KZ",
+    СтранаПроисхожденияТовара_Key: d.kz || ZERO,
+    ТипПроисхождения: "Производство",
+    ПризнакПроисхождения: "4",
+    ИсточникПроисхождения_Key: ZERO,
+    ИсточникПроисхожденияПолучатель_Key: ZERO,
+    ДополнительныйИдентификаторПолучатель: 0,
+    Количество: Number(k.Количество),
+    Цена: proportion(expectedCost, 1e6, quantity(k.Количество)) / 100,
+    Сумма: expectedCost / 100,
+  };
+  if (
+    !product.ТоварНаименование ||
+    !unit ||
+    !product.ЕдиницаИзмеренияКод ||
+    !gs ||
+    !product.СоставнойКодГСВС ||
+    !product.КодТНВЭД ||
+    !d.kz
+  )
+    problems.push("Заполните в карточке изделия наименование, единицу, ГСВС, ТН ВЭД и страну производства.");
+  const document: Row = {
+    ...d.sender,
+    Date: d.at,
+    Организация_Key: k.Организация_Key,
+    ТипФормы: "Детализация",
+    ВидДетализации: "Комплектация",
+    Статус: "Созданный",
+    Состояние: "НеПодлежитОтправке",
+    ПрефиксВидаДокумента: "КН",
+    НомерПакета: "01",
+    ВерсияУТТН: 0,
+    КорректировкаИП: false,
+    СкладПолучатель_Key: ZERO,
+    СкладПолучательИдентификатор: 0,
+    СкладПолучательНаименование: "",
+    ДокументОснование: k.Ref_Key,
+    ДокументОснование_Type: typeOf(KIT),
+    НомерУчетногоДокумента: k.Number,
+    ДатаИсходногоДокумента: str(k.Date).slice(0, 10) + "T00:00:00",
+    Комментарий: String(k.Комментарий ?? ""),
+    Товары: [product],
+    ИсходныеТовары: inputs,
+    ОбщаяСуммаТоваров: product.Сумма,
+    ОбщаяСуммаИсходныхТоваров: inputs.reduce((n, r) => n + cents(r.Сумма), 0) / 100,
+  };
+  if (
+    !ref(document.СкладОтправитель_Key) ||
+    !Number(document.СкладОтправительИдентификатор) ||
+    !document.СкладОтправительНаименование ||
+    ["Наименование", "Идентификатор", "Адрес"].some((f) => !str(document["Отправитель" + f]))
+  )
+    problems.push("Уточните реквизиты организации и виртуального склада-отправителя.");
+  return { plan: { document, batches }, problems: [...new Set(problems)] };
+}

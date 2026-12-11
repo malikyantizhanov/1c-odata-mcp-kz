@@ -43,6 +43,7 @@ export const KZ_WRITE_TOOLS = [
   "write.document.create_power_of_attorney",
   "write.document.update_power_of_attorney",
   "write.warehouse.create_kitting",
+  "write.warehouse.create_kitting_edvs",
   "write.warehouse.update_kitting",
   "write.payroll.create_payroll_statement",
   "write.payroll.create_fund_transfer",

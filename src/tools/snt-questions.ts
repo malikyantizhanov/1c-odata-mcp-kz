@@ -65,9 +65,19 @@ export async function catalogField(
   eligible: (row: ODataEntity) => boolean = () => true,
   autoSingle = false,
   scope?: string,
+  proposed = "",
+  whenEmpty?: () => void,
 ) {
-  const text = form.answers["snt." + key]?.trim() ?? "";
-  const searchFields = ["Code", "Description", ...(set === "Catalog_Номенклатура" ? ["Артикул"] : [])];
+  const text = (form.answers["snt." + key] ?? proposed).trim();
+  const searchFields = [
+    "Code",
+    "Description",
+    ...(set === "Catalog_Номенклатура"
+      ? ["Артикул"]
+      : set === "Catalog_ДоговорыКонтрагентов"
+        ? ["НомерДоговора"]
+        : []),
+  ];
   const filter = and(
     scope,
     text
@@ -83,11 +93,24 @@ export async function catalogField(
         set.replace("Catalog_", "") +
         " не опубликован. Для выбора значения нужна карточка из 1С.",
     );
+  const selectable = (r: ODataEntity) => !r.DeletionMark && !r.IsFolder && eligible(r);
   const page = (await conn.client.getCollection(set + buildQuery({ filter, top: 51 }))).value;
-  const rows = page.filter((r) => !r.DeletionMark && !r.IsFolder && eligible(r));
+  let rows = page.filter(selectable);
+  if (text && !rows.length)
+    rows = (await conn.client.getCollection(set + buildQuery({ filter: scope, top: 51 }))).value.filter(
+      selectable,
+    );
+  if (!rows.length && whenEmpty) {
+    whenEmpty();
+    return undefined;
+  }
   const options = rows.map((r) => ({
     id: String(r.Ref_Key),
-    label: String(r.Description || r.Code || r.Ref_Key),
+    label:
+      String(r.Description || r.Code || r.Ref_Key) +
+      (rows.some((other) => other !== r && other.Description === r.Description)
+        ? " · " + (r.Code || r.Ref_Key)
+        : ""),
   }));
   if (
     rows.length === 1 &&

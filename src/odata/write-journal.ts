@@ -163,6 +163,12 @@ export class WriteOperationJournal {
     }
   }
 
+  async pendingForIdentities(identities: string[][]) {
+    if (!identities.length) return undefined;
+    const keys = new Set(identities.map(keyHash));
+    return (await this.pending()).find((entry) => keys.has(entry.importKey ?? entry.importClaim ?? ""));
+  }
+
   async withImportClaim<T>(
     identity: string[],
     confirmation: { id: string; hash: string } | undefined,
@@ -745,6 +751,15 @@ export class WriteOperationJournal {
 }
 
 export class WriteNotSent extends Error {}
+
+export const receiptContractKey = (ref: unknown, number: unknown) =>
+  keyHash([
+    String(ref).toLowerCase(),
+    String(number ?? "")
+      .trim()
+      .replace(/^№\s*/, "")
+      .toLowerCase(),
+  ]);
 
 export const keyHash = (key: string[]) => createHash("sha256").update(JSON.stringify(key)).digest("hex");
 

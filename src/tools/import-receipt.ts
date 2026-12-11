@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { receiptContractKey } from "../odata/write-journal.js";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { docDate, kzNow } from "../odata/kz-time.js";
@@ -386,6 +387,25 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
         .map((l) => signature(l.Номенклатура_Key, l.Количество, l.Цена, l.Сумма))
         .sort();
       const issues = [];
+      if (form?.answers["snt.receiptWarehouse"]) {
+        const warehouse = await catalogField(
+          conn,
+          form,
+          "Catalog_Склады",
+          "receiptWarehouse",
+          "Какой склад этой организации указать в поступлении?",
+          (r) => !refOf(r.Организация_Key) || refOf(r.Организация_Key) === refOf(a.organizationRef),
+        );
+        form.check();
+        if (refOf(found.Склад_Key) !== refOf(warehouse?.Ref_Key)) issues.push("склад");
+      }
+      if (
+        form?.answers["snt.receiptContract"] &&
+        ![contract.Ref_Key, contract.НомерДоговора, contract.Description, contract.Code].some(
+          (v) => v && stringOf(v).toLowerCase() === form.answers["snt.receiptContract"]!.trim().toLowerCase(),
+        )
+      )
+        issues.push("выбранный договор");
       if (refOf(found.Организация_Key) !== refOf(a.organizationRef)) issues.push("организация-получатель");
       if (found.ВидОперации !== "Импорт" || rowsOf(found, "ОС").length || rowsOf(found, "Услуги").length)
         issues.push("вид операции или состав поступления");
@@ -466,6 +486,32 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
         throw new InputError("Достигнут лимит поиска последнего импорта. Уточните образец поступления.");
     }
   }
+  if (sample && form?.answers["snt.receiptContract"]) {
+    const agreement = await catalogField(
+      conn,
+      form,
+      CONTRACT,
+      "receiptContract",
+      "Какой договор этого поставщика соответствует ТОРГ-12?",
+      (r) => contractMatches(r, a),
+      false,
+      cmp("Owner_Key", "eq", odataGuid(a.supplierRef)),
+    );
+    form.check();
+    sample = { ...sample, ДоговорКонтрагента_Key: agreement!.Ref_Key };
+  }
+  if (sample && form?.answers["snt.receiptWarehouse"]) {
+    const warehouse = await catalogField(
+      conn,
+      form,
+      "Catalog_Склады",
+      "receiptWarehouse",
+      "Какой склад этой организации указать в поступлении?",
+      (r) => !refOf(r.Организация_Key) || refOf(r.Организация_Key) === refOf(a.organizationRef),
+    );
+    form.check();
+    sample = { ...sample, Склад_Key: warehouse!.Ref_Key };
+  }
   if (!sample && form) {
     const agreement = await catalogField(
       conn,
@@ -534,12 +580,30 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
       "У поставщика нет проведённого поступления «Импорт» в выбранной организации. Уточните поставщика или образец.",
     );
   requiredRef(sample.Склад_Key, "склад образца поступления");
-  const contract = await getDoc(
+  let contract = await getDoc(
     conn,
     CONTRACT,
     requiredRef(sample.ДоговорКонтрагента_Key, "договор образца"),
     "Договор",
   );
+  if (!contractMatches(contract, a) && form) {
+    const match = await catalogField(
+      conn,
+      form,
+      CONTRACT,
+      "receiptContract",
+      "Какой договор поставщика соответствует номеру " + a.contractNumber + " в ТОРГ-12?",
+      (r) => contractMatches(r, a),
+      true,
+      and(
+        cmp("Owner_Key", "eq", odataGuid(a.supplierRef)),
+        cmp("НомерДоговора", "eq", odataString(a.contractNumber)),
+      ),
+    );
+    form.check();
+    contract = match!;
+    sample = { ...sample, ДоговорКонтрагента_Key: contract.Ref_Key };
+  }
   if (!contractMatches(contract, a))
     throw new InputError(
       `Сверьте договор по ТОРГ-12: номер «${a.contractNumber}» не подтверждён договором последнего импорта поставщика.`,
@@ -768,6 +832,7 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
           identity,
           proposal.retired,
           payload,
+          receiptContractKey(payload.ДоговорКонтрагента_Key, a.contractNumber),
         );
         return result.isError
           ? result

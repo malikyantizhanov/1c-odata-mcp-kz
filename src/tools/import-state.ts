@@ -199,6 +199,16 @@ export function basisFingerprint(doc: ODataEntity, includeVersion = false) {
   ]);
 }
 
+export function saleBasisFingerprint(doc: ODataEntity) {
+  const fields = ["Поставщик", "Получатель", "Грузоотправитель", "Грузополучатель"].flatMap((role) =>
+    ["", "_Key", "_Type", "Наименование", "Идентификатор"].map((suffix) => role + suffix),
+  );
+  return (
+    "sale:" +
+    digest([basisFingerprint(doc, true), values(doc, [...fields, "АдресДоставки", "АдресОтправки"])])
+  );
+}
+
 export function importBasisFingerprint(receipt: ODataEntity, items: ODataEntity[]) {
   return digest([
     basisFingerprint(receipt),

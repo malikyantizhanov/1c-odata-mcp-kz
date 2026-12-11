@@ -20,6 +20,7 @@ import {
   WriteNotSent,
   resultSummary,
   keyHash,
+  receiptContractKey,
   canRetryUnsent,
   importDifference,
   WriteOperationJournal,
@@ -28,7 +29,12 @@ import {
 } from "./write-journal.js";
 import { fetchByKeys } from "./pagination.js";
 import { sntNumberConflict } from "./snt-series.js";
-import { basisFingerprint, importFingerprint, invoiceKey } from "../tools/import-state.js";
+import {
+  basisFingerprint,
+  saleBasisFingerprint,
+  importFingerprint,
+  invoiceKey,
+} from "../tools/import-state.js";
 import { InputError } from "../errors.js";
 import { uuidV1 } from "./uuid-v1.js";
 import { safeFetch } from "./safe-fetch.js";
@@ -341,6 +347,24 @@ export class ODataClient {
     return this.writeJournal.pendingNumbers(org, year, identity, source);
   }
 
+  async checkRelatedImport(identities: string[][]) {
+    const pending = await this.writeJournal.pendingForIdentities(identities);
+    if (!pending) return;
+    const actual = await this.findImportEntry(pending);
+    throw new InputError(
+      actual
+        ? String(
+            actual._import_problem ||
+              "По исходному поступлению найдена СНТ № " +
+                (actual.НомерСНТ || actual.Number) +
+                ". Сверьте основание.",
+          )
+        : "По исходному поступлению запрос на запись СНТ уже отправлен. Проверьте результат операции " +
+            pending.operationId +
+            " через write.operation.status.",
+    );
+  }
+
   async withImportClaim<T>(
     identity: string[],
     confirm: boolean,
@@ -385,7 +409,11 @@ export class ODataClient {
           !basis ||
           basis.DeletionMark ||
           (isImport && !basis.Posted) ||
-          (!isImport && entry.basisFingerprint && basisFingerprint(basis, true) !== entry.basisFingerprint) ||
+          (!isImport &&
+            entry.basisFingerprint &&
+            (entry.basisFingerprint.startsWith("sale:")
+              ? saleBasisFingerprint(basis)
+              : basisFingerprint(basis, true)) !== entry.basisFingerprint) ||
           (isImport && source && keyHash(source) !== entry.sourceHash)
         )
           return {
@@ -412,6 +440,20 @@ export class ODataClient {
       }
     }
     if (entry.importKey && entry.entitySet === "Document_ПоступлениеТоваровУслуг" && !actual.DeletionMark) {
+      if (entry.basisFingerprint) {
+        const ref = actual.ДоговорКонтрагента_Key;
+        const { rows } = await fetchByKeys(this, "Catalog_ДоговорыКонтрагентов", [String(ref)]);
+        const contract = rows[0];
+        if (
+          !contract ||
+          contract.DeletionMark ||
+          receiptContractKey(ref, contract.НомерДоговора) !== entry.basisFingerprint
+        )
+          return {
+            problem: "Номер договора найденного поступления расходится с согласованной ТОРГ-12.",
+            numberOnly: false,
+          };
+      }
       const refs = new Set(((actual.Товары as ODataEntity[]) ?? []).map((r) => String(r.Номенклатура_Key)));
       const { rows } = await fetchByKeys(this, "Catalog_Номенклатура", refs);
       if (rows.length !== refs.size || rows.some((r) => r.Услуга || r.IsFolder || r.DeletionMark))

@@ -11,7 +11,11 @@ import {
 } from "./errors.js";
 import { notWritableMessage, readOnlyMessage } from "../write-status.js";
 import type { ODataCollection, ODataEntity } from "../types/odata.js";
-import { currentWriteOperationId, currentWriteRequestHash } from "./write-operation-context.js";
+import {
+  currentCreateGuard,
+  currentWriteOperationId,
+  currentWriteRequestHash,
+} from "./write-operation-context.js";
 import {
   WriteNotSent,
   resultSummary,
@@ -207,6 +211,18 @@ export class ODataClient {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
     const send = async (body: object) => {
+      const guard = currentCreateGuard();
+      if (guard) {
+        const found = await guard().catch((cause: unknown) => {
+          throw new ODataError({
+            kind: "bad_request",
+            notForwarded: true,
+            message: cause instanceof Error ? cause.message : "Проверка перед записью не выполнена.",
+            cause,
+          });
+        });
+        if (found) return found as T;
+      }
       const created = await this.request<T>(`${entitySet}?$format=json`, "POST", body);
       if (!created || typeof created !== "object" || Array.isArray(created)) {
         throw new ODataError({
@@ -291,7 +307,11 @@ export class ODataClient {
   async prepareCreate(
     entitySet: string,
     payload: Record<string, unknown>,
-    { withRefKey = true, refKey }: { withRefKey?: boolean; refKey?: string } = {},
+    {
+      withRefKey = true,
+      refKey,
+      edvs,
+    }: { withRefKey?: boolean; refKey?: string; edvs?: JournalEntry["edvs"] } = {},
   ): Promise<void> {
     // Предпросмотр при выключенной записи ничего не пишет на диск (READ_ONLY=true или база без writable).
     if (this.behavior.readOnly || !this.conn.writable) return;
@@ -305,6 +325,7 @@ export class ODataClient {
       payload,
       requestHash,
       withRefKey ? (refKey ?? uuidV1()) : undefined,
+      edvs,
     );
   }
 

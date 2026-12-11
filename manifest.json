@@ -7529,6 +7529,17 @@
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
+          "lotChoices": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
           "warehouse": {
             "type": "string"
           }
@@ -7549,6 +7560,7 @@
               "ready",
               "existing",
               "warehouse",
+              "origin",
               "review"
             ]
           },
@@ -7616,6 +7628,53 @@
               "additionalProperties": false
             }
           },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "hint": {
+                        "type": "string"
+                      },
+                      "recommended": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "label",
+                      "hint",
+                      "recommended"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "field",
+                "question",
+                "options"
+              ],
+              "additionalProperties": false
+            }
+          },
           "documents": {
             "type": "array",
             "items": {
@@ -7670,6 +7729,17 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "lotChoices": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
           },
           "plan": {
             "type": "object",
@@ -9625,6 +9695,9 @@
             "type": "string",
             "enum": [
               "not_in_journal",
+              "saved",
+              "posted_unverified",
+              "existing",
               "prepared",
               "succeeded",
               "rejected",
@@ -9633,6 +9706,15 @@
               "not_applied",
               "unverifiable"
             ]
+          },
+          "saved": {
+            "type": "boolean"
+          },
+          "posted": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
           },
           "entitySet": {
             "type": "string"

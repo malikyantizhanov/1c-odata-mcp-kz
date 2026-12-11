@@ -7,6 +7,7 @@ import type { ODataEntity as Row, MetadataMap } from "../types/odata.js";
 import { supplierParty } from "./esf-fill.js";
 import {
   buildEdvs,
+  carriesBatch,
   EDVS,
   ESF,
   ITEMS,
@@ -18,6 +19,7 @@ import {
   str,
   validateKit,
   type Plan,
+  type OriginChoice,
 } from "./edvs-plan.js";
 
 const WH = "Catalog_ВиртуальныеСклады";
@@ -36,19 +38,29 @@ export async function collection(conn: Connection, set: string, opts: QueryOptio
   return page.rows;
 }
 
-export async function existingEdvs(conn: Connection, org: string, basis: string) {
-  return collection(conn, EDVS, {
-    filter: and(linked("Организация_Key", org), composite("ДокументОснование", KIT, basis)),
+export async function existingEdvs(conn: Connection, org: string, basis: string, includeDeleted = false) {
+  const result = await collection(conn, EDVS, {
+    filter: composite("ДокументОснование", KIT, basis),
     select: [
       "Ref_Key",
       "Number",
       "Date",
       "Posted",
       "DeletionMark",
+      "DataVersion",
       "ДокументОснование",
       "ДокументОснование_Type",
+      "Организация_Key",
     ],
   });
+  const live = result.filter((d) => !d.DeletionMark);
+  if (live.length === 1 && live[0]!.Организация_Key !== org)
+    throw new InputError(
+      "По этому основанию в 1С есть ЭДВС другой организации. Проверьте документы: " +
+        live.map((d) => "№ " + str(d.Number) + " от " + str(d.Date)).join(", ") +
+        ".",
+    );
+  return includeDeleted ? result : live;
 }
 
 async function byRefs(conn: Connection, set: string, keys: Iterable<unknown>, select?: string[]) {
@@ -74,6 +86,58 @@ function labels(master: Record<string, Row>, fields: string[]) {
   return Object.fromEntries(
     Object.entries(master).map(([id, r]) => [id, str(fields.map((f) => r[f]).find((v) => str(v)))]),
   );
+}
+
+// Реквизиты периодического регистра относятся к последнему срезу на дату документа.
+async function readClassifiers(
+  conn: Connection,
+  meta: MetadataMap,
+  items: Record<string, Row>,
+  date: string,
+) {
+  const register = meta.entities.get("InformationRegister_СведенияОНоменклатуреГСВС");
+  const itemField = register?.properties.find((p) =>
+    ["Номенклатура_Key", "Номенклатура"].includes(p.name),
+  )?.name;
+  if (!register || !itemField) return;
+  const periodic = register.properties.some((p) => p.name === "Period");
+  const ids = Object.keys(items).filter(
+    (k) => periodic || !ref(items[k]!.ГСВС_Key) || !str(items[k]!.GTIN) || !str(items[k]!.КодТНВЭД),
+  );
+  for (let i = 0; i < ids.length; i += 24) {
+    const batch = ids.slice(i, i + 24);
+    const records = await collection(conn, register.entitySet, {
+      filter: and(
+        or(
+          ...batch.map((k) =>
+            itemField.endsWith("_Key") ? linked(itemField, k) : composite(itemField, ITEMS, k),
+          ),
+        ),
+        periodic ? cmp("Period", "le", "datetime'" + date + "'") : undefined,
+      ),
+    });
+    for (const key of batch) {
+      const card = items[key]!;
+      const effective = records.filter(
+        (r) => r[itemField] === key && r.Active !== false && (!r.Period || str(r.Period) <= date),
+      );
+      const latest = effective.reduce(
+        (period, row) => (str(row.Period) > period ? str(row.Period) : period),
+        "",
+      );
+      for (const field of ["ГСВС_Key", "КодТНВЭД", "GTIN"]) {
+        if (!periodic && ref(card[field])) continue;
+        const values = new Set(
+          effective.filter((r) => str(r.Period) === latest && ref(r[field])).map((r) => str(r[field])),
+        );
+        if (values.size > 1)
+          throw new InputError(
+            "Неоднозначное значение " + field + " на дату ЭДВС для «" + str(card.Description) + "».",
+          );
+        if (values.size) card[field] = [...values][0];
+      }
+    }
+  }
 }
 
 async function warehouseOptions(conn: Connection, org: string) {
@@ -144,15 +208,106 @@ async function historyOf(conn: Connection, filter: string, kit: Row) {
   return history;
 }
 
+async function readBalances(conn: Connection, org: string, wh: string, itemKeys: string[], date: string) {
+  const condition = and(linked("Организация_Key", org), linked("Склад_Key", wh));
+  const balances: Row[] = [];
+  const ids = [...new Set(itemKeys)];
+  for (let i = 0; i < ids.length; i += 16) {
+    const items = or(...ids.slice(i, i + 16).map((id) => composite("Номенклатура", ITEMS, id)));
+    const path =
+      VS + "/Balance(Period=datetime'" + date + "',Condition=" + odataString(and(condition, items)) + ")";
+    balances.push(...(await collection(conn, path, {})));
+  }
+  return balances.filter((b) => b.Организация_Key === org && b.Склад_Key === wh);
+}
+
+// При проведении берём текущие итоги 1С, даже если документ датирован прошлым месяцем.
+export async function checkCurrent(conn: Connection, req: Request, plan: Plan) {
+  const inputs = rows(plan.document.ИсходныеТовары);
+  const org = req.organizationRef,
+    wh = str(plan.document.СкладОтправитель_Key);
+  const now = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Almaty" }).replace(" ", "T");
+  const [kit, balances] = await Promise.all([
+    getRow(conn, KIT, req.basisRef),
+    readBalances(
+      conn,
+      org,
+      wh,
+      inputs.map((r) => str(r.Товар)),
+      now,
+    ),
+  ]);
+  validateKit(kit, org);
+  const key = (...v: unknown[]) => v.map(str).join("/");
+  const planned = new Map<string, { row: Row; batch: Plan["batches"][number]; need: number }>();
+  inputs.forEach((row, i) => {
+    const batch = plan.batches[i]!;
+    const k = key(
+      row.Товар,
+      row.ЕдиницаИзмерения_Key,
+      ref(row.ИсточникПроисхождения_Key),
+      batch.ref,
+      batch.ref ? "StandardODATA.Document_ЭСФ" : "StandardODATA.Undefined",
+    );
+    planned.set(k, {
+      row,
+      batch,
+      need: (planned.get(k)?.need ?? 0) + Math.round(Number(row.Количество) * 1e6),
+    });
+  });
+  for (const [k, { row, batch, need }] of planned) {
+    const sameItem = balances.filter((b) => b.Номенклатура === row.Товар);
+    let available = sameItem
+      .filter(
+        (b) =>
+          key(
+            b.Номенклатура,
+            b.ЕдиницаИзмерения_Key,
+            ref(b.ИсточникПроисхождения_Key),
+            ref(b.ДокументПартии),
+            b.ДокументПартии_Type || "StandardODATA.Undefined",
+          ) === k,
+      )
+      .reduce((sum, b) => sum + Math.round(Number(b.КоличествоBalance) * 1e6), 0);
+    if (!batch.ref) {
+      if (sameItem.some(carriesBatch))
+        throw new InputError(
+          "У «" + str(row.ТоварНаименование) + "» появились партии на ВС. Согласуйте списание по партиям.",
+        );
+      if (
+        !sameItem.some(
+          (b) => b.ЕдиницаИзмерения_Key === row.ЕдиницаИзмерения_Key && Number(b.КоличествоBalance) > 0,
+        ) &&
+        (await getRow(conn, ITEMS, str(row.Товар))).ПризнакУчетаНаВиртуальномСкладе === false
+      )
+        available = need;
+    }
+    if (!Number.isFinite(available) || available < need)
+      throw new InputError(
+        "«" +
+          str(row.ТоварНаименование) +
+          "», " +
+          (batch.ref ? "ЭСФ № " + batch.number + ", стр. " + batch.lines.join(", ") : "без партии") +
+          ": нужно " +
+          need / 1e6 +
+          ", на виртуальном складе " +
+          available / 1e6 +
+          ".",
+      );
+  }
+}
+
 export interface Request {
   basisRef: string;
   organizationRef: string;
   date: string;
   warehouseRef?: string;
   warehouse?: string;
+  lotChoices?: Record<string, string>;
 }
 export type Preparation =
   | { status: "ready"; plan: Plan }
+  | { status: "origin"; choices: OriginChoice[] }
   | { status: "existing"; documents: Row[] }
   | { status: "warehouse"; warehouses: { ref: string; name: string }[] }
   | { status: "review"; message: string };
@@ -166,14 +321,13 @@ export async function prepareKitting(
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(date) || !Number.isFinite(Date.parse(date + "Z")))
     throw new InputError("Укажите дату и время ЭДВС.");
   const [kit, existing] = await Promise.all([getRow(conn, KIT, basisRef), existingEdvs(conn, org, basisRef)]);
-  const others = existing.filter((d) => d.Ref_Key !== ownDraft);
-  if (others.length) return { status: "existing", documents: others };
   try {
     validateKit(kit, org);
   } catch (e) {
     if (e instanceof InputError) return { status: "review", message: e.message };
     throw e;
   }
+  if (existing.some((d) => d.Ref_Key !== ownDraft)) return { status: "existing", documents: existing };
   if (str(kit.Date) > date) return { status: "review", message: "Дата ЭДВС раньше даты комплектации." };
   const filter = and(
     linked("Организация_Key", org),
@@ -232,15 +386,8 @@ export async function prepareKitting(
   }
   const need = rows(kit.Комплектующие),
     itemKeys = need.map((r) => str(r.Номенклатура_Key));
-  const condition = and(linked("Организация_Key", org), linked("Склад_Key", wh));
-  const balances: Row[] = [];
   const ids = [...new Set(itemKeys)];
-  for (let i = 0; i < ids.length; i += 16) {
-    const items = or(...ids.slice(i, i + 16).map((id) => composite("Номенклатура", ITEMS, id)));
-    const path =
-      VS + "/Balance(Period=datetime'" + date + "',Condition=" + odataString(and(condition, items)) + ")";
-    balances.push(...(await collection(conn, path, {})));
-  }
+  const balances = await readBalances(conn, org, wh, ids, date);
   const [history, postings, items, meta] = await Promise.all([
     historyOf(conn, and(filter, linked("СкладОтправитель_Key", wh)), kit),
     collection(conn, "AccountingRegister_Типовой/RecordsWithExtDimensions", {
@@ -281,34 +428,7 @@ export async function prepareKitting(
     ...balances.map((b) => b.ИсточникПроисхождения_Key),
     ...lastSources.values(),
   ]);
-  const product = items[str(kit.Номенклатура_Key)];
-  const info = meta.entities.get("InformationRegister_СведенияОНоменклатуреГСВС");
-  if (
-    product &&
-    !ref(product.ГСВС_Key) &&
-    !history.some((h) => rows(h.Товары).some((r) => r.Товар === product.Ref_Key)) &&
-    info
-  ) {
-    const k = str(product.Ref_Key);
-    const field = info.properties.find((p) => ["Номенклатура_Key", "Номенклатура"].includes(p.name))?.name;
-    if (field) {
-      const records = await collection(conn, info.entitySet, {
-        filter: field.endsWith("_Key") ? linked(field, k) : composite(field, ITEMS, k),
-      });
-      const effective = records.filter((r) => r.Active !== false && (!r.Period || str(r.Period) <= date));
-      const latest = effective.reduce(
-        (period, row) => (str(row.Period) > period ? str(row.Period) : period),
-        "",
-      );
-      const gs = new Set(
-        effective
-          .filter((r) => str(r.Period) === latest)
-          .map((r) => ref(r.ГСВС_Key))
-          .filter(Boolean),
-      );
-      if (gs.size === 1) product.ГСВС_Key = [...gs][0];
-    }
-  }
+  await readClassifiers(conn, meta, items, date);
   const gsSet = target(meta, SOURCES, "ГСВС", "Catalog_ГСВС");
   const [esf, unitMaster, gsMaster, countries] = await Promise.all([
     byRefs(
@@ -325,7 +445,11 @@ export async function prepareKitting(
     ]),
     !meta.entities.has(gsSet)
       ? ({} as Record<string, Row>)
-      : byRefs(conn, gsSet, [product?.ГСВС_Key, ...Object.values(sources).map((s) => s.ГСВС_Key)]),
+      : byRefs(
+          conn,
+          gsSet,
+          [...Object.values(items), ...Object.values(sources)].map((s) => s.ГСВС_Key),
+        ),
     collection(conn, COUNTRIES, {
       filter: or(
         "КодАльфа2 eq 'KZ'",
@@ -352,8 +476,9 @@ export async function prepareKitting(
       const key = ref(r.ГСВС_Key);
       if (key && !goodsCodes[key] && r.СоставнойКодГСВС) goodsCodes[key] = str(r.СоставнойКодГСВС);
     }
-  const { plan, problems } = buildEdvs({
+  const { plan, problems, choices } = buildEdvs({
     at: date,
+    lotChoices: req.lotChoices,
     kit,
     sender,
     history,
@@ -367,5 +492,9 @@ export async function prepareKitting(
     countryCodes,
     kz: str(countries.find((r) => r.КодАльфа2 === "KZ")?.Ref_Key),
   });
-  return problems.length ? { status: "review", message: problems.join(" ") } : { status: "ready", plan };
+  return problems.length
+    ? { status: "review", message: problems.join(" ") }
+    : choices.length
+      ? { status: "origin", choices }
+      : { status: "ready", plan };
 }

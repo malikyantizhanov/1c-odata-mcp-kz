@@ -96,6 +96,8 @@ type ReceiptAccounting = {
   header: Row;
   expires: number;
   needsPreview?: boolean;
+  previewedById?: boolean;
+  firstPayload?: boolean;
 };
 const pendingAccounting = new WeakMap<Connection, Map<string, ReceiptAccounting>>();
 
@@ -282,7 +284,19 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           }
           rows.push(row);
         }
-        const total = Math.round(rows.reduce((s, r) => s + Number(r["Сумма"] ?? 0), 0) * 100) / 100;
+        const sumIncludesVat = a.fields?.СуммаВключаетНДС ?? a.sumIncludesVat;
+        const total =
+          rows.reduce(
+            (cents, row) =>
+              cents +
+              Math.round(Number(row.Сумма) * 100) +
+              (sumIncludesVat === false ? Math.round(Number(row.СуммаНДС ?? 0) * 100) : 0),
+            0,
+          ) / 100;
+        if (a.fields?.СуммаДокумента !== undefined && Number(a.fields.СуммаДокумента) !== total)
+          throw new InputError(
+            "Сумма документа расходится с итогом строк с учётом НДС. Проверьте сумму и режим НДС.",
+          );
         const date = (d?: string) => (d ? (/^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00:00` : d) : undefined);
         const header: Record<string, string | number | boolean | null> = {
           ВидОперации: "Услуги",
@@ -315,9 +329,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           notes.push(
             "Счёт расчётов с контрагентом не задан: передайте settlementAccount ('3310') и при зачёте аванса advanceAccount ('1610') — иначе проводка уйдёт на пустой счёт.",
           );
-        notes.push(
-          `СуммаДокумента = ${total} (сумма строк; НДС сверх суммы 1С не добавляет — проверьте sumIncludesVat и vatAmount).`,
-        );
+        notes.push(`Сумма документа к оплате: ${total}.`);
         const request = currentWriteRequestHash();
         const operation = currentWriteOperationId();
         if (!operation || !request || (!a.sampleRef && !a.lines.some((l) => l.costSample)))
@@ -363,6 +375,18 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
             );
           }
         }
+        // Между HTTP-запросами нет общей MCP-сессии. Сам по себе новый UUID
+        // из анонимного dry-run не доказывает, что клиент продолжил согласованную операцию.
+        if (
+          a.confirm &&
+          legacy &&
+          !previous?.previewedById &&
+          !previous?.firstPayload &&
+          last?.operation !== operation
+        )
+          throw new InputError(
+            "Повторите предпросмотр с operationId из согласованной карточки и сверьте реквизиты перед записью.",
+          );
         if (previous?.needsPreview && a.confirm)
           throw new InputError(
             "Сначала получите отдельный предпросмотр с этим operationId и согласуйте его.",
@@ -376,7 +400,16 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           pending.delete(operation);
           if (last?.operation === operation) lastPreview.delete(conn);
         } else {
-          remember(operation, { ...agreed, needsPreview: false });
+          const firstPayload =
+            legacy && !explicit
+              ? await conn.client.matchesFirstReceiptPreview(operation)
+              : agreed.firstPayload;
+          remember(operation, {
+            ...agreed,
+            needsPreview: false,
+            firstPayload,
+            previewedById: explicit || agreed.previewedById,
+          });
           lastPreview.set(conn, { request, operation });
         }
         return result;

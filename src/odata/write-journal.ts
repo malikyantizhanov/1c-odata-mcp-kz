@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { link, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, join } from "node:path";
 import { InputError } from "../errors.js";
@@ -220,6 +220,26 @@ export class WriteOperationJournal {
       const existing = await this.read(operationId);
       this.assertMatches(existing, entitySet, payload, requestHash);
     }
+  }
+
+  /** Первый предпросмотр старого клиента переживает смену HTTP-сессии и перезапуск.
+   * В индексе та же запись журнала (UUID и хеши), с тем же сроком хранения. */
+  async matchesFirstReceiptPreview(id: string): Promise<boolean> {
+    this.validateOperationId(id);
+    const entry = await this.read(id);
+    const index = join(
+      this.directory,
+      `receipt-${createHash("sha256").update(entry.requestHash).digest("hex")}.json`,
+    );
+    try {
+      // Создание ссылки атомарно: две сессии выбирают одну первую операцию.
+      await link(this.recordPath(id), index);
+      return true;
+    } catch (error) {
+      if (!isNodeError(error, "EEXIST")) throw error;
+    }
+    const first: JournalEntry = JSON.parse(await readFile(index, "utf8"));
+    return first.requestHash === entry.requestHash && first.payloadHash === entry.payloadHash;
   }
 
   async execute<T extends ODataEntity>(

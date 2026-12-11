@@ -1,7 +1,14 @@
-import { SntForm, sntAnswers, seriesExample, seriesOptions, catalogField } from "./snt-questions.js";
+import {
+  SntForm,
+  sntAnswers,
+  seriesExample,
+  seriesOptions,
+  catalogField,
+  lineTariff,
+} from "./snt-questions.js";
 import { editSaleDraft, saleChanges } from "./snt-sale-edits.js";
 import { currencyByRef } from "./currency-kz.js";
-import { saleBasisFingerprint } from "./import-state.js";
+import { saleSource } from "./import-state.js";
 import { numericSntNumber, sntNumberConflict } from "../odata/snt-series.js";
 import { continuousSntNumbers, importTool } from "./import-goods.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -33,6 +40,15 @@ const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === Strin
 const money = (v: unknown) => Math.round(Number(v ?? 0) * 100) / 100;
 const str = (v: unknown) => (v === undefined || v === null ? "" : String(v).trim());
 const day = (v: unknown) => str(v).slice(0, 10);
+
+function contractDay(value: unknown) {
+  const iso = str(value)
+    .replace(/^(\d{2})\.(\d{2})\.(\d{4})$/, "$3-$2-$1")
+    .replace(/T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/, "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || iso.startsWith("0001")) return "";
+  const date = new Date(iso + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(iso) ? iso : "";
+}
 
 /** СНТ, по которым новую по тому же основанию не создаём (живые): всё, кроме отозванных, аннулированных и ошибочных. */
 export const DEAD_STATUSES = new Set(["Отозван", "Аннулирован", "Ошибочный"]);
@@ -176,6 +192,7 @@ async function saleDifference(
   conn: Connection,
   sale: ODataEntity,
   snt: ODataEntity,
+  answers: Record<string, string>,
 ): Promise<string | undefined> {
   for (const role of ["Поставщик", "Получатель", "Грузоотправитель", "Грузополучатель"]) {
     const ref = sale[role + "_Key"] || sale[role];
@@ -193,8 +210,9 @@ async function saleDifference(
         "». Сверьте получателя и отправителя."
       );
   }
-  for (const field of ["АдресДоставки", "АдресОтправки"])
-    if (str(sale[field]) && str(sale[field]) !== str(snt[field]))
+  for (const field of ["АдресДоставки", "АдресОтправки"]) {
+    const expected = answers["snt." + field] || str(sale[field]);
+    if (expected && expected !== str(snt[field]))
       return (
         "Адрес в СНТ № " +
         (snt.НомерСНТ || snt.Number) +
@@ -202,6 +220,7 @@ async function saleDifference(
         field +
         "»."
       );
+  }
   const goods = (sale.Товары ?? []) as ODataEntity[];
   const actual = ["ТоварыВС", "ТоварыЭкспортныйКонтроль", "Товары"].flatMap(
     (section) => (snt[section] ?? []) as ODataEntity[],
@@ -213,13 +232,20 @@ async function saleDifference(
       vatKey(str(r.Description)),
     ]),
   );
-  const items = (
-    await fetchByKeys(
-      conn.client,
-      "Catalog_Номенклатура",
-      goods.map((g) => str(g.Номенклатура_Key)),
-    )
-  ).rows;
+  const { items, contract } = await saleSource(
+    conn.client,
+    sale,
+    goods.map((g) => g.Номенклатура_Key),
+    sale.ДоговорКонтрагента_Key,
+  );
+  const agreedDate = contractDay(contract?.ДатаДоговора) || contractDay(answers["snt.contractDate"]);
+  if (
+    !same(sale.ДоговорКонтрагента_Key, snt.ДоговорПоставки_Key) ||
+    (str(contract?.НомерДоговора) && str(contract?.НомерДоговора) !== str(snt.ДоговорПоставкиНомер)) ||
+    (agreedDate && agreedDate !== day(snt.ДоговорПоставкиДата))
+  )
+    return "Договор существующей СНТ расходится с договором реализации. Сверьте номер и дату.";
+  const tariffs = new Map(items.map((r) => [guidOf(str(r.Ref_Key)), str(r.КодТНВЭД)]));
   const baseUnits = new Map(
     items.map((item) => [guidOf(str(item.Ref_Key)), str(item.БазоваяЕдиницаИзмерения_Key)]),
   );
@@ -228,7 +254,14 @@ async function saleDifference(
       .filter((g) => isRef(g.ЕдиницаИзмерения_Key) || isRef(baseUnits.get(guidOf(str(g.Номенклатура_Key)))))
       .map((g) => guidOf(str(g.Номенклатура_Key))),
   );
-  const signature = (row: ODataEntity, basis: boolean) => {
+  const expectedTariffs = goods.map((g, i) => {
+    const ref = guidOf(str(g.Номенклатура_Key));
+    return answers["snt.line." + (i + 1) + "." + ref + ".tariff"] || tariffs.get(ref);
+  });
+  const knownTariffs = new Set(
+    goods.filter((_, i) => expectedTariffs[i]).map((g) => guidOf(str(g.Номенклатура_Key))),
+  );
+  const signature = (row: ODataEntity, basis: boolean, index: number) => {
     const item = guidOf(str(basis ? row.Номенклатура_Key : row.Товар));
     const base = baseUnits.get(item);
     const unit = str(row.ЕдиницаИзмерения_Key);
@@ -240,6 +273,8 @@ async function saleDifference(
     const net = basis ? money(sale.СуммаВключаетНДС ? sum - vat : sum) : money(row.СуммаБезНалогов);
     return JSON.stringify([
       item,
+      knownTariffs.has(item) ? (basis ? expectedTariffs[index] : str(row.КодТНВЭД)) : "",
+      Number(row.ВесНетто || 0),
       knownUnits.has(item) ? measured : "",
       Number(row.Количество) * factor,
       net,
@@ -267,18 +302,18 @@ async function saleDifference(
     Number(snt.КурсВалюты ?? 1) !== Number(sale.КурсВзаиморасчетов ?? 1) ||
     (isRef(sale.ВалютаДокумента_Key) && !same(sale.ВалютаДокумента_Key, snt.Валюта_Key)) ||
     goods
-      .map((r) => signature(r, true))
+      .map((r, i) => signature(r, true, i))
       .sort()
       .join("|") !==
       actual
-        .map((r) => signature(r, false))
+        .map((r, i) => signature(r, false, i))
         .sort()
         .join("|")
   )
     return (
       "СНТ № " +
       (snt.НомерСНТ || snt.Number) +
-      " расходится с текущей реализацией. Сверьте товары, количество, валюту, сумму и НДС."
+      " расходится с текущей реализацией. Сверьте товары, ТН ВЭД, количество, массу, валюту, сумму и НДС."
     );
 }
 
@@ -410,7 +445,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
       outputSchema: createResultSchema,
     },
     (a) =>
-      importTool(ctx, "write.snt.create_draft", a, async (conn, identity, confirm) => {
+      importTool(ctx, "write.snt.create_draft", a, async (conn, identity, confirm, questionBasis) => {
         const { basisRef, sampleRef, date, shipmentDate } = a;
         const form = new SntForm(a.answers);
         const set = await requireEntity(conn, [SNT], "Документ «СНТ» (сопроводительная накладная на товары)");
@@ -419,9 +454,11 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         const checks: string[] = [];
         const refuse: string[] = [];
         const source = await getDoc(conn, saleSet, basisRef, "Реализация");
+        questionBasis(source);
         const { view: sale, header: changedFields } = a.edits
           ? await editSaleDraft(conn, source, a.edits, form)
           : { view: source, header: {} };
+        if (a.edits) questionBasis(sale);
         if (a.edits)
           warnings.push(
             "Применены поправки бухгалтера к черновику. Сверьте изменённые реквизиты и итог с реализацией.",
@@ -465,9 +502,11 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         if (live) {
           const suitable = sameSale(live) && !!str(live.Статус) && !DEAD_STATUSES.has(str(live.Статус));
           const problem = suitable
-            ? (await saleDifference(conn, sale, live)) ||
+            ? (await saleDifference(conn, sale, live, form.answers).catch((error: unknown) => {
+                if (error instanceof InputError) return error.message;
+                throw error;
+              })) ||
               (Object.entries(changedFields).some(([k, v]) => live[k] !== v) ||
-              (a.edits?.contract && !same(live.ДоговорПоставки_Key, sale.ДоговорКонтрагента_Key)) ||
               (form.answers["snt.АдресДоставки"] &&
                 str(live.АдресДоставки) !== form.answers["snt.АдресДоставки"])
                 ? "Найденный черновик расходится с указанными поправками. Сверьте его реквизиты."
@@ -596,13 +635,15 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           ]),
         );
 
-        const itemRows = (
-          await fetchByKeys(
+        const contractRef = isRef(sale.ДоговорКонтрагента_Key) ? sale.ДоговорКонтрагента_Key : undefined;
+        const readSource = (basis: ODataEntity) =>
+          saleSource(
             conn.client,
-            "Catalog_Номенклатура",
-            goods.map((g) => str(g.Номенклатура_Key)),
-          )
-        ).rows;
+            basis,
+            goods.map((g) => g.Номенклатура_Key),
+            contractRef,
+          );
+        const { items: itemRows, contract, fingerprint: agreedBasis } = await readSource(source);
         const items = new Map(itemRows.map((item) => [guidOf(str(item.Ref_Key)), item]));
         const unitRefs = [
           ...goods.map((g) => g.ЕдиницаИзмерения_Key),
@@ -613,14 +654,6 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
             (unit) => [guidOf(str(unit.Ref_Key)), str(unit.Code)],
           ),
         );
-        const contractRef = isRef(sale.ДоговорКонтрагента_Key) ? sale.ДоговорКонтрагента_Key : undefined;
-        const readContract = async () =>
-          contractRef
-            ? (await fetchByKeys(conn.client, "Catalog_ДоговорыКонтрагентов", [contractRef])).rows[0]
-            : undefined;
-        const contract = await readContract();
-        if (contract?.DeletionMark)
-          throw new InputError("Договор реализации помечен на удаление. Сверьте договор.");
         const currency = isRef(sale.ВалютаДокумента_Key)
           ? await currencyByRef(conn, sale.ВалютаДокумента_Key)
           : undefined;
@@ -709,11 +742,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
             str(item?.НаименованиеПолное || item?.Description || base.ТоварНаименование) ||
             form.field(key + "name", label + "Какое наименование товара указать?");
           const knownCode = str(item?.КодТНВЭД || base.КодТНВЭД);
-          const code = /^\d{10}$/.test(knownCode)
-            ? knownCode
-            : form.field(key + "tariff", label + "Какой код ТН ВЭД (10 цифр)?", [], (v) =>
-                /^\d{10}$/.test(v),
-              );
+          const code = lineTariff(form, key + "tariff", label, knownCode, [str(base.КодТНВЭД)]);
           const origin =
             str(base.ПризнакПроисхождения) ||
             form.field(key + "origin", label + "Какой признак происхождения?", [
@@ -753,6 +782,41 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
             );
           rowSources.push({ base, section, code, origin, name, item, unitChoice });
         }
+        if (contractRef) {
+          const changedContract = !same(contractRef, payload.ДоговорПоставки_Key);
+          if (changedContract)
+            warnings.push("Договор поставки взят из реализации. Проверьте условия поставки и оплаты.");
+          payload.ДоговорПоставки_Key = guidOf(contractRef);
+          if (contract || payload.ДоговорПоставкиНомер)
+            payload.ДоговорПоставкиНомер =
+              str(contract?.НомерДоговора) ||
+              form.field("contractNumber", "Какой номер договора указан в реализации?");
+          const date = contractDay(contract?.ДатаДоговора);
+          if (date) payload.ДоговорПоставкиДата = date + "T00:00:00";
+          else if (
+            changedContract ||
+            "ДоговорПоставкиДата" in payload ||
+            (contract &&
+              ("ДатаДоговора" in contract ||
+                (await conn.getMetadata()).entities
+                  .get(SNT)
+                  ?.properties.some((p) => p.name === "ДоговорПоставкиДата")))
+          ) {
+            const suggestion = !changedContract && contractDay(payload.ДоговорПоставкиДата);
+            const value = form.field(
+              "contractDate",
+              "Какая дата договора № " +
+                str(payload.ДоговорПоставкиНомер) +
+                "? Укажите ДД.ММ.ГГГГ или ГГГГ-ММ-ДД.",
+              suggestion ? [suggestion] : [],
+              (v) => !!contractDay(v),
+            );
+            if (value) payload.ДоговорПоставкиДата = contractDay(value) + "T00:00:00";
+          } else delete payload.ДоговорПоставкиДата;
+        } else {
+          for (const field of Object.keys(payload))
+            if (field.startsWith("ДоговорПоставки")) delete payload[field];
+        }
         form.check(note);
         const planned = await planSntNumber(conn, docDay, org!, seriesSample, identity);
         checks.push("номер " + planned.number + " — " + planned.how.replace(/ЭСФ/g, "СНТ"));
@@ -782,7 +846,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           const row: Record<string, unknown> = {
             ...Object.fromEntries(
               Object.entries(base).filter(
-                ([k]) => !["Ref_Key", "LineNumber"].includes(k) && !k.includes("@"),
+                ([k]) => !["Ref_Key", "LineNumber", "ВесНетто", "ВесБрутто"].includes(k) && !k.includes("@"),
               ),
             ),
             LineNumber: grouped[section].length + 1,
@@ -795,6 +859,8 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
             ...(unit ? { ЕдиницаИзмерения_Key: unit, ЕдиницаИзмеренияКод: units.get(guidOf(unit)) } : {}),
             КоэффициентПересчета: convert ? 1 : factor,
             Количество: qty,
+            ...(g.ВесНетто != null ? { ВесНетто: g.ВесНетто } : {}),
+            ...(g.ВесБрутто != null ? { ВесБрутто: g.ВесБрутто } : {}),
             Цена: qty ? money(without / qty) : money(g["Цена"]),
             СуммаБезНалогов: without,
             ОборотПоРеализации: without,
@@ -827,17 +893,6 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         });
         const total = money(rows.reduce((s, r) => s + Number(r["Сумма"] ?? 0), 0));
 
-        if (contractRef) {
-          if (!same(contractRef, payload.ДоговорПоставки_Key))
-            warnings.push("Договор поставки взят из реализации. Проверьте условия поставки и оплаты.");
-          payload.ДоговорПоставки_Key = guidOf(contractRef);
-          if (contract || payload.ДоговорПоставкиНомер)
-            payload.ДоговорПоставкиНомер =
-              str(contract?.НомерДоговора) ||
-              form.field("contractNumber", "Какой номер договора указан в реализации?");
-          if (day(contract?.ДатаДоговора) && !day(contract?.ДатаДоговора).startsWith("0001"))
-            payload.ДоговорПоставкиДата = contract?.ДатаДоговора;
-        }
         for (const [key, value] of Object.entries(payload)) {
           if (key.startsWith("Товары") && Array.isArray(value)) payload[key] = [];
           else if (Array.isArray(value) && value.length)
@@ -874,7 +929,11 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         form.check();
         Object.assign(payload, changedFields);
         const fitted = await fitToMetadata(conn, set, payload, warnings, new Set(["Состояние"]));
-        for (const key of ["Валюта_Key", "ВалютаКод"]) {
+        for (const key of [
+          "Валюта_Key",
+          "ВалютаКод",
+          ...(form.answers["snt.contractDate"] ? ["ДоговорПоставкиДата"] : []),
+        ]) {
           if (payload[key] && !fitted[key])
             throw new InputError("Публикация СНТ не позволяет записать поле " + key + ".");
         }
@@ -888,6 +947,8 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
                 "ЕдиницаИзмеренияКод",
                 ...(Number(r.КоэффициентПересчета) !== 1 ? ["КоэффициентПересчета"] : []),
                 "КодТНВЭД",
+                ...(r.ВесНетто ? ["ВесНетто"] : []),
+                ...(r.ВесБрутто ? ["ВесБрутто"] : []),
                 "ПризнакПроисхождения",
                 "Количество",
                 "Сумма",
@@ -898,19 +959,6 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
               "Публикация СНТ не позволяет записать все реквизиты товара в разделе " + section + ".",
             );
         }
-        const agreedBasis = saleBasisFingerprint(source);
-        const tariffSnapshot = (cards: ODataEntity[]) =>
-          JSON.stringify(
-            cards.map((c) => [str(c.Ref_Key), str(c.КодТНВЭД)]).sort(([a], [b]) => a!.localeCompare(b!)),
-          );
-        const contractSnapshot = (card?: ODataEntity) =>
-          JSON.stringify(
-            ["НомерДоговора", "ДатаДоговора", "ВалютаВзаиморасчетов_Key", "DeletionMark"].map(
-              (k) => card?.[k],
-            ),
-          );
-        const approvedTariffs = tariffSnapshot(itemRows);
-        const approvedContract = contractSnapshot(contract);
         return conn.client.withImportClaim(
           identity,
           confirm,
@@ -920,29 +968,16 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
               set,
               fitted,
               confirm,
-              [...checks.map((c) => "Проверено: " + c), ...warnings],
+              [...checks.map((c) => "Проверено: " + c), ...form.warnings, ...warnings],
               {
                 findExisting: async () => {
-                  const [current, found, currentItems, currentContract] = await Promise.all([
-                    getDoc(conn, SALE, basisRef, "Реализация"),
+                  const [current, found] = await Promise.all([
+                    getDoc(conn, SALE, basisRef, "Реализация").then(readSource),
                     lookup(),
-                    fetchByKeys(
-                      conn.client,
-                      "Catalog_Номенклатура",
-                      goods.map((g) => str(g.Номенклатура_Key)),
-                    ),
-                    readContract(),
                   ]);
-                  if (
-                    tariffSnapshot(currentItems.rows) !== approvedTariffs ||
-                    contractSnapshot(currentContract) !== approvedContract
-                  )
+                  if (current.fingerprint !== agreedBasis)
                     throw new InputError(
-                      "ТН ВЭД товара или реквизиты договора изменились после согласования. Сверьте новый предпросмотр.",
-                    );
-                  if (saleBasisFingerprint(current) !== agreedBasis)
-                    throw new InputError(
-                      "Реализация изменилась после согласования. Сверьте строки, сумму и НДС.",
+                      "Реализация изменилась или изменились ТН ВЭД товара и реквизиты договора. Сверьте новый предпросмотр.",
                     );
                   return found;
                 },

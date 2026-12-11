@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { EDVS, KIT, ITEMS, ESF, SOURCES, VS, ZERO, rows, typeOf } from "../../src/tools/edvs-plan.js";
+import { EDVS, KIT, ITEMS, ESF, SOURCES, VS, rows, typeOf } from "../../src/tools/edvs-plan.js";
 import { productSource } from "../../src/tools/edvs-kitting.js";
 import { fake1C, id, ORG, type Row, type Store } from "./fake-1c.js";
 
@@ -157,41 +157,18 @@ export function fixture() {
   const f = fake1C({ store, honorSelect: true });
   return { ...f, kit, history };
 }
-export function emulatePosting(f: ReturnType<typeof fixture>, automatic: boolean, broken = false) {
-  const action = f.conn.client.action.bind(f.conn.client);
-  vi.spyOn(f.conn.client, "action").mockImplementation(async (path) => {
-    const result = await action(path);
-    const doc = f.store[EDVS]!.at(-1)!;
-    const out = { ...rows(doc.Товары)[0]! };
-    doc.Товары = [out];
-    if (path.includes("/Post") && automatic && out.ИсточникПроисхождения_Key === ZERO) {
-      const source = { Ref_Key: id(741), ...productSource(doc, out) };
+// Некоторые конфигурации заполняют источник изделия уже при записи нового документа.
+export function automaticSource(f: ReturnType<typeof fixture>, linkRow = true) {
+  const http = vi.mocked(f.conn.client.request).getMockImplementation()!;
+  vi.mocked(f.conn.client.request).mockImplementation(async (...params) => {
+    const result = await http(...params);
+    if (params[0].startsWith(EDVS + "?") && params[1] === "POST") {
+      const doc = f.store[EDVS]!.at(-1)!;
+      const product = rows(doc.Товары)[0]!;
+      const source = { Ref_Key: id(741), ...productSource(doc, product) };
       f.store[SOURCES]!.push(source);
-      out.ИсточникПроисхождения_Key = source.Ref_Key;
+      if (linkRow) doc.Товары = [{ ...product, ИсточникПроисхождения_Key: source.Ref_Key }];
     }
-    const movement = (r: Row, direction: string, docRef: string, kind: string) => ({
-      Recorder: doc.Ref_Key,
-      Recorder_Type: typeOf(EDVS),
-      Period: doc.Date,
-      Active: true,
-      Организация_Key: ORG,
-      RecordType: direction,
-      Склад_Key: wh,
-      Номенклатура: r.Товар,
-      ЕдиницаИзмерения_Key: unit,
-      ИсточникПроисхождения_Key: r.ИсточникПроисхождения_Key,
-      ДокументПартии: docRef,
-      ДокументПартии_Type: kind,
-      Количество: r.Количество,
-      Цена: r.Цена,
-    });
-    f.store[VS + "_RecordType"] = path.includes("/Unpost")
-      ? []
-      : [
-          ...rows(doc.ИсходныеТовары).map((r) => movement(r, "Expense", invoice, typeOf(ESF))),
-          movement(out, "Receipt", String(doc.Ref_Key), typeOf(EDVS)),
-        ];
-    if (broken) f.store[VS + "_RecordType"]!.pop();
     return result;
   });
 }

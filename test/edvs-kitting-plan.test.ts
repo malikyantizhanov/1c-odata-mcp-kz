@@ -165,6 +165,39 @@ describe("Партии, происхождение и комплектность
     ]);
   });
 
+  it("показывает название из ЭСФ в вопросе и сохраняет исходное распределение", async () => {
+    const f = fixture();
+    delete f.store[ITEMS]![1]!.Description;
+    f.store[SOURCES]![0]!.ТипПроисхождения = "Импорт";
+    const q = (await read(f)).choices![0]!;
+    expect(q.question).toContain("«Деталь»");
+    expect(q.options[0]!.label).toContain("Исходное распределение");
+    const given = await read(f, { lotChoices: { [q.field]: q.options[0]!.value } });
+    expect(
+      rows(given.plan!.document.ИсходныеТовары).map((r) => [r.ИсточникПроисхождения_Key, r.Количество]),
+    ).toEqual([
+      [second, 1],
+      [first, 2],
+    ]);
+  });
+
+  it("выбор конкретного источника сохраняет порядок всех остальных партий", async () => {
+    const f = fixture();
+    const [a, b, c] = [id(8071), id(8072), id(8073)] as const;
+    const src = f.store[SOURCES]![0]!;
+    const lines = rows(f.store[ESF]![0]!.Товары);
+    for (const [i, key] of [a, b, c].entries()) {
+      f.store[SOURCES]!.push({ ...src, Ref_Key: key, НомерЗаявленияВРамкахТС: i ? "TEST-A" : "TEST-B" });
+      lines.push({ ...lines[0], LineNumber: i + 4, ИсточникПроисхождения_Key: key });
+    }
+    f.store[VS + "/Balance"] = [balance(a, 1), balance(b, 1), balance(c, 1)];
+    const baseline = await read(f);
+    expect(baseline.status).toBe("ready");
+    const expense = (p: Plan) => rows(p.document.ИсходныеТовары).map((r) => r.ИсточникПроисхождения_Key);
+    expect(expense(baseline.plan!)).toEqual([a, b, c]);
+    const field = "lot_" + src.Номенклатура + "_" + f.kit.ЕдиницаИзмерения_Key;
+    expect(expense((await read(f, { lotChoices: { [field]: c } })).plan!)).toEqual([c, a, b]);
+  });
   it("при нулевом остатке история смешанного расхода не доказывает отсутствие партионного учёта", async () => {
     const f = fixture();
     const prior = rows(f.history.ИсходныеТовары)[0]!;

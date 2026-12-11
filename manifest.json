@@ -7567,6 +7567,14 @@
           "plan": {
             "type": "object",
             "properties": {
+              "reviewItems": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
               "document": {
                 "type": "object",
                 "propertyNames": {
@@ -7702,8 +7710,8 @@
     },
     {
       "name": "write.warehouse.create_kitting_edvs",
-      "title": "Создать и провести ЭДВС по комплектации",
-      "description": "Записывает согласованный план prepare_kitting_edvs, проверяет источник изделия и движения ВС.",
+      "title": "Создать черновик ЭДВС по комплектации",
+      "description": "Заполняет черновик по prepare_kitting_edvs и источник изделия. Бухгалтер проводит ЭДВС в 1С.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -7744,6 +7752,14 @@
           "plan": {
             "type": "object",
             "properties": {
+              "reviewItems": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
               "document": {
                 "type": "object",
                 "propertyNames": {
@@ -9695,9 +9711,6 @@
             "type": "string",
             "enum": [
               "not_in_journal",
-              "saved",
-              "posted_unverified",
-              "existing",
               "prepared",
               "succeeded",
               "rejected",
@@ -9707,13 +9720,7 @@
               "unverifiable"
             ]
           },
-          "saved": {
-            "type": "boolean"
-          },
           "posted": {
-            "type": "boolean"
-          },
-          "verified": {
             "type": "boolean"
           },
           "entitySet": {

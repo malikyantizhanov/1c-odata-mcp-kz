@@ -10,7 +10,6 @@ import {
   WRITE as writeEdvs,
   args as edvsArgs,
   fixture as edvsFixture,
-  emulatePosting,
 } from "./support/edvs.js";
 import { KZ_WRITE_TOOLS } from "../src/tools/write-kz.js";
 import {
@@ -1867,7 +1866,6 @@ describe("контрактные фикстуры: запись", () => {
   }
   it(writeEdvs, async () => {
     const f = edvsFixture();
-    emulatePosting(f, false);
     const result = await f.call(readEdvs, edvsArgs);
     expect(result.isError).toBeFalsy();
     await runWrite({

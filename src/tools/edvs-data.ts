@@ -7,7 +7,6 @@ import type { ODataEntity as Row, MetadataMap } from "../types/odata.js";
 import { supplierParty } from "./esf-fill.js";
 import {
   buildEdvs,
-  carriesBatch,
   EDVS,
   ESF,
   ITEMS,
@@ -128,7 +127,11 @@ async function readClassifiers(
       for (const field of ["ГСВС_Key", "КодТНВЭД", "GTIN"]) {
         if (!periodic && ref(card[field])) continue;
         const values = new Set(
-          effective.filter((r) => str(r.Period) === latest && ref(r[field])).map((r) => str(r[field])),
+          effective
+            .filter(
+              (r) => str(r.Period) === latest && (field === "GTIN" ? Object.hasOwn(r, field) : ref(r[field])),
+            )
+            .map((r) => str(r[field])),
         );
         if (values.size > 1)
           throw new InputError(
@@ -221,82 +224,6 @@ async function readBalances(conn: Connection, org: string, wh: string, itemKeys:
   return balances.filter((b) => b.Организация_Key === org && b.Склад_Key === wh);
 }
 
-// При проведении берём текущие итоги 1С, даже если документ датирован прошлым месяцем.
-export async function checkCurrent(conn: Connection, req: Request, plan: Plan) {
-  const inputs = rows(plan.document.ИсходныеТовары);
-  const org = req.organizationRef,
-    wh = str(plan.document.СкладОтправитель_Key);
-  const now = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Almaty" }).replace(" ", "T");
-  const [kit, balances] = await Promise.all([
-    getRow(conn, KIT, req.basisRef),
-    readBalances(
-      conn,
-      org,
-      wh,
-      inputs.map((r) => str(r.Товар)),
-      now,
-    ),
-  ]);
-  validateKit(kit, org);
-  const key = (...v: unknown[]) => v.map(str).join("/");
-  const planned = new Map<string, { row: Row; batch: Plan["batches"][number]; need: number }>();
-  inputs.forEach((row, i) => {
-    const batch = plan.batches[i]!;
-    const k = key(
-      row.Товар,
-      row.ЕдиницаИзмерения_Key,
-      ref(row.ИсточникПроисхождения_Key),
-      batch.ref,
-      batch.ref ? "StandardODATA.Document_ЭСФ" : "StandardODATA.Undefined",
-    );
-    planned.set(k, {
-      row,
-      batch,
-      need: (planned.get(k)?.need ?? 0) + Math.round(Number(row.Количество) * 1e6),
-    });
-  });
-  for (const [k, { row, batch, need }] of planned) {
-    const sameItem = balances.filter((b) => b.Номенклатура === row.Товар);
-    let available = sameItem
-      .filter(
-        (b) =>
-          key(
-            b.Номенклатура,
-            b.ЕдиницаИзмерения_Key,
-            ref(b.ИсточникПроисхождения_Key),
-            ref(b.ДокументПартии),
-            b.ДокументПартии_Type || "StandardODATA.Undefined",
-          ) === k,
-      )
-      .reduce((sum, b) => sum + Math.round(Number(b.КоличествоBalance) * 1e6), 0);
-    if (!batch.ref) {
-      if (sameItem.some(carriesBatch))
-        throw new InputError(
-          "У «" + str(row.ТоварНаименование) + "» появились партии на ВС. Согласуйте списание по партиям.",
-        );
-      if (
-        !sameItem.some(
-          (b) => b.ЕдиницаИзмерения_Key === row.ЕдиницаИзмерения_Key && Number(b.КоличествоBalance) > 0,
-        ) &&
-        (await getRow(conn, ITEMS, str(row.Товар))).ПризнакУчетаНаВиртуальномСкладе === false
-      )
-        available = need;
-    }
-    if (!Number.isFinite(available) || available < need)
-      throw new InputError(
-        "«" +
-          str(row.ТоварНаименование) +
-          "», " +
-          (batch.ref ? "ЭСФ № " + batch.number + ", стр. " + batch.lines.join(", ") : "без партии") +
-          ": нужно " +
-          need / 1e6 +
-          ", на виртуальном складе " +
-          available / 1e6 +
-          ".",
-      );
-  }
-}
-
 export interface Request {
   basisRef: string;
   organizationRef: string;
@@ -312,22 +239,18 @@ export type Preparation =
   | { status: "warehouse"; warehouses: { ref: string; name: string }[] }
   | { status: "review"; message: string };
 
-export async function prepareKitting(
-  conn: Connection,
-  req: Request,
-  ownDraft?: string,
-): Promise<Preparation> {
+export async function prepareKitting(conn: Connection, req: Request): Promise<Preparation> {
   const { basisRef, organizationRef: org, date } = req;
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(date) || !Number.isFinite(Date.parse(date + "Z")))
     throw new InputError("Укажите дату и время ЭДВС.");
   const [kit, existing] = await Promise.all([getRow(conn, KIT, basisRef), existingEdvs(conn, org, basisRef)]);
+  if (existing.length) return { status: "existing", documents: existing };
   try {
     validateKit(kit, org);
   } catch (e) {
     if (e instanceof InputError) return { status: "review", message: e.message };
     throw e;
   }
-  if (existing.some((d) => d.Ref_Key !== ownDraft)) return { status: "existing", documents: existing };
   if (str(kit.Date) > date) return { status: "review", message: "Дата ЭДВС раньше даты комплектации." };
   const filter = and(
     linked("Организация_Key", org),

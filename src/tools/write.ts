@@ -1716,10 +1716,6 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           });
         }
         const common = { ...base, entitySet: entry.entitySet };
-        if (entry.edvs) {
-          const { edvsStatus } = await import("./edvs-kitting.js");
-          return ok({ ...common, ...(await edvsStatus(conn, entry)) });
-        }
         const importCreate =
           !!entry.refKey &&
           !entry.check &&
@@ -2305,6 +2301,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     },
     ({ database, entitySet, ref, number, date, post, confirm, expectedImport, expectedImportVersion }) =>
       guard("write.document.post_document", async () => {
+        if (entitySet === "Document_ЭлектронныйДокументВС")
+          throw new InputError("Проведение ЭДВС и его отмену бухгалтер выполняет в 1С.");
         const conn = ctx.db(database);
         ensurePublished(await conn.available(), entitySet);
         const target = await postTarget(conn, entitySet, ref, number, date);

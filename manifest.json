@@ -6965,6 +6965,29 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "previousDelivery": {
+            "description": "Адрес и склад из предыдущей согласованной карточки для сверки изменения адреса",
+            "type": "object",
+            "properties": {
+              "warehouse": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "identifier": {
+                "type": "string",
+                "minLength": 1
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "warehouse",
+              "identifier",
+              "address"
+            ]
           }
         },
         "required": [
@@ -7089,6 +7112,29 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "previousDelivery": {
+            "description": "Предыдущие согласованные реквизиты склада при подтверждении нового адреса",
+            "type": "object",
+            "properties": {
+              "warehouse": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "identifier": {
+                "type": "string",
+                "minLength": 1
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "warehouse",
+              "identifier",
+              "address"
+            ]
           }
         },
         "required": [

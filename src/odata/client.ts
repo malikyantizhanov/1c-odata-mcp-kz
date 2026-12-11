@@ -26,8 +26,9 @@ import {
   type JournalEntry,
   type OperationCheck,
 } from "./write-journal.js";
+import { fetchByKeys } from "./pagination.js";
 import { sntNumberConflict } from "./snt-series.js";
-import { importFingerprint, invoiceKey } from "../tools/import-state.js";
+import { basisFingerprint, importFingerprint, invoiceKey, verifySupplier } from "../tools/import-state.js";
 import { InputError } from "../errors.js";
 import { uuidV1 } from "./uuid-v1.js";
 import { safeFetch } from "./safe-fetch.js";
@@ -207,6 +208,7 @@ export class ODataClient {
     entitySet: string,
     payload: ODataEntity,
     findExisting?: () => Promise<ODataEntity | undefined>,
+    verifySaved?: (actual: ODataEntity) => Promise<unknown>,
   ): Promise<T> {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
@@ -283,13 +285,23 @@ export class ODataClient {
               });
             },
           );
-          const { problem } = await this.compareImport(entry, actual).catch((cause) => {
-            throw new ODataError({
-              kind: "unknown",
-              message: "Запрос записи отправлен. Не удалось сверить документ после записи в 1С.",
-              cause,
-            });
-          });
+          let problem: string | undefined;
+          try {
+            ({ problem } = await this.compareImport(entry, actual));
+            if (!problem && verifySaved) await verifySaved(actual);
+          } catch (cause) {
+            problem =
+              cause instanceof InputError
+                ? cause.message
+                : "Не удалось подтвердить реквизиты записи в 1С. " + (cause as Error).message;
+          }
+          if (
+            problem &&
+            !existing &&
+            entitySet === "Document_СНТ" &&
+            !/^(?:Номер СНТ |В 1С записана СНТ №|Не удалось подтвердить)/.test(problem)
+          )
+            problem = "Расхождение после записи СНТ № " + (actual.НомерСНТ || actual.Number) + ". " + problem;
           return {
             ...actual,
             _import_fact: true,
@@ -326,8 +338,8 @@ export class ODataClient {
     );
   }
 
-  pendingSntNumbers(org: string, year: string, identity: string[]) {
-    return this.writeJournal.pendingNumbers(org, year, identity);
+  pendingSntNumbers(org: string, year: string, identity: string[], source: string[]) {
+    return this.writeJournal.pendingNumbers(org, year, identity, source);
   }
 
   async withImportClaim<T>(
@@ -337,6 +349,7 @@ export class ODataClient {
     source = identity,
     retired: string[] = [],
     payload?: ODataEntity,
+    agreedBasis?: string,
   ): Promise<T> {
     const id = currentWriteOperationId();
     const hash = currentWriteRequestHash();
@@ -351,6 +364,7 @@ export class ODataClient {
       hash,
       retired,
       payload,
+      agreedBasis,
     );
   }
 
@@ -358,20 +372,47 @@ export class ODataClient {
     if (entry.entitySet === "Document_СНТ" && !actual.DeletionMark) {
       const collision = await sntNumberConflict(this, actual);
       if (collision) return { problem: collision, numberOnly: false };
-      if (entry.sourceHash && actual.ВидОперации === "Ввоз") {
+      if (entry.basisFingerprint || (entry.sourceHash && actual.ВидОперации === "Ввоз")) {
+        const isImport = actual.ВидОперации === "Ввоз";
+        const set = isImport ? "Document_ПоступлениеТоваровУслуг" : "Document_РеализацияТоваровУслуг";
         const basis = await this.getEntity(
-          "Document_ПоступлениеТоваровУслуг(guid'" + actual.ДокументОснование + "')?$format=json",
+          set + "(guid'" + actual.ДокументОснование + "')?$format=json",
         ).catch((error) => {
           if (error instanceof ODataError && error.kind === "not_found") return undefined;
           throw error;
         });
         const source = basis && invoiceKey(basis);
-        if (!basis || basis.DeletionMark || (source ? keyHash(source) : entry.importKey) !== entry.sourceHash)
+        if (
+          !basis ||
+          basis.DeletionMark ||
+          (isImport && !basis.Posted) ||
+          (entry.basisFingerprint && basisFingerprint(basis, !isImport) !== entry.basisFingerprint) ||
+          (isImport && source && keyHash(source) !== entry.sourceHash)
+        )
           return {
             problem: "Основание найденной СНТ или исходная ТОРГ-12 изменились. Сверьте документы в 1С.",
             numberOnly: false,
           };
+        if (isImport) {
+          const cp = String(basis.Контрагент_Key).toLowerCase();
+          const party = await this.getEntity("Catalog_Контрагенты(guid'" + cp + "')?$format=json");
+          try {
+            verifySupplier(cp, party, actual);
+          } catch (cause) {
+            return { problem: (cause as Error).message, numberOnly: false };
+          }
+        }
       }
+    }
+    if (entry.importKey && entry.entitySet === "Document_ПоступлениеТоваровУслуг" && !actual.DeletionMark) {
+      const refs = new Set(((actual.Товары as ODataEntity[]) ?? []).map((r) => String(r.Номенклатура_Key)));
+      const { rows } = await fetchByKeys(this, "Catalog_Номенклатура", refs);
+      if (rows.length !== refs.size || rows.some((r) => r.Услуга || r.IsFolder || r.DeletionMark))
+        return {
+          problem:
+            "В строках поступления указана услуга или отсутствует действующий товар. Сверьте номенклатуру.",
+          numberOnly: false,
+        };
     }
     const problem = importDifference(entry, actual);
     const agreed = entry.agreedSnt?.НомерСНТ;
@@ -388,14 +429,18 @@ export class ODataClient {
   async readImportOutcome(entry: JournalEntry) {
     const ref = entry.result?.Ref_Key ?? entry.refKey;
     if (!ref) return undefined;
+    let actual: ODataEntity;
     try {
-      const actual = await this.getEntity<ODataEntity>(entry.entitySet + "(guid'" + ref + "')?$format=json");
-      if (String(actual.Ref_Key).toLowerCase() !== ref.toLowerCase()) return undefined;
-      return { actual, ...(await this.compareImport(entry, actual)) };
+      actual = await this.getEntity<ODataEntity>(entry.entitySet + "(guid'" + ref + "')?$format=json");
     } catch (e) {
-      if (e instanceof ODataError && e.kind === "not_found") return undefined;
-      throw e;
+      if (!(e instanceof ODataError && e.kind === "not_found")) throw e;
+      if (entry.state === "executing" || entry.state === "outcome_unknown")
+        this.writeJournal.observedIn1C(entry.operationId, false);
+      return undefined;
     }
+    this.writeJournal.observedIn1C(entry.operationId, true);
+    if (String(actual.Ref_Key).toLowerCase() !== ref.toLowerCase()) return undefined;
+    return { actual, ...(await this.compareImport(entry, actual)) };
   }
 
   private async findImportEntry(entry: JournalEntry) {

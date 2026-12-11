@@ -29,6 +29,7 @@ import {
 } from "./import-goods.js";
 import { getDoc } from "./snt-create.js";
 import {
+  invoiceSupplier,
   receiptHeaderFields,
   receiptAccountingFields,
   receiptFingerprint,
@@ -108,6 +109,10 @@ async function itemsByArticle(conn: Connection, articles: string[]) {
     if (truncated) throw new InputError(`Артикулы в справочнике не уникальны. Сверьте: ${keys.join(", ")}.`);
     for (const item of rows) {
       const key = stringOf(item.Артикул);
+      if (item.Услуга || item.IsFolder || item.DeletionMark)
+        throw new InputError(
+          "Карточка артикула " + key + " не является действующим товаром. Сверьте номенклатуру.",
+        );
       if (byArticle.has(key))
         throw new InputError(`Артикул ${key} встречается несколько раз. Уточните карточку товара.`);
       byArticle.set(key, item);
@@ -438,15 +443,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
     throw new InputError(
       `Сверьте договор по ТОРГ-12: номер «${a.contractNumber}» не подтверждён договором последнего импорта поставщика.`,
     );
-  if (!a.checkSnt) {
-    const party = await getDoc(conn, PARTY, a.supplierRef, "Поставщик");
-    const inn =
-      stringOf(party.ИдентификационныйКодЛичности) ||
-      stringOf(party.ИНН) ||
-      stringOf(party.НомерНалоговойРегистрацииВСтранеРезидентства);
-    if (party.DeletionMark || party.IsFolder || (a.supplierInn && inn && inn !== a.supplierInn))
-      throw new InputError("Сверьте поставщика и ИНН в ТОРГ-12 с карточкой контрагента.");
-  }
+  if (!a.checkSnt) invoiceSupplier(await getDoc(conn, PARTY, a.supplierRef, "Поставщик"), a);
   const currency = await currencyByRef(conn, refOf(sample.ВалютаДокумента_Key));
   if (!currency || currency.code !== "643")
     throw new InputError("Валюта последнего импорта поставщика отличается от RUB. Проверьте образец.");
@@ -623,7 +620,23 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
             createOrPreview(conn, RECEIPT, payload, a.confirm, [], {
               verifiedContract: true,
               findExisting: async () => {
-                const matches = (await receiptCandidates(conn, a)).filter((r) => matchesInvoice(a, r));
+                const [candidates, currentItems, supplier] = await Promise.all([
+                  receiptCandidates(conn, a),
+                  itemsByArticle(conn, a.lines.map(articleOf)),
+                  getDoc(conn, PARTY, a.supplierRef, "Поставщик"),
+                ]);
+                invoiceSupplier(supplier, a);
+                if (
+                  a.lines.some(
+                    (line, i) =>
+                      refOf(currentItems.get(articleOf(line))?.Ref_Key) !==
+                      refOf(rowsOf(payload, "Товары")[i]?.Номенклатура_Key),
+                  )
+                )
+                  throw new InputError(
+                    "Номенклатура поступления изменилась после согласования. Сверьте товары.",
+                  );
+                const matches = candidates.filter((r) => matchesInvoice(a, r));
                 if (matches.length > 1 || matches.some((r) => invoiceSources(r).conflict))
                   throw new InputError(
                     "Найдены поступления с реквизитами этой ТОРГ-12. Сверьте номера " +
@@ -687,10 +700,11 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
             description: actual.Description,
             payload: actual,
             note: "В 1С уже есть карточка артикула " + stringOf(actual.Артикул) + ".",
-            ...(agreed || changes.length
+            ...(agreed || actual.Услуга || actual.IsFolder || changes.length
               ? {
                   problem:
                     agreed ||
+                    (actual.Услуга || actual.IsFolder ? "Найденная карточка не является товаром." : "") ||
                     "Согласованные поля карточки отличаются: " +
                       changes.join(", ") +
                       ". Сверьте товар и ТН ВЭД.",

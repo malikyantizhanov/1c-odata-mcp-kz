@@ -1393,7 +1393,11 @@ export async function createOrPreview(
   payload: Record<string, unknown>,
   confirm: boolean,
   notes?: string[],
-  options: { verifiedContract?: boolean; findExisting?: () => Promise<ODataEntity | undefined> } = {},
+  options: {
+    verifiedContract?: boolean;
+    findExisting?: () => Promise<ODataEntity | undefined>;
+    verifySaved?: (actual: ODataEntity) => Promise<unknown>;
+  } = {},
 ) {
   const contract = options.verifiedContract
     ? { payload, notes: [], contractAutoSelected: undefined }
@@ -1422,7 +1426,12 @@ export async function createOrPreview(
   }
   let created: ODataEntity;
   try {
-    created = await conn.client.create<ODataEntity>(entitySet, payload, options.findExisting);
+    created = await conn.client.create<ODataEntity>(
+      entitySet,
+      payload,
+      options.findExisting,
+      options.verifySaved,
+    );
   } catch (e) {
     throw await withEnumValues(conn, e);
   }

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
 
 export const importEntities: Record<string, string> = {
@@ -7,6 +8,62 @@ export const importEntities: Record<string, string> = {
   "write.purchase.create_import_receipt": "Document_ПоступлениеТоваровУслуг",
   "write.catalog.copy_import_item": "Catalog_Номенклатура",
 };
+
+const stringOf = (value: unknown) => String(value ?? "").trim();
+export const partyText = (v: unknown) =>
+  stringOf(v)
+    .toLocaleLowerCase("ru")
+    .replace(/[«»"'№\s.]+/g, "");
+
+export const partyInn = (party: ODataEntity) =>
+  stringOf(party.ИдентификационныйКодЛичности) ||
+  stringOf(party.ИНН) ||
+  stringOf(party.НомерНалоговойРегистрацииВСтранеРезидентства);
+
+type SupplierSource = { supplierInn?: string | undefined; supplierName?: string | undefined };
+
+export function invoiceSupplier(party: ODataEntity, source: SupplierSource) {
+  const names = [party.Description, party.НаименованиеПолное, party.НаименованиеДляПечати]
+    .map(partyText)
+    .filter(Boolean);
+  const id = partyInn(party);
+  if (
+    party.DeletionMark ||
+    party.IsFolder ||
+    (source.supplierInn && id && source.supplierInn !== id) ||
+    (source.supplierName &&
+      source.supplierName !== source.supplierInn &&
+      !names.includes(partyText(source.supplierName)))
+  )
+    throw new InputError(
+      "Поставщик в ТОРГ-12 отличается от карточки поступления. Сверьте наименование и ИНН.",
+    );
+  return names;
+}
+
+export function verifySupplier(
+  cp: string,
+  party: ODataEntity,
+  snt: ODataEntity,
+  source: SupplierSource = {},
+) {
+  const names = invoiceSupplier(party, source);
+  const inn = partyInn(party) || stringOf(source.supplierInn) || stringOf(snt.ПоставщикИдентификатор);
+  if (
+    !/^(?:\d{10}|\d{12})$/.test(inn) ||
+    (source.supplierInn && source.supplierInn !== inn) ||
+    ["Поставщик", "Грузоотправитель"].some(
+      (role) =>
+        stringOf(snt[role]).toLowerCase() !== cp ||
+        !names.includes(partyText(snt[role + "Наименование"])) ||
+        stringOf(snt[role + "Идентификатор"]) !== inn ||
+        (snt[role + "_Type"] && snt[role + "_Type"] !== "StandardODATA.Catalog_Контрагенты"),
+    )
+  )
+    throw new InputError(
+      "Поставщик или грузоотправитель СНТ расходится с карточкой контрагента или ТОРГ-12. Сверьте наименование и идентификатор.",
+    );
+}
 
 export const receiptHeaderFields = [
   "Организация_Key",
@@ -124,6 +181,16 @@ export function receiptFingerprint(doc: ODataEntity) {
     ...["Услуги", "ОС"].map((section) => (doc[section] as unknown[] | undefined)?.length ?? 0),
   ]);
 }
+/** Согласованные реквизиты основания СНТ и состояние проведения. */
+export function basisFingerprint(doc: ODataEntity, includeVersion = false) {
+  return digest([
+    receiptFingerprint(doc),
+    invoiceSources(doc).conflict,
+    ...(includeVersion ? [entityTag(doc) ?? ""] : []),
+    values(doc, ["Ref_Key", "Number", "Posted", "DeletionMark", "ВидОперацииСНТ"]),
+  ]);
+}
+
 export function sntFingerprint(doc: ODataEntity, header: string[]) {
   const keys = [
     "LineNumber",
@@ -263,8 +330,7 @@ export function invoiceIdentity(doc: ODataEntity) {
   return header ?? comment;
 }
 
-export function invoiceKey(doc: ODataEntity) {
-  const invoice = invoiceIdentity(doc);
+export function invoiceKey(doc: ODataEntity, invoice = invoiceIdentity(doc)) {
   if (invoice)
     return ["Document_СНТ", doc.Организация_Key, doc.Контрагент_Key, invoice.number, invoice.date].map((v) =>
       String(v ?? "")
@@ -281,6 +347,8 @@ export function importFingerprint(entitySet: string, doc: ODataEntity) {
   return digest(
     values(doc, [
       "Артикул",
+      "Услуга",
+      "IsFolder",
       "Description",
       "НаименованиеПолное",
       "КодТНВЭД",

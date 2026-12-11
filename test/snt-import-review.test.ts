@@ -4694,3 +4694,475 @@ describe("Исправление согласуемой СНТ и повторн
     expect(f.posts).toHaveLength(1);
   });
 });
+
+describe("Реквизиты текущей отгрузки и первички", () => {
+  const saleSet = "Document_РеализацияТоваровУслуг";
+  const saleTool = "write.snt.create_draft",
+    importTool = "write.snt.create_import_draft";
+  const receiptTool = "write.purchase.create_import_receipt";
+  const isProblem = (v: CallToolResult) => Boolean(v.isError || v.structuredContent?.problem);
+
+  function read(v: CallToolResult): Row {
+    expect(v.isError, JSON.stringify(v.content)).toBeFalsy();
+    return v.structuredContent as Row;
+  }
+
+  function saleBase(saleRef = id(9101)) {
+    const store = importStore();
+    Object.assign(store.Catalog_ДоговорыКонтрагентов![0]!, {
+      ВидДоговора: "СПокупателем",
+      ДатаДоговора: "2026-01-01T00:00:00",
+    });
+    const sale: Row = {
+      ...structuredClone(store[RECEIPT]![0]),
+      Ref_Key: saleRef,
+      СуммаДокумента: 81.2,
+      ВидОперации: "ПродажаТоваровУслуг",
+      ВидОперацииСНТ: "Реализация",
+      УчитыватьНДС: true,
+      СуммаВключаетНДС: true,
+    };
+    (sale.Товары as Row[]).forEach((r, i) =>
+      Object.assign(r, { Сумма: i ? 46.4 : 34.8, СуммаНДС: i ? 6.4 : 4.8, СтавкаНДС_Key: VAT16 }),
+    );
+    const sample: Row = {
+      ...structuredClone(store[SNT]![0]),
+      Ref_Key: id(9102),
+      Статус: "Подтвержден",
+      ВидОперации: "Реализация",
+      ВидВвоза: "",
+      ДокументОснование: id(9103),
+      ДокументОснование_Type: "StandardODATA." + saleSet,
+      Поставщик: ORG,
+      Грузоотправитель: ORG,
+      Получатель: BUYER,
+      Грузополучатель: BUYER,
+      Поставщик_Type: "StandardODATA.Catalog_Организации",
+      Грузоотправитель_Type: "StandardODATA.Catalog_Организации",
+      Получатель_Type: "StandardODATA.Catalog_Контрагенты",
+      Грузополучатель_Type: "StandardODATA.Catalog_Контрагенты",
+    };
+    store[saleSet] = [sale];
+    store[SNT]!.push(sample);
+    const f = fake1C({ store, honorSelect: true });
+    return { f, sale, sample, args: { basisRef: sale.Ref_Key, date: on, answers: {} } };
+  }
+
+  it("one delayed SNT and its F9 receipt with a corrected quantity still describe one delivery", async () => {
+    const f = importBase(),
+      original = f.store[RECEIPT]![0]!;
+    Object.assign(original, { НомерВходящегоДокумента: "", ДатаВходящегоДокумента: "" });
+    const args = { ...draftArgs, answers: {}, inspectExisting: true };
+    const pre = read(await f.call(importTool, args));
+    const send = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+    let deliver: (() => Promise<unknown>) | undefined;
+    vi.spyOn(f.conn.client, "request").mockImplementation(async (...q) => {
+      if (!deliver && q[1] === "POST" && q[0].startsWith(SNT + "?")) {
+        deliver = () => send(...q);
+        throw new Error("Шлюз принял запрос, ответа нет");
+      }
+      return send(...q);
+    });
+    expect(
+      isProblem(await f.call(importTool, { ...args, confirm: true, operationId: pre.operationId })),
+    ).toBe(true);
+    expect(deliver).toBeDefined();
+    const copy: Row = {
+      ...structuredClone(original),
+      Ref_Key: id(9104),
+      Number: "00000000079",
+      НомерВходящегоДокумента: "Т-12",
+      ДатаВходящегоДокумента: on,
+      СуммаДокумента: 80,
+    };
+    Object.assign((copy.Товары as Row[])[0]!, { Количество: 4, Сумма: 40 });
+    Object.assign(original, { DeletionMark: true, Posted: false });
+    f.store[RECEIPT]!.push(copy);
+    const next = { ...args, basisRef: copy.Ref_Key };
+    const seen = await f.call(importTool, next);
+    if (!isProblem(seen) && seen.structuredContent?.operationId)
+      await f.call(importTool, { ...next, confirm: true, operationId: seen.structuredContent.operationId });
+    await deliver!().catch((e: Error) => expect(e.message).toMatch(/Ref_Key уже существует/));
+    const docs = f.store[SNT]!.filter((r) => [basisRef, copy.Ref_Key].includes(String(r.ДокументОснование)));
+    expect(docs.map((r) => [r.НомерСНТ, r.СуммаДокумента])).toHaveLength(1);
+  });
+
+  it("checks the live SNT of a replaced receipt after the journal has already confirmed it", async () => {
+    const f = importBase();
+    const original = f.store[RECEIPT]![0]!;
+    Object.assign(original, { НомерВходящегоДокумента: "", ДатаВходящегоДокумента: "", Комментарий: "" });
+    const args = { ...draftArgs, answers: {}, inspectExisting: true };
+    const preview = read(await f.call(importTool, args));
+    const saved = read(
+      await f.call(importTool, { ...args, confirm: true, operationId: preview.operationId }),
+    );
+    const replacement: Row = {
+      ...structuredClone(original),
+      Ref_Key: id(9130),
+      НомерВходящегоДокумента: "Т-12",
+      ДатаВходящегоДокумента: on,
+      СуммаДокумента: 80,
+    };
+    Object.assign((replacement.Товары as Row[])[0]!, { Количество: 4, Сумма: 40 });
+    Object.assign(original, { DeletionMark: true, Posted: false });
+    f.store[RECEIPT]!.push(replacement);
+    const next = { ...args, basisRef: replacement.Ref_Key };
+    const choice = read(await f.call(importTool, next));
+    const key = "snt.f9." + original.Ref_Key;
+    expect(choice.questions).toEqual([expect.objectContaining({ id: key, allow_custom: true })]);
+    const same = read(await f.call(importTool, { ...next, answers: { [key]: "Та же поставка" } }));
+    expect(same.existingSnt).toMatchObject({ ref: saved.ref });
+    const different = read(await f.call(importTool, { ...next, answers: { [key]: "Отдельная поставка" } }));
+    expect(different.payload).toMatchObject({ ДокументОснование: replacement.Ref_Key });
+    expect(f.posts.filter((p) => p.set === SNT)).toHaveLength(1);
+  });
+
+  it.each(["service", "retired", "contract owner"])(
+    "last sale check catches a reference card change (%s)",
+    async (which) => {
+      const { f, args } = saleBase();
+      const request = { ...args, edits: { lines: [{ line: 1, quantity: 2 }, { line: 2 }] } };
+      const pre = read(await f.call(saleTool, request));
+      expect(pre.operationId).toBeTruthy();
+      const create = f.conn.client.create.bind(f.conn.client);
+      vi.spyOn(f.conn.client, "create").mockImplementationOnce(async (...q) => {
+        const item = f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!;
+        if (which === "service") item.Услуга = true;
+        if (which === "retired") item.DeletionMark = true;
+        if (which === "contract owner")
+          f.store.Catalog_ДоговорыКонтрагентов!.find((r) => r.Ref_Key === CONTRACT)!.Owner_Key = id(9105);
+        return create(...q);
+      });
+      const result = await f.call(saleTool, { ...request, confirm: true, operationId: pre.operationId });
+      expect(
+        f.posts.filter((p) => p.set === SNT).length,
+        JSON.stringify([which, result.structuredContent?.ref, result.structuredContent?.problem]),
+      ).toBe(0);
+    },
+  );
+
+  it("after loss of the receipt POST the contract still has to belong to its agreed supplier", async () => {
+    const f = importBase(),
+      pre = read(await f.call(receiptTool, receiptArgs));
+    const send = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+    vi.spyOn(f.conn.client, "request").mockImplementation(async (...q) => {
+      const sent = await send(...q);
+      if (q[1] === "POST" && q[0].startsWith(RECEIPT + "?")) {
+        f.store.Catalog_ДоговорыКонтрагентов![0]!.Owner_Key = id(9106);
+        throw new Error("Ответ после записи потерян");
+      }
+      return sent;
+    });
+    expect(
+      isProblem(await f.call(receiptTool, { ...receiptArgs, confirm: true, operationId: pre.operationId })),
+    ).toBe(true);
+    expect(f.posts.filter((p) => p.set === RECEIPT)).toHaveLength(1);
+    const status = read(await f.call("write.operation.status", { operationId: pre.operationId }));
+    expect([status.status, status.problem]).not.toEqual(["found_reconciled", undefined]);
+  });
+
+  it("the approved delivery address override does not conflict with itself on the next preview", async () => {
+    const { f, args, sale } = saleBase();
+    sale.АдресДоставки = "Головной офис";
+    const changed = { ...args, answers: { "snt.АдресДоставки": "Площадка Б" } };
+    const pre = read(await f.call(saleTool, changed));
+    expect(pre.payload).toMatchObject({ АдресДоставки: "Площадка Б" });
+    const saved = read(await f.call(saleTool, { ...changed, confirm: true, operationId: pre.operationId }));
+    expect(saved.problem).toBeUndefined();
+    const again = read(await f.call(saleTool, changed));
+    expect(again).toMatchObject({ existing: true, ref: saved.ref });
+    expect(again.problem, String(again.problem)).toBeUndefined();
+  });
+
+  it("a fresh sale draft uses the new agreement date or asks when only the old sample has a date", async () => {
+    const { f, args, sample } = saleBase(),
+      other = id(9107);
+    const original = f.store.Catalog_ДоговорыКонтрагентов![0]!;
+    f.store.Catalog_ДоговорыКонтрагентов!.push({
+      ...original,
+      Ref_Key: other,
+      ВидДоговора: "СПокупателем",
+      НомерДоговора: "Новый-9",
+      ДатаДоговора: "0001-01-01T00:00:00",
+    });
+    const request = { ...args, edits: { contract: other } };
+    const pre = read(await f.call(saleTool, request));
+    if (pre.questions || pre.problem) return;
+    const saved = read(await f.call(saleTool, { ...request, confirm: true, operationId: pre.operationId }));
+    const actual = f.store[SNT]!.find((r) => r.Ref_Key === saved.ref)!;
+    expect(actual.ДоговорПоставкиНомер).toBe("Новый-9");
+    expect(actual.ДоговорПоставкиДата).not.toBe(sample.ДоговорПоставкиДата);
+  });
+
+  it.each(["sale", "import"])(
+    "a short tariff can be corrected in the form and then saved (%s)",
+    async (kind) => {
+      const sale = saleBase();
+      const f = kind === "import" ? importBase() : sale.f;
+      const tool = kind === "import" ? importTool : saleTool;
+      const request = kind === "import" ? { ...draftArgs, inspectExisting: true } : sale.args;
+      const item = f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!;
+      item.КодТНВЭД = "3922";
+      const first = await f.call(tool, { ...request, answers: {} });
+      const key = "snt.line.1." + (kind === "import" ? item.Артикул : vsRef) + ".tariff";
+      const answers = { [key]: "3922100000" };
+      const next = await f.call(tool, { ...request, answers });
+      expect(
+        first.structuredContent?.questions,
+        JSON.stringify([first.content, next.content]).slice(0, 950),
+      ).toEqual(expect.arrayContaining([expect.objectContaining({ id: key, allow_custom: true })]));
+      const pre = read(next);
+      expect(pre.operationId).toBeTruthy();
+      const final = read(
+        await f.call(tool, { ...request, answers, operationId: pre.operationId, confirm: true }),
+      );
+      expect(final.problem).toBeUndefined();
+      const doc = f.store[SNT]!.find((r) => r.Ref_Key === final.ref)!;
+      expect((doc.ТоварыВС as Row[])[0]!.КодТНВЭД).toBe(answers[key]);
+    },
+  );
+
+  it("a four-digit tariff is never recorded as the full import tariff", async () => {
+    const f = importBase();
+    f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!.КодТНВЭД = "3922";
+    const args = { ...draftArgs, answers: {}, inspectExisting: true };
+    const pre = await f.call(importTool, args);
+    if (isProblem(pre) || pre.structuredContent?.questions) return;
+    const saved = read(
+      await f.call(importTool, { ...args, confirm: true, operationId: pre.structuredContent!.operationId }),
+    );
+    if (saved.problem) return;
+    const actual = f.store[SNT]!.find((r) => r.Ref_Key === saved.ref)!;
+    expect((actual.ТоварыВС as Row[])[0]!.КодТНВЭД).toMatch(/^\d{10}$/);
+  });
+
+  it.each(["tariff", "contract"])("lost sale POST still checks current %s at recovery", async (which) => {
+    const { f, args } = saleBase(),
+      pre = read(await f.call(saleTool, args));
+    const send = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+    vi.spyOn(f.conn.client, "request").mockImplementation(async (...q) => {
+      const result = await send(...q);
+      if (q[1] === "POST" && q[0].startsWith(SNT + "?")) {
+        if (which === "tariff") f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!.КодТНВЭД = "3922900000";
+        else f.store.Catalog_ДоговорыКонтрагентов![0]!.НомерДоговора = "Д-94";
+        throw new Error("Ответ на запись СНТ потерян");
+      }
+      return result;
+    });
+    expect(isProblem(await f.call(saleTool, { ...args, confirm: true, operationId: pre.operationId }))).toBe(
+      true,
+    );
+    expect(f.posts.filter((p) => p.set === SNT)).toHaveLength(1);
+    const result = read(await f.call("write.operation.status", { operationId: pre.operationId }));
+    expect([result.status, result.problem]).not.toEqual(["found_reconciled", undefined]);
+  });
+
+  it("an existing draft of the requested receipt is returned without a question about an unrelated retired delivery", async () => {
+    const f = importBase(),
+      current = f.store[RECEIPT]![0]!;
+    const args = { ...draftArgs, inspectExisting: true, answers: {} };
+    const before = read(await f.call(importTool, args));
+    const created = read(
+      await f.call(importTool, { ...args, confirm: true, operationId: before.operationId }),
+    );
+    expect(created.problem).toBeUndefined();
+    f.store[RECEIPT]!.push({
+      ...structuredClone(current),
+      Ref_Key: id(9108),
+      DeletionMark: true,
+      Posted: false,
+      Date: "2024-01-15T12:00:00",
+      Number: "Старый-8",
+      НомерВходящегоДокумента: "",
+      ДатаВходящегоДокумента: "",
+      Комментарий: "",
+    });
+    const existing = read(await f.call(importTool, args));
+    expect(existing, JSON.stringify(existing.questions)).toMatchObject({ existingSnt: { ref: created.ref } });
+    expect(f.posts.filter((p) => p.set === SNT)).toHaveLength(1);
+  });
+
+  it.each(["tariff", "agreement"])(
+    "a normal repeat exposes the saved outgoing draft's obsolete %s",
+    async (which) => {
+      const { f, sale, args } = saleBase();
+      const pre = read(await f.call(saleTool, args));
+      const saved = read(await f.call(saleTool, { ...args, confirm: true, operationId: pre.operationId }));
+      expect(saved.problem).toBeUndefined();
+      if (which === "tariff") {
+        f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!.КодТНВЭД = "3922900000";
+      } else {
+        const replacement = {
+          ...f.store.Catalog_ДоговорыКонтрагентов![0],
+          Ref_Key: id(9109),
+          ВидДоговора: "СПокупателем",
+          НомерДоговора: "Д-новый",
+        };
+        f.store.Catalog_ДоговорыКонтрагентов!.push(replacement);
+        sale.ДоговорКонтрагента_Key = replacement.Ref_Key;
+      }
+      const again = read(await f.call(saleTool, args));
+      expect(again.ref).toBe(saved.ref);
+      expect(again.problem, String(again.note)).toBeTruthy();
+      expect(f.posts.filter((p) => p.set === SNT)).toHaveLength(1);
+    },
+  );
+
+  it("net weight of a ten-piece sample is not written for a three-piece sale with its own weight", async () => {
+    const { f, sale, sample, args } = saleBase();
+    const goods = (sale.Товары as Row[])[0]!;
+    expect(goods.Количество).toBe(3);
+    goods.ВесНетто = 6;
+    Object.assign((sample.ТоварыВС as Row[])[0]!, { Количество: 10, ВесНетто: 20 });
+    const pre = read(await f.call(saleTool, args));
+    if (pre.questions || pre.problem) return;
+    const saved = read(await f.call(saleTool, { ...args, confirm: true, operationId: pre.operationId }));
+    expect(saved.problem).toBeUndefined();
+    const stored = f.store[SNT]!.find((r) => r.Ref_Key === saved.ref)!;
+    expect((stored.ТоварыВС as Row[])[0]).toMatchObject({ Количество: 3, ВесНетто: 6 });
+  });
+
+  it("applies the outgoing form's checked arguments across the backend and connector", async () => {
+    const input = process.env.SNT_REVIEW9_CARD ? JSON.parse(process.env.SNT_REVIEW9_CARD) : undefined;
+    const { f, args } = saleBase(input?.args.basisRef);
+    if (input) f.conn.behavior.writeJournalDir = input.journal;
+    const buyer = id(9110),
+      pack = id(9111),
+      agreement = id(9112);
+    f.store.Catalog_Контрагенты!.push({ Ref_Key: buyer, Description: "Получатель Б", ИНН: "2".repeat(10) });
+    f.store.Catalog_КлассификаторЕдиницИзмерения!.push({ Ref_Key: pack, Code: "778", Description: "упак" });
+    f.store.Catalog_ДоговорыКонтрагентов!.push({
+      ...f.store.Catalog_ДоговорыКонтрагентов![0],
+      Ref_Key: agreement,
+      НомерДоговора: "Д-Б",
+    });
+    const edits = {
+      lines: [{ line: 1, quantity: 2, unit: "упак", factor: 10, price: 100 }],
+      contract: "Д-Б",
+      consignee: "Получатель Б",
+      fields: { АдресДоставки: "Площадка Б", НомерТС: "ТС Б" },
+    };
+    const request = input?.args ?? { ...args, edits };
+    const pre = read(await f.call(saleTool, request));
+    expect(f.posts).toHaveLength(0);
+    let result = pre;
+    if (input?.mode !== "preview") {
+      result = read(
+        await f.call(saleTool, {
+          ...request,
+          confirm: true,
+          operationId: input?.operationId ?? pre.operationId,
+        }),
+      );
+      expect(result.problem).toBeUndefined();
+      const doc = f.store[SNT]!.find((r) => r.Ref_Key === result.ref);
+      expect(doc).toMatchObject({
+        Грузополучатель: buyer,
+        ДоговорПоставки_Key: agreement,
+        ...edits.fields,
+        СуммаДокумента: 232,
+        ТоварыЭкспортныйКонтроль: [],
+        ТоварыВС: [{ Количество: 2, ЕдиницаИзмерения_Key: pack, КоэффициентПересчета: 10, СуммаНДС: 32 }],
+      });
+      expect(f.posts.filter((p) => p.set === SNT)).toHaveLength(1);
+    }
+    if (input) console.log("@@SNT9 " + JSON.stringify(result));
+  });
+
+  it.each(["sale", "import"])(
+    "an explicit correction of a populated row tariff is applied or reported (%s)",
+    async (kind) => {
+      const prepared = saleBase();
+      const f = kind === "sale" ? prepared.f : importBase();
+      const tool = kind === "sale" ? saleTool : importTool;
+      const args = kind === "sale" ? prepared.args : { ...draftArgs, inspectExisting: true };
+      const item = f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!;
+      const row = "snt.line.1." + (kind === "sale" ? vsRef : item.Артикул) + ".tariff";
+      const before = read(await f.call(tool, { ...args, answers: {} }));
+      const corrected = "3922900000";
+      expect(((before.payload as Row).ТоварыВС as Row[])[0]!.КодТНВЭД).not.toBe(corrected);
+      const change = { ...args, answers: { [row]: corrected } };
+      const next = await f.call(tool, change);
+      if (isProblem(next) || next.structuredContent?.questions) return;
+      const pre = read(next);
+      const result = await f.call(tool, { ...change, confirm: true, operationId: pre.operationId });
+      if (isProblem(result)) return;
+      const saved = read(result);
+      const actual = f.store[SNT]!.find((r) => r.Ref_Key === saved.ref)!;
+      expect((actual.ТоварыВС as Row[])[0]!.КодТНВЭД).toBe(corrected);
+    },
+  );
+
+  it("keeps answered tariff and contract fields through preview, save and repeat", async () => {
+    const records: Record<string, unknown> = {};
+    for (const kind of ["sale tariff", "import tariff", "contract date"]) {
+      const sale = saleBase();
+      const arrival = kind === "import tariff";
+      const f = arrival ? importBase() : sale.f;
+      const tool = arrival ? importTool : saleTool;
+      const request = arrival ? { ...draftArgs, inspectExisting: true } : sale.args;
+      const item = f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!;
+      const date = kind === "contract date";
+      const key = date ? "snt.contractDate" : "snt.line.1." + (arrival ? item.Артикул : vsRef) + ".tariff";
+      const value = date ? "13.03.2026" : "3922900000";
+      if (date) {
+        delete f.store.Catalog_ДоговорыКонтрагентов![0]!.ДатаДоговора;
+      } else item.КодТНВЭД = "3922";
+      const first = read(await f.call(tool, { ...request, answers: {} }));
+      expect(first.questions).toMatchObject([{ id: key, allow_custom: true }]);
+      if (date)
+        expect(first.questions).toMatchObject([
+          { options: [{ id: String(sale.sample.ДоговорПоставкиДата).slice(0, 10) }] },
+        ]);
+      expect(first.basis).toMatchObject({
+        ref: request.basisRef,
+        number: expect.any(String),
+        date: expect.any(String),
+        lines: expect.any(Array),
+      });
+      const answered = { ...request, answers: { [key]: value } };
+      const next = read(await f.call(tool, answered));
+      expect(next.questions).toBeUndefined();
+      expect(next.operationId).toBeTruthy();
+      expect(f.posts).toHaveLength(0);
+      if (!date)
+        expect((next.notes as string[]).some((n) => n.includes("в 1С 3922") && n.includes(value))).toBe(true);
+      const saved = read(await f.call(tool, { ...answered, confirm: true, operationId: next.operationId }));
+      expect(saved.problem).toBeUndefined();
+      const doc = f.store[SNT]!.find((r) => r.Ref_Key === saved.ref)!;
+      if (date) expect(doc.ДоговорПоставкиДата).toBe("2026-03-13T00:00:00");
+      else expect((doc.ТоварыВС as Row[])[0]!.КодТНВЭД).toBe(value);
+      const again = read(await f.call(tool, answered));
+      expect(again.existing).toBe(true);
+      expect(again.problem).toBeUndefined();
+      expect(f.posts.filter((p) => p.set === SNT)).toHaveLength(1);
+      records[kind] = { first, next, key, value };
+    }
+    if (process.env.SNT_ANSWERED_FIELDS) console.log("@@SNT_FIELDS " + JSON.stringify(records));
+  });
+
+  it.each(["sale", "import"])(
+    "shows both valid tariff codes before consent and rejects a changed card (%s)",
+    async (kind) => {
+      const sale = saleBase();
+      const f = kind === "sale" ? sale.f : importBase();
+      const args = kind === "sale" ? sale.args : draftArgs;
+      const tool = kind === "sale" ? saleTool : importTool;
+      const item = f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!;
+      const key = "snt.line.1." + (kind === "sale" ? vsRef : item.Артикул) + ".tariff";
+      const req = { ...args, answers: { [key]: "3922900000" } };
+      const pre = read(await f.call(tool, req));
+      expect((pre.notes as string[]).some((n) => n.includes("3922900000") && n.includes("3922100000"))).toBe(
+        true,
+      );
+      expect((pre.payload as Row).ТоварыВС).toEqual(
+        expect.arrayContaining([expect.objectContaining({ КодТНВЭД: "3922900000" })]),
+      );
+      item.КодТНВЭД = "3922110000";
+      expect(isProblem(await f.call(tool, { ...req, confirm: true, operationId: pre.operationId }))).toBe(
+        true,
+      );
+      expect(f.posts).toHaveLength(0);
+    },
+  );
+});

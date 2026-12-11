@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
+import type { ODataClient } from "../odata/client.js";
+import { fetchByKeys } from "../odata/pagination.js";
 
 export const importEntities: Record<string, string> = {
   "write.snt.create_draft": "Document_СНТ",
@@ -117,6 +119,7 @@ const numericFields = new Set([
   "СтавкаНДСЧисло",
   "СуммаНДС",
   "ВесНетто",
+  "ВесБрутто",
 ]);
 
 export function entityTag(row: ODataEntity): string | undefined {
@@ -205,8 +208,76 @@ export function saleBasisFingerprint(doc: ODataEntity) {
   );
   return (
     "sale:" +
-    digest([basisFingerprint(doc, true), values(doc, [...fields, "АдресДоставки", "АдресОтправки"])])
+    digest([
+      basisFingerprint(doc, true),
+      values(doc, [...fields, "АдресДоставки", "АдресОтправки"]),
+      rows(doc, "Товары", ["ВесНетто", "ВесБрутто"]),
+    ])
   );
+}
+
+const normalizedRef = (v: unknown) =>
+  stringOf(v)
+    .replace(/^00000000-0000-0000-0000-000000000000$/, "")
+    .toLowerCase();
+
+export function contractForParty(card: ODataEntity, party: unknown, org: unknown) {
+  return (
+    !card.DeletionMark &&
+    !card.IsFolder &&
+    (!normalizedRef(card.Owner_Key) || normalizedRef(card.Owner_Key) === normalizedRef(party)) &&
+    (!normalizedRef(card.Организация_Key) || normalizedRef(card.Организация_Key) === normalizedRef(org))
+  );
+}
+
+export function supplierContract(card: ODataEntity, party: unknown, org: unknown) {
+  return (
+    contractForParty(card, party, org) &&
+    !!normalizedRef(card.Owner_Key) &&
+    (!card.ВидДоговора || card.ВидДоговора === "СПоставщиком")
+  );
+}
+
+/** Один снимок фактического основания и связанных карточек для предпросмотра, POST и сверки ответа. */
+export async function saleSource(
+  client: ODataClient,
+  basis: ODataEntity,
+  goods: unknown[],
+  agreement: unknown,
+) {
+  const refs = [...new Set(goods.map(normalizedRef))].sort();
+  const contractRef = normalizedRef(agreement);
+  const [items, contracts] = await Promise.all([
+    fetchByKeys(client, "Catalog_Номенклатура", refs),
+    fetchByKeys(client, "Catalog_ДоговорыКонтрагентов", contractRef ? [contractRef] : []),
+  ]);
+  const cards = items.rows.sort((a, b) => normalizedRef(a.Ref_Key).localeCompare(normalizedRef(b.Ref_Key)));
+  if (cards.length !== refs.length || cards.some((r) => r.Услуга || r.DeletionMark || r.IsFolder))
+    throw new InputError(
+      "Сверьте номенклатуру реализации. Среди строк есть услуга, группа или недействующий товар.",
+    );
+  const contract = contracts.rows[0];
+  if (contract && !contractForParty(contract, basis.Контрагент_Key, basis.Организация_Key))
+    throw new InputError(
+      "Договор реализации недействителен или принадлежит другой стороне. Сверьте договор.",
+    );
+  const fingerprint = digest([
+    saleBasisFingerprint(basis),
+    contractRef,
+    contract &&
+      values(contract, [
+        "Owner_Key",
+        "Организация_Key",
+        "ВидДоговора",
+        "НомерДоговора",
+        "ДатаДоговора",
+        "ВалютаВзаиморасчетов_Key",
+      ]),
+    cards.map((r) =>
+      values(r, ["Ref_Key", "КодТНВЭД", "БазоваяЕдиницаИзмерения_Key", "Description", "НаименованиеПолное"]),
+    ),
+  ]);
+  return { items: cards, contract, fingerprint };
 }
 
 export function importBasisFingerprint(receipt: ODataEntity, items: ODataEntity[]) {
@@ -241,6 +312,7 @@ export function sntFingerprint(doc: ODataEntity, header: string[]) {
     "СуммаНДС",
     "БезНДС",
     "ВесНетто",
+    "ВесБрутто",
   ];
   return digest([
     values(doc, header),

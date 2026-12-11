@@ -22,6 +22,7 @@ export class SntQuestions extends InputError {
 
 export class SntForm {
   private fields: Field[] = [];
+  readonly warnings: string[] = [];
   constructor(readonly answers: Record<string, string> = {}) {}
   field(
     key: string,
@@ -49,6 +50,23 @@ export class SntForm {
   check(note = "") {
     if (this.fields.length) throw new SntQuestions(this.fields, note);
   }
+}
+
+export function lineTariff(
+  form: SntForm | undefined,
+  key: string,
+  label: string,
+  known: string,
+  history: string[] = [],
+) {
+  const valid = (value: string) => /^\d{10}$/.test(value);
+  if (!form?.answers["snt." + key] && valid(known)) return known;
+  if (!form) throw new InputError(label + "Уточните код ТН ВЭД (10 цифр).");
+  const choices = [...new Set([known, ...history].filter(valid))];
+  const value = form.field(key, label + "Какой код ТН ВЭД (10 цифр)?", choices, valid);
+  if (value && known && value !== known)
+    form.warnings.push(label + "ТН ВЭД по уточнению бухгалтера " + value + ", в 1С " + known + ".");
+  return value;
 }
 
 export const seriesOptions = ["Короткое число", "С ведущими нулями"];

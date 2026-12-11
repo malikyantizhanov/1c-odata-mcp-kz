@@ -1,4 +1,4 @@
-import { SntQuestions, type SntForm } from "./snt-questions.js";
+import { lineTariff, SntQuestions, type SntForm } from "./snt-questions.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -14,7 +14,12 @@ export function importTool(
   ctx: ServerContext,
   name: string,
   args: { database?: string | undefined; confirm: boolean } & Record<string, unknown>,
-  work: (conn: Connection, identity: string[], confirm: boolean) => Promise<CallToolResult>,
+  work: (
+    conn: Connection,
+    identity: string[],
+    confirm: boolean,
+    questionBasis: (doc: ODataEntity) => void,
+  ) => Promise<CallToolResult>,
 ) {
   return guard(name, async () => {
     const conn = ctx.db(args.database);
@@ -34,14 +39,29 @@ export function importTool(
       }),
     ];
     const run = async () => {
+      let basis: ODataEntity | undefined;
+      const questionBasis = (doc: ODataEntity) => {
+        basis = {
+          ref: doc.Ref_Key,
+          number: doc.Number,
+          date: stringOf(doc.Date).slice(0, 10),
+          lines: doc.Товары ?? [],
+        };
+      };
       try {
-        return await work(conn, identity, args.confirm);
+        return await work(conn, identity, args.confirm, questionBasis);
       } catch (error) {
         if (error instanceof SntQuestions && !args.confirm)
-          return ok({ dryRun: true, ready: false, note: error.message, questions: error.questions });
+          return ok({
+            dryRun: true,
+            ready: false,
+            note: error.message,
+            questions: error.questions,
+            ...(basis ? { basis } : {}),
+          });
         if (!(error instanceof ReconciledImport)) throw error;
         const actual = error.actual;
-        const fact = await work(conn, identity, false).catch(() => undefined);
+        const fact = await work(conn, identity, false, questionBasis).catch(() => undefined);
         if (fact?.structuredContent?.existing) {
           const problem = args.confirm ? await conn.client.agreedImportDifference(actual) : undefined;
           return ok({ ...fact.structuredContent, dryRun: !args.confirm, ...(problem ? { problem } : {}) });
@@ -353,13 +373,14 @@ export function importTables(
       );
     if (!name && !form) throw new InputError("Уточните наименование товара в строке " + n + ".");
     const prompt = "Строка " + n + " «" + name + "». ";
-    const code =
-      stringOf(item.КодТНВЭД) ||
-      form?.field(field + "tariff", prompt + "Какой код ТН ВЭД (10 цифр)?", [], (v) => /^\d{10}$/.test(v)) ||
-      "";
-    if (!code && form) continue;
-    if (!/^\d{10}$/.test(code))
-      throw new InputError(`Уточните код ТН ВЭД для строки ${n} «${name}» в номенклатуре.`);
+    const code = lineTariff(
+      form,
+      field + "tariff",
+      prompt,
+      stringOf(item.КодТНВЭД),
+      (perItem.get(ref) ?? []).map((e) => stringOf(e.row.КодТНВЭД)),
+    );
+    if (!code) continue;
     const sameItem = (perItem.get(ref) ?? []).filter((e) => stringOf(e.row.КодТНВЭД) === code);
     const byCode = perCode.get(code) ?? [];
     const decision = byLine.get(n);

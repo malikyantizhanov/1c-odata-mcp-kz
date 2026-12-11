@@ -154,6 +154,7 @@ export function importStore(): Record<string, Row[]> {
         Owner_Key: BUYER,
         Организация_Key: ORG,
         НомерДоговора: "T-1",
+        ДатаДоговора: "2026-01-01T00:00:00",
         ВидДоговора: "СПоставщиком",
         DeletionMark: false,
       },

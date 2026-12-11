@@ -31,7 +31,8 @@ import { fetchByKeys } from "./pagination.js";
 import { sntNumberConflict } from "./snt-series.js";
 import {
   basisFingerprint,
-  saleBasisFingerprint,
+  saleSource,
+  supplierContract,
   importFingerprint,
   invoiceKey,
 } from "../tools/import-state.js";
@@ -370,6 +371,10 @@ export class ODataClient {
     );
   }
 
+  pendingImportBases(org: string) {
+    return this.writeJournal.pendingImportBases(org);
+  }
+
   async withImportClaim<T>(
     identity: string[],
     confirm: boolean,
@@ -414,11 +419,6 @@ export class ODataClient {
           !basis ||
           basis.DeletionMark ||
           (isImport && !basis.Posted) ||
-          (!isImport &&
-            entry.basisFingerprint &&
-            (entry.basisFingerprint.startsWith("sale:")
-              ? saleBasisFingerprint(basis)
-              : basisFingerprint(basis, true)) !== entry.basisFingerprint) ||
           (isImport && source && keyHash(source) !== entry.sourceHash)
         )
           return {
@@ -441,6 +441,20 @@ export class ODataClient {
           } catch (cause) {
             return { problem: (cause as Error).message, numberOnly: false };
           }
+        } else if (entry.basisFingerprint) {
+          try {
+            const goods = ["ТоварыВС", "ТоварыЭкспортныйКонтроль"].flatMap((k) =>
+              ((actual[k] as ODataEntity[]) ?? []).map((r) => r.Товар),
+            );
+            const current = await saleSource(this, basis, goods, actual.ДоговорПоставки_Key);
+            if (current.fingerprint !== entry.basisFingerprint)
+              throw new InputError(
+                "Реализация, ТН ВЭД товара или договор изменились после согласования. Сверьте основание СНТ.",
+              );
+          } catch (cause) {
+            if (!(cause instanceof InputError)) throw cause;
+            return { problem: cause.message, numberOnly: false };
+          }
         }
       }
     }
@@ -451,11 +465,12 @@ export class ODataClient {
         const contract = rows[0];
         if (
           !contract ||
-          contract.DeletionMark ||
+          !supplierContract(contract, actual.Контрагент_Key, actual.Организация_Key) ||
           receiptContractKey(ref, contract.НомерДоговора) !== entry.basisFingerprint
         )
           return {
-            problem: "Номер договора найденного поступления расходится с согласованной ТОРГ-12.",
+            problem:
+              "Договор найденного поступления расходится с согласованной ТОРГ-12. Сверьте договор, его номер и поставщика.",
             numberOnly: false,
           };
       }

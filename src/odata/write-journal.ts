@@ -55,6 +55,7 @@ export interface JournalEntry {
   basisFingerprint?: string;
   problem?: string;
   agreedSnt?: Record<string, string>;
+  importBasisRef?: string;
 }
 
 /**
@@ -168,6 +169,13 @@ export class WriteOperationJournal {
     if (!identities.length) return undefined;
     const keys = new Set(identities.map(keyHash));
     return (await this.pending()).find((entry) => keys.has(entry.importKey ?? entry.importClaim ?? ""));
+  }
+
+  async pendingImportBases(org: string) {
+    const prefix = org.toLowerCase() + "/";
+    return (await this.pending())
+      .filter((entry) => entry.series?.toLowerCase().startsWith(prefix))
+      .flatMap((entry) => (entry.importBasisRef ? [entry.importBasisRef] : []));
   }
 
   async withImportClaim<T>(
@@ -813,6 +821,9 @@ function agreedSeries(entitySet: string, payload: ODataEntity) {
   return entitySet === "Document_СНТ"
     ? {
         agreedSnt: resultSummary(payload),
+        ...(payload.ВидОперации === "Ввоз" && payload.ДокументОснование
+          ? { importBasisRef: String(payload.ДокументОснование).toLowerCase() }
+          : {}),
         series: String(payload.Организация_Key) + "/" + String(payload.Date).slice(0, 4),
       }
     : {};

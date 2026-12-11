@@ -30,6 +30,7 @@ import {
 } from "./import-goods.js";
 import { getDoc } from "./snt-create.js";
 import {
+  supplierContract,
   invoiceSupplier,
   receiptHeaderFields,
   receiptAccountingFields,
@@ -37,7 +38,7 @@ import {
   invoiceIdentity,
   invoiceSources,
 } from "./import-state.js";
-import { catalogField, SntForm, sntAnswers } from "./snt-questions.js";
+import { catalogField, lineTariff, SntForm, sntAnswers } from "./snt-questions.js";
 import { prepareImportSnt } from "./snt-import.js";
 import { confirmField, createOrPreview } from "./write.js";
 
@@ -278,10 +279,7 @@ async function receiptCandidates(conn: Connection, a: ReceiptInput) {
 function contractMatches(contract: Row, a: ReceiptInput) {
   const norm = (s: unknown) => stringOf(s).replace(/^№\s*/, "").toLowerCase();
   return (
-    !contract.DeletionMark &&
-    refOf(contract.Owner_Key) === refOf(a.supplierRef) &&
-    (!refOf(contract.Организация_Key) || refOf(contract.Организация_Key) === refOf(a.organizationRef)) &&
-    (!contract.ВидДоговора || contract.ВидДоговора === "СПоставщиком") &&
+    supplierContract(contract, a.supplierRef, a.organizationRef) &&
     norm(contract.НомерДоговора) === norm(a.contractNumber)
   );
 }
@@ -412,11 +410,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
       if (Number(found.СуммаДокумента) !== total || JSON.stringify(expected) !== JSON.stringify(actual))
         issues.push("строки или итог ТОРГ-12");
       if (currency?.code !== "643") issues.push("валюта");
-      if (
-        stringOf(contract.НомерДоговора).replace(/^№\s*/, "").toLowerCase() !==
-        a.contractNumber.replace(/^№\s*/, "").toLowerCase()
-      )
-        issues.push("договор");
+      if (!contractMatches(contract, a)) issues.push("договор");
       const difference = a.confirm ? await conn.client.agreedImportDifference(found) : undefined;
       return {
         existing: true,
@@ -635,18 +629,13 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
         sampleRef: requiredRef(similar.Ref_Key, "ссылку образца товара"),
       });
     }
-    if (!/^\d{10}$/.test(stringOf(item.КодТНВЭД))) {
-      if (!a.answers || stringOf(item.КодТНВЭД))
-        throw new InputError(`Уточните код ТН ВЭД для артикула ${article} в номенклатуре.`);
-      const fields = new SntForm(a.answers);
-      fields.field(
+    if (!a.checkSnt)
+      lineTariff(
+        form,
         "line." + (i + 1) + "." + article + ".tariff",
-        "Строка " + (i + 1) + " «" + l.name + "». Какой код ТН ВЭД (10 цифр)?",
-        [],
-        (v) => /^\d{10}$/.test(v),
+        "Строка " + (i + 1) + " «" + l.name + "». ",
+        stringOf(item.КодТНВЭД),
       );
-      fields.check();
-    }
     const ref = String(item.Ref_Key);
     byRef.set(ref, item);
     let copy = sampleLines.find((r) => refOf(r.Номенклатура_Key) === ref);
@@ -682,6 +671,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
       Сумма: l.amount,
     });
   }
+  form?.check();
   const similar = similarReceipts(a, candidates, goods);
   if (similar.length) {
     if (a.inspectExisting && !a.confirm) return { possibleDuplicates: similar.map(describe) };

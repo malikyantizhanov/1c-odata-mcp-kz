@@ -213,15 +213,17 @@ export class ODataClient {
     const send = async (body: object) => {
       const guard = currentCreateGuard();
       if (guard) {
-        const found = await guard().catch((cause: unknown) => {
+        try {
+          const found = await guard();
+          if (found) return found as T;
+        } catch (cause) {
           throw new ODataError({
             kind: "bad_request",
             notForwarded: true,
             message: cause instanceof Error ? cause.message : "Проверка перед записью не выполнена.",
             cause,
           });
-        });
-        if (found) return found as T;
+        }
       }
       const created = await this.request<T>(`${entitySet}?$format=json`, "POST", body);
       if (!created || typeof created !== "object" || Array.isArray(created)) {
@@ -307,11 +309,7 @@ export class ODataClient {
   async prepareCreate(
     entitySet: string,
     payload: Record<string, unknown>,
-    {
-      withRefKey = true,
-      refKey,
-      edvs,
-    }: { withRefKey?: boolean; refKey?: string; edvs?: JournalEntry["edvs"] } = {},
+    { withRefKey = true, refKey }: { withRefKey?: boolean; refKey?: string } = {},
   ): Promise<void> {
     // Предпросмотр при выключенной записи ничего не пишет на диск (READ_ONLY=true или база без writable).
     if (this.behavior.readOnly || !this.conn.writable) return;
@@ -325,7 +323,6 @@ export class ODataClient {
       payload,
       requestHash,
       withRefKey ? (refKey ?? uuidV1()) : undefined,
-      edvs,
     );
   }
 

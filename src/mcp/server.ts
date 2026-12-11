@@ -177,7 +177,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
       const requestHash = fingerprintWriteInput(name, args as Record<string, unknown>);
       // Повтор уже подтверждённой операции: ответ из журнала — до того, как инструмент заново
       // прочитает 1С (иначе правка строк применилась бы к уже изменённому документу).
-      // У ЭДВС за записью следуют проведение и сверка регистра. Их возобновляет сам инструмент.
+      // При повторе ЭДВС сам читает документы по основанию и завершает заполнение источника изделия.
       if (args.confirm === true && operationId && name !== "write.warehouse.create_kitting_edvs") {
         let replay: CallToolResult | undefined;
         const checked = await guard(name, async () => {

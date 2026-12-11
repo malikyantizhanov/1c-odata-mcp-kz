@@ -51,8 +51,6 @@ export interface JournalEntry {
   agreedFingerprint?: string;
   problem?: string;
   agreedSnt?: Record<string, string>;
-  edvs?: { basis: string; org: string };
-  edvsVerified?: string;
 }
 
 /**
@@ -194,7 +192,6 @@ export class WriteOperationJournal {
     payload: Record<string, unknown>,
     requestHash: string,
     refKey?: string,
-    edvs?: JournalEntry["edvs"],
   ): Promise<void> {
     this.validateOperationId(operationId);
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
@@ -211,7 +208,6 @@ export class WriteOperationJournal {
       requestHash,
       state: "prepared",
       ...agreedSeries(entitySet, payload),
-      ...(edvs ? { edvs } : {}),
       createdAt: now,
       updatedAt: now,
       ...(scope
@@ -232,7 +228,6 @@ export class WriteOperationJournal {
       if (!isNodeError(error, "EEXIST")) throw error;
       const existing = await this.read(operationId);
       this.assertMatches(existing, entitySet, payload, requestHash);
-      if (edvs && !existing.edvs) await this.replace({ ...existing, edvs });
     }
   }
 
@@ -339,7 +334,7 @@ export class WriteOperationJournal {
 
       const completed: JournalEntry = {
         ...entry,
-        state: entry.edvs ? "executing" : "succeeded",
+        state: "succeeded",
         updatedAt: new Date().toISOString(),
         ...recordedResult(entry, result),
       };
@@ -415,11 +410,9 @@ export class WriteOperationJournal {
    */
   async reconcile(operationId: string, result: ODataEntity): Promise<void> {
     const entry = await this.read(operationId);
-    if (entry.edvs && !result.edvsVerified) return;
-    if (entry.state === "succeeded" && (!entry.edvs || result.edvsVerified === entry.edvsVerified)) return;
+    if (entry.state === "succeeded") return;
     await this.replace({
       ...entry,
-      ...(entry.edvs ? { edvsVerified: String(result.edvsVerified) } : {}),
       state: "succeeded",
       updatedAt: new Date().toISOString(),
       ...recordedResult(entry, result),

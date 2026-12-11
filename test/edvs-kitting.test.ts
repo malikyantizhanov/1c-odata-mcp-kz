@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { EDVS, ITEMS, SOURCES, VS, ZERO, rows, type Plan } from "../src/tools/edvs-plan.js";
-import { productSource, verifyMoves } from "../src/tools/edvs-kitting.js";
 import { kzGuide, kzFlowPostingWarnings } from "../src/tools/kz-flow.js";
 import { KZ_DOCUMENTS } from "../src/tools/write-kz.js";
 import { id, ORG, type Row } from "./support/fake-1c.js";
@@ -15,7 +14,7 @@ import {
   sender,
   balance,
   fixture,
-  emulatePosting,
+  automaticSource,
 } from "./support/edvs.js";
 
 function data(result: CallToolResult) {
@@ -23,7 +22,7 @@ function data(result: CallToolResult) {
   return result.structuredContent as Row;
 }
 describe("ЭДВС по комплектации", () => {
-  it("разрешает общую запись и проведение, описывает регистр и обе таблицы", async () => {
+  it("записывает и изменяет черновик, проведение доступно бухгалтеру в 1С", async () => {
     const f = fixture();
     const fields = { ТипФормы: "Детализация", ВидДетализации: "Комплектация", Организация_Key: ORG };
     expect(KZ_DOCUMENTS).toContain(EDVS);
@@ -48,15 +47,14 @@ describe("ЭДВС по комплектации", () => {
       }),
     );
     expect(patch.updated).toBe(true);
-    const posted = data(
-      await f.call("write.document.post_document", {
-        entitySet: EDVS,
-        ref: doc.ref,
-        post: true,
-        confirm: true,
-      }),
-    );
-    expect(posted.posted).toBe(true);
+    const posted = await f.call("write.document.post_document", {
+      entitySet: EDVS,
+      ref: doc.ref,
+      post: true,
+      confirm: true,
+    });
+    expect(posted.isError).toBe(true);
+    expect(f.actions).toEqual([]);
   });
   it("подбирает на момент документа в единице комплектации и сохраняет копейки", async () => {
     const f = fixture();
@@ -92,23 +90,23 @@ describe("ЭДВС по комплектации", () => {
     expect(plan.document).toMatchObject({ ОбщаяСуммаИсходныхТоваров: 0.06, ОбщаяСуммаТоваров: 0.05 });
   });
   it.each([true, false])(
-    "проводит и проверяет движения, источник создаёт форма/объект (%s)",
+    "заполняет черновик с источником изделия при автозаполнении %s",
     async (automatic) => {
       const f = fixture();
-      emulatePosting(f, automatic);
+      if (automatic) automaticSource(f);
       const { plan } = data(await f.call(READ, args));
       const request = { ...args, plan };
       const preview = data(await f.call(WRITE, request));
       expect(f.posts).toHaveLength(0);
       const confirm = { ...request, operationId: preview.operationId, confirm: true };
       const result = data(await f.call(WRITE, confirm));
-      expect(result).toMatchObject({ created: true, verified: true, posted: true });
+      expect(result).toMatchObject({ created: true, posted: false, productSourceRef: expect.any(String) });
       expect(f.posts.map((p) => p.set)).toEqual(automatic ? [EDVS] : [EDVS, SOURCES]);
-      expect(f.actions).toEqual(
-        automatic ? [EDVS + "/Post"] : [EDVS + "/Post", EDVS + "/Unpost", EDVS + "/Post"],
-      );
-      data(await f.call(WRITE, confirm));
-      expect(f.store[EDVS]).toHaveLength(2);
+      const repeat = data(await f.call(WRITE, confirm));
+      expect(repeat).toMatchObject({ existing: true, ref: result.ref, posted: false });
+      expect(f.actions).toEqual([]);
+      expect(f.gets.some((path) => path.startsWith(VS + "_RecordType"))).toBe(false);
+      expect(f.store[EDVS]!.filter((d) => d.ДокументОснование === args.basisRef)).toHaveLength(1);
       expect(f.store[SOURCES]).toHaveLength(3);
       expect(data(await f.call(READ, args))).toMatchObject({
         status: "existing",
@@ -138,31 +136,25 @@ describe("ЭДВС по комплектации", () => {
     });
     expect(f.posts).toHaveLength(0);
   });
-  it("продолжает проведение при требовании источника, использует уже созданный элемент", async () => {
+  it("использует источник, который 1С создала при записи без ссылки в строке", async () => {
     const f = fixture();
-    emulatePosting(f, false);
-    vi.mocked(f.conn.client.action).mockImplementationOnce(async () => {
-      const doc = f.store[EDVS]!.at(-1)!;
-      f.store[SOURCES]!.push({ Ref_Key: id(745), ...productSource(doc, rows(doc.Товары)[0]!) });
-      throw new Error("Отсутствует ссылка на источник происхождения изделия.");
-    });
+    automaticSource(f, false);
     const { plan } = data(await f.call(READ, args));
     const { operationId } = data(await f.call(WRITE, { ...args, plan }));
     expect(data(await f.call(WRITE, { ...args, plan, operationId, confirm: true }))).toMatchObject({
-      verified: true,
+      productSourceRef: id(741),
     });
     expect(f.posts.map((p) => p.set)).toEqual([EDVS]);
-    expect(rows(f.store[EDVS]!.at(-1)!.Товары)[0]!.ИсточникПроисхождения_Key).toBe(id(745));
+    expect(rows(f.store[EDVS]!.at(-1)!.Товары)[0]!.ИсточникПроисхождения_Key).toBe(id(741));
   });
   it("повторяет после сбоя заполнения строки без второго документа или партии", async () => {
     const f = fixture();
-    emulatePosting(f, false);
     vi.spyOn(f.conn.client, "patch").mockRejectedValueOnce(new Error("Сбой записи строки изделия"));
     const { plan } = data(await f.call(READ, args));
     const { operationId } = data(await f.call(WRITE, { ...args, plan }));
     const confirm = { ...args, plan, operationId, confirm: true };
     expect(JSON.stringify((await f.call(WRITE, confirm)).content)).toContain("Сбой записи строки");
-    expect(data(await f.call(WRITE, confirm))).toMatchObject({ verified: true, posted: true });
+    expect(data(await f.call(WRITE, confirm))).toMatchObject({ created: true, posted: false });
     expect(f.posts.map((p) => p.set)).toEqual([EDVS, SOURCES]);
   });
   it("останавливает подтверждение при изменении остатка", async () => {
@@ -208,19 +200,5 @@ describe("ЭДВС по комплектации", () => {
       Количество: 3,
     });
     expect(plan.batches).toEqual([{ ref: "", number: "", lines: [] }]);
-  });
-  it("возвращает ошибку сверки и повторно проверяет уже записанный ЭДВС", async () => {
-    const f = fixture();
-    emulatePosting(f, true, true);
-    const { plan } = data(await f.call(READ, args)) as { plan: Plan };
-    const preview = data(await f.call(WRITE, { ...args, plan }));
-    const request = { ...args, plan, confirm: true, operationId: preview.operationId };
-    for (let i = 0; i < 2; i++)
-      expect(JSON.stringify((await f.call(WRITE, request)).content)).toMatch(
-        /Движения регистра ВС расходятся/,
-      );
-    expect(f.posts).toHaveLength(1);
-    const doc = f.store[EDVS]!.at(-1)!;
-    expect(() => verifyMoves(plan, doc, [])).toThrow();
   });
 });

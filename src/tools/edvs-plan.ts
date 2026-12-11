@@ -48,6 +48,7 @@ export interface Batch {
 export interface Plan {
   document: Row;
   batches: Batch[]; // В порядке ИсходныеТовары. Пустая партия имеет ref="".
+  reviewItems?: string[]; // Номенклатура, для которой распределение можно уточнить в черновике.
 }
 
 function quantity(v: unknown): number {
@@ -162,13 +163,14 @@ export interface OriginChoice {
   options: { value: string; label: string; hint: string; recommended: boolean }[];
 }
 
-function origin(source: Row, sign: unknown, declaration = true) {
+function origin(source: Row, sign: unknown) {
   return [
     sign,
     source.ТипПроисхождения,
     source.СтранаПроисхожденияТовара_Key,
     source.ТипПошлины,
-    ...(declaration ? [source.НомерЗаявленияВРамкахТС, source.НомерПозицииВДекларацииИлиЗаявлении] : []),
+    source.НомерЗаявленияВРамкахТС,
+    source.НомерПозицииВДекларацииИлиЗаявлении,
   ]
     .map(str)
     .join("|");
@@ -210,9 +212,8 @@ function chooseOrigin(
   field: string,
   name: string,
   d: Snapshot,
-): OriginChoice | undefined {
-  const profile = (lot: Lot, declaration = true) =>
-    origin(lot.source, lot.invoice?.row.ПризнакПроисхождения, declaration);
+): OriginChoice | "split" | undefined {
+  const profile = (lot: Lot) => origin(lot.source, lot.invoice?.row.ПризнакПроисхождения);
   const first = lots[0];
   if (!first?.invoice) {
     if (d.lotChoices?.[field])
@@ -224,13 +225,11 @@ function chooseOrigin(
   const afterFirst = lots.slice(1);
   const keepFirst = sameLot && first.qty < qty && new Set(afterFirst.map((l) => profile(l))).size > 1;
   const candidates = keepFirst ? afterFirst : lots;
-  const ordered = (selected: Lot) => {
-    const exact = profile(selected),
-      countryAndType = profile(selected, false);
-    const rank = (lot: Lot) => (profile(lot) === exact ? 0 : profile(lot, false) === countryAndType ? 1 : 2);
-    const sequence = [...candidates].sort((a, b) => rank(a) - rank(b));
-    return keepFirst ? [first, ...sequence] : sequence;
-  };
+  const ordered = (selected: Lot) => [
+    ...(keepFirst ? [first] : []),
+    selected,
+    ...candidates.filter((lot) => lot !== selected),
+  ];
   const selectedKey = d.lotChoices?.[field];
   if (selectedKey) {
     const selected = candidates.find((lot) => lot.key === selectedKey);
@@ -239,11 +238,16 @@ function chooseOrigin(
     return;
   }
   if (sameLot && first.qty >= qty) return;
-  const options = new Map<string, Lot>();
-  for (const lot of candidates) if (lot.invoice && !options.has(profile(lot))) options.set(profile(lot), lot);
-  if (options.size < 2) return;
+  const profiles = new Set(candidates.map(profile));
+  if (profiles.size < 2) return;
+  // Если выбор одной партии не определяет разбивку, бухгалтер видит весь исходный
+  // расход в черновике и может изменить количества непосредственно в 1С.
+  const remaining = qty - (keepFirst ? first.qty : 0);
+  if (candidates.length > 2 && candidates.some((lot) => lot.qty < remaining)) return "split";
+  if (previous && candidates[0]!.qty >= remaining && profile(candidates[0]!) === previous) return;
+  const recommended = candidates.find((lot) => profile(lot) === previous) ?? candidates[0];
   const availability =
-    previous && !options.has(previous) ? " Прошлое происхождение с теми же реквизитами недоступно." : "";
+    previous && !profiles.has(previous) ? " Прошлое происхождение с теми же реквизитами недоступно." : "";
   return {
     field,
     question:
@@ -258,15 +262,17 @@ function chooseOrigin(
           "."
         : "") +
       availability,
-    options: [...options]
-      .map(([key, lot]) => {
+    options: candidates
+      .map((lot, index) => {
+        const key = profile(lot);
         const src = lot.source,
           invoice = lot.invoice!;
         return {
           value: lot.key,
-          recommended: key === previous,
+          recommended: lot === recommended,
           hint: allocation(ordered(lot), qty),
           label: [
+            index === 0 ? "Исходное распределение" : "",
             key === previous ? "Как в прошлый раз" : "",
             "ЭСФ № " + invoice.batch.number,
             "стр. " + invoice.batch.lines.join(", "),
@@ -287,6 +293,8 @@ function chooseOrigin(
 
 export function buildEdvs(d: Snapshot) {
   const choices: OriginChoice[] = [];
+  let splitAllocation = false;
+  const reviewItems = new Set<string>();
   const k = d.kit;
   validateKit(k, str(k.Организация_Key));
   const problems: string[] = [];
@@ -407,8 +415,11 @@ export function buildEdvs(d: Snapshot) {
           )
         : undefined;
     const field = "lot_" + item + "_" + unit;
-    const choice = chooseOrigin(lots, qty, previousOrigin, lastKey, field, label, d);
-    if (choice) choices.push(choice);
+    const choiceName = name || str(lots[0]?.invoice?.row.ТоварНаименование) || label;
+    const choice = chooseOrigin(lots, qty, previousOrigin, lastKey, field, choiceName, d);
+    if (choice) reviewItems.add(item);
+    if (choice === "split") splitAllocation = true;
+    else if (choice) choices.push(choice);
     let left = qty;
     for (const lot of lots) {
       if (!left) break;
@@ -427,7 +438,7 @@ export function buildEdvs(d: Snapshot) {
         ТипПроисхождения: "ПроисхождениеНеопределено",
         КодТНВЭД: str(card.КодТНВЭД) || str(src.КодТНВЭД) || str(prior?.КодТНВЭД),
         ГСВС_Key: gs || ZERO,
-        GTIN: str(card.GTIN) || str(src.GTIN) || str(prior?.GTIN),
+        GTIN: Object.hasOwn(card, "GTIN") ? str(card.GTIN) : str(src.GTIN) || str(prior?.GTIN),
         СтранаПроисхожденияТовара_Key: country || ZERO,
         СтранаПроисхожденияТовараКод: d.countryCodes[country] ?? (country && country === d.kz ? "KZ" : ""),
         СоставнойКодГСВС:
@@ -489,7 +500,7 @@ export function buildEdvs(d: Snapshot) {
     СоставнойКодГСВС:
       d.goodsCodes[gs] || (gs === ref(previousProduct.ГСВС_Key) ? str(previousProduct.СоставнойКодГСВС) : ""),
     КодТНВЭД: str(item.КодТНВЭД) || str(previousProduct.КодТНВЭД),
-    GTIN: str(item.GTIN) || str(previousProduct.GTIN),
+    GTIN: str(Object.hasOwn(item, "GTIN") ? item.GTIN : previousProduct.GTIN),
     СтранаПроисхожденияТовараКод: "KZ",
     СтранаПроисхожденияТовара_Key: d.kz || ZERO,
     ТипПроисхождения: "Производство",
@@ -543,5 +554,9 @@ export function buildEdvs(d: Snapshot) {
     ["Наименование", "Идентификатор", "Адрес"].some((f) => !str(document["Отправитель" + f]))
   )
     problems.push("Уточните реквизиты организации и виртуального склада-отправителя.");
-  return { plan: { document, batches }, problems: [...new Set(problems)], choices };
+  return {
+    plan: { document, batches, ...(splitAllocation ? { reviewItems: [...reviewItems] } : {}) },
+    problems: [...new Set(problems)],
+    choices: splitAllocation ? [] : choices,
+  };
 }

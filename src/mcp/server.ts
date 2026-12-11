@@ -36,6 +36,7 @@ import { registerEsfCreateTools } from "../tools/esf-create.js";
 import { registerSntImportTools } from "../tools/snt-import.js";
 import { registerImportReceiptTools } from "../tools/import-receipt.js";
 import { registerSntCreateTools } from "../tools/snt-create.js";
+import { registerEdvsKitting } from "../tools/edvs-kitting.js";
 import { registerEsfUpdateTools } from "../tools/esf-update.js";
 import { registerChartTools } from "../tools/chart.js";
 import { registerInformationRegisterTools } from "../tools/registers-info.js";
@@ -174,7 +175,8 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
       const requestHash = fingerprintWriteInput(name, args as Record<string, unknown>);
       // Повтор уже подтверждённой операции: ответ из журнала — до того, как инструмент заново
       // прочитает 1С (иначе правка строк применилась бы к уже изменённому документу).
-      if (args.confirm === true && operationId) {
+      // У ЭДВС за записью следуют проведение и сверка регистра. Их возобновляет сам инструмент.
+      if (args.confirm === true && operationId && name !== "write.warehouse.create_kitting_edvs") {
         let replay: CallToolResult | undefined;
         const checked = await guard(name, async () => {
           const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
@@ -277,6 +279,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
   registerSntCreateTools(server, ctx);
   registerSntImportTools(server, ctx);
   registerImportReceiptTools(server, ctx);
+  registerEdvsKitting(server, ctx);
   registerVatNoticeDraftTools(server, ctx);
   registerEsfUpdateTools(server, ctx);
   registerChartTools(server, ctx);

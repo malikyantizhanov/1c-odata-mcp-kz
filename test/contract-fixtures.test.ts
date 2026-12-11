@@ -5,6 +5,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  READ as readEdvs,
+  WRITE as writeEdvs,
+  args as edvsArgs,
+  fixture as edvsFixture,
+  emulatePosting,
+} from "./support/edvs.js";
 import { KZ_WRITE_TOOLS } from "../src/tools/write-kz.js";
 import {
   BANK_ACC,
@@ -1546,6 +1553,7 @@ const writeCases: WriteCase[] = [
 ];
 
 const readCases: ReadCase[] = [
+  { kind: "read", tool: readEdvs, args: edvsArgs, build: edvsFixture },
   {
     kind: "read",
     tool: "read.nomenclature.list_nomenclature",
@@ -1843,6 +1851,7 @@ describe("контрактные фикстуры: запись", () => {
         ...writeCases.map((c) => c.tool),
         "write.operation.status",
         "write.document.update_document_lines",
+        writeEdvs,
       ].sort(),
     ).toEqual([...KZ_WRITE_TOOLS].sort());
   });
@@ -1855,6 +1864,18 @@ describe("контрактные фикстуры: запись", () => {
       30000,
     );
   }
+  it(writeEdvs, async () => {
+    const f = edvsFixture();
+    emulatePosting(f, false);
+    const result = await f.call(readEdvs, edvsArgs);
+    expect(result.isError).toBeFalsy();
+    await runWrite({
+      kind: "write",
+      tool: writeEdvs,
+      args: { ...edvsArgs, plan: sc(result).plan },
+      build: () => f,
+    });
+  });
   it("write.operation.status — сверка после сбоя", async () => {
     const f = fake1C({ store: baseStore() });
     const pre = sc(await f.call("write.catalog.create_nomenclature", { name: "Сверка", isService: true }));

@@ -1,4 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
@@ -414,7 +417,7 @@ describe("Аналитика поступления через MCP", () => {
 const entity = "Document_ПоступлениеТоваровУслуг";
 const tool = "write.purchase.create_services_receipt";
 
-async function receipt(publishedLayout = true, separateTaxArticle = false) {
+async function receipt(publishedLayout = true, separateTaxArticle = false, withDepartment = false) {
   const sampleRef = id(710);
   const table = entity + "_Услуги";
   const line = {
@@ -424,6 +427,14 @@ async function receipt(publishedLayout = true, separateTaxArticle = false) {
     ВидУчетаНУ_Key: id(705),
     СубконтоЗатратБУ1: id(703),
     СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+    ...(withDepartment
+      ? {
+          СубконтоЗатратБУ2: id(781),
+          СубконтоЗатратБУ2_Type: "StandardODATA.Catalog_ПодразделенияОрганизаций",
+          СубконтоЗатратНУ2: id(781),
+          СубконтоЗатратНУ2_Type: "StandardODATA.Catalog_ПодразделенияОрганизаций",
+        }
+      : {}),
     ...(separateTaxArticle
       ? {
           СчетЗатратНУ_Key: id(742),
@@ -447,6 +458,9 @@ async function receipt(publishedLayout = true, separateTaxArticle = false) {
     store: {
       ...baseStore(),
       [entity]: [sample],
+      Catalog_ПодразделенияОрганизаций: [
+        { Ref_Key: id(781), Description: "Отдел", DeletionMark: false, IsFolder: false },
+      ],
       Catalog_СтатьиЗатрат: [703, 743].map((number) => ({
         Ref_Key: id(number),
         Description: "Аренда " + number,
@@ -454,23 +468,32 @@ async function receipt(publishedLayout = true, separateTaxArticle = false) {
         IsFolder: false,
       })),
       ChartOfAccounts_Типовой: [
+        { Ref_Key: id(783), Code: "3310" },
+        { Ref_Key: id(784), Code: "1610" },
         {
           Ref_Key: id(701),
           Code: "7210",
-          ExtDimensionTypes: [{ LineNumber: "1", ExtDimensionType_Key: id(770) }],
+          ExtDimensionTypes: [
+            { LineNumber: "1", ExtDimensionType_Key: id(770) },
+            ...(withDepartment ? [{ LineNumber: "2", ExtDimensionType_Key: id(771) }] : []),
+          ],
         },
       ],
       ChartOfAccounts_Налоговый: [
         {
           Ref_Key: id(742),
           Code: "7210Н",
-          ExtDimensionTypes: [{ LineNumber: "1", ExtDimensionType_Key: id(770) }],
+          ExtDimensionTypes: [
+            { LineNumber: "1", ExtDimensionType_Key: id(770) },
+            ...(withDepartment ? [{ LineNumber: "2", ExtDimensionType_Key: id(771) }] : []),
+          ],
         },
       ],
       ...(publishedLayout
         ? {
             ChartOfCharacteristicTypes_ВидыСубконтоТиповые: [
               { Ref_Key: id(770), Description: "Статьи затрат", DeletionMark: false },
+              { Ref_Key: id(771), Description: "Подразделения", DeletionMark: false },
             ],
           }
         : {}),
@@ -489,6 +512,9 @@ async function receipt(publishedLayout = true, separateTaxArticle = false) {
             "ДоговорКонтрагента_Key",
             "ВидОперации",
             "СуммаДокумента",
+            "СуммаВключаетНДС",
+            "СчетУчетаРасчетовСКонтрагентом_Key",
+            "СчетУчетаРасчетовПоАвансам_Key",
           ]),
           { name: "Услуги", type: "Collection(StandardODATA." + table + "_RowType)" },
         ],
@@ -710,3 +736,282 @@ it("утраченный UUID нельзя подтвердить даже по�
     await w.close();
   }
 });
+
+const backend =
+  process.env.RECEIPT_REVIEW_BACKEND ??
+  fileURLToPath(new URL("../../rag-buh-rfix/backend/", import.meta.url));
+// Межрепозиторные проверки запускают настоящий сценарий подготовки. В отдельном клоне
+// для них нужен checkout бэкенда; явно заданный ошибочный путь должен уронить проверку.
+const integration = it.skipIf(!process.env.RECEIPT_REVIEW_BACKEND && !existsSync(join(backend, "app")));
+function receiptSchema() {
+  const manifest = JSON.parse(execFileSync("git", ["show", "v0.7.47:manifest.json"], { encoding: "utf8" }));
+  return manifest.tools.find((entry: { name: string }) => entry.name === tool).inputSchema;
+}
+
+function backendInput(code: string, input: unknown[]): Record<string, unknown> {
+  const common = dirname(
+    execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      cwd: backend,
+      encoding: "utf8",
+    }).trim(),
+  );
+  const envDir = join(common, "backend", "venv");
+  const env = {
+    ...process.env,
+    PYTHONDONTWRITEBYTECODE: "1",
+    PYTHONPATH: [".", process.env.PYTHONPATH, join(envDir, "lib", "python3.13", "site-packages")]
+      .filter(Boolean)
+      .join(delimiter),
+  };
+  const venvPython = [join(backend, ".venv", "bin", "python"), join(envDir, "bin", "python")].find(
+    existsSync,
+  );
+  const python = process.env.RECEIPT_REVIEW_PYTHON ?? venvPython;
+  const command = python || "uv";
+  const runArgs = python
+    ? ["-c", code]
+    : [
+        "run",
+        "--no-cache",
+        "--offline",
+        "--no-project",
+        "--no-python-downloads",
+        "--python",
+        "3.13",
+        "python",
+        "-c",
+        code,
+      ];
+  return JSON.parse(
+    execFileSync(command, runArgs, { cwd: backend, env, encoding: "utf8", input: JSON.stringify(input) }),
+  );
+}
+
+function pinnedInput(args: object, sampleLine: object, preview?: unknown): Record<string, unknown> {
+  const code = `
+import json, os, subprocess, sys, types
+from app.services import onec_forms
+from app.services.accounting_scripts.scenarios import esf
+from app.services.agents import bulk_plan
+if rev := os.environ.get('REVIEW_RECEIPT_REVISION'):
+    historical = types.ModuleType(esf.__name__)
+    historical.__package__ = esf.__package__
+    rel = 'backend/app/services/accounting_scripts/scenarios/esf.py'
+    exec(compile(subprocess.check_output(['git', 'show', rev + ':' + rel]), esf.__file__, 'exec'), historical.__dict__)
+    esf = historical
+args,line,schema,preview=json.load(sys.stdin)
+sample={'Ref_Key':args['sampleRef'],'Услуги':[line],'_sample_line':1}
+assert esf._set_service_costs(args, [sample], [sample], schema) is None
+if rev:
+    wire = onec_forms.clean_values(args,schema)
+else:
+    wire,expected=bulk_plan.pinned_receipt_input(args,schema)
+    if preview is not None:
+        bulk_plan.verify_receipt_articles(expected,preview)
+print(json.dumps(wire))
+`;
+  return backendInput(code, [args, sampleLine, receiptSchema(), preview ?? null]);
+}
+
+integration.each(
+  [true, false].flatMap((published) =>
+    ["БУ", "разные", "одинаковые"].map((layout) => ({ published, layout })),
+  ),
+)(
+  "пин: схема бэкенда, согласование и POST с разметкой $published, статьи $layout",
+  async ({ published, layout }) => {
+    const w = await receipt(published, layout !== "БУ");
+    try {
+      if (layout === "одинаковые") w.line.СубконтоЗатратНУ1 = id(703);
+      const wire = pinnedInput(w.args, w.line);
+      const preview = await w.call(wire);
+      expect(preview.isError, JSON.stringify(preview.content)).not.toBe(true);
+      pinnedInput(w.args, w.line, preview.structuredContent);
+      const operationId = preview.structuredContent!.operationId;
+      const again = await (await w.openClient())({ ...wire, operationId, confirm: false });
+      expect(again.isError, JSON.stringify(again.content)).not.toBe(true);
+      const confirmed = await (await w.openClient())({ ...wire, operationId, confirm: true });
+      expect(confirmed.isError, JSON.stringify(confirmed.content)).not.toBe(true);
+      const expected = {
+        СубконтоЗатратБУ1: id(703),
+        ...(layout === "БУ"
+          ? {}
+          : {
+              СубконтоЗатратНУ1: layout === "разные" ? id(743) : id(703),
+            }),
+      };
+      expect(w.posts).toHaveLength(1);
+      expect(w.posts[0]!.body).toMatchObject({ Услуги: [expected] });
+    } finally {
+      await w.close();
+    }
+  },
+);
+
+it("старый работник HTTP повторяет предпросмотр без UUID после согласования в 1С", async () => {
+  const w = await receipt();
+  try {
+    const approved = await w.call(w.args);
+    expect(approved.structuredContent).toMatchObject({ payload: { Услуги: [{ ВидУчетаНУ_Key: id(705) }] } });
+    w.line.ВидУчетаНУ_Key = id(706);
+    // В HTTP-режиме обработчик регистрируется заново для каждого POST на одном Connection.
+    const repeated = await (await w.openClient())(w.args);
+    if (!repeated.isError) {
+      await (
+        await w.openClient()
+      )({ ...w.args, operationId: repeated.structuredContent!.operationId, confirm: true });
+    }
+    expect(w.posts.map((p) => p.body)).not.toContainEqual(
+      expect.objectContaining({
+        Услуги: [expect.objectContaining({ ВидУчетаНУ_Key: id(706) })],
+      }),
+    );
+  } finally {
+    await w.close();
+  }
+});
+
+it("новый вид НУ можно записать после отдельного предпросмотра с выданным UUID", async () => {
+  const w = await receipt();
+  try {
+    const original = await w.call(w.args);
+    w.line.ВидУчетаНУ_Key = id(706);
+    const request = await w.openClient();
+    const different = await request(w.args);
+    expect(different.isError).toBe(true);
+    const message = JSON.stringify(different.content);
+    const operationId = /operationId ([a-f0-9-]{36})/i.exec(message)?.[1];
+    expect(operationId).toBeTruthy();
+    expect(operationId).not.toBe(original.structuredContent!.operationId);
+    expect((await request({ ...w.args, operationId, confirm: true })).isError).toBe(true);
+    expect(w.posts).toHaveLength(0);
+    const preview = await (await w.openClient())({ ...w.args, operationId });
+    expect(preview.structuredContent).toMatchObject({
+      operationId,
+      payload: { Услуги: [{ ВидУчетаНУ_Key: id(706) }] },
+    });
+    expect((await request({ ...w.args, operationId, confirm: true })).isError).not.toBe(true);
+    expect(w.posts).toHaveLength(1);
+    expect(w.posts[0]!.body).toMatchObject({ Услуги: [{ ВидУчетаНУ_Key: id(706) }] });
+  } finally {
+    await w.close();
+  }
+});
+
+integration.each([true, false])(
+  "путь purchase_esf, опубликована разметка %s: исходные статьи сохраняются в POST",
+  async (published) => {
+    const w = await receipt(published, true, true);
+    try {
+      const code = `
+import asyncio,json,os,subprocess,sys,types
+from app.services import onec_forms
+from app.services.accounting_scripts.scenarios import purchase
+from app.services.agents import bulk_plan
+a,line,org,schema,esf_ref=json.load(sys.stdin)
+if rev := os.environ.get('REVIEW_RECEIPT_REVISION'):
+    old=types.ModuleType(purchase.__name__)
+    old.__package__=purchase.__package__
+    rel='backend/app/services/accounting_scripts/scenarios/purchase.py'
+    exec(compile(subprocess.check_output(['git','show',rev+':'+rel]),purchase.__file__,'exec'),old.__dict__)
+    purchase=old
+past={'Ref_Key':a['sampleRef'],'Date':'2026-10-01','Posted':True,'DeletionMark':False,'Организация_Key':org,
+      'Контрагент_Key':a['counterpartyRef'],'ДоговорКонтрагента_Key':a['contractRef'],'СуммаДокумента':1500,
+      'Услуги':[line], 'СуммаВключаетНДС':True}
+class Ledger:
+    org_ref=org
+    async def read(self,tool,params):
+        if tool=='read.counterparty.find_counterparty':
+            return {'rows':[{'ref':a['counterpartyRef'],'name':'Поставщик'}]}
+        if tool=='read.catalog.list_catalog':
+            return {'rows':[{'ref':a['contractRef'],'name':'Договор','deletionMark':False}]}
+        if tool=='read.document.search_documents':
+            return {'rows':[{'ref':a['sampleRef'],'amount':1500,'date':'2026-10-01'}]}
+        assert tool=='read.document.get_document',tool
+        return past
+selected=purchase._esf_value({'ref':esf_ref,
+                              'counterparty':'Поставщик','date':a['date']})
+p=asyncio.run(purchase.prepare('purchase_esf', {'date':a['date'],'esf_ref':selected,
+                    'lines':[{'name':'Аренда',**a['lines'][0]}],'purchase_type':'services'}, Ledger()))
+assert p['status']=='ready',p
+args=p['actions'][0]['args']
+print(json.dumps(onec_forms.clean_values(args,schema) if rev else bulk_plan.pinned_receipt_input(args,schema)[0]))
+`;
+      const wire = backendInput(code, [w.args, w.line, ORG, receiptSchema(), id(293)]);
+      const first = await w.call(wire);
+      expect(first.isError, JSON.stringify(first.content)).not.toBe(true);
+      const result = await w.call({
+        ...wire,
+        operationId: first.structuredContent!.operationId,
+        confirm: true,
+      });
+      expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+      expect(w.posts[0]!.body).toMatchObject({
+        Услуги: [{ СубконтоЗатратБУ1: id(703), СубконтоЗатратНУ1: id(743) }],
+      });
+    } finally {
+      await w.close();
+    }
+  },
+);
+
+integration("пин: повторное подтверждение со старым UUID не записывает новую статью НУ", async () => {
+  const w = await receipt(true, true);
+  try {
+    const args = pinnedInput(w.args, w.line);
+    const agreed = await w.call(args);
+    expect(agreed.structuredContent).toMatchObject({ payload: { Услуги: [{ СубконтоЗатратНУ1: id(743) }] } });
+    const operationId = agreed.structuredContent!.operationId;
+    w.line.СубконтоЗатратНУ1 = id(703);
+    const result = await (await w.openClient())({ ...args, operationId, confirm: true });
+    if (result.isError) expect(w.posts).toHaveLength(0);
+    else expect(w.posts.at(-1)?.body).toMatchObject({ Услуги: [{ СубконтоЗатратНУ1: id(743) }] });
+  } finally {
+    await w.close();
+  }
+});
+
+const runner = `
+import { startVitest } from "vitest/node";
+import { execFileSync } from "node:child_process";
+import { relative } from "node:path";
+const [revision, pattern] = process.argv.slice(2);
+const changed = new Set(execFileSync("git", ["diff", "--name-only", revision, "--", "src"], {
+  encoding: "utf8"
+}).trim().split("\\n"));
+const loaded = new Set();
+const historicalSource = {
+  name: "source-at-tag", enforce: "pre",
+  load(id) {
+    const file = relative(process.cwd(), id.split("?")[0]);
+    if (changed.has(file)) {
+      loaded.add(file);
+      return execFileSync("git", ["show", revision + ":" + file], {encoding: "utf8"});
+    }
+  }
+};
+const ctx = await startVitest("test", ["test/review-1211.test.ts"],
+  { run: true, watch: false, configLoader: "runner", cache: false, testNamePattern: "^" + pattern },
+  { plugins: [historicalSource] });
+const passed = ctx.state.getTestModules().flatMap(module => [...module.children.allTests("passed")]);
+await ctx.close();
+if (!loaded.has("src/tools/services-receipt.ts")) throw new Error("Обработчик тега не был загружен");
+if (passed.length !== (pattern === "пин:" ? 7 : 1)) throw new Error("Не прошли все выбранные проверки на теге");
+`;
+
+integration.each([
+  "пин:",
+  "путь purchase_esf, опубликована разметка true",
+  "путь purchase_esf, опубликована разметка false",
+])(
+  "реальный коннектор v0.7.47 — %s",
+  (pattern) => {
+    const run = spawnSync(process.execPath, ["--input-type=module", "-", "v0.7.47", pattern], {
+      input: runner,
+      encoding: "utf8",
+      env: { ...process.env, npm_config_offline: "true" },
+    });
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+  },
+  60_000,
+);

@@ -813,10 +813,48 @@ function backendInput<T = Record<string, unknown>>(code: string, input: unknown[
         "-c",
         code,
       ];
-  return JSON.parse(
-    execFileSync(command, runArgs, { cwd: backend, env, encoding: "utf8", input: JSON.stringify(input) }),
-  );
+  return JSON.parse(runBackendHelper(command, runArgs, backend, env, input));
 }
+
+function runBackendHelper(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  input: unknown[],
+  timeout = 15_000,
+): string {
+  try {
+    return execFileSync(command, args, {
+      cwd,
+      env,
+      encoding: "utf8",
+      input: JSON.stringify(input),
+      timeout,
+      killSignal: "SIGKILL",
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+      throw new Error(`Python-помощник предпросмотра превысил время ожидания (${timeout} мс).`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
+
+it("зависший помощник завершается с причиной и не удерживает vitest", () => {
+  expect(() =>
+    runBackendHelper(
+      process.execPath,
+      ["-e", "setInterval(() => {}, 1000)"],
+      process.cwd(),
+      process.env,
+      [],
+      100,
+    ),
+  ).toThrow(/время ожидания.*100 мс/);
+});
 
 function pinnedInput(args: object, sampleLine: object, preview?: unknown): Record<string, unknown> {
   const code = `
@@ -1276,11 +1314,13 @@ integration.each([
       ["--input-type=module", "-", "v0.7.47", String(pattern), String(count)],
       {
         input: runner,
+        timeout: 55_000,
+        killSignal: "SIGKILL",
         encoding: "utf8",
         env: { ...process.env, npm_config_offline: "true" },
       },
     );
-    expect(run.status, run.stdout + run.stderr).toBe(0);
+    expect(run.status, run.error?.message ?? run.stdout + run.stderr).toBe(0);
   },
   60_000,
 );

@@ -217,7 +217,14 @@ export function operationKind(goods: number, services: number): string {
   return "ПродажаКомиссия";
 }
 
+const DISCOUNT_FIELDS = [
+  "СуммаРучнойСкидки",
+  "ПроцентРучнойСкидки",
+  "СуммаАвтоматическойСкидки",
+  "ПроцентАвтоматическойСкидки",
+];
 const SERVICE_FIELDS = [
+  ...DISCOUNT_FIELDS,
   "Содержание",
   "Количество",
   "Цена",
@@ -227,6 +234,7 @@ const SERVICE_FIELDS = [
   "Номенклатура_Key",
 ];
 const GOODS_FIELDS = [
+  ...DISCOUNT_FIELDS,
   "Номенклатура_Key",
   "ЕдиницаИзмерения_Key",
   "Цена",
@@ -1190,6 +1198,7 @@ export async function quickSale(conn: Connection, input: QuickSaleInput): Promis
     database: conn.cfg.name,
     operationId: opId,
     ...view,
+    payload: all[all.length - 1]!.payload,
     willCreate: all.map((s) =>
       s.step === "sale" ? `Реализация товаров и услуг (без проведения)${forms}` : s.label,
     ),

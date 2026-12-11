@@ -20,6 +20,8 @@ import {
   catalogValueHash,
   describe,
   DuplicateEdvs,
+  existingCatalogWarning,
+  inspectCatalog,
   InvalidEdvsSource,
   linkedSource,
   productSource,
@@ -132,9 +134,11 @@ function checkSaved(doc: Row, plan: Plan) {
 async function existingResult(conn: Connection, doc: Row, requireFilled = false) {
   const source = ref(rows(doc.Товары)[0]?.ИсточникПроисхождения_Key);
   if (source || requireFilled) await linkedSource(conn, doc);
+  const warning = await existingCatalogWarning(conn, doc);
   return ok({
     existing: true,
     created: false,
+    ...(warning ? { incomplete: true } : {}),
     posted: doc.Posted === true,
     entitySet: EDVS,
     ref: doc.Ref_Key,
@@ -145,7 +149,8 @@ async function existingResult(conn: Connection, doc: Row, requireFilled = false)
       "По комплектации уже есть ЭДВС " +
       describe(doc) +
       (doc.Posted ? ". В 1С установлена отметка проведения." : ". Черновик доступен в 1С.") +
-      (source ? "" : " Источник изделия не заполнен."),
+      (source ? "" : " Источник изделия не заполнен.") +
+      (warning ? " " + warning : ""),
   });
 }
 
@@ -246,6 +251,8 @@ async function agreedPlan(conn: Connection, req: Request, plan: Plan, ownDraft?:
     );
 }
 
+class CatalogWriteError extends InputError {}
+
 async function fillCatalog(conn: Connection, changes: NonNullable<Plan["catalogChanges"]>) {
   const written: string[] = [];
   const show = (v: unknown) => (v === ZERO || !str(v) ? "пусто" : str(v));
@@ -302,22 +309,37 @@ async function fillCatalog(conn: Connection, changes: NonNullable<Plan["catalogC
             ". Проверьте эти поля в 1С.",
         );
       }
-      const pending = [];
-      for (const a of attempted) {
-        if (saved[a.field] === a.value) written.push(a.description);
-        else pending.push(a.description + " (сейчас " + show(saved[a.field]) + ")");
-      }
-      if (pending.length)
-        throw new InputError(
-          "Не записаны согласованные значения: " +
-            pending.join(", ") +
-            ". " +
-            (failure instanceof Error ? failure.message : ""),
-        );
+      const confirmed = attempted.filter((a) => !saved.DeletionMark && saved[a.field] === a.value);
+      written.push(...confirmed.map((a) => a.description));
+      if (confirmed.length !== attempted.length)
+        throw failure ?? new InputError("1С не подтвердила согласованное изменение.");
     }
   } catch (error) {
-    throw new InputError(
-      (written.length ? "Подтверждены записи в справочнике: " + written.join(", ") + ". " : "") +
+    // Отказ одного элемента прерывает очередь. Перечитываем и позиции, до которых PATCH не дошёл.
+    const observed = await inspectCatalog(
+      conn,
+      changes.map((c) => ({ ...c, hash: catalogValueHash(c.value) })),
+    );
+    const labels = { missing: [] as string[], unknown: [] as string[] };
+    const details: string[] = [];
+    for (const { check, current, state } of observed) {
+      if (state === "confirmed") continue;
+      const label = check.name + " · " + check.field;
+      labels[state].push(label);
+      details.push(
+        label +
+          " " +
+          (state === "unknown" ? "значение не прочитано" : show(current)) +
+          " → " +
+          show(check.value),
+      );
+    }
+    throw new CatalogWriteError(
+      (labels.missing.length ? "Не записаны поля номенклатуры: " + labels.missing.join(", ") + ". " : "") +
+        (labels.unknown.length ? "Не удалось проверить поля: " + labels.unknown.join(", ") + ". " : "") +
+        "Продолжите исходную операцию. " +
+        (details.length ? "Текущие и согласованные значения: " + details.join(", ") + ". " : "") +
+        (written.length ? "Подтверждены записи в справочнике: " + written.join(", ") + ". " : "") +
         (error instanceof Error ? error.message : "Ошибка записи справочника."),
     );
   }
@@ -399,6 +421,12 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
   const key = entry.refKey;
   const lookup = async (ownRef?: string) =>
     unique(await existingEdvs(conn, req.organizationRef, req.basisRef), ownRef);
+  const manuallyPosted = async (saved: Row) => {
+    const outcome = await existingResult(conn, saved, true);
+    if (outcome.structuredContent?.incomplete) throw new InputError(str(outcome.structuredContent.note));
+    await conn.client.reconcileOperation(op, saved, true);
+    return outcome;
+  };
   let found = await lookup(entry.state === "prepared" ? undefined : key);
   if (found) {
     const doc = await getRow(conn, EDVS, str(found.Ref_Key));
@@ -412,10 +440,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
       await conn.client.reconcileOperation(op, doc, true);
       return result;
     }
-    if (doc.Posted && entry.edvsCatalog?.length && doc.Ref_Key === key)
-      throw new InputError(
-        "ЭДВС " + describe(doc) + " проведён вручную. Сверьте незавершённую запись в номенклатуру.",
-      );
+    if (doc.Posted) return manuallyPosted(doc);
     // Повтор дозаполняет источник по ранее согласованной стоимости.
     if (!ref(rows(doc.Товары)[0]?.ИсточникПроисхождения_Key))
       try {
@@ -460,7 +485,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
         throw error;
       }
       if (visible.Ref_Key !== key) {
-        await conn.client.reconcileOperation(op, visible);
+        await conn.client.reconcileOperation(op, visible, true);
         return existingResult(conn, await getRow(conn, EDVS, str(visible.Ref_Key)));
       }
       throw new InputError(
@@ -472,18 +497,12 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     found = await lookup(created.edvsExisting ? undefined : key);
     if (!found || found.Ref_Key !== created.Ref_Key)
       throw new InputError("1С не подтвердила записанный ЭДВС по основанию.");
-    await conn.client.reconcileOperation(op, found);
+    await conn.client.reconcileOperation(op, found, Boolean(created.edvsExisting || found.Ref_Key !== key));
     if (created.edvsExisting || found.Ref_Key !== key)
       return existingResult(conn, await getRow(conn, EDVS, str(found.Ref_Key)));
   }
   const doc = await getRow(conn, EDVS, key);
-  if (doc.Posted) {
-    if (entry.edvsCatalog?.length)
-      throw new InputError(
-        "ЭДВС " + describe(doc) + " проведён вручную. Сверьте незавершённую запись в номенклатуру.",
-      );
-    return existingResult(conn, doc, true);
-  }
+  if (doc.Posted) return manuallyPosted(doc);
   let written: string[] = [];
   const receipt = () =>
     written.length ? " Подтверждены записи в справочнике: " + written.join(", ") + "." : "";
@@ -491,28 +510,24 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     const result = await completeDraft(conn, doc, req, plan);
     const live = await lookup(key);
     if (live?.Ref_Key !== key) throw new InputError("Черновик больше не найден по основанию.");
-    if (live.Posted && entry.edvsCatalog?.length)
-      throw new InputError("ЭДВС проведён вручную. Сверьте незавершённую запись в номенклатуру.");
+    if (live.Posted) return manuallyPosted(await getRow(conn, EDVS, key));
     if (entry.edvsCatalog?.length && plan.catalogChanges?.length) {
       const saved = await getRow(conn, EDVS, key);
       checkSaved(saved, plan);
       await linkedSource(conn, saved);
       written = await fillCatalog(conn, plan.catalogChanges);
-      await lookup(key);
-      await conn.client.reconcileOperation(op, saved, true);
-      if (written.length)
-        return ok({
-          ...result.structuredContent,
-          note:
-            result.structuredContent?.note +
-            " Подтверждены записи в справочнике: " +
-            written.join(", ") +
-            ".",
-          catalogUpdates: written,
-        });
+      const final = await lookup(key);
+      if (final?.Ref_Key !== key) throw new InputError("ЭДВС больше не найден по основанию.");
+      await conn.client.reconcileOperation(op, final, true);
+      const outcome = final.Posted ? await existingResult(conn, await getRow(conn, EDVS, key), true) : result;
+      return ok({
+        ...outcome.structuredContent,
+        note: outcome.structuredContent?.note + receipt(),
+        catalogUpdates: written,
+      });
     }
     await conn.client.reconcileOperation(op, doc);
-    return live.Posted ? existingResult(conn, await getRow(conn, EDVS, key), true) : result;
+    return result;
   } catch (error) {
     if (error instanceof DuplicateEdvs) throw new DuplicateEdvs(error.message + receipt());
     // Параллельная ручная запись возможна и пока 1С заполняет источник изделия.
@@ -523,6 +538,8 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     }
     if (error instanceof ChangedEdvs) return changedDraft(doc, error);
     if (error instanceof InvalidEdvsSource) throw error;
+    if (error instanceof CatalogWriteError)
+      throw new InputError(error.message + " Черновик ЭДВС " + describe(doc) + " записан.");
     throw new InputError(
       "Черновик ЭДВС " +
         describe(doc) +
@@ -560,6 +577,8 @@ export function registerEdvsKitting(server: McpServer, ctx: ServerContext) {
               allow_custom: z.boolean().optional(),
               question: z.string(),
               input_type: z.literal("number").optional(),
+              min: z.number().nonnegative().optional(),
+              max: z.number().nonnegative().optional(),
               options: z.array(
                 z.object({
                   value: z.string(),

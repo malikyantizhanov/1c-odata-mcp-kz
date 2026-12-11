@@ -1,0 +1,336 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { expect, it, vi } from "vitest";
+import { ODataError } from "../src/odata/errors.js";
+import { EDVS, ITEMS, SOURCES, VS, ZERO, rows, type Plan } from "../src/tools/edvs-plan.js";
+import { args, fixture, READ, WRITE } from "./support/edvs.js";
+import { fake1C, id, type Row } from "./support/fake-1c.js";
+
+function data(result: CallToolResult): Row {
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+  return result.structuredContent as Row;
+}
+
+async function withCatalogStep(twoItems = false) {
+  const f = fixture();
+  const [master, part] = f.store[ITEMS]!;
+  const answers: Record<string, string> = { ["edvs_tn_" + master!.Ref_Key]: "1234567890" };
+  Object.assign(master!, { КодТНВЭД: "", DataVersion: "test-product" });
+  if (twoItems) {
+    f.store[VS + "/Balance"]!.length = 0;
+    Object.assign(part!, { ПризнакУчетаНаВиртуальномСкладе: null, DataVersion: "test-component" });
+    answers["edvs_tracking_" + part!.Ref_Key] = "без партии";
+  }
+  const request = { ...args, answers };
+  const plan = data(await f.call(READ, request)).plan as Plan;
+  expect(plan.catalogChanges).toHaveLength(twoItems ? 2 : 1);
+  const input = { ...request, plan };
+  const preview = data(await f.call(WRITE, input));
+  expect([...f.patches, ...f.posts]).toEqual([]);
+  return {
+    f,
+    master: master!,
+    part: part!,
+    request,
+    plan,
+    button: { ...input, operationId: preview.operationId, confirm: true },
+  };
+}
+
+it("если справочник отклонил второй реквизит, новый запрос по основанию сообщает, что осталось заполнить", async () => {
+  const { f, master, part, button } = await withCatalogStep(true);
+  const http = vi.mocked(f.conn.client.request);
+  const original = http.getMockImplementation()!;
+  http.mockImplementation(async (...params) => {
+    if (params[1] === "PATCH" && params[0].includes(ITEMS) && params[0].includes(part.Ref_Key)) {
+      throw new ODataError({ kind: "bad_request", status: 400, message: "1С отклонила изменение признака." });
+    }
+    return original(...params);
+  });
+  const failed = await f.call(WRITE, button);
+  expect(failed.isError).toBe(true);
+  expect(JSON.stringify(failed.content)).toContain(part.Description);
+  expect(master.КодТНВЭД).toBe("1234567890");
+  expect(part.ПризнакУчетаНаВиртуальномСкладе).toBeNull();
+  expect(data(await f.call("write.operation.status", { operationId: button.operationId })).status).toBe(
+    "unverifiable",
+  );
+  const restart = fake1C({ store: f.store, honorSelect: true });
+  restart.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
+  const fresh = data(await restart.call(READ, args));
+  expect(fresh.status).toBe("existing");
+  const doc = fresh.documents[0];
+  expect(doc.productSourceRef).toBeTruthy();
+  http.mockImplementation(original);
+  expect(data(await f.call(WRITE, button)).ref).toBe(doc.Ref_Key);
+  expect(f.posts.filter((p) => p.set === EDVS)).toHaveLength(1);
+  expect(part.ПризнакУчетаНаВиртуальномСкладе).toBe(false);
+  expect(String(doc.warning || fresh.message || "")).toMatch(/номенклатур|справочник/i);
+  expect(doc.warning).toContain(part.Description);
+  expect(doc.warning).toContain(button.operationId);
+  expect(doc.warning).not.toContain(master.Description);
+  expect(data(await restart.call(READ, args)).documents[0].warning).toBeUndefined();
+});
+
+it("после изменения поля в другом сеансе берёт фактический статус ЭДВС из последнего чтения", async () => {
+  const { f, master, button } = await withCatalogStep();
+  const http = vi.mocked(f.conn.client.request);
+  const original = http.getMockImplementation()!;
+  let manualPost = false;
+  http.mockImplementation(async (...params) => {
+    const result = await original(...params);
+    if (params[1] === "PATCH" && params[0].includes(ITEMS)) {
+      const draft = f.store[EDVS]!.find((row) => row.ДокументОснование === args.basisRef)!;
+      expect(rows(draft.Товары)[0]?.ИсточникПроисхождения_Key).toBe(f.store[SOURCES]!.at(-1)!.Ref_Key);
+      draft.Posted = true; // The second session conducts the completed draft while the item PATCH is in flight.
+      manualPost = true;
+    }
+    return result;
+  });
+  const result = await f.call(WRITE, button);
+  expect(manualPost).toBe(true);
+  expect(master.КодТНВЭД).toBe("1234567890");
+  expect(f.actions).toEqual([]);
+  const doc = f.store[EDVS]!.find((row) => row.ДокументОснование === args.basisRef)!;
+  expect(doc.Posted).toBe(true);
+  expect(data(result).posted).toBe(true);
+  expect(data(result).note).toMatch(/проведен|проведён|проведения/i);
+  expect(data(result).note).not.toMatch(/проведите/i);
+  expect(data(await f.call(WRITE, button)).posted).toBe(true);
+});
+
+it("после отказа первого элемента справочника сообщает также о согласованном поле следующего", async () => {
+  const { f, master, part, button } = await withCatalogStep(true);
+  const http = vi.mocked(f.conn.client.request);
+  const original = http.getMockImplementation()!;
+  http.mockImplementation(async (...params) => {
+    if (params[1] === "PATCH" && params[0].includes(ITEMS) && params[0].includes(master.Ref_Key))
+      throw new ODataError({
+        kind: "bad_request",
+        status: 400,
+        message: "Поле изделия недоступно для записи.",
+      });
+    return original(...params);
+  });
+  const rejected = await f.call(WRITE, button);
+  expect(rejected.isError).toBe(true);
+  expect(f.posts.filter((p) => p.set === EDVS)).toHaveLength(1);
+  expect(master.КодТНВЭД).toBe("");
+  expect(part.ПризнакУчетаНаВиртуальномСкладе).toBeNull();
+  const message = rejected.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("\n");
+  expect(message).toContain(master.Description);
+  expect(message).toContain(part.Description);
+  expect(message).toContain("ПризнакУчетаНаВиртуальномСкладе");
+  expect(message).toMatch(/^Не записаны/);
+  expect(message.indexOf(part.Description)).toBeLessThan(message.indexOf("Продолжите исходную операцию"));
+});
+
+it("просьба заполнить код только в ЭДВС сохраняет документ без записи в номенклатуру", async () => {
+  const { f, master, request, plan } = await withCatalogStep();
+  // This 1C accepts the same document without updating the master when the directory does not supply an ETag.
+  const other = fixture(),
+    otherMaster = other.store[ITEMS]![0]!;
+  otherMaster.КодТНВЭД = "";
+  const control = data(await other.call(READ, request)).plan as Plan;
+  expect(control.document).toEqual(plan.document);
+  expect(control.catalogChanges).toBeUndefined();
+  const dry = data(await other.call(WRITE, { ...request, plan: control }));
+  expect(
+    data(await other.call(WRITE, { ...request, plan: control, operationId: dry.operationId, confirm: true }))
+      .created,
+  ).toBe(true);
+  expect(otherMaster.КодТНВЭД).toBe("");
+  const proposed = structuredClone(plan);
+  delete proposed.catalogChanges;
+  const result = data(await f.call(READ, { ...request, proposedPlan: proposed }));
+  expect(result.status, result.message).toBe("ready");
+  expect(result.plan.catalogChanges ?? []).toHaveLength(0);
+  const input = { ...request, plan: result.plan };
+  const pre = data(await f.call(WRITE, input));
+  const done = data(await f.call(WRITE, { ...input, operationId: pre.operationId, confirm: true }));
+  expect(rows(f.store[EDVS]!.find((r) => r.Ref_Key === done.ref)!.Товары)[0]?.КодТНВЭД).toBe("1234567890");
+  expect(master.КодТНВЭД).toBe("");
+});
+
+it("заданный вопрос о GTIN нового изделия остаётся до ответа при поочерёдном вводе реквизитов", async () => {
+  const f = fixture();
+  const master = f.store[ITEMS]![0]!;
+  f.history.Товары = [{ ...rows(f.history.Товары)[0], Товар: id(96001) }];
+  Object.assign(master, { КодТНВЭД: "", DataVersion: "sample-new-item" });
+  const tn = "edvs_tn_" + master.Ref_Key,
+    gtin = "edvs_gtin_" + master.Ref_Key;
+  const initial = data(await f.call(READ, args));
+  expect(rows(initial.choices).map((q) => q.field)).toEqual(expect.arrayContaining([tn, gtin]));
+  const answers = { [tn]: "1234567890" };
+  const partial = data(await f.call(READ, { ...args, answers }));
+  const explicit = data(await f.call(READ, { ...args, answers: { ...answers, [gtin]: "0000000000017" } }));
+  expect(explicit.status).toBe("ready");
+  expect(rows(explicit.plan.document.Товары)[0]?.GTIN).toBe("0000000000017");
+  expect(rows(partial.choices).map((q) => q.field)).toContain(gtin);
+});
+
+it.each(["Деталь", "Опора"])(
+  "предлагает код похожего изделия после первых сорока элементов группы: %s",
+  async (prefix) => {
+    const f = fixture();
+    const master = f.store[ITEMS]![0]!;
+    const gs = f.store.Catalog_ГСВС![0]!.Ref_Key;
+    const group = id(96201);
+    f.history.Товары = [];
+    Object.assign(master, {
+      Parent_Key: group,
+      КодТНВЭД: "",
+      ГСВС_Key: ZERO,
+      Description: "Опора учебная новая",
+    });
+    for (let i = 0; i < 42; i++) {
+      f.store[ITEMS]!.push({
+        Ref_Key: id(96300 + i),
+        Parent_Key: group,
+        Description: prefix + " " + i,
+        КодТНВЭД: "",
+        DeletionMark: false,
+        IsFolder: false,
+      });
+    }
+    const sibling = {
+      Ref_Key: id(96401),
+      Parent_Key: group,
+      Description: "Опора учебная стандартная",
+      КодТНВЭД: "1234567890",
+      ГСВС_Key: gs,
+      DeletionMark: false,
+      IsFolder: false,
+    };
+    f.store[ITEMS]!.push(sibling);
+    const options = async () => {
+      const response = data(await f.call(READ, args));
+      return rows(response.choices)
+        .find((q) => q.field === "edvs_tn_" + master.Ref_Key)!
+        .options.map((o: Row) => o.value);
+    };
+    const first = await options();
+    f.store[ITEMS]!.pop();
+    f.store[ITEMS]!.unshift(sibling);
+    expect(await options()).toContain(sibling.КодТНВЭД);
+    expect(first).toContain(sibling.КодТНВЭД);
+  },
+);
+
+it("квитанция нескольких реквизитов перечисляет успешно сохранённые позиции и последнюю отклонённую", async () => {
+  const f = fixture();
+  const [product, firstComponent] = f.store[ITEMS]!;
+  Object.assign(product!, { КодТНВЭД: "", DataVersion: "product-version" });
+  const answers: Record<string, string> = { ["edvs_tn_" + product!.Ref_Key]: "1234567890" };
+  const part = rows(f.kit.Комплектующие)[0]!;
+  const postings = f.store["AccountingRegister_Типовой/RecordsWithExtDimensions"]!;
+  f.store[VS + "/Balance"]!.length = 0;
+  const names = [
+    "Верхняя опора",
+    "Промежуточная опора",
+    "Нижняя опора",
+    "Левая направляющая",
+    "Правая направляющая",
+    "Замыкающая вставка",
+  ];
+  let refused: Row = firstComponent!;
+  for (const [index, name] of names.entries()) {
+    const item = index === 0 ? firstComponent! : { ...firstComponent, Ref_Key: id(96411 + index) };
+    Object.assign(item, {
+      Description: name,
+      ПризнакУчетаНаВиртуальномСкладе: null,
+      DataVersion: "version-" + index,
+    });
+    answers["edvs_tracking_" + item.Ref_Key] = "без партии";
+    if (index > 0) {
+      f.store[ITEMS]!.push(item);
+      rows(f.kit.Комплектующие).push({ ...part, Номенклатура_Key: item.Ref_Key });
+      postings.push({ ...postings[0], ExtDimensionCr1: item.Ref_Key });
+    }
+    refused = item;
+  }
+  const request = { ...args, answers };
+  const draft = data(await f.call(READ, request));
+  expect(draft.status).toBe("ready");
+  const input = { ...request, plan: draft.plan };
+  const pre = data(await f.call(WRITE, input));
+  const http = vi.mocked(f.conn.client.request);
+  const send = http.getMockImplementation()!;
+  http.mockImplementation(async (...params) => {
+    if (params[1] === "PATCH" && params[0].includes(ITEMS) && params[0].includes(refused.Ref_Key))
+      throw new ODataError({ kind: "bad_request", status: 400, message: "Реквизит недоступен для записи." });
+    return send(...params);
+  });
+  const failed = await f.call(WRITE, { ...input, operationId: pre.operationId, confirm: true });
+  expect(failed.isError).toBe(true);
+  const message = failed.content
+    .filter((r) => r.type === "text")
+    .map((r) => r.text)
+    .join("\n");
+  for (const name of names) expect(message).toContain(name);
+  expect(message).toContain("Не записаны");
+  expect(refused.ПризнакУчетаНаВиртуальномСкладе).toBeNull();
+  expect(f.patches.filter((p) => p.set === ITEMS)).toHaveLength(names.length);
+  if (process.env.EDVS_REVIEW_RECEIPT === "1")
+    process.stdout.write(
+      "EDVS_REVIEW_RECEIPT " + JSON.stringify({ message, refused: refused.Description }) + "\n",
+    );
+});
+
+it("при выборочном отказе от справочника сохраняет только оставленный шаг, включая повтор кнопки", async () => {
+  const { f, master, part, request, plan } = await withCatalogStep(true);
+  const proposed = { ...plan, catalogChanges: plan.catalogChanges!.filter((c) => c.item === part.Ref_Key) };
+  const edited = data(await f.call(READ, { ...request, proposedPlan: proposed }));
+  expect(edited.status).toBe("ready");
+  expect(edited.plan.catalogChanges).toEqual(proposed.catalogChanges);
+  const input = { ...request, plan: edited.plan };
+  const preview = data(await f.call(WRITE, input));
+  const button = { ...input, operationId: preview.operationId, confirm: true };
+  const saved = data(await f.call(WRITE, button));
+  expect(data(await f.call(WRITE, button)).ref).toBe(saved.ref);
+  expect(master.КодТНВЭД).toBe("");
+  expect(part.ПризнакУчетаНаВиртуальномСкладе).toBe(false);
+  expect(f.patches.filter((p) => p.set === ITEMS)).toHaveLength(1);
+  const doc = f.store[EDVS]!.find((r) => r.Ref_Key === saved.ref)!;
+  expect(rows(doc.Товары)[0]?.КодТНВЭД).toBe("1234567890");
+  expect(f.store[SOURCES]!.find((r) => r.Ref_Key === saved.productSourceRef)?.КодТНВЭД).toBe("1234567890");
+});
+
+it("не позволяет добавить постороннее поле в согласованный шаг номенклатуры", async () => {
+  const { f, request, plan } = await withCatalogStep();
+  const proposed = { ...plan, catalogChanges: [{ ...plan.catalogChanges![0]!, field: "Description" }] };
+  expect(data(await f.call(READ, { ...request, proposedPlan: proposed })).status).toBe("review");
+  expect((await f.call(WRITE, { ...request, plan: proposed })).isError).toBe(true);
+  expect([...f.posts, ...f.patches]).toEqual([]);
+});
+
+it("после ручного проведения проверяет результат действий бухгалтера перед повтором", async () => {
+  const { f, master, request, button } = await withCatalogStep();
+  const http = vi.mocked(f.conn.client.request);
+  const original = http.getMockImplementation()!;
+  http.mockImplementation(async (...params) => {
+    if (params[1] === "PATCH" && params[0].includes(ITEMS))
+      throw new ODataError({ kind: "bad_request", status: 400, message: "Учебный отказ" });
+    return original(...params);
+  });
+  expect((await f.call(WRITE, button)).isError).toBe(true);
+  const doc = f.store[EDVS]!.find((r) => r.ДокументОснование === args.basisRef)!;
+  doc.Posted = true;
+  const readsBefore = f.patches.length;
+  const unfinished = await f.call(WRITE, button);
+  expect(unfinished.isError).toBe(true);
+  expect(JSON.stringify(unfinished.content)).toMatch(/проведения/);
+  expect(data(await f.call(READ, request)).documents[0].warning).toContain("КодТНВЭД");
+  master.КодТНВЭД = "1234567890";
+  const existing = data(await f.call(WRITE, button));
+  expect(existing).toMatchObject({ posted: true, ref: doc.Ref_Key });
+  expect(existing.note).not.toMatch(/проведите/i);
+  expect(data(await f.call("write.operation.status", { operationId: button.operationId })).status).toBe(
+    "succeeded",
+  );
+  expect(f.posts.filter((r) => r.set === EDVS)).toHaveLength(1);
+  expect(f.patches).toHaveLength(readsBefore);
+  expect(f.actions).toEqual([]);
+});

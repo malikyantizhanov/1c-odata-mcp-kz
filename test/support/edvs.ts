@@ -123,6 +123,7 @@ export function fixture() {
     [ESF]: [
       {
         Ref_Key: invoice,
+        DeletionMark: false,
         Number: "003",
         Date: "2026-05-02T00:00:00",
         ДатаОборота: "2026-05-01T00:00:00",

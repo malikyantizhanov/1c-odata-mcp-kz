@@ -469,6 +469,40 @@ export class WriteOperationJournal {
     return { dir: this.directory, writable: true, uncertain };
   }
 
+  // У записи без шага номенклатуры такой шаг позже появиться не может. Активные записи
+  // перечитываем и после перезапуска, в том числе когда сам POST ЭДВС уже завершён.
+  private readonly withoutEdvsCatalog = new Set<string>();
+
+  async edvsCatalogFor(ref: string): Promise<JournalEntry[]> {
+    let files: string[];
+    try {
+      files = await readdir(this.directory);
+    } catch (error) {
+      if (isNodeError(error, "ENOENT")) return [];
+      throw error;
+    }
+    const ids = files
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => f.slice(0, -5))
+      .filter((id) => OPERATION_ID_RE.test(id) && !this.withoutEdvsCatalog.has(id));
+    const found: JournalEntry[] = [];
+    for (let i = 0; i < ids.length; i += 32) {
+      const entries = await Promise.all(ids.slice(i, i + 32).map((id) => this.lookup(id)));
+      for (const entry of entries) {
+        if (!entry) continue;
+        if (!entry.edvsCatalog?.length) this.withoutEdvsCatalog.add(entry.operationId);
+        else if (
+          entry.refKey === ref &&
+          (!entry.result?.Ref_Key || entry.result.Ref_Key === ref) &&
+          entry.state !== "prepared" &&
+          entry.state !== "rejected"
+        )
+          found.push(entry);
+      }
+    }
+    return found;
+  }
+
   /** Ref_Key, назначенный операции при предпросмотре (у старых записей и правок строк — нет). */
   async refKeyOf(operationId: string): Promise<string | undefined> {
     return (await this.lookup(operationId))?.refKey;
@@ -695,9 +729,11 @@ export class WriteOperationJournal {
             const uncertain = entry.state === "executing" || entry.state === "outcome_unknown";
             if (
               !(uncertain && entry.series) &&
+              !(entry.edvsCatalog?.length && (uncertain || entry.state === "succeeded")) &&
               age > (uncertain ? UNCERTAIN_RETENTION_MS : TERMINAL_RETENTION_MS)
             ) {
               await remove(file);
+              this.withoutEdvsCatalog.delete(id);
               await remove(`${id}.lock`);
               return;
             }

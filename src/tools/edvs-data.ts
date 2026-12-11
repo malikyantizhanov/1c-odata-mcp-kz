@@ -25,9 +25,9 @@ import {
   type OriginChoice,
 } from "./edvs-plan.js";
 
-import { goodsAnswer, replacementName, resolveEdvsFields } from "./edvs-answers.js";
-import { catalogForDocument, validateEditedPlan, version } from "./edvs-edit.js";
-import { linkedSource } from "./edvs-source.js";
+import { goodsAnswer, replacementName, resolveEdvsFields, validTn } from "./edvs-answers.js";
+import { catalogForDocument, catalogScope, validateEditedPlan, version } from "./edvs-edit.js";
+import { existingCatalogWarning, linkedSource } from "./edvs-source.js";
 
 const WH = "Catalog_ВиртуальныеСклады";
 const COUNTRIES = "Catalog_КлассификаторСтранМира";
@@ -70,13 +70,19 @@ export async function existingEdvs(conn: Connection, org: string, basis: string,
   return includeDeleted ? result : live;
 }
 
-async function byRefs(conn: Connection, set: string, keys: Iterable<unknown>, select?: string[]) {
+async function byRefs(
+  conn: Connection,
+  set: string,
+  keys: Iterable<unknown>,
+  select?: string[],
+  filter?: string,
+) {
   const ids = [...new Set(Array.from(keys, ref).filter(Boolean))];
   const result: Record<string, Row> = {};
   // Короткие фильтры укладываются в длину URL прокси 1С. Коллекции читаются страницами.
   for (let i = 0; i < ids.length; i += 24) {
     const batch = await collection(conn, set, {
-      filter: or(...ids.slice(i, i + 24).map((id) => linked("Ref_Key", id))),
+      filter: and(or(...ids.slice(i, i + 24).map((id) => linked("Ref_Key", id))), filter),
       select,
     });
     for (const row of batch) if (row.Ref_Key) result[row.Ref_Key] = row;
@@ -152,6 +158,64 @@ async function readClassifiers(
       }
     }
   }
+}
+
+async function similarProducts(
+  conn: Connection,
+  meta: MetadataMap,
+  product: Row,
+  date: string,
+  answers: Request["answers"],
+) {
+  const parent = ref(product.Parent_Key);
+  const needTn = !str(product.КодТНВЭД) && !validTn(str(answers?.["edvs_tn_" + product.Ref_Key]));
+  const needGoods = !ref(product.ГСВС_Key) && !str(answers?.["edvs_goods_" + product.Ref_Key]);
+  if (!parent || (!needTn && !needGoods)) return [];
+
+  const found: Row[] = [],
+    visited = new Set<string>();
+  const codes = new Set<string>(),
+    goods = new Set<string>();
+  const enough = (n: number) => (!needTn || codes.size >= n) && (!needGoods || goods.size >= n);
+  const group = linked("Parent_Key", parent);
+  const word = str(product.Description).match(/[\p{L}\p{N}]{3,}/u)?.[0];
+  const filters = word ? [and(group, "substringof(" + odataString(word) + ",Description)"), group] : [group];
+  for (const filter of filters) {
+    for (let skip = 0; ; skip += 40) {
+      const page = (
+        await conn.client.getCollection(ITEMS + buildQuery({ filter, orderby: "Ref_Key asc", skip, top: 40 }))
+      ).value;
+      const peers: Record<string, Row> = {};
+      for (const row of page) {
+        const key = ref(row.Ref_Key);
+        if (
+          !key ||
+          key === product.Ref_Key ||
+          visited.has(key) ||
+          row.DeletionMark ||
+          row.IsFolder ||
+          row.Parent_Key !== parent
+        )
+          continue;
+        visited.add(key);
+        peers[key] = { ...row };
+      }
+      await readClassifiers(conn, meta, peers, date, true);
+      for (const peer of Object.values(peers)) {
+        const tn = str(peer.КодТНВЭД),
+          gs = ref(peer.ГСВС_Key);
+        const newTn = needTn && validTn(tn) && !codes.has(tn) && codes.size < 5;
+        const newGoods = needGoods && gs && !goods.has(gs) && goods.size < 5;
+        if (!newTn && !newGoods) continue;
+        if (newTn) codes.add(tn);
+        if (newGoods) goods.add(gs);
+        found.push(peer);
+      }
+      if (page.length < 40 || enough(5)) break;
+    }
+    if (enough(1)) break;
+  }
+  return found;
 }
 
 async function warehouseOptions(conn: Connection, org: string) {
@@ -311,16 +375,24 @@ export async function prepareKitting(
     const documents = await Promise.all(
       existing.map(async (header) => {
         const doc = await getRow(conn, EDVS, str(header.Ref_Key));
+        const warnings: string[] = [];
+        let productSourceRef: string | undefined;
         try {
-          return { ...header, productSourceRef: await linkedSource(conn, doc) };
+          productSourceRef = await linkedSource(conn, doc);
         } catch (error) {
           if (!(error instanceof InputError)) throw error;
-          return {
-            ...header,
-            incomplete: true,
-            warning: error.message + " Исправьте источник в этом ЭДВС в 1С или продолжите исходную операцию.",
-          };
+          warnings.push(
+            error.message + " Исправьте источник в этом ЭДВС в 1С или продолжите исходную операцию.",
+          );
         }
+        const catalog = await existingCatalogWarning(conn, doc);
+        if (catalog) warnings.push(catalog);
+        return {
+          ...header,
+          Posted: doc.Posted,
+          ...(productSourceRef ? { productSourceRef } : {}),
+          ...(warnings.length ? { incomplete: true, warning: warnings.join(" ") } : {}),
+        };
       }),
     );
     return { status: "existing", documents };
@@ -457,28 +529,7 @@ export async function prepareKitting(
   const items = Object.fromEntries(Object.entries(catalogItems).map(([key, item]) => [key, { ...item }]));
   await readClassifiers(conn, meta, items, date);
   const product = items[str(kit.Номенклатура_Key)] ?? {};
-  const relatedProducts: Row[] = [];
-  if (ref(product.Parent_Key) && (!ref(product.ГСВС_Key) || !str(product.КодТНВЭД))) {
-    const group = (
-      await conn.client.getCollection(
-        ITEMS + buildQuery({ filter: linked("Parent_Key", str(product.Parent_Key)), top: 40 }),
-      )
-    ).value;
-    const peers = Object.fromEntries(
-      group
-        .filter(
-          (r) =>
-            r.Ref_Key &&
-            r.Ref_Key !== kit.Номенклатура_Key &&
-            !r.DeletionMark &&
-            !r.IsFolder &&
-            r.Parent_Key === product.Parent_Key,
-        )
-        .map((r) => [str(r.Ref_Key), { ...r }]),
-    );
-    await readClassifiers(conn, meta, peers, date, true);
-    relatedProducts.push(...Object.values(peers));
-  }
+  const relatedProducts = await similarProducts(conn, meta, product, date, req.answers);
   const requestedGoods = Object.entries(req.answers ?? {})
     .filter(([k]) => k.startsWith("edvs_goods_"))
     .map(([, v]) => goodsAnswer(v));
@@ -491,7 +542,8 @@ export async function prepareKitting(
       Object.values(sources)
         .filter((s) => s.ДокументПартии_Type === "StandardODATA.Document_ЭСФ")
         .map((s) => s.ДокументПартии),
-      ["Ref_Key", "Number", "Date", "ДатаОборота", "Товары"],
+      ["Ref_Key", "Number", "Date", "ДатаОборота", "Товары", "DeletionMark"],
+      "DeletionMark eq false",
     ),
     byRefs(conn, target(meta, KIT, "ЕдиницаИзмерения", "Catalog_КлассификаторЕдиницИзмерения"), [
       kit.ЕдиницаИзмерения_Key,
@@ -628,6 +680,7 @@ export async function prepareKitting(
     esf,
     items,
     unitCodes: labels(unitMaster, ["Code"]),
+    unitNames: labels(unitMaster, ["Description"]),
     goodsCodes,
     countryCodes,
     kz: str(countries.find((r) => r.КодАльфа2 === "KZ")?.Ref_Key),
@@ -693,7 +746,7 @@ export async function prepareKitting(
     ? buildEdvs({ ...fields.snapshot, lotChoices: {} }).plan
     : plan;
   const basisVersion = version({ ...normal, ...automatic }, postings);
-  const fresh = { ...normal, basisVersion };
+  const fresh = { ...(proposed ? catalogScope(normal, proposed) : normal), basisVersion };
   if (proposed && (!proposed.basisVersion || proposed.basisVersion === basisVersion)) {
     try {
       const approved = catalogForDocument(normal, proposed);

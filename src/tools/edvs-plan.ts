@@ -33,6 +33,7 @@ export interface Snapshot {
   esf: Record<string, Row>;
   items: Record<string, Row>;
   unitCodes: Record<string, string>;
+  unitNames?: Record<string, string>;
   unitRatios?: Record<string, number>; // Количество базовых единиц для пары номенклатура / единица.
   relatedProducts?: Row[]; // Кандидаты той же группы только для подсказок в форме.
   goodsCodes: Record<string, string>;
@@ -102,6 +103,7 @@ interface InvoiceLine {
 function invoiceLines(d: Snapshot) {
   const result = new Map<string, InvoiceLine>();
   for (const [doc, invoice] of Object.entries(d.esf)) {
+    if (invoice.DeletionMark) continue;
     for (const row of [...rows(invoice.Товары)].sort((a, b) => Number(a.LineNumber) - Number(b.LineNumber))) {
       const source = ref(row.ИсточникПроисхождения_Key);
       if (!source || d.sources[source]?.ДокументПартии !== doc) continue;
@@ -165,6 +167,8 @@ const sourceFields = [
 export interface OriginChoice {
   allow_custom?: boolean;
   input_type?: "number";
+  min?: number;
+  max?: number;
   field: string;
   question: string;
   options: { value: string; label: string; hint: string; recommended: boolean }[];

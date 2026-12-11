@@ -29,14 +29,10 @@ describe("ЭДВС по комплектации", () => {
     expect(kzGuide({ entitySet: EDVS })[0]).toMatchObject({ block: "склад", noPostings: true });
     expect(kzFlowPostingWarnings(EDVS, [])).toEqual([]);
     const create = { entitySet: EDVS, fields, date: args.date };
-    const preview = data(await f.call("write.document.create_document", create));
-    const doc = data(
-      await f.call("write.document.create_document", {
-        ...create,
-        confirm: true,
-        operationId: preview.operationId,
-      }),
-    );
+    expect((await f.call("write.document.create_document", create)).isError).toBe(true);
+    const { plan } = data(await f.call(READ, args));
+    const preview = data(await f.call(WRITE, { ...args, plan }));
+    const doc = data(await f.call(WRITE, { ...args, plan, confirm: true, operationId: preview.operationId }));
     expect(doc.ref).toBeTruthy();
     const patch = data(
       await f.call("write.document.update_document", {

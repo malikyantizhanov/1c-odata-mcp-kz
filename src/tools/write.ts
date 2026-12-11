@@ -1,3 +1,5 @@
+import { draftStatus } from "./edvs-source.js";
+import { EDVS } from "./edvs-plan.js";
 import { importEntities } from "./import-state.js";
 import { canRetryUnsent, importDifference, importFactFields } from "../odata/write-journal.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -697,13 +699,23 @@ const NOT_COPIED_DOC_FIELDS = [
   "DeletionMark",
   "DataVersion",
   "СсылочныйИдентификатор",
+  "IsFolder",
+  "Predefined",
+  "PredefinedDataName",
 ] as const;
 
 /**
  * Поля строк ТЧ, которые не копируем: идентификаторы строк связывают строку с
  * исходным документом и его «потомками» — в копии они должны быть своими.
  */
-const NOT_COPIED_ROW_FIELDS = ["Ref_Key", "ИдентификаторСтроки", "ИдентификаторРодительскойСтроки"] as const;
+const NOT_COPIED_ROW_FIELDS = [
+  "Ref_Key",
+  "Posted",
+  "DeletionMark",
+  "DataVersion",
+  "ИдентификаторСтроки",
+  "ИдентификаторРодительскойСтроки",
+] as const;
 
 /**
  * Готовит прочитанный документ к записи как нового: убирает служебные поля 1С,
@@ -718,9 +730,14 @@ export function stripForCopy(entity: Record<string, unknown>): Record<string, un
     if (Array.isArray(value)) {
       out[key] = value.map((row) => {
         if (!row || typeof row !== "object") return row;
-        const copy: Record<string, unknown> = { ...(row as Record<string, unknown>) };
-        for (const f of NOT_COPIED_ROW_FIELDS) delete copy[f];
-        return copy;
+        return Object.fromEntries(
+          Object.entries(row).filter(
+            ([field]) =>
+              !field.startsWith("odata.") &&
+              !field.includes("@") &&
+              !(NOT_COPIED_ROW_FIELDS as readonly string[]).includes(field),
+          ),
+        );
       });
       continue;
     }
@@ -1725,6 +1742,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           });
         }
         const common = { ...base, entitySet: entry.entitySet };
+        if (
+          entry.entitySet === EDVS &&
+          entry.refKey &&
+          !entry.check &&
+          ["succeeded", "executing", "outcome_unknown"].includes(entry.state)
+        )
+          return ok({ ...common, ...(await draftStatus(conn, entry)) });
         const importCreate =
           !!entry.refKey &&
           !entry.check &&
@@ -3527,14 +3551,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         ensurePublished(await conn.available(), entitySet);
         const guid = ref.replace(/[{}']/g, "");
         const source = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
-        const payload = stripForCopy(source);
+        const payload = { ...source };
         // changes — правки одним объектом (так их пишут модели): Date → дата копии, остальное — в реквизиты шапки.
         // Раньше ключ был неизвестен и молча отбрасывался: копии вставали «сегодня» с суммами образца (прод 17.11.2026).
         const { Date: changedDate, date: changedDay, ...changedFields } = changes ?? {};
         const changedWhen = changedDate ?? changedDay;
         payload["Date"] = docDate(date ?? (typeof changedWhen === "string" ? changedWhen : undefined));
-        payload["Posted"] = false;
-
         if (lines?.length) {
           const section = pickSection(
             {
@@ -3558,8 +3580,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             );
         }
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
-        Object.assign(payload, changedFields, fields ?? {});
-        return createOrPreview(conn, entitySet, payload, confirm);
+        const copy = stripForCopy({ ...payload, ...changedFields, ...fields });
+        return createOrPreview(conn, entitySet, { ...copy, Posted: false }, confirm);
       }),
   );
 

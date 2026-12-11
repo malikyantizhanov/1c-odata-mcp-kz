@@ -230,6 +230,14 @@ export function contractForParty(card: ODataEntity, party: unknown, org: unknown
   );
 }
 
+export function buyerContract(card: ODataEntity, party: unknown, org: unknown) {
+  return (
+    contractForParty(card, party, org) &&
+    !!normalizedRef(card.Owner_Key) &&
+    card.ВидДоговора === "СПокупателем"
+  );
+}
+
 export function supplierContract(card: ODataEntity, party: unknown, org: unknown) {
   return (
     contractForParty(card, party, org) &&
@@ -244,6 +252,7 @@ export async function saleSource(
   basis: ODataEntity,
   goods: unknown[],
   agreement: unknown,
+  chooseAgreement?: (invalid: boolean) => Promise<ODataEntity | undefined>,
 ) {
   const refs = [...new Set(goods.map(normalizedRef))].sort();
   const contractRef = normalizedRef(agreement);
@@ -256,14 +265,19 @@ export async function saleSource(
     throw new InputError(
       "Сверьте номенклатуру реализации. Среди строк есть услуга, группа или недействующий товар.",
     );
-  const contract = contracts.rows[0];
-  if (contract && !contractForParty(contract, basis.Контрагент_Key, basis.Организация_Key))
+  let contract = contracts.rows[0];
+  if (chooseAgreement && (!contract || !buyerContract(contract, basis.Контрагент_Key, basis.Организация_Key)))
+    contract = await chooseAgreement(!!contractRef);
+  if (
+    (contractRef && !contract) ||
+    (contract && !buyerContract(contract, basis.Контрагент_Key, basis.Организация_Key))
+  )
     throw new InputError(
       "Договор реализации недействителен или принадлежит другой стороне. Сверьте договор.",
     );
   const fingerprint = digest([
     saleBasisFingerprint(basis),
-    contractRef,
+    normalizedRef(contract?.Ref_Key),
     contract &&
       values(contract, [
         "Owner_Key",
@@ -287,6 +301,16 @@ export function importBasisFingerprint(receipt: ODataEntity, items: ODataEntity[
       .map((item) => [stringOf(item.Ref_Key).toLowerCase(), stringOf(item.КодТНВЭД)])
       .sort(([a], [b]) => a!.localeCompare(b!)),
   ]);
+}
+
+export function importBasisState(basis: ODataEntity, items: ODataEntity[]) {
+  const current = importBasisFingerprint(basis, items);
+  // Привязка переносит согласованную ТОРГ-12 в комментарий. До привязки её номер мог быть только в файле.
+  const withIncomingSnt = basis.ВидВходящегоДокумента === "СНТ" && !!invoiceIdentity(basis);
+  return {
+    current,
+    beforeLink: withIncomingSnt ? importBasisFingerprint({ ...basis, Комментарий: "" }, items) : undefined,
+  };
 }
 
 export function sntFingerprint(doc: ODataEntity, header: string[]) {

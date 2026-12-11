@@ -1,3 +1,4 @@
+import { buyerContract } from "./import-state.js";
 import { z } from "zod";
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
@@ -92,9 +93,7 @@ export async function editSaleDraft(conn: Connection, source: Row, changes: Chan
       "Catalog_ДоговорыКонтрагентов",
       "saleContract",
       "Какой договор этого покупателя указать?",
-      (r) =>
-        (!usable(r.Организация_Key) || r.Организация_Key === source.Организация_Key) &&
-        (!r.ВидДоговора || r.ВидДоговора === "СПокупателем"),
+      (r) => buyerContract(r, source.Контрагент_Key, source.Организация_Key),
       false,
       cmp("Owner_Key", "eq", odataGuid(str(source.Контрагент_Key))),
       changes.contract,
@@ -220,6 +219,7 @@ export async function editSaleDraft(conn: Connection, source: Row, changes: Chan
       const amount = money(price * qty),
         vat = money((amount * vatPercent(name)) / 100);
       goods.push({
+        ...base,
         Номенклатура_Key: product.Ref_Key,
         ЕдиницаИзмерения_Key: unitRef,
         Коэффициент: factor,

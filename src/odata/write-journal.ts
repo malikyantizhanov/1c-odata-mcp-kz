@@ -171,6 +171,29 @@ export class WriteOperationJournal {
     return (await this.pending()).find((entry) => keys.has(entry.importKey ?? entry.importClaim ?? ""));
   }
 
+  private approvalPath(ref: string) {
+    return join(this.directory, "snt-" + keyHash([ref.toLowerCase()]) + ".approval");
+  }
+
+  /** Один согласованный снимок на записанный Ref_Key, даже после очистки журнала операций. */
+  async sntApproval(ref: string): Promise<JournalEntry | undefined> {
+    try {
+      const entry: JournalEntry = JSON.parse(await readFile(this.approvalPath(ref), "utf8"));
+      if (
+        entry.database !== this.database ||
+        entry.refKey?.toLowerCase() !== ref.toLowerCase() ||
+        !entry.agreedFingerprint
+      )
+        throw new InputError("Не удалось проверить согласованный снимок СНТ.");
+      return entry;
+    } catch (error) {
+      if (!isNodeError(error, "ENOENT")) throw error;
+    }
+    return (await this.pending()).find(
+      (e) => e.series && e.agreedFingerprint && e.refKey?.toLowerCase() === ref.toLowerCase(),
+    );
+  }
+
   async pendingImportBases(org: string) {
     const prefix = org.toLowerCase() + "/";
     return (await this.pending())
@@ -642,6 +665,18 @@ export class WriteOperationJournal {
       await handle.close();
     }
     try {
+      if (
+        entry.state === "succeeded" &&
+        entry.series &&
+        entry.agreedFingerprint &&
+        entry.refKey &&
+        entry.result?.Ref_Key?.toLowerCase() === entry.refKey.toLowerCase()
+      ) {
+        // Первый согласованный снимок неизменен. Журнал подтверждений и резерв номера живут своим сроком.
+        await link(temporaryPath, this.approvalPath(entry.refKey)).catch((error: unknown) => {
+          if (!isNodeError(error, "EEXIST")) throw error;
+        });
+      }
       await rename(temporaryPath, path);
       const directoryHandle = await open(dirname(path), "r").catch(() => undefined);
       if (directoryHandle) {

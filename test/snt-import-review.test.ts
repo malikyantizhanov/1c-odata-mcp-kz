@@ -60,8 +60,14 @@ it("one live SNT per receipt even when the polymorphic OData filter silently mis
   ).toEqual(["5"]);
 });
 
-it("a sale after an import uses the earlier sale sample for the same partner", async () => {
+function saleStore() {
   const store = importStore();
+  store.Catalog_ДоговорыКонтрагентов![0]!.ВидДоговора = "СПокупателем";
+  return store;
+}
+
+it("a sale after an import uses the earlier sale sample for the same partner", async () => {
+  const store = saleStore();
   const saleRef = id(801);
   store[SALE] = [
     {
@@ -559,7 +565,7 @@ it("accepts an unambiguous article before a size in a waybill line", async () =>
 });
 
 it("rejects an explicitly supplied import sample for a sale, and an outgoing sample with the wrong parties", async () => {
-  const store = importStore(),
+  const store = saleStore(),
     sample = store[SNT]![0]!,
     receipt = store[RECEIPT]![0]!,
     saleRef = id(880);
@@ -824,7 +830,7 @@ it("after a real lost create response the journal replays the approved amount an
 });
 
 it("preserves continuous sale SNT numbering when its example has two sections", async () => {
-  const store = importStore();
+  const store = saleStore();
   const saleSet = "Document_РеализацияТоваровУслуг";
   const saleRef = id(987);
   store[saleSet] = [
@@ -1660,6 +1666,12 @@ it.each([16, 0])(
   "sale and purchase keep 16 percent even if the sale sample used %s percent",
   async (sampleRate) => {
     const store = importStore();
+    const buyerAgreement = {
+      ...store.Catalog_ДоговорыКонтрагентов![0],
+      Ref_Key: id(745),
+      ВидДоговора: "СПокупателем",
+    };
+    store.Catalog_ДоговорыКонтрагентов!.push(buyerAgreement);
     const sale = "Document_РеализацияТоваровУслуг",
       ref = id(741);
     const receipt = store[RECEIPT]![0]!;
@@ -1667,7 +1679,7 @@ it.each([16, 0])(
       {
         ...receipt,
         Ref_Key: ref,
-        ДоговорКонтрагента_Key: CONTRACT,
+        ДоговорКонтрагента_Key: buyerAgreement.Ref_Key,
         ВидОперации: "Реализация",
         Организация_Key: ORG,
         Контрагент_Key: BUYER,
@@ -2134,7 +2146,7 @@ it.each(["ГрузополучательИдентификатор", "Грузо
 );
 
 function saleFixture() {
-  const store = importStore(),
+  const store = saleStore(),
     source = store[RECEIPT]![0]!,
     ref = id(5102);
   const sale: Row = {
@@ -2688,7 +2700,7 @@ describe("СНТ по реализации и реквизиты поставщ�
   const saleTool = "write.snt.create_draft",
     saleSet = "Document_РеализацияТоваровУслуг";
   function fixture() {
-    const store = importStore(),
+    const store = saleStore(),
       ref = id(6210);
     const sale: Row = {
       ...structuredClone(store[RECEIPT]![0]),
@@ -3490,7 +3502,7 @@ describe("Сверка поставки и подтверждение черно
   }
 
   function saleFixture() {
-    const store = importStore();
+    const store = saleStore();
     const sale: Row = {
       ...structuredClone(store[RECEIPT]![0]),
       Ref_Key: id(7201),
@@ -4109,7 +4121,7 @@ describe("Исправление согласуемой СНТ и повторн
   }
 
   function saleFixture() {
-    const store = importStore();
+    const store = saleStore();
     const sale: Row = {
       ...structuredClone(store[RECEIPT]![0]),
       Ref_Key: id(8201),
@@ -4365,7 +4377,7 @@ describe("Исправление согласуемой СНТ и повторн
     "a requested change to an already populated field is reviewed or applied (%s)",
     async (kind) => {
       const { store, args: saleArgs } = saleFixture();
-      const f = fake1C({ store, honorSelect: true });
+      const f = fake1C({ store: kind === "sale" ? store : importStore(), honorSelect: true });
       const newWarehouse = id(8216);
       f.store.Catalog_Склады = [
         { Ref_Key: newWarehouse, Description: "Дополнительный склад", Организация_Key: ORG },
@@ -5165,4 +5177,542 @@ describe("Реквизиты текущей отгрузки и первички
       expect(f.posts).toHaveLength(0);
     },
   );
+});
+
+describe("СНТ по согласованной поставке", () => {
+  const saleSet = "Document_РеализацияТоваровУслуг";
+  const saleTool = "write.snt.create_draft";
+  const importTool = "write.snt.create_import_draft";
+
+  function data(r: CallToolResult): Row {
+    expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+    return r.structuredContent as Row;
+  }
+
+  function rows(doc: Row, field: string) {
+    return doc[field] as Row[];
+  }
+
+  function saleBase(saleRef = id(9101)) {
+    const store = importStore();
+    Object.assign(store.Catalog_ДоговорыКонтрагентов![0]!, {
+      ВидДоговора: "СПокупателем",
+      ДатаДоговора: "2026-01-01T00:00:00",
+    });
+    const sale: Row = {
+      ...structuredClone(store[RECEIPT]![0]),
+      Ref_Key: saleRef,
+      СуммаДокумента: 81.2,
+      ВидОперации: "ПродажаТоваровУслуг",
+      ВидОперацииСНТ: "Реализация",
+      УчитыватьНДС: true,
+      СуммаВключаетНДС: true,
+    };
+    (sale.Товары as Row[]).forEach((r, i) =>
+      Object.assign(r, { Сумма: i ? 46.4 : 34.8, СуммаНДС: i ? 6.4 : 4.8, СтавкаНДС_Key: VAT16 }),
+    );
+    const sample: Row = {
+      ...structuredClone(store[SNT]![0]),
+      Ref_Key: id(9102),
+      Статус: "Подтвержден",
+      ВидОперации: "Реализация",
+      ВидВвоза: "",
+      ДокументОснование: id(9103),
+      ДокументОснование_Type: "StandardODATA." + saleSet,
+      Поставщик: ORG,
+      Грузоотправитель: ORG,
+      Получатель: BUYER,
+      Грузополучатель: BUYER,
+      Поставщик_Type: "StandardODATA.Catalog_Организации",
+      Грузоотправитель_Type: "StandardODATA.Catalog_Организации",
+      Получатель_Type: "StandardODATA.Catalog_Контрагенты",
+      Грузополучатель_Type: "StandardODATA.Catalog_Контрагенты",
+    };
+    store[saleSet] = [sale];
+    store[SNT]!.push(sample);
+    const f = fake1C({ store, honorSelect: true });
+    return { f, sale, sample, args: { basisRef: sale.Ref_Key, date: on, answers: {} } };
+  }
+
+  type Fake = ReturnType<typeof fake1C>;
+  async function save(f: Fake, tool: string, args: Row) {
+    const pre = data(await f.call(tool, args));
+    expect(pre.operationId, JSON.stringify(pre.questions || pre.problem)).toBeTruthy();
+    const result = data(await f.call(tool, { ...args, confirm: true, operationId: pre.operationId }));
+    expect(result.problem).toBeUndefined();
+    return result;
+  }
+
+  async function delayFirst(f: Fake, args: Row) {
+    const pre = data(await f.call(importTool, args));
+    const send = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+    let deliver: (() => Promise<unknown>) | undefined;
+    vi.spyOn(f.conn.client, "request").mockImplementation(async (...q) => {
+      if (!deliver && q[1] === "POST" && q[0].startsWith(SNT + "?")) {
+        deliver = () => send(...q);
+        throw new Error("Запрос принят, доставка в 1С задержана");
+      }
+      return send(...q);
+    });
+    const result = await f.call(importTool, { ...args, confirm: true, operationId: pre.operationId });
+    expect(result.isError || result.structuredContent?.problem).toBeTruthy();
+    expect(deliver).toBeDefined();
+    return deliver!;
+  }
+
+  it.each(["queued", "already saved"])(
+    "the replacement of the same waybill with a corrected incoming number does not create two SNTs (%s)",
+    async (when) => {
+      const f = importBase();
+      const original = f.store[RECEIPT]![0]!;
+      Object.assign(original, { НомерВходящегоДокумента: "Т-18", ДатаВходящегоДокумента: on });
+      const args = { ...draftArgs, inspectExisting: true, answers: {} };
+      const deliver = when === "queued" ? await delayFirst(f, args) : undefined;
+      if (!deliver) await save(f, importTool, args);
+      const copy = {
+        ...structuredClone(original),
+        Ref_Key: id(9201),
+        Number: "00000000079",
+        НомерВходящегоДокумента: "Т-19",
+      };
+      Object.assign(original, { DeletionMark: true, Posted: false });
+      f.store[RECEIPT]!.push(copy);
+      const next = { ...args, basisRef: copy.Ref_Key };
+      const reply = await f.call(importTool, next);
+      if (!reply.isError && !reply.structuredContent?.problem && reply.structuredContent?.operationId)
+        await f.call(importTool, {
+          ...next,
+          operationId: reply.structuredContent.operationId,
+          confirm: true,
+        });
+      if (deliver) await deliver().catch((e: Error) => expect(e.message).toMatch(/Ref_Key уже существует/));
+      const docs = f.store[SNT]!.filter((r) =>
+        [basisRef, copy.Ref_Key].includes(String(r.ДокументОснование)),
+      );
+      expect(docs.map((r) => [r.НомерСНТ, r.ДокументОснование])).toHaveLength(1);
+    },
+  );
+
+  it("one unrelated pending import must allow a distinct shipment from the same supplier", async () => {
+    const f = importBase();
+    const old = f.store[RECEIPT]![0]!;
+    Object.assign(old, {
+      НомерВходящегоДокумента: "",
+      ДатаВходящегоДокумента: "",
+      Date: "2025-02-11T12:00:00",
+    });
+    const args = { ...draftArgs, inspectExisting: true, answers: {} };
+    const deliver = await delayFirst(f, args);
+    const doc: Row = {
+      ...structuredClone(old),
+      Ref_Key: id(9202),
+      Number: "00000000080",
+      Date: on + "T12:00:00",
+      НомерВходящегоДокумента: "Н-41",
+      ДатаВходящегоДокумента: on,
+      СуммаДокумента: 40,
+      Товары: [{ ...rows(old, "Товары")[1], LineNumber: 1 }],
+    };
+    const contract = { ...f.store.Catalog_ДоговорыКонтрагентов![0], Ref_Key: id(9203), НомерДоговора: "Д-2" };
+    f.store.Catalog_ДоговорыКонтрагентов!.push(contract);
+    doc.ДоговорКонтрагента_Key = contract.Ref_Key;
+    f.store[RECEIPT]!.push(doc);
+    Object.assign(old, { DeletionMark: true, Posted: false });
+    const newer = {
+      ...args,
+      basisRef: doc.Ref_Key,
+      weights: [{ line: 1, grossKg: 3.5 }],
+      answers: {
+        ["snt.f9." + basisRef]: "Отдельная поставка",
+        "snt.ДоговорПоставкиУсловияОплаты": "Перевод",
+        "snt.ДоговорПоставкиУсловияПоставки": "FCA",
+        "snt.ДоговорПоставкиДата": on,
+      },
+    };
+    const clean = fake1C({ store: structuredClone(f.store), honorSelect: true });
+    const control = data(await clean.call(importTool, newer));
+    expect(control.operationId, JSON.stringify([control.questions, control.problem])).toBeTruthy();
+    const before = await f.call(importTool, newer);
+    await deliver();
+    expect(before.structuredContent?.operationId, JSON.stringify(before.content)).toBeTruthy();
+  });
+
+  it("two separate deliveries with equal lines on the same day remain distinguishable when the archive lacks a waybill number", async () => {
+    const f = importBase();
+    const old = f.store[RECEIPT]![0]!;
+    Object.assign(old, { НомерВходящегоДокумента: "", ДатаВходящегоДокумента: "" });
+    const args = { ...draftArgs, inspectExisting: true, answers: {} };
+    await save(f, importTool, args);
+    const next = {
+      ...structuredClone(old),
+      Ref_Key: id(9288),
+      Number: "00000000080",
+      НомерВходящегоДокумента: "Н-41",
+      ДатаВходящегоДокумента: on,
+    };
+    Object.assign(old, { DeletionMark: true, Posted: false });
+    f.store[RECEIPT]!.push(next);
+    const request = { ...args, basisRef: next.Ref_Key };
+    const ask = data(await f.call(importTool, request));
+    const key = "snt.f9." + basisRef;
+    expect(ask.questions, JSON.stringify([ask.note, ask.problem])).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: key })]),
+    );
+    const saved = await save(f, importTool, { ...request, answers: { [key]: "Отдельная поставка" } });
+    expect(f.store[SNT]!.find((r) => r.Ref_Key === saved.ref)?.ДокументОснование).toBe(next.Ref_Key);
+  });
+
+  it("changing only the price preserves the actual net and gross mass of a sale line", async () => {
+    const { f, sale, args } = saleBase();
+    Object.assign(rows(sale, "Товары")[0]!, { ВесНетто: 6, ВесБрутто: 7 });
+    rows(f.store[SNT]!.at(-1)!, "ТоварыВС")[0]!.ВесБрутто = 18;
+    const request = { ...args, edits: { lines: [{ line: 1, price: 12 }, { line: 2 }] } };
+    const result = await save(f, saleTool, request);
+    const doc = f.store[SNT]!.find((r) => r.Ref_Key === result.ref)!;
+    expect(rows(doc, "ТоварыВС")[0]).toMatchObject({ Количество: 3, Цена: 12, ВесНетто: 6, ВесБрутто: 7 });
+  });
+
+  it("a normal repeat catches a corrected gross mass of the current sale", async () => {
+    const { f, sale, args, sample } = saleBase();
+    Object.assign(rows(sale, "Товары")[0]!, { ВесНетто: 6, ВесБрутто: 7 });
+    rows(sample, "ТоварыВС")[0]!.ВесБрутто = 18;
+    const result = await save(f, saleTool, args);
+    const actual = f.store[SNT]!.find((r) => r.Ref_Key === result.ref)!;
+    expect(rows(actual, "ТоварыВС")[0]!.ВесБрутто).toBe(7);
+    rows(sale, "Товары")[0]!.ВесБрутто = 9;
+    const repeated = data(await f.call(saleTool, args));
+    expect(repeated.problem, JSON.stringify([repeated.note, repeated.ref])).toBeTruthy();
+  });
+
+  it.each(["sale", "import"])(
+    "reopening a saved tariff correction on an unchanged basis is truthful (%s)",
+    async (kind) => {
+      const sale = saleBase();
+      const f = kind === "sale" ? sale.f : importBase();
+      const tool = kind === "sale" ? saleTool : importTool;
+      const args = kind === "sale" ? sale.args : { ...draftArgs, inspectExisting: true, answers: {} };
+      const item = f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!;
+      const key = "snt.line.1." + (kind === "sale" ? vsRef : String(item.Артикул)) + ".tariff";
+      const changed = { ...args, answers: { [key]: "3922900000" } };
+      const result = await save(f, tool, changed);
+      const doc = f.store[SNT]!.find((r) => r.Ref_Key === result.ref)!;
+      expect(rows(doc, "ТоварыВС")[0]!.КодТНВЭД).toBe("3922900000");
+      const repeat = data(await f.call(tool, args));
+      expect(repeat.ref).toBe(result.ref);
+      expect(repeat.problem).toBeUndefined();
+    },
+  );
+
+  it.each(["catalogue", "saved row"])(
+    "a regular import repeat reports an unapproved tariff change in the %s",
+    async (which) => {
+      const f = importBase();
+      const args = { ...draftArgs, inspectExisting: true, answers: {} };
+      const done = await save(f, importTool, args);
+      if (which === "catalogue") f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!.КодТНВЭД = "3922900000";
+      else
+        rows(
+          f.store[SNT]!.find((r) => r.Ref_Key === done.ref)!,
+          "ТоварыВС",
+        )[0]!.КодТНВЭД = "3922900000";
+      const checked = data(await f.call(importTool, args));
+      expect(checked.problem, JSON.stringify([checked.note, checked.ref])).toBeTruthy();
+    },
+  );
+
+  it.each(["catalogue", "saved row"])(
+    "an unchecked tariff mismatch cannot be rubber-stamped by a new link confirmation (%s)",
+    async (which) => {
+      const f = importBase();
+      const request = { ...draftArgs, inspectExisting: true, answers: {} };
+      const made = await save(f, importTool, request);
+      const doc = f.store[SNT]!.find((r) => r.Ref_Key === made.ref)!;
+      if (which === "catalogue") f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!.КодТНВЭД = "3922900000";
+      else rows(doc, "ТоварыВС")[0]!.КодТНВЭД = "3922900000";
+      const pre = data(await f.call(importTool, request));
+      if (pre.problem) return;
+      const link = "write.snt.link_import_receipt";
+      const selected = {
+        basisRef,
+        sntRef: made.ref,
+        expectedSnt: pre.sntFingerprint,
+        expectedReceipt: pre.basisFingerprint,
+      };
+      const check = await f.call(link, selected);
+      if (check.isError || check.structuredContent?.problem) return;
+      await f.call(link, { ...selected, confirm: true, operationId: check.structuredContent?.operationId });
+      const receipt = f.store[RECEIPT]![0]!;
+      expect([receipt.ВидВходящегоДокумента, receipt.НомерВходящегоДокумента, receipt.Posted]).not.toEqual([
+        "СНТ",
+        doc.НомерСНТ,
+        true,
+      ]);
+    },
+  );
+
+  it("a supplier-only agreement in the sale does not silently become the supply contract of an outgoing SNT", async () => {
+    const { f, args } = saleBase();
+    const supplierOnly = f.store.Catalog_ДоговорыКонтрагентов![0]!;
+    supplierOnly.ВидДоговора = "СПоставщиком";
+    const pre = await f.call(saleTool, args);
+    if (pre.isError || !pre.structuredContent?.operationId || pre.structuredContent?.problem) return;
+    const saved = await f.call(saleTool, {
+      ...args,
+      confirm: true,
+      operationId: pre.structuredContent.operationId,
+    });
+    const actual = f.store[SNT]!.find((r) => r.Ref_Key === saved.structuredContent?.ref);
+    expect(
+      actual?.ДоговорПоставки_Key,
+      JSON.stringify([actual?.НомерСНТ, actual?.ДоговорПоставкиНомер, supplierOnly.ВидДоговора]),
+    ).not.toBe(supplierOnly.Ref_Key);
+  });
+
+  it("a sale without a contract offers the accountant a choice between the two buyer agreements", async () => {
+    const { f, sale, sample, args } = saleBase();
+    delete sale.ДоговорКонтрагента_Key;
+    const contracts = f.store.Catalog_ДоговорыКонтрагентов!;
+    contracts.push({ ...contracts[0], Ref_Key: id(9278), НомерДоговора: "Д-новый" });
+    sample.ДоговорПоставки_Key = CONTRACT;
+    const pre = data(await f.call(saleTool, args));
+    if (!pre.problem && pre.operationId) {
+      const saved = data(await f.call(saleTool, { ...args, confirm: true, operationId: pre.operationId }));
+      const document = f.store[SNT]!.find((r) => r.Ref_Key === saved.ref);
+      expect(document, JSON.stringify(saved.problem)).toBeDefined();
+      expect(document?.ДоговорПоставки_Key, JSON.stringify(document?.ДоговорПоставкиНомер)).not.toBe(
+        CONTRACT,
+      );
+    }
+    expect(pre.questions, JSON.stringify(pre.problem)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ allow_custom: true })]),
+    );
+  });
+
+  it.each([
+    ["sale", "filled"],
+    ["import", "filled"],
+    ["sale", "answered"],
+    ["import", "answered"],
+  ])("an explicit origin correction survives confirmation (%s, %s)", async (kind, mode) => {
+    const sale = saleBase();
+    const f = kind === "sale" ? sale.f : importBase();
+    const item = f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!;
+    const args = kind === "sale" ? sale.args : { ...draftArgs, inspectExisting: true };
+    const key = "snt.line.1." + (kind === "sale" ? vsRef : String(item.Артикул)) + ".origin";
+    const tool = kind === "sale" ? saleTool : importTool;
+    const historical = f.store[SNT]!.flatMap((r) => rows(r, "ТоварыВС"));
+    if (mode === "answered") for (const row of historical) delete row.ПризнакПроисхождения;
+    const first = data(await f.call(tool, { ...args, answers: {} }));
+    const request = { ...args, answers: { [key]: "3" } };
+    if (mode === "answered") {
+      expect(first.questions).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: key, allow_custom: true })]),
+      );
+      const answered = data(await f.call(tool, request));
+      expect(rows(answered.payload as Row, "ТоварыВС")[0]!.ПризнакПроисхождения).toBe("3");
+      for (const row of historical) row.ПризнакПроисхождения = "2";
+    } else {
+      expect(rows(first.payload as Row, "ТоварыВС")[0]!.ПризнакПроисхождения).toBe("2");
+    }
+    const saved = await save(f, tool, request);
+    const actual = f.store[SNT]!.find((r) => r.Ref_Key === saved.ref)!;
+    expect(rows(actual, "ТоварыВС")[0]!.ПризнакПроисхождения).toBe("3");
+  });
+
+  it("an ordinary new request recognises the already agreed sale address", async () => {
+    const { f, sale, args } = saleBase();
+    sale.АдресДоставки = "Головной офис";
+    const doc = await save(f, saleTool, { ...args, answers: { "snt.АдресДоставки": "Площадка Б" } });
+    const repeat = data(await f.call(saleTool, args));
+    expect(repeat.ref).toBe(doc.ref);
+    expect(repeat.problem).toBeUndefined();
+  });
+
+  it("provides public connector replies for an accountant spelling out the date and commodity code", async () => {
+    const records: Record<string, unknown> = {};
+    for (const kind of ["date", "tariff"]) {
+      const { f, args } = saleBase();
+      if (kind === "date") delete f.store.Catalog_ДоговорыКонтрагентов![0]!.ДатаДоговора;
+      else f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!.КодТНВЭД = "3922";
+      const key = kind === "date" ? "snt.contractDate" : "snt.line.1." + vsRef + ".tariff";
+      const plain = kind === "date" ? "Договор от 13.03.2026" : "3922 90 000 0";
+      const normalized = kind === "date" ? "13.03.2026" : "3922900000";
+      const initial = data(await f.call(saleTool, args));
+      const typed = data(await f.call(saleTool, { ...args, answers: { [key]: plain } }));
+      const clean = data(await f.call(saleTool, { ...args, answers: { [key]: normalized } }));
+      expect(initial.questions).toMatchObject([{ id: key, allow_custom: true }]);
+      expect(clean.operationId).toBeTruthy();
+      expect(f.posts).toHaveLength(0);
+      let history, option;
+      if (kind === "date") {
+        option = ((initial.questions as Row[])[0]!.options as Row[])[0]!.id;
+        const argsWithDate = { ...args, answers: { [key]: option } };
+        history = data(await f.call(saleTool, argsWithDate));
+        const saved = await save(f, saleTool, argsWithDate);
+        const actual = f.store[SNT]!.find((r) => r.Ref_Key === saved.ref)!;
+        expect(actual.ДоговорПоставкиДата).toBe(option + "T00:00:00");
+      }
+      records[kind] = { initial, typed, clean, key, plain, normalized, history, option };
+    }
+    if (process.env.SNT_REVIEW10_FORMS) console.log("@@SNT10 " + JSON.stringify(records));
+  });
+
+  it("binds origin, the buyer agreement and the separate shipment to their form questions", async () => {
+    const cases: Record<string, Row> = {};
+    for (const c of ["sale origin", "import origin", "contract choice", "separate shipment"]) {
+      const inbound = c === "import origin" || c === "separate shipment";
+      const sale = saleBase();
+      const f = inbound ? importBase() : sale.f;
+      const tool = inbound ? importTool : saleTool;
+      const args: Row = inbound ? { ...draftArgs, inspectExisting: true, answers: {} } : sale.args;
+      let key: string, value: string;
+      if (c === "contract choice") {
+        delete sale.sale.ДоговорКонтрагента_Key;
+        const agreements = f.store.Catalog_ДоговорыКонтрагентов!;
+        agreements.push({
+          ...agreements[0],
+          Ref_Key: id(9304),
+          НомерДоговора: "Д-второй",
+          Description: "Договор второй",
+        });
+        key = "snt.saleContract";
+        value = String(agreements.at(-1)!.Ref_Key);
+      } else if (c === "separate shipment") {
+        const old = f.store[RECEIPT]![0]!;
+        delete old.НомерВходящегоДокумента;
+        await save(f, tool, args);
+        const current = {
+          ...structuredClone(old),
+          Ref_Key: id(9331),
+          Number: "00081",
+          НомерВходящегоДокумента: "И-81",
+          ДатаВходящегоДокумента: on,
+        };
+        Object.assign(old, { DeletionMark: true, Posted: false });
+        f.store[RECEIPT]!.push(current);
+        args.basisRef = current.Ref_Key;
+        key = "snt.f9." + basisRef;
+        value = "Отдельная поставка";
+      } else {
+        for (const sample of f.store[SNT]!)
+          for (const row of rows(sample, "ТоварыВС")) delete row.ПризнакПроисхождения;
+        const item = f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!;
+        key = "snt.line.1." + (inbound ? item.Артикул : vsRef) + ".origin";
+        value = "4";
+      }
+      const first = data(await f.call(tool, args));
+      const question = (first.questions as Row[]).find((q) => q.id === key)!;
+      expect(question.allow_custom).toBe(true);
+      const option = (question.options as Row[]).find((o) => o.id === value)!;
+      const next = data(await f.call(tool, { ...args, answers: { [key]: value } }));
+      expect(next.questions).toBeUndefined();
+      expect(next.operationId).toBeTruthy();
+      const actual = next.payload as Row;
+      if (c.endsWith("origin")) expect(rows(actual, "ТоварыВС")[0]!.ПризнакПроисхождения).toBe(value);
+      if (c === "contract choice") expect(actual.ДоговорПоставки_Key).toBe(value);
+      if (c === "separate shipment") expect(actual.ДокументОснование).toBe(args.basisRef);
+      cases[c] = { first, next, key, value, text: option.label, inbound };
+    }
+    if (process.env.SNT_REVIEW10_SELECTIONS) console.log("@@SNT_SELECTIONS " + JSON.stringify(cases));
+  });
+
+  it("a delayed F9 replacement with reordered lines and a new invoice number waits for identification", async () => {
+    const f = importBase();
+    const old = f.store[RECEIPT]![0]!;
+    Object.assign(old, { НомерВходящегоДокумента: "Б-12", ДатаВходящегоДокумента: on });
+    const request = { ...draftArgs, inspectExisting: true, answers: {} };
+    const deliver = await delayFirst(f, request);
+    const copy = {
+      ...structuredClone(old),
+      Ref_Key: id(9350),
+      НомерВходящегоДокумента: "Б-12/И",
+      СуммаДокумента: 80,
+    };
+    const goods = rows(copy, "Товары").reverse();
+    Object.assign(goods[1]!, { Количество: 4, Сумма: 40 });
+    Object.assign(old, { DeletionMark: true, Posted: false });
+    f.store[RECEIPT]!.push(copy);
+    const fixed = { ...request, basisRef: copy.Ref_Key };
+    expect(data(await f.call(importTool, fixed)).questions).toMatchObject([{ id: "snt.f9." + basisRef }]);
+    await deliver();
+    const again = await f.call(importTool, {
+      ...fixed,
+      answers: { ["snt.f9." + basisRef]: "Та же поставка" },
+    });
+    expect(again.structuredContent).toMatchObject({
+      existing: true,
+      ready: false,
+      existingSnt: { basisRef },
+      problem: expect.any(String),
+    });
+    expect(f.posts.filter((p) => p.set === SNT)).toHaveLength(1);
+  });
+
+  it("a direct link notices a tariff changed after its own preview", async () => {
+    const f = importBase();
+    const saved = await save(f, importTool, { ...draftArgs, inspectExisting: true, answers: {} });
+    const args = { basisRef, sntRef: saved.ref };
+    const link = "write.snt.link_import_receipt";
+    const preview = data(await f.call(link, args));
+    f.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!.КодТНВЭД = "3922900000";
+    const result = await f.call(link, { ...args, confirm: true, operationId: preview.operationId });
+    expect(result.isError || result.structuredContent?.problem).toBeTruthy();
+    expect(f.store[RECEIPT]![0]!.ВидВходящегоДокумента).not.toBe("СНТ");
+  });
+
+  it("keeps the gross mass of each source line after reordering and repricing the sale draft", async () => {
+    const { sale, f, args } = saleBase();
+    Object.assign(rows(sale, "Товары")[1]!, { ВесНетто: 2.75, ВесБрутто: 3.25 });
+    const result = await save(f, saleTool, {
+      ...args,
+      edits: { lines: [{ line: 2, price: 19 }, { line: 1 }] },
+    });
+    const doc = f.store[SNT]!.find((r) => r.Ref_Key === result.ref)!;
+    const section = [...rows(doc, "ТоварыВС"), ...rows(doc, "ТоварыЭкспортныйКонтроль")];
+    expect(section.find((r) => r.Товар === rows(sale, "Товары")[1]!.Номенклатура_Key)).toMatchObject({
+      ВесНетто: 2.75,
+      ВесБрутто: 3.25,
+    });
+  });
+  it("checks an agreed tariff and address after restart and cleanup of the completed operation", async () => {
+    const { f, args, sale } = saleBase();
+    sale.АдресДоставки = "Основной склад";
+    const tariff = "snt.line.1." + vsRef + ".tariff";
+    const saved = await save(f, saleTool, {
+      ...args,
+      answers: { [tariff]: "3922900000", "snt.АдресДоставки": "Склад Б" },
+    });
+    const restarted = fake1C({ store: f.store, honorSelect: true });
+    await cp(f.conn.behavior.writeJournalDir, restarted.conn.behavior.writeJournalDir, { recursive: true });
+    const [folder] = await readdir(restarted.conn.behavior.writeJournalDir);
+    const directory = join(restarted.conn.behavior.writeJournalDir, folder!);
+    for (const name of await readdir(directory)) if (name.endsWith(".json")) await rm(join(directory, name));
+    const repeat = data(await restarted.call(saleTool, args));
+    expect(repeat.ref).toBe(saved.ref);
+    expect(repeat.problem).toBeUndefined();
+    restarted.store[ITEM]!.find((r) => r.Ref_Key === vsRef)!.КодТНВЭД = "3922900000";
+    expect(data(await restarted.call(saleTool, args)).problem).toBeTruthy();
+    expect(restarted.posts).toHaveLength(0);
+  });
+
+  it("a buyer contract converted to a supplier agreement between approval and confirmation cannot be posted", async () => {
+    const { f, args } = saleBase();
+    const pre = data(await f.call(saleTool, args));
+    expect(pre.operationId).toBeTruthy();
+    f.store.Catalog_ДоговорыКонтрагентов![0]!.ВидДоговора = "СПоставщиком";
+    const outcome = await f.call(saleTool, { ...args, confirm: true, operationId: pre.operationId });
+    expect(
+      outcome.isError || outcome.structuredContent?.problem || outcome.structuredContent?.questions,
+    ).toBeTruthy();
+    expect(f.posts.filter((p) => p.set === SNT)).toHaveLength(0);
+  });
+  it("reports a different origin requested after recording the sale without creating a second SNT", async () => {
+    const { f, args } = saleBase();
+    const key = "snt.line.1." + vsRef + ".origin";
+    const saved = await save(f, saleTool, { ...args, answers: { [key]: "4" } });
+    const again = data(await f.call(saleTool, { ...args, answers: { [key]: "3" } }));
+    expect(again.ref).toBe(saved.ref);
+    expect(again.problem).toMatch(/признак происхождения/i);
+    expect(f.store[SNT]!.filter((row) => row.Ref_Key === saved.ref)).toHaveLength(1);
+  });
 });

@@ -330,6 +330,10 @@ export class ODataClient {
     return entry ? importDifference(entry, actual) : undefined;
   }
 
+  matchesFirstReceiptPreview(id: string) {
+    return this.writeJournal.matchesFirstReceiptPreview(id);
+  }
+
   /** Запись журнала операции записи (для write.operation.status). */
   operationEntry(operationId: string) {
     return this.writeJournal.lookup(operationId);

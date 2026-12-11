@@ -1,12 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import { createServer } from "../src/mcp/server.js";
 import { BUYER, CONTRACT, ORG, SERVICE, baseStore, fake1C, id, type Row } from "./support/fake-1c.js";
+
+// Укажите RECEIPT_REVIEW_BACKEND для проверки реальных сценариев и тела POST на теге.
+const backend = process.env.RECEIPT_REVIEW_BACKEND;
+const integration = it.runIf(Boolean(backend));
+if (!backend) process.stderr.write("Межрепозиторные проверки пропущены: укажите RECEIPT_REVIEW_BACKEND.\n");
 
 function document(n: number): Row {
   return {
@@ -468,6 +472,11 @@ async function receipt(publishedLayout = true, separateTaxArticle = false, withD
         IsFolder: false,
       })),
       ChartOfAccounts_Типовой: [
+        {
+          Ref_Key: id(791),
+          Code: "8110",
+          ExtDimensionTypes: [{ LineNumber: "1", ExtDimensionType_Key: id(772) }],
+        },
         { Ref_Key: id(783), Code: "3310" },
         { Ref_Key: id(784), Code: "1610" },
         {
@@ -493,6 +502,7 @@ async function receipt(publishedLayout = true, separateTaxArticle = false, withD
         ? {
             ChartOfCharacteristicTypes_ВидыСубконтоТиповые: [
               { Ref_Key: id(770), Description: "Статьи затрат", DeletionMark: false },
+              { Ref_Key: id(772), Description: "Номенклатурные группы", DeletionMark: false },
               { Ref_Key: id(771), Description: "Подразделения", DeletionMark: false },
             ],
           }
@@ -511,8 +521,13 @@ async function receipt(publishedLayout = true, separateTaxArticle = false, withD
             "Контрагент_Key",
             "ДоговорКонтрагента_Key",
             "ВидОперации",
+            "ДокументОснование",
+            "ДокументОснование_Type",
             "СуммаДокумента",
             "СуммаВключаетНДС",
+            "КурсВзаиморасчетов",
+            "КратностьВзаиморасчетов",
+            "ВалютаДокумента_Key",
             "СчетУчетаРасчетовСКонтрагентом_Key",
             "СчетУчетаРасчетовПоАвансам_Key",
           ]),
@@ -520,7 +535,15 @@ async function receipt(publishedLayout = true, separateTaxArticle = false, withD
         ],
       },
       [table]: {
-        properties: fields([...Object.keys(line), "Количество", "Цена", "Сумма", "Содержание"]),
+        properties: fields([
+          ...Object.keys(line),
+          "Количество",
+          "Цена",
+          "Сумма",
+          "Содержание",
+          "СтавкаНДС_Key",
+          "СуммаНДС",
+        ]),
         navigations: [
           { name: "СчетЗатратБУ", toType: "ChartOfAccounts_Типовой", collection: false },
           { name: "СчетЗатратНУ", toType: "ChartOfAccounts_Налоговый", collection: false },
@@ -585,7 +608,7 @@ it("две независимые операции с разными UUID пол
   }
 });
 
-it.each([
+integration.each([
   { published: true, separateTaxArticle: false },
   { published: false, separateTaxArticle: false },
   { published: true, separateTaxArticle: true },
@@ -604,16 +627,12 @@ it.each([
           },
         ],
       };
-      let wires = [w.args, example];
-      const root = process.env.RECEIPT_REVIEW_BACKEND;
-      if (root) {
-        // С обеих ревизий бэкенда берём настоящий преобразователь строк для схемы v0.7.47.
-        const code = `
+      // С обеих ревизий бэкенда берём настоящий преобразователь строк для схемы v0.7.47.
+      const code = `
 import json,subprocess,sys,types
 from app.services import onec_forms
 from app.services.accounting_scripts.scenarios import esf
-data=json.load(sys.stdin)
-args,line,schema=data['args'],data['line'],data['schema']
+args,line,schema=json.load(sys.stdin)
 sample={'Ref_Key':args['sampleRef'],'Услуги':[line],'_sample_line':1}
 old=types.ModuleType(esf.__name__); old.__package__=esf.__package__
 old.__file__=esf.__file__
@@ -626,23 +645,12 @@ def wire(module):
  return onec_forms.clean_values(values,schema)
 print(json.dumps([wire(old),wire(esf)]))
 `;
-        const manifest = JSON.parse(
-          execFileSync("git", ["show", "v0.7.47:manifest.json"], { encoding: "utf8" }),
-        );
-        const schema = manifest.tools.find((entry: { name: string }) => entry.name === tool).inputSchema;
-        wires = JSON.parse(
-          execFileSync(process.env.RECEIPT_REVIEW_PYTHON ?? "python3", ["-c", code], {
-            cwd: root,
-            encoding: "utf8",
-            input: JSON.stringify({ args: w.args, line: w.line, schema }),
-            env: {
-              ...process.env,
-              PYTHONDONTWRITEBYTECODE: "1",
-            },
-          }),
-        );
-        expect(wires).toEqual([w.args, example]);
-      }
+      const manifest = JSON.parse(
+        execFileSync("git", ["show", "v0.7.47:manifest.json"], { encoding: "utf8" }),
+      );
+      const schema = manifest.tools.find((entry: { name: string }) => entry.name === tool).inputSchema;
+      const wires = backendInput<Array<typeof example | typeof w.args>>(code, [w.args, w.line, schema]);
+      expect(wires).toEqual([w.args, example]);
       const before = await w.call(wires[0]);
       expect(before.isError, JSON.stringify(before.content)).not.toBe(true);
       const expected = {
@@ -737,18 +745,13 @@ it("утраченный UUID нельзя подтвердить даже по�
   }
 });
 
-const backend =
-  process.env.RECEIPT_REVIEW_BACKEND ??
-  fileURLToPath(new URL("../../rag-buh-rfix/backend/", import.meta.url));
-// Межрепозиторные проверки запускают настоящий сценарий подготовки. В отдельном клоне
-// для них нужен checkout бэкенда; явно заданный ошибочный путь должен уронить проверку.
-const integration = it.skipIf(!process.env.RECEIPT_REVIEW_BACKEND && !existsSync(join(backend, "app")));
 function receiptSchema() {
   const manifest = JSON.parse(execFileSync("git", ["show", "v0.7.47:manifest.json"], { encoding: "utf8" }));
   return manifest.tools.find((entry: { name: string }) => entry.name === tool).inputSchema;
 }
 
-function backendInput(code: string, input: unknown[]): Record<string, unknown> {
+function backendInput<T = Record<string, unknown>>(code: string, input: unknown[]): T {
+  if (!backend) throw new Error("Для межрепозиторных проверок укажите RECEIPT_REVIEW_BACKEND.");
   const common = dirname(
     execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
       cwd: backend,
@@ -924,10 +927,16 @@ class Ledger:
         if tool=='read.counterparty.find_counterparty':
             return {'rows':[{'ref':a['counterpartyRef'],'name':'Поставщик'}]}
         if tool=='read.catalog.list_catalog':
+            if params['entitySet']=='Catalog_Валюты':
+                return {'rows':[{'ref':a['contractRef'],'code':'398','name':'KZT'}]}
             return {'rows':[{'ref':a['contractRef'],'name':'Договор','deletionMark':False}]}
         if tool=='read.document.search_documents':
             return {'rows':[{'ref':a['sampleRef'],'amount':1500,'date':'2026-10-01'}]}
         assert tool=='read.document.get_document',tool
+        if params['ref']==esf_ref:
+            return {'Ref_Key':esf_ref,'Date':a['date'],'ВалютаКод':'KZT','Валюта_Key':a['contractRef'],
+                    'Поставщики':[{'Поставщик':a['counterpartyRef']}],'Организация_Key':org,
+                    'СуммаДокумента':100,'DeletionMark':False}
         return past
 selected=purchase._esf_value({'ref':esf_ref,
                               'counterparty':'Поставщик','date':a['date']})
@@ -971,11 +980,237 @@ integration("пин: повторное подтверждение со стар
   }
 });
 
+it("первый согласованный UUID можно подтвердить в другом HTTP-сеансе без повторного запроса", async () => {
+  const w = await receipt();
+  try {
+    const initial = await w.call(w.args);
+    const result = await (
+      await w.openClient()
+    )({ ...w.args, operationId: initial.structuredContent!.operationId, confirm: true });
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+    expect(w.posts).toHaveLength(1);
+  } finally {
+    await w.close();
+  }
+});
+
+it("повтор HTTP после обеда сохраняет вид НУ согласованной операции", async () => {
+  const w = await receipt();
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    const first = await w.call(w.args);
+    expect(first.structuredContent).toMatchObject({ payload: { Услуги: [{ ВидУчетаНУ_Key: id(705) }] } });
+    w.line.ВидУчетаНУ_Key = id(706);
+    now.mockReturnValue(start + 31 * 60_000);
+    const again = await (await w.openClient())(w.args);
+    if (!again.isError) {
+      await (
+        await w.openClient()
+      )({ ...w.args, operationId: again.structuredContent!.operationId, confirm: true });
+    }
+    expect(w.posts.map((p) => p.body)).not.toContainEqual(
+      expect.objectContaining({
+        Услуги: [expect.objectContaining({ ВидУчетаНУ_Key: id(706) })],
+      }),
+    );
+  } finally {
+    now.mockRestore();
+    await w.close();
+  }
+});
+
+const alternate = `
+import asyncio,json,os,subprocess,sys,types
+from app.services.accounting_scripts.scenarios import purchase,esf
+from app.services.agents import bulk_plan
+from app.services import onec_forms
+a,line,org,schema,case,esf_ref,usd,rate_ref,new_account=json.load(sys.stdin)
+revision=os.environ.get('REVIEW_RECEIPT_REVISION')
+if revision:
+    old=types.ModuleType(purchase.__name__)
+    old.__package__=purchase.__package__
+    rel='backend/app/services/accounting_scripts/scenarios/purchase.py'
+    exec(compile(subprocess.check_output(['git','show',revision+':'+rel]),purchase.__file__,'exec'),old.__dict__)
+    purchase=old
+past={'Ref_Key':a['sampleRef'],'Date':'2026-10-01','Number':'15','Posted':True,'DeletionMark':False,
+      'Организация_Key':org,'Контрагент_Key':a['counterpartyRef'],'ДоговорКонтрагента_Key':a['contractRef'],
+      'СуммаДокумента':1500,'Услуги':[line],'СуммаВключаетНДС':True}
+listing={'ref':esf_ref,'number':'47','counterparty':'Поставщик','date':a['date'],'direction':'Входящий','amount':116}
+class Ledger:
+    org_ref=org
+    def schema(self,tool):
+        return schema
+    async def read(self,tool,params):
+        if tool=='read.esf.list_esf':
+            return {'esf':[listing]}
+        if tool=='read.currency.get_rates':
+            return {'rates':[{'currencyRef':usd,'period':params['date'],'rate':495,'multiplier':1}]}
+        if tool=='read.counterparty.find_counterparty':
+            return {'rows':[{'ref':a['counterpartyRef'],'name':'Поставщик'}]}
+        if tool=='read.catalog.list_catalog':
+            if params['entitySet']=='Catalog_Валюты':
+                return {'rows':[{'ref':usd,'name':'USD','code':'840'}]}
+            return {'rows':[{'ref':a['contractRef'],'name':'Договор','deletionMark':False}]}
+        if tool=='read.document.search_documents':
+            return {'rows':[{'ref':a['sampleRef'],'amount':1500,'date':'2026-10-01','posted':True,'deletionMark':False}]}
+        assert tool=='read.document.get_document',tool
+        if params['ref']==esf_ref:
+            return {'Ref_Key':esf_ref,'Number':'47','Организация_Key':org,'Date':a['date'],'ДатаОборота':a['date'],
+                    'Поставщики':[{'Поставщик':a['counterpartyRef']}],'ВалютаКод':'USD','Валюта_Key':usd,
+                    'КурсВалюты':495,'КратностьВалюты':1,'СуммаДокумента':116,'DeletionMark':False}
+        assert params['ref']==a['sampleRef']
+        return past
+position={'name':'Аренда',**a['lines'][0],'price':116}
+params={'date':a['date'],'to':a['date'],'esf_ref':esf_ref,'lines':[position],'purchase_type':'services'}
+if case=='account':
+    params['expenseAccount']=new_account
+if case=='vat':
+    position.update(vatRateRef=rate_ref,vatAmount=16)
+if case=='explicit-fx':
+    params.update(currencyRef=usd,exchangeRate=495,rateMultiplicity=1)
+plan=asyncio.run(purchase.prepare('purchase_esf',params,Ledger()))
+assert plan['status']=='ready',plan
+if not revision:
+    assert plan['preview']['total_text']=='116,00 USD',plan['preview']
+args=plan['actions'][0]['args']
+wire,expected=(onec_forms.clean_values(args,schema),[]) if revision else bulk_plan.pinned_receipt_input(args,schema)
+print(json.dumps([wire,expected]))
+`;
+
+integration.each(["account", "vat", "fx", "explicit-fx"])(
+  "поступление purchase_esf по форме пина — %s",
+  async (kind) => {
+    const w = await receipt(true, true, true);
+    try {
+      const [wire, expected] = backendInput<[Record<string, unknown>, unknown[]]>(alternate, [
+        w.args,
+        w.line,
+        ORG,
+        receiptSchema(),
+        kind,
+        id(293),
+        id(840),
+        id(716),
+        id(791),
+      ]);
+      const first = await w.call(wire);
+      if (first.isError && kind === "account") {
+        expect(w.posts).toHaveLength(0);
+        return;
+      }
+      expect(first.isError, JSON.stringify(first.content)).not.toBe(true);
+      if (expected.length) {
+        backendInput(
+          "import json,sys; from app.services.agents.bulk_plan import verify_receipt_articles; verify_receipt_articles(*json.load(sys.stdin)); print('true')",
+          [expected, first.structuredContent],
+        );
+      }
+      const result = await w.call({
+        ...wire,
+        operationId: first.structuredContent!.operationId,
+        confirm: true,
+      });
+      expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+      expect(w.posts).toHaveLength(1);
+      const body = w.posts[0]!.body as { Услуги: Record<string, unknown>[] };
+      if (kind === "account") {
+        expect(body.Услуги[0]!.СчетЗатратБУ_Key).toBe(id(791));
+        expect(body.Услуги[0]!.СубконтоЗатратБУ1_Type).not.toBe("StandardODATA.Catalog_СтатьиЗатрат");
+      } else if (kind === "vat") {
+        expect(body.Услуги[0]).toMatchObject({ СтавкаНДС_Key: id(716), СуммаНДС: 16 });
+      } else {
+        expect(body).toMatchObject({
+          ВалютаДокумента_Key: id(840),
+          КурсВзаиморасчетов: 495,
+          КратностьВзаиморасчетов: 1,
+        });
+      }
+    } finally {
+      await w.close();
+    }
+  },
+);
+
+integration.each(["precision", "vat-above", "vat-included"])(
+  "итог первичного поступления — %s",
+  async (kind) => {
+    const w = await receipt(true, true);
+    try {
+      const script = `
+import asyncio, json, sys
+import pytest
+import os, subprocess, types
+if rev := os.environ.get('REVIEW_RECEIPT_REVISION'):
+    from app.services.accounting_scripts import scenarios
+    from app.services.accounting_scripts.scenarios import esf
+    original = types.ModuleType(esf.__name__)
+    original.__package__ = esf.__package__
+    path = 'backend/app/services/accounting_scripts/scenarios/esf.py'
+    exec(compile(subprocess.check_output(['git','show',rev+':'+path]),esf.__file__,'exec'),original.__dict__)
+    sys.modules[esf.__name__] = scenarios.esf = original
+sys.path.insert(0, 'tests')
+from test_review_1211_esf import primary_receipt
+with pytest.MonkeyPatch.context() as mp:
+    print(json.dumps(asyncio.run(primary_receipt(mp,'USD',json.load(sys.stdin)[0]))))
+`;
+      const source = backendInput<{
+        date: string;
+        currencyRef: string;
+        exchangeRate: number;
+        rateMultiplicity: number;
+        sumIncludesVat: boolean;
+        fields: Record<string, unknown>;
+        lines: Array<{ price: number; quantity: number; amount: number; vatAmount: number }>;
+      }>(script, [kind]);
+      // У двух локальных справочников разные GUID. Денежные поля — непосредственно из плана бэкенда.
+      const line = source.lines[0]!;
+      const args = {
+        ...w.args,
+        date: source.date,
+        currencyRef: source.currencyRef,
+        exchangeRate: source.exchangeRate,
+        rateMultiplicity: source.rateMultiplicity,
+        sumIncludesVat: source.sumIncludesVat,
+        fields: { ...source.fields, ДокументОснование: id(294) },
+        lines: [
+          {
+            ...w.args.lines[0],
+            price: line.price,
+            quantity: line.quantity,
+            amount: line.amount,
+            vatRateRef: id(716),
+            vatAmount: line.vatAmount,
+          },
+        ],
+      };
+      const preview = await w.call(args);
+      expect(preview.isError, JSON.stringify(preview.content)).not.toBe(true);
+      const done = await w.call({
+        ...args,
+        operationId: preview.structuredContent!.operationId,
+        confirm: true,
+      });
+      expect(done.isError, JSON.stringify(done.content)).not.toBe(true);
+      expect(w.posts).toHaveLength(1);
+      expect(w.posts[0]!.body).toMatchObject({
+        ВалютаДокумента_Key: source.currencyRef,
+        КурсВзаиморасчетов: 495,
+        СуммаВключаетНДС: kind !== "vat-above",
+        СуммаДокумента: kind === "precision" ? 8734.5 : 116,
+        Услуги: [{ СуммаНДС: kind === "precision" ? 0 : 16 }],
+      });
+    } finally {
+      await w.close();
+    }
+  },
+);
+
 const runner = `
 import { startVitest } from "vitest/node";
 import { execFileSync } from "node:child_process";
 import { relative } from "node:path";
-const [revision, pattern] = process.argv.slice(2);
+const [revision, pattern, count] = process.argv.slice(2);
 const changed = new Set(execFileSync("git", ["diff", "--name-only", revision, "--", "src"], {
   encoding: "utf8"
 }).trim().split("\\n"));
@@ -996,21 +1231,26 @@ const ctx = await startVitest("test", ["test/review-1211.test.ts"],
 const passed = ctx.state.getTestModules().flatMap(module => [...module.children.allTests("passed")]);
 await ctx.close();
 if (!loaded.has("src/tools/services-receipt.ts")) throw new Error("Обработчик тега не был загружен");
-if (passed.length !== (pattern === "пин:" ? 7 : 1)) throw new Error("Не прошли все выбранные проверки на теге");
+if (passed.length !== Number(count)) throw new Error("Не прошли все выбранные проверки на теге");
 `;
 
 integration.each([
-  "пин:",
-  "путь purchase_esf, опубликована разметка true",
-  "путь purchase_esf, опубликована разметка false",
+  ["пин:", 7],
+  ["путь purchase_esf, опубликована разметка true", 1],
+  ["путь purchase_esf, опубликована разметка false", 1],
+  ["(?:поступление purchase_esf|итог первичного)", 7],
 ])(
   "реальный коннектор v0.7.47 — %s",
-  (pattern) => {
-    const run = spawnSync(process.execPath, ["--input-type=module", "-", "v0.7.47", pattern], {
-      input: runner,
-      encoding: "utf8",
-      env: { ...process.env, npm_config_offline: "true" },
-    });
+  (pattern, count) => {
+    const run = spawnSync(
+      process.execPath,
+      ["--input-type=module", "-", "v0.7.47", String(pattern), String(count)],
+      {
+        input: runner,
+        encoding: "utf8",
+        env: { ...process.env, npm_config_offline: "true" },
+      },
+    );
     expect(run.status, run.stdout + run.stderr).toBe(0);
   },
   60_000,

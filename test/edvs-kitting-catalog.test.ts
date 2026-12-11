@@ -47,19 +47,27 @@ function newProduct() {
     master,
     prior,
     related,
+    noGtin: { ["edvs_gtin_" + master.Ref_Key]: "без GTIN" },
     tnField: "edvs_tn_" + master.Ref_Key,
     gsField: "edvs_goods_" + master.Ref_Key,
   };
 }
 
 it("вопросы нового изделия предлагают коды похожей позиции из той же группы номенклатуры", async () => {
-  const { f, prior, related, tnField, gsField } = newProduct();
+  const { f, prior, related, tnField, gsField, noGtin } = newProduct();
   const first = data(await f.call(READ, args));
   const tn = rows(first.choices).find((q) => q.field === tnField)!;
   const gs = rows(first.choices).find((q) => q.field === gsField)!;
   expect(tn.allow_custom && gs.allow_custom).toBe(true);
-  const control = data(
+  const stillOpen = data(
     await f.call(READ, { ...args, answers: { [tnField]: prior.КодТНВЭД, [gsField]: related.Ref_Key } }),
+  );
+  expect(rows(stillOpen.choices).map((q) => q.field)).toEqual(Object.keys(noGtin));
+  const control = data(
+    await f.call(READ, {
+      ...args,
+      answers: { ...noGtin, [tnField]: prior.КодТНВЭД, [gsField]: related.Ref_Key },
+    }),
   );
   expect(control.status).toBe("ready");
   expect(f.patches).toEqual([]);
@@ -72,8 +80,8 @@ it("вопросы нового изделия предлагают коды п�
 });
 
 it("после ответа на ТН ВЭД форма предлагает ГСВС с этим кодом из справочника", async () => {
-  const { f, prior, tnField, gsField } = newProduct();
-  const next = data(await f.call(READ, { ...args, answers: { [tnField]: prior.КодТНВЭД } }));
+  const { f, prior, tnField, gsField, noGtin } = newProduct();
+  const next = data(await f.call(READ, { ...args, answers: { ...noGtin, [tnField]: prior.КодТНВЭД } }));
   expect(next.choices.map((q: Row) => q.field)).toEqual([gsField]);
   // The catalog contains two exact TN suffixes; the accountant can choose either.
   expect(rows(next.choices[0].options).map((o) => o.value)).toContain(secondGs);
@@ -83,10 +91,10 @@ it("после ответа на ТН ВЭД форма предлагает Г�
 });
 
 it("подтверждение меняет только названные поля номенклатуры и создаёт один непроведённый ЭДВС", async () => {
-  const { f, master, prior, related, tnField, gsField } = newProduct();
+  const { f, master, prior, related, tnField, gsField, noGtin } = newProduct();
   const others = structuredClone(f.store[ITEMS]!.slice(1));
   const sample = structuredClone(f.history);
-  const answers = { [tnField]: prior.КодТНВЭД, [gsField]: related.Ref_Key };
+  const answers = { ...noGtin, [tnField]: prior.КодТНВЭД, [gsField]: related.Ref_Key };
   const plan = data(await f.call(READ, { ...args, answers })).plan as Plan;
   const pre = data(await f.call(WRITE, { ...args, answers, plan }));
   expect(pre.catalogChanges).toEqual([
@@ -109,8 +117,8 @@ it("подтверждение меняет только названные по
 });
 
 it("смена согласованного ГСВС не оставляет прежний код в записи для справочника", async () => {
-  const { f, master, related, prior, gsField, tnField } = newProduct();
-  const answers = { [tnField]: prior.КодТНВЭД, [gsField]: related.Ref_Key };
+  const { f, master, related, prior, gsField, tnField, noGtin } = newProduct();
+  const answers = { ...noGtin, [tnField]: prior.КодТНВЭД, [gsField]: related.Ref_Key };
   const plan = data(await f.call(READ, { ...args, answers })).plan as Plan;
   const row = rows(plan.document.Товары)[0]!;
   Object.assign(row, { ГСВС_Key: secondGs, СоставнойКодГСВС: secondCode });
@@ -133,8 +141,8 @@ it("смена согласованного ГСВС не оставляет п�
 });
 
 it("при отказе создания ЭДВС запись в справочник ещё не начинается", async () => {
-  const { f, master, prior, related, tnField, gsField } = newProduct();
-  const answers = { [tnField]: prior.КодТНВЭД, [gsField]: related.Ref_Key };
+  const { f, master, prior, related, tnField, gsField, noGtin } = newProduct();
+  const answers = { ...noGtin, [tnField]: prior.КодТНВЭД, [gsField]: related.Ref_Key };
   const plan = data(await f.call(READ, { ...args, answers })).plan as Plan;
   const input = { ...args, answers, plan };
   const pre = data(await f.call(WRITE, input));
@@ -153,11 +161,12 @@ it("при отказе создания ЭДВС запись в справоч
 });
 
 it("при частичном отказе справочника называет сохранённые поля, повтор продолжает тот же черновик", async () => {
-  const { f, master, prior, related, tnField, gsField } = newProduct();
+  const { f, master, prior, related, tnField, gsField, noGtin } = newProduct();
   const component = f.store[ITEMS]![1]!;
   f.store[VS + "/Balance"]!.length = 0;
   Object.assign(component, { ПризнакУчетаНаВиртуальномСкладе: null, DataVersion: "sample" });
   const answers = {
+    ...noGtin,
     [tnField]: prior.КодТНВЭД,
     [gsField]: related.Ref_Key,
     ["edvs_tracking_" + component.Ref_Key]: "без партии",

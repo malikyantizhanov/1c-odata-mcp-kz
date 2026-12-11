@@ -80,6 +80,63 @@ export async function linkedSource(conn: Connection, doc: Row) {
 
 export const catalogValueHash = (value: unknown) => fingerprintWriteInput(ITEMS, { value });
 
+type CatalogCheck = NonNullable<JournalEntry["edvsCatalog"]>[number];
+
+export async function inspectCatalog<T extends CatalogCheck>(conn: Connection, checks: T[]) {
+  const observations = [];
+  for (const item of new Set(checks.map((c) => c.item))) {
+    let master: Row | undefined;
+    try {
+      master = await getRow(conn, ITEMS, item);
+    } catch (error) {
+      if (error instanceof ODataError && error.kind === "not_found") master = { DeletionMark: true };
+      // Если чтение не удалось, подтверждения изменения тоже нет.
+    }
+    for (const c of checks.filter((c) => c.item === item))
+      observations.push({
+        check: c,
+        name: str(master?.Description || item),
+        current: master?.[c.field],
+        state: !master
+          ? "unknown"
+          : !master.DeletionMark && catalogValueHash(master[c.field]) === c.hash
+            ? "confirmed"
+            : "missing",
+      } as const);
+  }
+  return observations;
+}
+
+function catalogWarning(
+  observations: Awaited<ReturnType<typeof inspectCatalog>>,
+  operationId: string,
+  posted: boolean,
+) {
+  const pending = observations.filter((r) => r.state !== "confirmed");
+  if (!pending.length) return "";
+  return (
+    "В справочнике номенклатуры не подтверждены поля: " +
+    pending.map((r) => r.name + " · " + r.check.field).join(", ") +
+    (posted ? ". Сверьте эти поля в 1С и проверьте операцию " : ". Продолжите исходную операцию ") +
+    operationId +
+    "."
+  );
+}
+
+export async function existingCatalogWarning(conn: Connection, doc: Row) {
+  const entries = await conn.client.edvsCatalogFor(str(doc.Ref_Key));
+  const warnings = [];
+  for (const e of entries) {
+    const warning = catalogWarning(
+      await inspectCatalog(conn, e.edvsCatalog!),
+      e.operationId,
+      doc.Posted === true,
+    );
+    if (warning) warnings.push(warning);
+  }
+  return warnings.join(" ");
+}
+
 export async function draftStatus(conn: Connection, entry: JournalEntry) {
   const key = entry.result?.Ref_Key || entry.refKey!;
   let doc: Row;
@@ -100,20 +157,12 @@ export async function draftStatus(conn: Connection, entry: JournalEntry) {
       throw new InputError("ЭДВС больше не найден среди действующих документов основания.");
     await linkedSource(conn, doc);
     if (entry.edvsCatalog && doc.Ref_Key === entry.refKey) {
-      for (const item of new Set(entry.edvsCatalog.map((c) => c.item))) {
-        const master = await getRow(conn, ITEMS, item);
-        const pending = entry.edvsCatalog.filter(
-          (c) => c.item === item && (master.DeletionMark || catalogValueHash(master[c.field]) !== c.hash),
-        );
-        if (pending.length)
-          throw new InputError(
-            "Черновик записан. В номенклатуре «" +
-              str(master.Description || item) +
-              "» не подтверждены поля: " +
-              pending.map((c) => c.field).join(", ") +
-              ". Продолжите исходную операцию.",
-          );
-      }
+      const warning = catalogWarning(
+        await inspectCatalog(conn, entry.edvsCatalog),
+        entry.operationId,
+        doc.Posted === true,
+      );
+      if (warning) throw new InputError(warning);
     }
   } catch (error) {
     if (!(error instanceof InputError || (error instanceof ODataError && error.kind === "not_found")))

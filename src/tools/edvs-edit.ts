@@ -93,30 +93,41 @@ function validateCodes(row: Row, sample: Row, d: Snapshot, label: string) {
   }
 }
 
-// Согласие на запись относится к полю конкретной номенклатуры. Значение берём из проверяемых строк.
+// Область записи в справочник задают оставленные в карточке пары «номенклатура — поле».
+export function catalogScope(normal: Plan, approved: Plan): Plan {
+  const keys = new Set(approved.catalogChanges?.map((c) => c.item + "/" + c.field));
+  const { catalogChanges, ...plan } = normal;
+  const kept = catalogChanges?.filter((c) => keys.has(c.item + "/" + c.field));
+  return kept?.length ? { ...plan, catalogChanges: kept } : plan;
+}
+
 export function catalogForDocument(normal: Plan, approved: Plan): Plan {
+  const requested = approved.catalogChanges ?? [];
+  const permitted = catalogScope(normal, approved).catalogChanges ?? [];
+  const unapproved = () =>
+    new InputError("Состав записи в справочник не подтверждён. Уточните реквизиты в форме.");
+  if (requested.length !== permitted.length) throw unapproved();
   const all = [...rows(approved.document.Товары), ...rows(approved.document.ИсходныеТовары)];
-  const next = (normal.catalogChanges ?? []).flatMap((change) => {
+  const next = permitted.flatMap((change) => {
+    const wanted = requested.find((c) => c.item === change.item && c.field === change.field);
+    if (!wanted || wanted.name !== change.name) throw unapproved();
     const lines = all.filter((r) => r.Товар === change.item);
     if (!lines.length) return [];
-    if (change.field === "ПризнакУчетаНаВиртуальномСкладе")
+    if (change.field === "ПризнакУчетаНаВиртуальномСкладе") {
+      if (wanted.value !== change.value) throw unapproved();
       return lines.every((r) => !ref(r.ИсточникПроисхождения_Key)) ? [change] : [];
+    }
     const values = new Set(lines.map((r) => str(r[change.field])));
     const [value] = values;
     if (values.size !== 1 || !value || value === ZERO)
       throw new InputError(
         change.name + " — для записи поля «" + change.field + "» в справочник согласуйте одно значение.",
       );
+    if (wanted.value !== change.value && wanted.value !== value) throw unapproved();
     return [{ ...change, value }];
   });
-  const catalogChanges = next.length ? next : undefined;
-  if (
-    hash(approved.catalogChanges) !== hash(normal.catalogChanges) &&
-    hash(approved.catalogChanges) !== hash(catalogChanges)
-  )
-    throw new InputError("Состав записи в справочник не подтверждён. Уточните реквизиты в форме.");
   const { catalogChanges: _previous, ...plan } = approved;
-  return catalogChanges ? { ...plan, catalogChanges } : plan;
+  return next.length ? { ...plan, catalogChanges: next } : plan;
 }
 
 export function validateEditedPlan(d: Snapshot, normal: Plan, approved: Plan, meta: MetadataMap) {

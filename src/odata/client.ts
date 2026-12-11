@@ -349,6 +349,10 @@ export class ODataClient {
     );
   }
 
+  edvsCatalogFor(ref: string) {
+    return this.writeJournal.edvsCatalogFor(ref);
+  }
+
   pendingSntNumbers(org: string, year: string, identity: string[], source: string[]) {
     return this.writeJournal.pendingNumbers(org, year, identity, source);
   }

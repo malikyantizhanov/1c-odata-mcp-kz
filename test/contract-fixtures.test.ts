@@ -1074,6 +1074,8 @@ const S_WHEAT = id(303);
 function sntStore(): Store {
   return {
     ...baseStore(),
+    Catalog_Номенклатура: [{ Ref_Key: S_WHEAT, Description: "Зерно", БазоваяЕдиницаИзмерения_Key: UNIT }],
+    Catalog_КлассификаторЕдиницИзмерения: [{ Ref_Key: UNIT, Code: "168", Description: "т" }],
     Document_РеализацияТоваровУслуг: [
       {
         Ref_Key: S_SALE,
@@ -1083,6 +1085,7 @@ function sntStore(): Store {
         DeletionMark: false,
         Организация_Key: ORG,
         Контрагент_Key: BUYER,
+        ВалютаДокумента_Key: KZT,
         СуммаВключаетНДС: false,
         КурсВзаиморасчетов: 1,
         СуммаДокумента: 30600,
@@ -1090,6 +1093,7 @@ function sntStore(): Store {
           {
             LineNumber: "1",
             Номенклатура_Key: S_WHEAT,
+            ЕдиницаИзмерения_Key: UNIT,
             Количество: 136,
             Цена: 225,
             Сумма: 30600,
@@ -1106,7 +1110,10 @@ function sntStore(): Store {
         Date: "2026-11-11T14:47:52",
         Posted: true,
         DeletionMark: false,
+        ВидОперации: "Реализация",
         Направление: "Исходящий",
+        Валюта_Key: KZT,
+        ВалютаКод: "KZT",
         Статус: "Подтвержден",
         Состояние: "ПодтвержденПолучателем",
         ТипСНТ: "Первичная",

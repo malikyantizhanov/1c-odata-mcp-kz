@@ -36,7 +36,10 @@ export class Connection {
   constructor(cfg: ConnectionConfig, behavior: Behavior) {
     this.cfg = cfg;
     this.behavior = behavior;
-    this.client = new ODataClient(cfg, behavior);
+    this.client = new ODataClient(cfg, behavior, async (basis, actual) => {
+      const { verifyImportSource } = await import("./tools/snt-import.js");
+      return verifyImportSource(this, basis, actual);
+    });
   }
 
   getMetadata(): Promise<MetadataMap> {

@@ -36,6 +36,7 @@ import {
   invoiceIdentity,
   invoiceSources,
 } from "./import-state.js";
+import { catalogField, SntForm, sntAnswers } from "./snt-questions.js";
 import { prepareImportSnt } from "./snt-import.js";
 import { confirmField, createOrPreview } from "./write.js";
 
@@ -52,6 +53,7 @@ const lineSchema = z.object({
 });
 type Line = z.infer<typeof lineSchema>;
 const receiptSchema = {
+  answers: sntAnswers,
   database: databaseField,
   organizationRef: guid.describe("Ref_Key организации"),
   supplierRef: guid.describe("Ref_Key поставщика"),
@@ -147,10 +149,23 @@ function termsOf(name: string): string[] {
       ?.filter((w) => !["для", "под", "без", "при", "или", "компл"].includes(w)) ?? []
   );
 }
-async function similarItem(conn: Connection, line: Line, article: string) {
+async function similarItem(conn: Connection, line: Line, article: string, form?: SntForm) {
+  const key = "sample." + article;
+  const label =
+    "Какой товар из той же группы взять за образец для артикула " + article + " «" + line.name + "»?";
+  const permitted = (r: Row) => !r.Услуга && !!refOf(r.Parent_Key) && /^\d{10}$/.test(stringOf(r.КодТНВЭД));
+  if (form?.answers["snt." + key]) {
+    const picked = await catalogField(conn, form, ITEM, key, label, permitted);
+    form.check();
+    if (picked) return picked;
+  }
   if (line.sampleRef) return getDoc(conn, ITEM, line.sampleRef, "Номенклатура-образец");
   const terms = [...new Set(termsOf(line.name))];
   const noun = terms.find((w) => /^[а-яё]{4,}$/.test(w));
+  if (!noun && form) {
+    await catalogField(conn, form, ITEM, key, label, permitted);
+    form.check();
+  }
   if (!noun) throw new InputError(`Укажите товар-образец из той же группы для нового артикула ${article}.`);
   const { rows, truncated } = await fetchAll(
     conn.client,
@@ -191,13 +206,22 @@ async function similarItem(conn: Connection, line: Line, article: string) {
       ({ r }) =>
         productName(stringOf(r.Description), stringOf(r.Артикул)) === productName(line.name, article),
     );
-  if (truncated || !sameProduct || signatures.size !== 1 || best[0]!.score < 2)
+  if (truncated || !sameProduct || signatures.size !== 1 || best[0]!.score < 2) {
+    if (form) {
+      form.field(
+        key,
+        label,
+        best.slice(0, 8).map(({ r }) => ({ id: stringOf(r.Ref_Key), label: stringOf(r.Description) })),
+      );
+      form.check();
+    }
     throw new InputError(
       `Уточните товар-образец из той же группы для артикула ${article} «${line.name}». ${best
         .slice(0, 4)
         .map(({ r }) => String(r.Description) + " (" + String(r.Ref_Key) + ")")
         .join(", ")}`,
     );
+  }
   return best[0]!.r;
 }
 
@@ -220,13 +244,10 @@ async function receiptCandidates(conn: Connection, a: ReceiptInput) {
     RECEIPT,
     {
       filter: and(
-        cmp("Контрагент_Key", "eq", odataGuid(a.supplierRef)),
+        receiptScope(a),
         or(
           cmp("НомерВходящегоДокумента", "eq", odataString(a.invoiceNumber)),
-          and(
-            cmp("Организация_Key", "eq", odataGuid(a.organizationRef)),
-            cmp("СуммаДокумента", "eq", String(a.total)),
-          ),
+          cmp("СуммаДокумента", "eq", String(a.total)),
           contains("Комментарий", receiptMarker(a)),
         ),
       ),
@@ -253,6 +274,17 @@ async function receiptCandidates(conn: Connection, a: ReceiptInput) {
   return matches;
 }
 
+function contractMatches(contract: Row, a: ReceiptInput) {
+  const norm = (s: unknown) => stringOf(s).replace(/^№\s*/, "").toLowerCase();
+  return (
+    !contract.DeletionMark &&
+    refOf(contract.Owner_Key) === refOf(a.supplierRef) &&
+    (!refOf(contract.Организация_Key) || refOf(contract.Организация_Key) === refOf(a.organizationRef)) &&
+    (!contract.ВидДоговора || contract.ВидДоговора === "СПоставщиком") &&
+    norm(contract.НомерДоговора) === norm(a.contractNumber)
+  );
+}
+
 function matchesInvoice(a: ReceiptInput, doc: Row) {
   const { header, comment } = invoiceSources(doc);
   return (
@@ -261,9 +293,22 @@ function matchesInvoice(a: ReceiptInput, doc: Row) {
   );
 }
 
+function similarReceipts(a: ReceiptInput, candidates: Row[], goods: Row[]) {
+  return candidates.filter(
+    (r) =>
+      !r.DeletionMark &&
+      r.ВидОперации === "Импорт" &&
+      !invoiceIdentity(r) &&
+      cents(Number(r.СуммаДокумента)) === cents(a.total) &&
+      goodsSignature(rowsOf(r, "Товары"), "Номенклатура_Key") === goodsSignature(goods, "Номенклатура_Key") &&
+      !a.separateFrom?.includes(refOf(r.Ref_Key)),
+  );
+}
+
 async function prepareReceipt(conn: Connection, a: ReceiptInput) {
   const on = a.date ?? kzNow().date,
     total = a.total;
+  const form = a.answers ? new SntForm(a.answers) : undefined;
   const articles = a.lines.map(articleOf);
   const names = new Map<string, string>();
   for (const [i, article] of articles.entries()) {
@@ -421,6 +466,69 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
         throw new InputError("Достигнут лимит поиска последнего импорта. Уточните образец поступления.");
     }
   }
+  if (!sample && form) {
+    const agreement = await catalogField(
+      conn,
+      form,
+      CONTRACT,
+      "receiptContract",
+      "Какой договор поставщика соответствует номеру " + a.contractNumber + "?",
+      (r) =>
+        (!refOf(r.Организация_Key) || refOf(r.Организация_Key) === refOf(a.organizationRef)) &&
+        (!r.ВидДоговора || r.ВидДоговора === "СПоставщиком"),
+      true,
+      and(
+        cmp("Owner_Key", "eq", odataGuid(a.supplierRef)),
+        cmp("НомерДоговора", "eq", odataString(a.contractNumber)),
+      ),
+    );
+    const warehouse = await catalogField(
+      conn,
+      form,
+      "Catalog_Склады",
+      "receiptWarehouse",
+      "На какой склад оформить первое поступление?",
+      (r) => !refOf(r.Организация_Key) || refOf(r.Организация_Key) === refOf(a.organizationRef),
+    );
+    const rub = await catalogField(
+      conn,
+      form,
+      "Catalog_Валюты",
+      "receiptCurrency",
+      "Какая карточка валюты RUB соответствует накладной?",
+      (r) => stringOf(r.Code) === "643",
+      true,
+      cmp("Code", "eq", odataString("643")),
+    );
+    const inventory = await catalogField(
+      conn,
+      form,
+      "ChartOfAccounts_Типовой",
+      "inventoryAccount",
+      "Какой счёт 1330 использовать для товаров?",
+      (r) => stringOf(r.Code) === "1330",
+      true,
+      cmp("Code", "eq", odataString("1330")),
+    );
+    const accounts: Row = {};
+    for (const [field, question] of [
+      ["СчетУчетаРасчетовСКонтрагентом_Key", "На каком счёте вести расчёты с поставщиком?"],
+      ["СчетУчетаРасчетовПоАвансам_Key", "На каком счёте учитывать авансы поставщику?"],
+    ] as const) {
+      accounts[field] = (await catalogField(conn, form, "ChartOfAccounts_Типовой", field, question))?.Ref_Key;
+    }
+    form.check("У поставщика нет предыдущего проведённого поступления «Импорт».");
+    sample = {
+      ВидОперации: "Импорт",
+      Организация_Key: a.organizationRef,
+      Контрагент_Key: a.supplierRef,
+      Склад_Key: warehouse!.Ref_Key,
+      ДоговорКонтрагента_Key: agreement!.Ref_Key,
+      ВалютаДокумента_Key: rub!.Ref_Key,
+      ...accounts,
+      Товары: [{ СчетУчетаБУ_Key: inventory!.Ref_Key }],
+    };
+  }
   if (!sample)
     throw new InputError(
       "У поставщика нет проведённого поступления «Импорт» в выбранной организации. Уточните поставщика или образец.",
@@ -432,14 +540,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
     requiredRef(sample.ДоговорКонтрагента_Key, "договор образца"),
     "Договор",
   );
-  const norm = (s: unknown) => stringOf(s).replace(/^№\s*/, "").toLowerCase();
-  if (
-    contract.DeletionMark ||
-    refOf(contract.Owner_Key) !== refOf(a.supplierRef) ||
-    (refOf(contract.Организация_Key) && refOf(contract.Организация_Key) !== refOf(a.organizationRef)) ||
-    (contract.ВидДоговора && contract.ВидДоговора !== "СПоставщиком") ||
-    norm(contract.НомерДоговора) !== norm(a.contractNumber)
-  )
+  if (!contractMatches(contract, a))
     throw new InputError(
       `Сверьте договор по ТОРГ-12: номер «${a.contractNumber}» не подтверждён договором последнего импорта поставщика.`,
     );
@@ -461,7 +562,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
     if (l.itemRef && (!item || refOf(item.Ref_Key) !== refOf(l.itemRef)))
       throw new InputError(`Карточка артикула ${article} изменилась. Проверьте номенклатуру.`);
     if (!item) {
-      const similar = await similarItem(conn, l, article);
+      const similar = await similarItem(conn, l, article, form);
       item = { ...copyFields(similar, l.name, article), Ref_Key: `@item_${i + 1}` };
       items.set(article, item);
       pendingItems.push({
@@ -470,8 +571,18 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
         sampleRef: requiredRef(similar.Ref_Key, "ссылку образца товара"),
       });
     }
-    if (!/^\d{10}$/.test(stringOf(item.КодТНВЭД)))
-      throw new InputError(`Уточните код ТН ВЭД для артикула ${article} в номенклатуре.`);
+    if (!/^\d{10}$/.test(stringOf(item.КодТНВЭД))) {
+      if (!a.answers || stringOf(item.КодТНВЭД))
+        throw new InputError(`Уточните код ТН ВЭД для артикула ${article} в номенклатуре.`);
+      const fields = new SntForm(a.answers);
+      fields.field(
+        "line." + (i + 1) + "." + article + ".tariff",
+        "Строка " + (i + 1) + " «" + l.name + "». Какой код ТН ВЭД (10 цифр)?",
+        [],
+        (v) => /^\d{10}$/.test(v),
+      );
+      fields.check();
+    }
     const ref = String(item.Ref_Key);
     byRef.set(ref, item);
     let copy = sampleLines.find((r) => refOf(r.Номенклатура_Key) === ref);
@@ -507,14 +618,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
       Сумма: l.amount,
     });
   }
-  const similar = candidates.filter(
-    (r) =>
-      r.ВидОперации === "Импорт" &&
-      !invoiceIdentity(r) &&
-      cents(Number(r.СуммаДокумента)) === cents(total) &&
-      goodsSignature(rowsOf(r, "Товары"), "Номенклатура_Key") === goodsSignature(goods, "Номенклатура_Key") &&
-      !a.separateFrom?.includes(refOf(r.Ref_Key)),
-  );
+  const similar = similarReceipts(a, candidates, goods);
   if (similar.length) {
     if (a.inspectExisting && !a.confirm) return { possibleDuplicates: similar.map(describe) };
     throw new InputError(
@@ -525,7 +629,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
   }
   const order = a.lines.map((l, i) => ({ ...l, article: articles[i]! }));
   const rowKeys = order.map((l) => JSON.stringify([l.article, l.quantity, l.price, l.amount]));
-  const payload = {
+  const payload: Row = {
     ...fieldsOf(sample, receiptHeaderFields),
     Date: docDate(on),
     КурсВзаиморасчетов: rate.rate,
@@ -541,6 +645,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
   const sntPreview = a.checkSnt
     ? await prepareImportSnt(conn, { ...payload, Ref_Key: "@receipt" }, weights, on, {
         items: byRef,
+        answers: a.answers,
         warehouseSampleRef: a.warehouseSampleRef,
         supplierInn: a.supplierInn,
         supplierName: a.supplierName,
@@ -620,12 +725,24 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
             createOrPreview(conn, RECEIPT, payload, a.confirm, [], {
               verifiedContract: true,
               findExisting: async () => {
-                const [candidates, currentItems, supplier] = await Promise.all([
+                const [candidates, currentItems, supplier, contract] = await Promise.all([
                   receiptCandidates(conn, a),
                   itemsByArticle(conn, a.lines.map(articleOf)),
                   getDoc(conn, PARTY, a.supplierRef, "Поставщик"),
+                  getDoc(conn, CONTRACT, String(payload.ДоговорКонтрагента_Key), "Договор поставщика"),
                 ]);
                 invoiceSupplier(supplier, a);
+                if (!contractMatches(contract, a))
+                  throw new InputError(
+                    "Номер договора поставщика изменился после согласования. Сверьте договор и ТОРГ-12.",
+                  );
+                const similar = similarReceipts(a, candidates, rowsOf(payload, "Товары"));
+                if (similar.length)
+                  throw new InputError(
+                    "После согласования найдено поступление с этими товарами и суммой № " +
+                      similar.map((r) => r.Number).join(", ") +
+                      ". Сверьте его с ТОРГ-12 и повторите предпросмотр.",
+                  );
                 if (
                   a.lines.some(
                     (line, i) =>

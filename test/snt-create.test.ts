@@ -1,7 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 import { sntNumberLike } from "../src/tools/snt-create.js";
-import { baseStore, BUYER, fake1C, id, ORG, type Row } from "./support/fake-1c.js";
+import { baseStore, BUYER, fake1C, id, KZT, ORG, type Row } from "./support/fake-1c.js";
 
 // Черновик исходящей СНТ по реализации и прошлой отгрузке покупателю.
 const SALE = id(201);
@@ -11,6 +11,7 @@ const WHEAT = id(204);
 const OTHER = id(205);
 const CONTRACT = id(206);
 const VAT0 = id(207);
+const TONNE = id(208);
 
 const text = (r: CallToolResult) => (r.content as Array<{ text: string }>).map((c) => c.text).join("\n");
 const sc = (r: CallToolResult) => r.structuredContent as Row;
@@ -23,6 +24,7 @@ const sale = (o: Row = {}): Row => ({
   DeletionMark: false,
   Организация_Key: ORG,
   Контрагент_Key: BUYER,
+  ВалютаДокумента_Key: KZT,
   ДоговорКонтрагента_Key: CONTRACT,
   СуммаВключаетНДС: false,
   КурсВзаиморасчетов: 444.76,
@@ -51,6 +53,8 @@ const snt = (o: Row = {}): Row => ({
   Состояние: "ПодтвержденПолучателем",
   ТипСНТ: "Первичная",
   ВидОперации: "Вывоз",
+  Валюта_Key: KZT,
+  ВалютаКод: "KZT",
   Организация_Key: ORG,
   Контрагент_Key: BUYER,
   ДокументОснование: OLD_SALE,
@@ -95,6 +99,11 @@ const make = (sales: Row[] = [sale()], snts: Row[] = [snt()]) =>
     store: {
       ...baseStore(),
       Catalog_СтавкиНДС: [{ Ref_Key: VAT0, Description: "0 %" }],
+      Catalog_КлассификаторЕдиницИзмерения: [{ Ref_Key: TONNE, Code: "168", Description: "т" }],
+      Catalog_Номенклатура: [WHEAT, OTHER].map((ref) => ({
+        Ref_Key: ref,
+        БазоваяЕдиницаИзмерения_Key: TONNE,
+      })),
       Document_РеализацияТоваровУслуг: sales,
       Document_СНТ: snts,
     },

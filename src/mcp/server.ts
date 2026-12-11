@@ -253,6 +253,8 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         const result = await cb(args, extra);
         if (result?.isError || !result?.structuredContent || typeof result.structuredContent !== "object")
           return result;
+        if (result.structuredContent.ready === false && Array.isArray(result.structuredContent.questions))
+          return result;
         const structuredContent = { ...result.structuredContent, operationId: token };
         const content = result.content.map((item) =>
           item.type === "text" ? { ...item, text: JSON.stringify(structuredContent) } : item,

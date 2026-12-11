@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
-import { currentWriteRequestHash } from "../odata/write-operation-context.js";
+import { currentWriteOperationId, currentWriteRequestHash } from "../odata/write-operation-context.js";
 import { ensurePublished } from "../odata/publication.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, guard, organizationField } from "./_shared.js";
@@ -88,9 +88,8 @@ const line = z.object({
 type Line = z.infer<typeof line>;
 type Row = Record<string, unknown>;
 
-// Старые клиенты повторяют предпросмотр без operationId, иногда с частичным снимком.
-// Храним только настройки учёта незавершённого запроса данного подключения.
-type ReceiptAccounting = { rows: Row[]; header: Row; expires: number };
+// Подключение может обслуживать несколько MCP-сессий. Ключ снимка — UUID операции.
+type ReceiptAccounting = { request: string; rows: Row[]; header: Row; expires: number };
 const pendingAccounting = new WeakMap<Connection, Map<string, ReceiptAccounting>>();
 
 function accountingFields(row: Row, fields: Set<string>): Row {
@@ -111,6 +110,8 @@ function replaceAccounting(row: Row, fields: Set<string>, agreed: Row): void {
 }
 
 export function registerServicesReceiptTool(server: McpServer, ctx: ServerContext): void {
+  // Старые клиенты повторяли последний предпросмотр в той же сессии без UUID.
+  const lastPreview = new WeakMap<Connection, { request: string; operation: string }>();
   server.registerTool(
     "write.purchase.create_services_receipt",
     {
@@ -311,7 +312,8 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           `СуммаДокумента = ${total} (сумма строк; НДС сверх суммы 1С не добавляет — проверьте sumIncludesVat и vatAmount).`,
         );
         const request = currentWriteRequestHash();
-        if (!request || (!a.sampleRef && !a.lines.some((l) => l.costSample)))
+        const operation = currentWriteOperationId();
+        if (!operation || !request || (!a.sampleRef && !a.lines.some((l) => l.costSample)))
           return createOrPreview(conn, RECEIPT, prepared.payload, a.confirm ?? false, notes);
 
         const headerFields = setupFields(em);
@@ -321,41 +323,34 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         const pending = pendingAccounting.get(conn) ?? new Map<string, ReceiptAccounting>();
         pendingAccounting.set(conn, pending);
         for (const [key, entry] of pending) if (entry.expires <= now) pending.delete(key);
-        const current = {
+        const last = lastPreview.get(conn);
+        const explicit = "operationId" in a && typeof a.operationId === "string";
+        const continuation = explicit ? operation : last?.request === request ? last.operation : undefined;
+        const previous = continuation ? pending.get(continuation) : undefined;
+        if (continuation && (!previous || previous.request !== request)) {
+          if (last?.operation === continuation) lastPreview.delete(conn);
+          throw new InputError("Снимок операции недоступен. Получите новый предпросмотр и согласуйте его.");
+        }
+        const agreed = previous ?? {
+          request,
           header: accountingFields(prepared.payload, headerFields),
           rows: services.map((row) => accountingFields(row, lineFields)),
           expires: now + 30 * 60_000,
         };
-        const previous = pending.get(request);
         if (previous) {
-          if (
-            JSON.stringify(previous.header) !== JSON.stringify(current.header) ||
-            current.rows.some(
-              (row, i) =>
-                !a.lines[i]?.sampleAccounting && JSON.stringify(row) !== JSON.stringify(previous.rows[i]),
-            )
-          ) {
-            pending.delete(request);
-            throw new InputError(
-              "Изменились настройки образца. Получите новый предпросмотр и согласуйте его.",
-            );
-          }
-          for (const [i, row] of services.entries())
-            if (a.lines[i]?.sampleAccounting) replaceAccounting(row, lineFields, previous.rows[i]!);
+          replaceAccounting(prepared.payload, headerFields, agreed.header);
+          for (const [i, row] of services.entries()) replaceAccounting(row, lineFields, agreed.rows[i]!);
         }
-        const agreed = previous ?? current;
-        if (!previous && !a.confirm) {
-          if (pending.size >= 256) pending.delete(pending.keys().next().value!);
-          pending.set(request, agreed);
+        const result = await createOrPreview(conn, RECEIPT, prepared.payload, a.confirm ?? false, notes);
+        if (a.confirm || result.isError) {
+          pending.delete(operation);
+          if (last?.operation === operation) lastPreview.delete(conn);
+        } else {
+          if (pending.size >= 256 && !pending.has(operation)) pending.delete(pending.keys().next().value!);
+          pending.set(operation, agreed);
+          lastPreview.set(conn, { request, operation });
         }
-        try {
-          const result = await createOrPreview(conn, RECEIPT, prepared.payload, a.confirm ?? false, notes);
-          if ((a.confirm || result.isError) && pending.get(request) === agreed) pending.delete(request);
-          return result;
-        } catch (error) {
-          if (pending.get(request) === agreed) pending.delete(request);
-          throw error;
-        }
+        return result;
       }),
   );
 }

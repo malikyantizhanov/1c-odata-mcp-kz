@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
@@ -408,4 +409,304 @@ describe("Аналитика поступления через MCP", () => {
       }
     },
   );
+});
+
+const entity = "Document_ПоступлениеТоваровУслуг";
+const tool = "write.purchase.create_services_receipt";
+
+async function receipt(publishedLayout = true, separateTaxArticle = false) {
+  const sampleRef = id(710);
+  const table = entity + "_Услуги";
+  const line = {
+    LineNumber: 1,
+    Номенклатура_Key: SERVICE,
+    СчетЗатратБУ_Key: id(701),
+    ВидУчетаНУ_Key: id(705),
+    СубконтоЗатратБУ1: id(703),
+    СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+    ...(separateTaxArticle
+      ? {
+          СчетЗатратНУ_Key: id(742),
+          СубконтоЗатратНУ1: id(743),
+          СубконтоЗатратНУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+        }
+      : {}),
+  };
+  const fields = (names: string[]) => names.map((name) => ({ name, type: "Edm.String" }));
+  const sample = {
+    Ref_Key: sampleRef,
+    Number: "15",
+    Date: "2026-10-01T00:00:00",
+    Posted: true,
+    DeletionMark: false,
+    Контрагент_Key: BUYER,
+    Организация_Key: ORG,
+    Услуги: [line],
+  };
+  const db = fake1C({
+    store: {
+      ...baseStore(),
+      [entity]: [sample],
+      Catalog_СтатьиЗатрат: [703, 743].map((number) => ({
+        Ref_Key: id(number),
+        Description: "Аренда " + number,
+        DeletionMark: false,
+        IsFolder: false,
+      })),
+      ChartOfAccounts_Типовой: [
+        {
+          Ref_Key: id(701),
+          Code: "7210",
+          ExtDimensionTypes: [{ LineNumber: "1", ExtDimensionType_Key: id(770) }],
+        },
+      ],
+      ChartOfAccounts_Налоговый: [
+        {
+          Ref_Key: id(742),
+          Code: "7210Н",
+          ExtDimensionTypes: [{ LineNumber: "1", ExtDimensionType_Key: id(770) }],
+        },
+      ],
+      ...(publishedLayout
+        ? {
+            ChartOfCharacteristicTypes_ВидыСубконтоТиповые: [
+              { Ref_Key: id(770), Description: "Статьи затрат", DeletionMark: false },
+            ],
+          }
+        : {}),
+    },
+    entities: {
+      [entity]: {
+        properties: [
+          ...fields([
+            "Ref_Key",
+            "Number",
+            "Date",
+            "Posted",
+            "DeletionMark",
+            "Организация_Key",
+            "Контрагент_Key",
+            "ДоговорКонтрагента_Key",
+            "ВидОперации",
+            "СуммаДокумента",
+          ]),
+          { name: "Услуги", type: "Collection(StandardODATA." + table + "_RowType)" },
+        ],
+      },
+      [table]: {
+        properties: fields([...Object.keys(line), "Количество", "Цена", "Сумма", "Содержание"]),
+        navigations: [
+          { name: "СчетЗатратБУ", toType: "ChartOfAccounts_Типовой", collection: false },
+          { name: "СчетЗатратНУ", toType: "ChartOfAccounts_Налоговый", collection: false },
+        ],
+      },
+    },
+  });
+  const closeClients: Array<() => Promise<void>> = [];
+  async function openClient() {
+    const server = createServer({
+      db: () => db.conn,
+      defaultName: "default",
+      databases: () => [{ name: "default", isDefault: true }],
+    } as never);
+    const client = new Client({ name: "review", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    await client.connect(b);
+    closeClients.push(async () => {
+      await client.close();
+      await server.close();
+    });
+    return (input: object) => client.callTool({ name: tool, arguments: { ...input } });
+  }
+  const args = {
+    counterpartyRef: BUYER,
+    contractRef: CONTRACT,
+    date: "2026-11-01",
+    sampleRef,
+    lines: [{ nomenclatureRef: SERVICE, price: 100 }],
+  };
+  const call = await openClient();
+  const close = async () => {
+    for (const disconnect of closeClients) await disconnect();
+  };
+  return { args, call, openClient, close, line, posts: db.posts };
+}
+
+it("две независимые операции с разными UUID получают каждая актуальный вид НУ", async () => {
+  const w = await receipt();
+  try {
+    const args = {
+      ...w.args,
+      lines: [{ ...w.args.lines[0]!, sampleAccounting: { СчетЗатратБУ_Key: id(701) } }],
+    };
+    const first = await w.call(args);
+    expect(first.structuredContent).toMatchObject({ payload: { Услуги: [{ ВидУчетаНУ_Key: id(705) }] } });
+    w.line.ВидУчетаНУ_Key = id(706);
+    const otherClient = await w.openClient();
+    const fresh = await otherClient(args);
+    expect(fresh.isError, JSON.stringify(fresh.content)).not.toBe(true);
+    expect(fresh.structuredContent!.operationId).not.toBe(first.structuredContent!.operationId);
+    const created = await otherClient({
+      ...args,
+      operationId: fresh.structuredContent!.operationId,
+      confirm: true,
+    });
+    expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
+    expect(w.posts.at(-1)?.body).toMatchObject({ Услуги: [{ ВидУчетаНУ_Key: id(706) }] });
+  } finally {
+    await w.close();
+  }
+});
+
+it.each([
+  { published: true, separateTaxArticle: false },
+  { published: false, separateTaxArticle: false },
+  { published: true, separateTaxArticle: true },
+])(
+  "аргументы для пина, виды субконто опубликованы — $published, статья НУ отличается — $separateTaxArticle",
+  async ({ published, separateTaxArticle }) => {
+    const w = await receipt(published, separateTaxArticle);
+    try {
+      const example = {
+        ...w.args,
+        lines: [
+          {
+            ...w.args.lines[0]!,
+            expenseAccount: id(701),
+            ...(separateTaxArticle ? { taxExpenseAccount: id(742) } : {}),
+          },
+        ],
+      };
+      let wires = [w.args, example];
+      const root = process.env.RECEIPT_REVIEW_BACKEND;
+      if (root) {
+        // С обеих ревизий бэкенда берём настоящий преобразователь строк для схемы v0.7.47.
+        const code = `
+import json,subprocess,sys,types
+from app.services import onec_forms
+from app.services.accounting_scripts.scenarios import esf
+data=json.load(sys.stdin)
+args,line,schema=data['args'],data['line'],data['schema']
+sample={'Ref_Key':args['sampleRef'],'Услуги':[line],'_sample_line':1}
+old=types.ModuleType(esf.__name__); old.__package__=esf.__package__
+old.__file__=esf.__file__
+path='backend/app/services/accounting_scripts/scenarios/esf.py'
+exec(compile(subprocess.check_output(['git','show','2950f0a66:'+path]),esf.__file__,'exec'),old.__dict__)
+def wire(module):
+ import copy
+ values=copy.deepcopy(args)
+ assert module._set_service_costs(values,[sample],[sample],schema) is None
+ return onec_forms.clean_values(values,schema)
+print(json.dumps([wire(old),wire(esf)]))
+`;
+        const manifest = JSON.parse(
+          execFileSync("git", ["show", "v0.7.47:manifest.json"], { encoding: "utf8" }),
+        );
+        const schema = manifest.tools.find((entry: { name: string }) => entry.name === tool).inputSchema;
+        wires = JSON.parse(
+          execFileSync(process.env.RECEIPT_REVIEW_PYTHON ?? "python3", ["-c", code], {
+            cwd: root,
+            encoding: "utf8",
+            input: JSON.stringify({ args: w.args, line: w.line, schema }),
+            env: {
+              ...process.env,
+              PYTHONDONTWRITEBYTECODE: "1",
+            },
+          }),
+        );
+        expect(wires).toEqual([w.args, example]);
+      }
+      const before = await w.call(wires[0]);
+      expect(before.isError, JSON.stringify(before.content)).not.toBe(true);
+      const expected = {
+        СубконтоЗатратБУ1: id(703),
+        ...(separateTaxArticle ? { СубконтоЗатратНУ1: id(743) } : {}),
+      };
+      expect(before.structuredContent).toMatchObject({ payload: { Услуги: [expected] } });
+      const current = await w.call(wires[1]);
+      expect(current.isError, JSON.stringify(current.content)).not.toBe(true);
+      w.line.СубконтоЗатратБУ1 = id(704);
+      const again = await w.call(wires[1]);
+      expect(again.isError, JSON.stringify(again.content)).not.toBe(true);
+      const created = await w.call({
+        ...wires[1],
+        operationId: again.structuredContent!.operationId,
+        confirm: true,
+      });
+      expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
+      expect(w.posts.at(-1)?.body).toMatchObject({ Услуги: [expected] });
+    } finally {
+      await w.close();
+    }
+  },
+);
+
+it("старый клиент после перерыва не записывает изменившийся вид НУ без нового согласия", async () => {
+  const w = await receipt();
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    const first = await w.call(w.args);
+    expect(first.structuredContent).toMatchObject({ payload: { Услуги: [{ ВидУчетаНУ_Key: id(705) }] } });
+    w.line.ВидУчетаНУ_Key = id(706);
+    now.mockReturnValue(start + 31 * 60_000);
+    const refreshed = await w.call(w.args);
+    if (refreshed.isError) return;
+    const created = await w.call({
+      ...w.args,
+      confirm: true,
+      operationId: refreshed.structuredContent!.operationId,
+    });
+    if (created.isError) return;
+    expect(w.posts.at(-1)?.body).toMatchObject({ Услуги: [{ ВидУчетаНУ_Key: id(705) }] });
+  } finally {
+    now.mockRestore();
+    await w.close();
+  }
+});
+
+it("продолжение по UUID переносит согласованную аналитику в другую MCP-сессию", async () => {
+  const w = await receipt();
+  try {
+    const first = await w.call(w.args);
+    const operationId = first.structuredContent!.operationId;
+    w.line.ВидУчетаНУ_Key = id(706);
+    const resume = await w.openClient();
+    const continued = await resume({ ...w.args, operationId });
+    expect(continued.isError).not.toBe(true);
+    expect(continued.structuredContent).toMatchObject({
+      operationId,
+      payload: { Услуги: [{ ВидУчетаНУ_Key: id(705) }] },
+    });
+    const result = await resume({ ...w.args, operationId, confirm: true });
+    expect(result.isError).not.toBe(true);
+    expect(w.posts.at(-1)?.body).toMatchObject({ Услуги: [{ ВидУчетаНУ_Key: id(705) }] });
+  } finally {
+    await w.close();
+  }
+});
+
+it("утраченный UUID нельзя подтвердить даже после нового предпросмотра тех же аргументов", async () => {
+  const w = await receipt();
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    const old = await w.call(w.args);
+    const operationId = old.structuredContent!.operationId;
+    now.mockReturnValue(start + 31 * 60_000);
+    w.line.ВидУчетаНУ_Key = id(706);
+    const other = await w.openClient();
+    const fresh = await other(w.args);
+    expect(fresh.structuredContent).toMatchObject({ payload: { Услуги: [{ ВидУчетаНУ_Key: id(706) }] } });
+    expect((await other({ ...w.args, operationId, confirm: true })).isError).toBe(true);
+    expect(w.posts).toHaveLength(0);
+    expect(
+      (await other({ ...w.args, operationId: fresh.structuredContent!.operationId, confirm: true })).isError,
+    ).not.toBe(true);
+    expect(w.posts.at(-1)?.body).toMatchObject({ Услуги: [{ ВидУчетаНУ_Key: id(706) }] });
+  } finally {
+    now.mockRestore();
+    await w.close();
+  }
 });

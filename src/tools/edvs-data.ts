@@ -8,6 +8,8 @@ import type { ODataEntity as Row, MetadataMap } from "../types/odata.js";
 import { supplierParty } from "./esf-fill.js";
 import {
   buildEdvs,
+  LotSelectionError,
+  type Snapshot,
   EDVS,
   ESF,
   ITEMS,
@@ -21,6 +23,10 @@ import {
   type Plan,
   type OriginChoice,
 } from "./edvs-plan.js";
+
+import { goodsAnswer, replacementName, resolveEdvsFields } from "./edvs-answers.js";
+import { validateEditedPlan, version } from "./edvs-edit.js";
+import { linkedSource } from "./edvs-source.js";
 
 const WH = "Catalog_ВиртуальныеСклады";
 const COUNTRIES = "Catalog_КлассификаторСтранМира";
@@ -275,25 +281,44 @@ export interface Request {
   warehouseRef?: string;
   warehouse?: string;
   lotChoices?: Record<string, string>;
+  answers?: Record<string, string>;
+  proposedPlan?: Plan;
 }
 export type Preparation =
-  | { status: "ready"; plan: Plan }
+  | { status: "ready"; plan: Plan; changes?: string[] }
   | { status: "origin"; choices: OriginChoice[] }
   | { status: "existing"; documents: Row[] }
   | { status: "warehouse"; warehouses: { ref: string; name: string }[] }
-  | { status: "review"; message: string };
+  | { status: "review"; message: string; choices?: OriginChoice[]; currentPlan?: Plan };
 
 export async function prepareKitting(
   conn: Connection,
   req: Request,
-  check?: { ownDraft?: string },
+  check?: { ownDraft?: string; approved?: Plan },
 ): Promise<Preparation> {
   const { basisRef, organizationRef: org, date } = req;
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(date) || !Number.isFinite(Date.parse(date + "Z")))
     throw new InputError("Укажите дату и время ЭДВС.");
   const [kit, existing] = await Promise.all([getRow(conn, KIT, basisRef), existingEdvs(conn, org, basisRef)]);
-  if (existing.some((doc) => doc.Ref_Key !== check?.ownDraft || doc.Posted))
-    return { status: "existing", documents: existing };
+  if (existing.some((doc) => doc.Ref_Key !== check?.ownDraft || doc.Posted)) {
+    if (check) return { status: "existing", documents: existing };
+    const documents = await Promise.all(
+      existing.map(async (header) => {
+        const doc = await getRow(conn, EDVS, str(header.Ref_Key));
+        try {
+          return { ...header, productSourceRef: await linkedSource(conn, doc) };
+        } catch (error) {
+          if (!(error instanceof InputError)) throw error;
+          return {
+            ...header,
+            incomplete: true,
+            warning: error.message + " Исправьте источник в этом ЭДВС в 1С или продолжите исходную операцию.",
+          };
+        }
+      }),
+    );
+    return { status: "existing", documents };
+  }
   try {
     validateKit(kit, org);
   } catch (e) {
@@ -357,10 +382,35 @@ export async function prepareKitting(
     };
   }
   const need = rows(kit.Комплектующие),
-    itemKeys = need.map((r) => str(r.Номенклатура_Key));
+    proposed = check?.approved ?? req.proposedPlan,
+    proposedRows = rows(proposed?.document.ИсходныеТовары),
+    itemKeys = [...need.map((r) => str(r.Номенклатура_Key)), ...proposedRows.map((r) => str(r.Товар))];
+  for (const [field, value] of Object.entries(req.answers ?? {})) {
+    if (!field.startsWith("edvs_stock_")) continue;
+    const name = replacementName(value);
+    if (!name || /^\d+(?:[.,]\d+)?$/.test(name)) continue;
+    if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(name)) itemKeys.push(name.toLowerCase());
+    else {
+      const candidates = await collection(conn, ITEMS, {
+        filter: cmp("Description", "eq", odataString(name)),
+        select: ["Ref_Key", "Description", "DeletionMark", "IsFolder"],
+      });
+      itemKeys.push(
+        ...candidates
+          .filter(
+            (r) =>
+              r.Ref_Key &&
+              !r.DeletionMark &&
+              !r.IsFolder &&
+              str(r.Description).toLowerCase() === name.toLowerCase(),
+          )
+          .map((r) => str(r.Ref_Key)),
+      );
+    }
+  }
   const ids = [...new Set(itemKeys)];
   const balances = await availableBalances(conn, org, wh, ids, date);
-  const [history, items, meta] = await Promise.all([
+  const [history, catalogItems, meta] = await Promise.all([
     historyOf(conn, and(filter, linked("СкладОтправитель_Key", wh)), kit),
     byRefs(conn, ITEMS, [...itemKeys, kit.Номенклатура_Key]),
     conn.getMetadata(),
@@ -397,7 +447,13 @@ export async function prepareKitting(
     ...balances.map((b) => b.ИсточникПроисхождения_Key),
     ...lastSources.values(),
   ]);
+  // Периодический регистр дополняет данные для ЭДВС. Его поля могут отсутствовать в справочнике.
+  const items = Object.fromEntries(Object.entries(catalogItems).map(([key, item]) => [key, { ...item }]));
   await readClassifiers(conn, meta, items, date);
+  const requestedGoods = Object.entries(req.answers ?? {})
+    .filter(([k]) => k.startsWith("edvs_goods_"))
+    .map(([, v]) => goodsAnswer(v));
+  const isGuid = (v: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
   const gsSet = target(meta, SOURCES, "ГСВС", "Catalog_ГСВС");
   const [esf, unitMaster, gsMaster, countries] = await Promise.all([
     byRefs(
@@ -411,14 +467,21 @@ export async function prepareKitting(
     byRefs(conn, target(meta, KIT, "ЕдиницаИзмерения", "Catalog_КлассификаторЕдиницИзмерения"), [
       kit.ЕдиницаИзмерения_Key,
       ...need.map((r) => r.ЕдиницаИзмерения_Key),
+      ...balances.map((b) => b.ЕдиницаИзмерения_Key),
+      ...proposedRows.map((r) => r.ЕдиницаИзмерения_Key),
     ]),
     !meta.entities.has(gsSet)
       ? ({} as Record<string, Row>)
-      : byRefs(
-          conn,
-          gsSet,
-          [...Object.values(items), ...Object.values(sources)].map((s) => s.ГСВС_Key),
-        ),
+      : byRefs(conn, gsSet, [
+          ...[
+            ...Object.values(items),
+            ...Object.values(sources),
+            ...proposedRows,
+            ...rows(proposed?.document.Товары),
+            ...history.flatMap((h) => rows(h.Товары)).filter((r) => r.Товар === kit.Номенклатура_Key),
+          ].map((s) => s.ГСВС_Key),
+          ...requestedGoods.filter(isGuid),
+        ]),
     collection(conn, COUNTRIES, {
       filter: or(
         "КодАльфа2 eq 'KZ'",
@@ -435,12 +498,26 @@ export async function prepareKitting(
     }),
   ]);
   const countryCodes = Object.fromEntries(countries.map((r) => [str(r.Ref_Key), str(r.КодАльфа2)]));
+  const gsMeta = meta.entities.get(gsSet);
+  if (gsMeta) {
+    const names = gsMeta.properties.map((p) => p.name);
+    for (const value of new Set(requestedGoods.filter((v) => !isGuid(v)))) {
+      const fields = ["СоставнойКодГСВС", "СоставнойКод", "Code"].filter((f) => names.includes(f));
+      if (fields.length)
+        for (const row of await collection(conn, gsSet, {
+          filter: or(...fields.map((f) => cmp(f, "eq", odataString(value)))),
+        }))
+          if (row.Ref_Key) gsMaster[row.Ref_Key] = row;
+    }
+  }
   const goodsCodes: Record<string, string> = {};
   for (const [id, record] of Object.entries(gsMaster)) {
+    if (record.DeletionMark) continue;
     const field = ["СоставнойКодГСВС", "СоставнойКод"].find((field) => Object.hasOwn(record, field));
     if (field) goodsCodes[id] = str(record[field]);
     else if (/^\d[\d.]+-\d+$/.test(str(record.Code))) goodsCodes[id] = str(record.Code);
   }
+  const directoryGoods = { ...goodsCodes };
   for (const h of history)
     for (const r of [...rows(h.Товары), ...rows(h.ИсходныеТовары)]) {
       const key = ref(r.ГСВС_Key);
@@ -456,7 +533,7 @@ export async function prepareKitting(
   ]);
   validateKit(finalKit, org);
   if (str(finalKit.Date) > date) return { status: "review", message: "Дата ЭДВС раньше даты комплектации." };
-  const { plan, problems, choices } = buildEdvs({
+  const snapshot: Snapshot = {
     at: date,
     lotChoices: req.lotChoices,
     kit: finalKit,
@@ -471,10 +548,83 @@ export async function prepareKitting(
     goodsCodes,
     countryCodes,
     kz: str(countries.find((r) => r.КодАльфа2 === "KZ")?.Ref_Key),
-  });
-  return problems.length
-    ? { status: "review", message: problems.join(" ") }
-    : choices.length
-      ? { status: "origin", choices }
-      : { status: "ready", plan };
+  };
+  let fields;
+  try {
+    fields = resolveEdvsFields(snapshot, req.answers, directoryGoods, catalogItems);
+  } catch (error) {
+    if (!(error instanceof LotSelectionError) || !Object.keys(req.lotChoices ?? {}).length) throw error;
+    const again = resolveEdvsFields(
+      { ...snapshot, lotChoices: {} },
+      req.answers,
+      directoryGoods,
+      catalogItems,
+    );
+    const questions = again.result.choices.filter((q) => Object.hasOwn(req.lotChoices!, q.field));
+    if (!questions.length) {
+      for (const [field] of Object.entries(req.lotChoices!)) {
+        const [, item, unit] = field.split("_");
+        const sample = rows(again.result.plan.document.ИсходныеТовары).find(
+          (r) => r.Товар === item && r.ЕдиницаИзмерения_Key === unit,
+        );
+        if (!sample) continue;
+        const key = ref(sample.ИсточникПроисхождения_Key);
+        const index = rows(again.result.plan.document.ИсходныеТовары).indexOf(sample);
+        const batch = again.result.plan.batches[index]!;
+        if (key)
+          questions.push({
+            field,
+            allow_custom: true,
+            question: "Уточните ЭСФ и строку для «" + str(sample.ТоварНаименование) + "».",
+            options: [
+              {
+                value: key,
+                label: "ЭСФ № " + batch.number + ", стр. " + batch.lines.join(", "),
+                hint: "Количество " + sample.Количество,
+                recommended: true,
+              },
+            ],
+          });
+      }
+    }
+    return {
+      status: "review",
+      message: error.message,
+      choices: questions.length ? questions : again.questions,
+    };
+  }
+  const { plan, problems, choices } = fields.result;
+  if (fields.questions.length || problems.length)
+    return {
+      status: "review",
+      message: problems.join(" ") || fields.questions.map((q) => q.question).join(" "),
+      ...(fields.questions.length ? { choices: fields.questions } : {}),
+    };
+  if (choices.length && !proposed) return { status: "origin", choices };
+  const normal: Plan = {
+    ...plan,
+    ...(fields.catalogChanges.length ? { catalogChanges: fields.catalogChanges } : {}),
+  };
+  // Снимок основания одинаков у всех способов распределить те же физические партии.
+  const automatic = Object.keys(req.lotChoices ?? {}).length
+    ? buildEdvs({ ...fields.snapshot, lotChoices: {} }).plan
+    : plan;
+  const basisVersion = version({ ...normal, ...automatic }, postings);
+  const fresh = { ...normal, basisVersion };
+  if (proposed && (!proposed.basisVersion || proposed.basisVersion === basisVersion)) {
+    try {
+      const changes = [...fields.notes, ...validateEditedPlan(fields.snapshot, normal, proposed, meta)];
+      return { status: "ready", plan: proposed, ...(changes.length ? { changes } : {}) };
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      return { status: "review", message: error.message, currentPlan: fresh };
+    }
+  }
+  if (req.proposedPlan)
+    return {
+      status: "review",
+      message: "Изменились состав комплектующих, стоимость или остатки. Пересмотрите обновлённую карточку.",
+      currentPlan: fresh,
+    };
+  return { status: "ready", plan: fresh, ...(fields.notes.length ? { changes: fields.notes } : {}) };
 }

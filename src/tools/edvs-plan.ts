@@ -48,6 +48,8 @@ export interface Batch {
 
 export interface Plan {
   document: Row;
+  basisVersion?: string; // Состояние исходной карточки, к которой относятся согласованные правки.
+  catalogChanges?: { item: string; name: string; field: string; value: string | boolean }[];
   batches: Batch[]; // В порядке ИсходныеТовары. Пустая партия имеет ref="".
   reviewItems?: string[]; // Номенклатура, для которой распределение можно уточнить в черновике.
 }
@@ -159,6 +161,7 @@ const sourceFields = [
 ];
 
 export interface OriginChoice {
+  allow_custom?: boolean;
   field: string;
   question: string;
   options: { value: string; label: string; hint: string; recommended: boolean }[];
@@ -206,6 +209,8 @@ function allocation(lots: Lot[], remaining: number) {
   return parts.join(" + ");
 }
 
+export class LotSelectionError extends InputError {}
+
 function chooseOrigin(
   lots: Lot[],
   qty: number,
@@ -219,7 +224,7 @@ function chooseOrigin(
   const first = lots[0];
   if (!first?.invoice) {
     if (d.lotChoices?.[field])
-      throw new InputError("Для выбранной партии «" + name + "» больше нет остатка.");
+      throw new LotSelectionError("Для выбранной партии «" + name + "» больше нет остатка.");
     return;
   }
   const sameLot = first.key === lastKey && profile(first) === previous;
@@ -234,8 +239,20 @@ function chooseOrigin(
   ];
   const selectedKey = d.lotChoices?.[field];
   if (selectedKey) {
-    const selected = candidates.find((lot) => lot.key === selectedKey);
-    if (!selected) throw new InputError("Выбранная партия «" + name + "» изменилась. Пересмотрите остатки.");
+    const number = selectedKey.match(/ЭСФ\s*(?:№|номер|#)?\s*([\p{L}\d./_-]+)/iu)?.[1];
+    const position = selectedKey.match(/стр(?:ока|оке|оку|\.)?\s*(?:№\s*)?(\d+)/iu)?.[1];
+    const matched = candidates.filter(
+      (lot) =>
+        lot.key === selectedKey.toLowerCase() ||
+        (number &&
+          lot.invoice?.batch.number.toLowerCase() === number.toLowerCase() &&
+          (!position || lot.invoice.batch.lines.includes(Number(position)))),
+    );
+    if (matched.length > 1)
+      throw new LotSelectionError("Уточните строку ЭСФ или ссылку на партию «" + name + "».");
+    const selected = matched[0];
+    if (!selected)
+      throw new LotSelectionError("Выбранная партия «" + name + "» изменилась. Пересмотрите остатки.");
     lots.splice(0, lots.length, ...ordered(selected));
     return;
   }
@@ -263,6 +280,7 @@ function chooseOrigin(
     previous && !profiles.has(previous) ? " Прошлое происхождение с теми же реквизитами недоступно." : "";
   return {
     field,
+    allow_custom: true,
     question:
       "Какую партию использовать для «" +
       name +
@@ -275,7 +293,9 @@ function chooseOrigin(
           "."
         : "") +
       availability +
-      (offered.length < candidates.length ? " Другую партию можно выбрать в черновике в 1С." : ""),
+      (offered.length < candidates.length
+        ? " Можно указать другую доступную партию по ссылке или номеру и строке ЭСФ."
+        : ""),
     options: offered.map((lot, index) => {
       const key = profile(lot);
       const src = lot.source,

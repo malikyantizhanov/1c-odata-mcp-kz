@@ -15,7 +15,7 @@ import { createResultSchema } from "../schemas/output.js";
 import type { ODataEntity as Row } from "../types/odata.js";
 import { databaseField, fail, guard, ok } from "./_shared.js";
 import { collection, existingEdvs, getRow, prepareKitting, type Request } from "./edvs-data.js";
-import { EDVS, KIT, SOURCES, ZERO, ref, str, rows, typeOf, type Plan } from "./edvs-plan.js";
+import { EDVS, KIT, ITEMS, SOURCES, ZERO, ref, str, rows, typeOf, type Plan } from "./edvs-plan.js";
 import {
   describe,
   DuplicateEdvs,
@@ -37,9 +37,24 @@ const requestFields = {
   organizationRef: z.string().uuid().toLowerCase(),
   date: z.string().datetime({ local: true }),
   warehouseRef: z.string().uuid().toLowerCase().optional(),
-  lotChoices: z.record(z.string(), z.string().uuid().toLowerCase()).optional(),
+  lotChoices: z.record(z.string(), z.string().trim().min(1)).optional(),
+  answers: z.record(z.string(), z.string()).optional(),
 };
 const planSchema = z.object({
+  basisVersion: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  catalogChanges: z
+    .array(
+      z.object({
+        item: z.string().uuid(),
+        name: z.string(),
+        field: z.string(),
+        value: z.union([z.string(), z.boolean()]),
+      }),
+    )
+    .optional(),
   reviewItems: z.array(z.string().uuid()).optional(),
   document: z.record(z.string(), z.unknown()),
   batches: z.array(
@@ -207,7 +222,7 @@ async function agreedPlan(conn: Connection, req: Request, plan: Plan, ownDraft?:
     fresh = await prepareKitting(
       conn,
       { ...req, warehouseRef: str(plan.document.СкладОтправитель_Key) },
-      { ownDraft },
+      { ownDraft, approved: plan },
     );
   } catch (error) {
     if (error instanceof InputError) throw new ChangedEdvs(error.message);
@@ -215,12 +230,51 @@ async function agreedPlan(conn: Connection, req: Request, plan: Plan, ownDraft?:
   }
   if (fresh.status === "existing") return unique(fresh.documents, ownDraft);
   if (fresh.status !== "ready")
-    throw new ChangedEdvs(fresh.status === "review" ? fresh.message : "Изменился выбор склада или партий.");
+    throw new ChangedEdvs(
+      fresh.status === "review" ? fresh.message : "Изменился выбор склада или партий.",
+      fresh.status === "review" ? fresh.currentPlan : undefined,
+    );
   if (
     fingerprintWriteInput(WRITE, fresh.plan as unknown as Row) !==
     fingerprintWriteInput(WRITE, plan as unknown as Row)
   )
-    throw new ChangedEdvs("Изменились партии, реквизиты или стоимость.", fresh.plan);
+    throw new ChangedEdvs(
+      "Изменились состав комплектующих, стоимость, реквизиты или остатки партий.",
+      fresh.plan,
+    );
+}
+
+async function fillCatalog(conn: Connection, changes: NonNullable<Plan["catalogChanges"]>) {
+  for (const item of new Set(changes.map((c) => c.item))) {
+    const master = await getRow(conn, ITEMS, item),
+      update: Row = {};
+    for (const change of changes.filter((c) => c.item === item)) {
+      if (master[change.field] === change.value) continue;
+      if (
+        master.DeletionMark ||
+        !["КодТНВЭД", "ГСВС_Key", "ПризнакУчетаНаВиртуальномСкладе"].includes(change.field) ||
+        !Object.hasOwn(master, change.field) ||
+        ref(master[change.field])
+      )
+        throw new ChangedEdvs(
+          "В справочнике изменился реквизит «" + change.field + "» позиции «" + change.name + "».",
+        );
+      update[change.field] = change.value;
+    }
+    if (!Object.keys(update).length) continue;
+    const tag = entityTag(master);
+    if (!tag) throw new ChangedEdvs("1С не вернула версию карточки номенклатуры для согласованной записи.");
+    try {
+      await conn.client.patch(ITEMS + "(" + odataGuid(item) + ")", update, tag);
+    } catch (error) {
+      if (error instanceof ODataError && error.status === 412)
+        throw new ChangedEdvs("Карточка номенклатуры изменилась во время записи реквизита.");
+      throw error;
+    }
+    const saved = await getRow(conn, ITEMS, item);
+    if (Object.entries(update).some(([field, value]) => saved[field] !== value))
+      throw new ChangedEdvs("1С не подтвердила запись реквизитов в карточку номенклатуры.");
+  }
 }
 
 async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: boolean) {
@@ -242,6 +296,26 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     throw new InputError("Требуется подготовленная карточка ЭДВС по указанной комплектации.");
   const draft = { ...payload, Posted: false };
   if (!confirm) {
+    const verified = await prepareKitting(
+      conn,
+      { ...req, warehouseRef: str(payload.СкладОтправитель_Key) },
+      { approved: plan },
+    );
+    if (verified.status === "review" || verified.status === "origin" || verified.status === "warehouse")
+      return {
+        ...fail(
+          verified.status === "review" ? verified.message : "Уточните склад или партии до подтверждения.",
+        ),
+        structuredContent: {
+          needsNewCard: true,
+          ...(verified.status === "review"
+            ? { currentPlan: verified.currentPlan, choices: verified.choices }
+            : {}),
+        },
+      };
+    const notes = ["Черновик с источником изделия. Проведение вручную в 1С."];
+    if (verified.status === "ready" && verified.plan.basisVersion !== plan.basisVersion)
+      notes.push("Изменились комплектующие или их стоимость. Перед записью потребуется новая карточка.");
     const retired = (await existingEdvs(conn, req.organizationRef, req.basisRef, true))
       .filter((d) => d.DeletionMark)
       .map((d) => d.Ref_Key);
@@ -252,7 +326,9 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
       dryRun: true,
       willCreate: EDVS,
       payload,
-      notes: ["Черновик с источником изделия. Проведение вручную в 1С."],
+      batches: plan.batches,
+      ...(plan.catalogChanges?.length ? { catalogChanges: plan.catalogChanges } : {}),
+      notes: [...notes, ...(verified.status === "ready" ? (verified.changes ?? []) : [])],
     });
   }
   const entry = await conn.client.operationEntry(op);
@@ -287,7 +363,11 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
       throw new InputError("Ранее записанный ЭДВС больше не найден по основанию. Проверьте его в 1С.");
     const body = { ...draft, Ref_Key: key };
     const beforeCreate = async () => {
-      const already = await agreedPlan(conn, req, plan);
+      let already = await agreedPlan(conn, req, plan);
+      if (!already && plan.catalogChanges?.length) {
+        await fillCatalog(conn, plan.catalogChanges);
+        already = await agreedPlan(conn, req, plan);
+      }
       // Последнее чтение перед HTTP POST — живые документы именно этого основания.
       const existing = already || (await lookup());
       return existing ? { ...existing, edvsExisting: true } : undefined;
@@ -362,16 +442,25 @@ export function registerEdvsKitting(server: McpServer, ctx: ServerContext) {
     READ,
     {
       title: "Подготовить ЭДВС по комплектации",
-      description: "Подбирает партии ВС и стоимость по проведённой комплектации на дату ЭДВС.",
-      inputSchema: { database: databaseField, ...requestFields, warehouse: z.string().optional() },
+      description:
+        "Подбирает партии ЭДВС. answers — ответы формы, proposedPlan — исправленная карточка с исходной basisVersion для проверки до подтверждения.",
+      inputSchema: {
+        database: databaseField,
+        ...requestFields,
+        warehouse: z.string().optional(),
+        proposedPlan: planSchema.optional(),
+      },
       outputSchema: z.object({
         status: z.enum(["ready", "existing", "warehouse", "origin", "review"]),
         plan: planSchema.optional(),
+        currentPlan: planSchema.optional(),
+        changes: z.array(z.string()).optional(),
         warehouses: z.array(z.object({ ref: z.string(), name: z.string() })).optional(),
         choices: z
           .array(
             z.object({
               field: z.string(),
+              allow_custom: z.boolean().optional(),
               question: z.string(),
               options: z.array(
                 z.object({

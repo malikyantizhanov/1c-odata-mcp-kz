@@ -1,8 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { fromHttpStatus, ODataError } from "../src/odata/errors.js";
 import { WriteOperationJournal } from "../src/odata/write-journal.js";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -217,11 +218,18 @@ it("different delivery warehouses of the same organization require matching the 
   const receipt = store[RECEIPT]![0]!;
   const olderBasis = id(811);
   store[RECEIPT]!.push(
-    { ...receipt, Ref_Key: olderBasis, Number: "70", Date: "2026-03-01T09:00:00" },
+    {
+      ...receipt,
+      Ref_Key: olderBasis,
+      Number: "70",
+      НомерВходящегоДокумента: "I-70",
+      Date: "2026-03-01T09:00:00",
+    },
     {
       ...receipt,
       Ref_Key: recent.ДокументОснование,
       Number: "71",
+      НомерВходящегоДокумента: "I-71",
       Date: "2026-03-06T09:00:00",
       Склад_Key: id(812),
     },
@@ -252,6 +260,7 @@ it("one delivery address in the whole history is taken even for another receipt 
     ...receipt,
     Ref_Key: recent.ДокументОснование,
     Number: "71",
+    НомерВходящегоДокумента: "I-71",
     Date: "2026-03-06T09:00:00",
     Склад_Key: id(812),
   });
@@ -1124,7 +1133,7 @@ it("a fresh journal instance keeps only the unresolved business identity blocked
         async () => "other",
       ),
     ).resolves.toBe("other");
-    await restarted.reconcile(op, { Ref_Key: id(971) });
+    await restarted.reconcile(op, { ...fields, Ref_Key: id(971) });
     expect((await restarted.lookup(op))?.result).toMatchObject({ НомерСНТ: "5", СуммаДокумента: "70" });
     await expect(
       restarted.withImportClaim(
@@ -1298,3 +1307,712 @@ it("returns the existing SNT without requesting masses when none were supplied",
   expect(result.existingSnt).toMatchObject({ ref: newSntRef });
   expect(result.problem).toBeUndefined();
 });
+
+const sections = ["ТоварыВС", "ТоварыЭкспортныйКонтроль"];
+type Base = ReturnType<typeof fake1C>;
+async function prepare(f: Base, tool: string, args: Row) {
+  const plan = data(await f.call(tool, args));
+  expect(plan.operationId).toBeTruthy();
+  return { ...args, confirm: true, operationId: plan.operationId };
+}
+function lag(f: Base, entity: string) {
+  let pending: (() => Promise<unknown>) | undefined;
+  const original = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+  vi.spyOn(f.conn.client, "request").mockImplementation(async (...call) => {
+    if (!pending && call[0].startsWith(entity + "?") && call[1] === "POST") {
+      pending = () => original(...call);
+      throw new Error("HTTP timeout");
+    }
+    return original(...call);
+  });
+  return async () => {
+    expect(pending).toBeTypeOf("function");
+    await pending!();
+  };
+}
+
+it.each([
+  [DRAFT, SNT, draftArgs],
+  [PURCHASE, RECEIPT, receiptArgs],
+  [COPY, ITEM, copyArgs],
+] as const)(
+  "a replacement connector without its previous journal cannot duplicate %s",
+  async (tool, entity, args) => {
+    const first = importBase();
+    const restarted = fake1C({ store: first.store, honorSelect: true });
+    const initial = first.store[entity]!.length;
+    const a = await prepare(first, tool, args);
+    const arrive = lag(first, entity);
+    expect((await first.call(tool, a)).isError).toBe(true);
+    const preview = await restarted.call(tool, args);
+    if (!preview.isError)
+      await restarted.call(tool, { ...args, confirm: true, operationId: data(preview).operationId });
+    await arrive();
+    expect(first.store[entity]!.slice(initial).map((r) => r.Ref_Key)).toHaveLength(1);
+  },
+);
+
+it("a restarted worker can continue when durable status proves no POST had started", async () => {
+  const first = importBase();
+  const restarted = fake1C({ store: first.store, honorSelect: true });
+  const a = await prepare(first, DRAFT, draftArgs);
+  // Снимок стабильных файлов точно в интервале между получением блокировки и входом в execute.
+  vi.spyOn(first.conn.client, "create").mockImplementationOnce(async () => {
+    await cp(first.conn.behavior.writeJournalDir, restarted.conn.behavior.writeJournalDir, {
+      recursive: true,
+    });
+    throw new Error("Завершение процесса до POST");
+  });
+  expect((await first.call(DRAFT, a)).isError).toBe(true);
+  const observed = data(await restarted.call(status, { operationId: a.operationId }));
+  expect(observed.status).toBe("prepared");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 400 * 86400000);
+  try {
+    const independent = await restarted.call(COPY, copyArgs);
+    expect(independent.isError).toBeFalsy(); // запускает штатную чистку старого журнала
+    const attempt = await restarted.call(DRAFT, draftArgs);
+    expect(first.posts).toHaveLength(0);
+    expect(attempt.isError, message(attempt)).toBeFalsy();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("a definitive rejection releases the same invoice for a new consent", async () => {
+  const f = importBase();
+  const a = await prepare(f, PURCHASE, receiptArgs);
+  const original = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+  let rejected = false;
+  vi.spyOn(f.conn.client, "request").mockImplementation(async (...call) => {
+    if (!rejected && call[0].startsWith(RECEIPT + "?") && call[1] === "POST") {
+      rejected = true;
+      throw new ODataError({ kind: "bad_request", status: 400, message: "Запись отклонена 1С" });
+    }
+    return original(...call);
+  });
+  expect((await f.call(PURCHASE, a)).isError).toBe(true);
+  expect(data(await f.call(status, { operationId: a.operationId })).status).toBe("rejected");
+  data(await f.call(PURCHASE, await prepare(f, PURCHASE, receiptArgs)));
+  expect(f.posts.filter((p) => p.set === RECEIPT)).toHaveLength(1);
+});
+
+it("a gateway that definitively rejected the request does not block this invoice indefinitely", async () => {
+  const f = importBase();
+  const a = await prepare(f, PURCHASE, receiptArgs);
+  const original = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+  vi.spyOn(f.conn.client, "request").mockImplementation(async (...call) => {
+    if (call[0].startsWith(RECEIPT + "?") && call[1] === "POST") {
+      throw fromHttpStatus(429, "https://local.invalid", "Превышен лимит. Запрос не передан в 1С.");
+    }
+    return original(...call);
+  });
+  expect((await f.call(PURCHASE, a)).isError).toBe(true);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 400 * 86400000);
+  try {
+    const observed = data(await f.call(status, { operationId: a.operationId }));
+    const attempt = await f.call(PURCHASE, receiptArgs);
+    expect(f.posts).toHaveLength(0);
+    const next = message(attempt) + " " + observed.note;
+    expect(!attempt.isError || /ручн.*(?:свер|снят|закр)|подтверд.*отсутств/i.test(next), next).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("upgrading with a pending receipt from the previous journal format cannot double the same invoice", async () => {
+  const f = importBase();
+  const initial = f.store[RECEIPT]!.length;
+  const preview = data(await f.call(PURCHASE, receiptArgs));
+  const id = String(preview.operationId);
+  const previous = new WriteOperationJournal(
+    f.conn.behavior.writeJournalDir,
+    f.conn.cfg.name,
+    f.conn.cfg.baseUrl,
+  );
+  const old = (await previous.lookup(id))!;
+  const payload = preview.payload as Row;
+  // До cf52a2a execute вызывался без withImportClaim; такой JSON остаётся в общем каталоге при обновлении.
+  await expect(
+    previous.execute(id, RECEIPT, payload, old.requestHash, async () => {
+      throw new Error("Ответ не получен");
+    }),
+  ).rejects.toThrow();
+  expect(await previous.lookup(id)).toMatchObject({ state: "outcome_unknown" });
+  expect((await previous.lookup(id))!.importClaim).toBeUndefined();
+  const r = await f.call(PURCHASE, receiptArgs);
+  if (!r.isError) await f.call(PURCHASE, { ...receiptArgs, confirm: true, operationId: data(r).operationId });
+  await f.conn.client.request(RECEIPT + "?$format=json", "POST", { ...payload, Ref_Key: old.refKey });
+  expect(f.store[RECEIPT]!.slice(initial).map((x) => x.НомерВходящегоДокумента)).toEqual(["T-2"]);
+});
+
+it("an F9 copy with a stale comment cannot hide the actual invoice from the accountant", async () => {
+  const f = importBase();
+  const right = f.store[RECEIPT]![0]!;
+  Object.assign(right, { НомерВходящегоДокумента: "T-2", ДатаВходящегоДокумента: on, Комментарий: "" });
+  const wrong = {
+    ...right,
+    Ref_Key: id(750),
+    Number: "00000000079",
+    НомерВходящегоДокумента: "T-3",
+    Комментарий: "ТОРГ-12 № T-2 от " + on,
+  };
+  f.store[RECEIPT]!.push(wrong);
+  const args = {
+    ...receiptArgs,
+    total: 70,
+    inspectExisting: true,
+    lines: [
+      { name: "Деталь малая (100)", quantity: 3, price: 10, amount: 30, grossKg: 8.5 },
+      { name: "Клапан сборный (200)", quantity: 2, price: 20, amount: 40, grossKg: 0.45 },
+    ],
+  };
+  const preview = data(await f.call(PURCHASE, args));
+  const selected = await f.call(DRAFT, {
+    ...draftArgs,
+    basisRef: wrong.Ref_Key,
+    matchedReceiptRef: wrong.Ref_Key,
+    invoiceNumber: "T-2",
+    invoiceDate: on,
+  });
+  expect(selected.isError).toBe(true);
+  const candidates = (preview.possibleDuplicates ?? []) as Row[];
+  if (preview.existingReceipt) candidates.push(preview.existingReceipt as Row);
+  expect(candidates.map((r) => r.number)).toContain("00000000078");
+});
+
+it("a current SNT must still match the posted receipt at return, including with a receipt ETag", async () => {
+  const f = importBase(true);
+  const receipt = f.store[RECEIPT]![0]!;
+  const snt = f.store[SNT]!.at(-1)!;
+  receipt.DataVersion = "r1";
+  snt.DataVersion = "s1";
+  const snapshot = data(await f.call(DRAFT, { basisRef, inspectExisting: true }));
+  const act = f.conn.client.action.bind(f.conn.client);
+  vi.spyOn(f.conn.client, "action").mockImplementation(async (path, tag) => {
+    if (path.includes("/Post?")) {
+      expect(tag).toBe('W/"r1"');
+      Object.assign(snt, { НомерСНТ: "6", DataVersion: "s2" }); // меняется другой объект, ETag поступления прежний
+    }
+    return await act(path, tag);
+  });
+  const result = await f.call(LINK, {
+    basisRef,
+    sntRef: newSntRef,
+    expectedSnt: snapshot.sntFingerprint,
+    expectedReceipt: snapshot.basisFingerprint,
+    expectedReceiptVersion: snapshot.basisVersion,
+    expectedSntVersion: snapshot.sntVersion,
+    confirm: true,
+  });
+  expect({
+    success: !result.isError,
+    posted: receipt.Posted,
+    incoming: receipt.НомерВходящегоДокумента,
+    currentSnt: snt.НомерСНТ,
+  }).not.toMatchObject({ success: true, posted: true, incoming: "5", currentSnt: "6" });
+});
+
+it("the printed supplier must match both the counterparty and the name in the existing linked SNT", async () => {
+  const f = importBase(true);
+  Object.assign(f.store[RECEIPT]![0]!, {
+    ВидВходящегоДокумента: "СНТ",
+    НомерВходящегоДокумента: "5",
+    ДатаВходящегоДокумента: on,
+  });
+  Object.assign(f.store[SNT]!.at(-1)!, {
+    ПоставщикНаименование: "Другая организация",
+    ГрузоотправительНаименование: "Другая организация",
+  });
+  const r = data(await f.call(DRAFT, { basisRef, inspectExisting: true, supplierName: "Поставщик" }));
+  expect(r).not.toMatchObject({ linked: true });
+});
+
+it("a linked import showing positive VAT cannot be reported as complete without mentioning tax", async () => {
+  const f = importBase(true);
+  Object.assign(f.store[RECEIPT]![0]!, {
+    ВидВходящегоДокумента: "СНТ",
+    НомерВходящегоДокумента: "5",
+    ДатаВходящегоДокумента: on,
+  });
+  for (const key of sections)
+    Object.assign(lines(f.store[SNT]!.at(-1)!, key)[0]!, {
+      СтавкаНДС_Key: VAT16,
+      СтавкаНДСЧисло: 16,
+      СуммаНДС: 4,
+    });
+  const r = data(await f.call(DRAFT, { basisRef, inspectExisting: true }));
+  expect(r.problem || !r.linked).toBeTruthy();
+});
+
+it("an organization without an import history does not write or borrow a foreign virtual warehouse", async () => {
+  const f = importBase();
+  f.store[SNT]![0]!.Организация_Key = id(734);
+  const r = await f.call(DRAFT, draftArgs);
+  expect(r.isError).toBe(true);
+  expect(message(r)).toMatch(/нет прошлой СНТ/i);
+  expect(f.posts).toHaveLength(0);
+});
+
+it("an address from another supplier must not give the organization's consignee somebody else's identity", async () => {
+  const f = importBase();
+  const old = f.store[SNT]![0]!;
+  for (const n of [7, 8, 9]) {
+    f.store[SNT]!.push({
+      ...old,
+      Ref_Key: id(750 + n),
+      Date: "2026-03-0" + n + "T10:00:00",
+      ДокументОснование: id(780 + n),
+      Контрагент_Key: id(740),
+      Поставщик: id(740),
+      Грузоотправитель: id(740),
+      АдресДоставки: "Терминал стороннего получателя",
+      Грузополучатель: id(749),
+      ГрузополучательНаименование: "Терминал сторонней фирмы",
+      ГрузополучательИдентификатор: "9".repeat(12),
+    });
+  }
+  const pre = await f.call(DRAFT, draftArgs);
+  if (pre.isError) return;
+  const saved = data(
+    await f.call(DRAFT, { ...draftArgs, confirm: true, operationId: data(pre).operationId }),
+  );
+  const doc = f.store[SNT]!.find((d) => d.Ref_Key === saved.ref)!;
+  expect([doc.Грузополучатель, doc.ГрузополучательИдентификатор]).not.toEqual([ORG, "9".repeat(12)]);
+});
+
+it("link after creation verifies newly added transport rows even when the data version changed", async () => {
+  const f = importBase();
+  const args = { ...draftArgs, inspectExisting: true };
+  const pre = data(await f.call(DRAFT, args));
+  const saved = data(await f.call(DRAFT, { ...args, confirm: true, operationId: pre.operationId }));
+  Object.assign(
+    f.store[SNT]!.find((r) => r.Ref_Key === saved.ref)!,
+    {
+      СведенияОГрузе: [{ LineNumber: 1, НомерТС: "Условный рейс", ВидТранспорта: "Автомобильный" }],
+      DataVersion: "edited",
+    },
+  );
+  const result = await f.call(LINK, {
+    basisRef,
+    sntRef: saved.ref,
+    expectedReceipt: pre.basisFingerprint,
+    expectedSnt: pre.sntFingerprint,
+    confirm: true,
+  });
+  expect({ accepted: !result.isError, changed: f.patches.length }).toEqual({ accepted: false, changed: 0 });
+});
+
+it("status reconciliation reports a discrepancy if 1C assigned another SNT number during creation", async () => {
+  const f = importBase();
+  const arg = await prepare(f, DRAFT, draftArgs);
+  const original = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+  vi.spyOn(f.conn.client, "request").mockImplementation(async (...call) => {
+    if (call[0].startsWith(SNT + "?") && call[1] === "POST") {
+      await original(call[0], "POST", { ...call[2], НомерСНТ: "6" });
+      throw new Error("Ответ на первоначальную запись потерян");
+    }
+    return original(...call);
+  });
+  expect((await f.call(DRAFT, arg)).isError).toBe(true);
+  const found = data(await f.call(status, { operationId: arg.operationId }));
+  expect(f.store[SNT]!.at(-1)!.НомерСНТ).toBe("6");
+  const replay = await f.call(DRAFT, arg);
+  expect(found).toMatchObject({
+    status: "found_reconciled",
+    sntNumber: "6",
+    problem: expect.stringMatching(/№ 6.*№ 5/),
+  });
+  expect(data(replay)).toMatchObject({ sntNumber: "6", problem: found.problem });
+  expect(f.posts).toHaveLength(1);
+});
+
+it("two different imports cannot allocate the same SNT number during a delayed POST", async () => {
+  const f = importBase();
+  const basis2 = id(742);
+  f.store[RECEIPT]!.push({ ...f.store[RECEIPT]![0], Ref_Key: basis2, Number: "00000000079" });
+  const p = await prepare(f, DRAFT, draftArgs);
+  const arrive = lag(f, SNT);
+  expect((await f.call(DRAFT, p)).isError).toBe(true);
+  const other = { ...draftArgs, basisRef: basis2 };
+  const plan = await f.call(DRAFT, other);
+  if (!plan.isError) await f.call(DRAFT, { ...other, confirm: true, operationId: data(plan).operationId });
+  await arrive();
+  const numbers = f.posts.filter((p) => p.set === SNT).map((p) => p.body.НомерСНТ);
+  expect(new Set(numbers).size, JSON.stringify(numbers)).toBe(numbers.length);
+});
+
+it.each([16, 0])(
+  "sale and purchase keep 16 percent even if the sale sample used %s percent",
+  async (sampleRate) => {
+    const store = importStore();
+    const sale = "Document_РеализацияТоваровУслуг",
+      ref = id(741);
+    const receipt = store[RECEIPT]![0]!;
+    store[sale] = [
+      {
+        ...receipt,
+        Ref_Key: ref,
+        ДоговорКонтрагента_Key: CONTRACT,
+        ВидОперации: "Реализация",
+        Организация_Key: ORG,
+        Контрагент_Key: BUYER,
+        СуммаДокумента: 81.2,
+        СуммаВключаетНДС: true,
+        Товары: lines(receipt, "Товары").map((g, i) => ({
+          ...g,
+          Сумма: i ? 46.4 : 34.8,
+          СтавкаНДС_Key: VAT16,
+          СуммаНДС: i ? 6.4 : 4.8,
+        })),
+      },
+    ];
+    const saleSample = structuredClone(store[SNT]![0]!);
+    Object.assign(saleSample, {
+      Ref_Key: id(743),
+      ВидОперации: "Реализация",
+      ДокументОснование_Type: "StandardODATA." + sale,
+      ДокументОснование: id(744),
+      Поставщик: ORG,
+      Получатель: BUYER,
+    });
+    for (const section of sections)
+      Object.assign(lines(saleSample, section)[0]!, {
+        СтавкаНДС_Key: sampleRate ? VAT16 : zeroVat,
+        БезНДС: !sampleRate,
+        СтавкаНДСЧисло: sampleRate,
+        СуммаНДС: 0,
+      });
+    store[SNT]!.push(saleSample);
+    const f = fake1C({ store, honorSelect: true });
+    const tool = "write.snt.create_draft";
+    const outgoing = data(await f.call(tool, await prepare(f, tool, { basisRef: ref, date: on })));
+    const saved = store[SNT]!.find((r) => r.Ref_Key === outgoing.ref)!;
+    expect(sections.map((s) => lines(saved, s)[0]!.СтавкаНДС_Key)).toEqual([VAT16, VAT16]);
+    expect(sections.map((s) => lines(saved, s)[0]!.СуммаНДС)).toEqual([4.8, 6.4]);
+    const incoming = data(await f.call(PURCHASE, await prepare(f, PURCHASE, receiptArgs)));
+    expect(
+      lines(
+        store[RECEIPT]!.find((r) => r.Ref_Key === incoming.ref)!,
+        "Товары",
+      )[0]!.СтавкаНДС_Key,
+    ).toBe(VAT16);
+    const result = data(await f.call(DRAFT, draftArgs));
+    expect(sections.map((s) => lines(result.payload as Row, s)[0]!.СтавкаНДС_Key)).toEqual([
+      zeroVat,
+      zeroVat,
+    ]);
+    expect(sections.map((s) => [lines(saved, s)[0]!.СтавкаНДСЧисло, lines(saved, s)[0]!.БезНДС])).toEqual([
+      [16, false],
+      [16, false],
+    ]);
+  },
+);
+
+it
+  .skipIf(!process.env.SNT_REVIEW_BACKEND && !existsSync(resolve(backend, "tests/test_snt_import_review.py")))
+  .each(["normal", "lost"])(
+  "reposting an import with ETags in the accountant's chat (%s)",
+  async (mode) => {
+    const f = importBase(true);
+    const r = f.store[RECEIPT]![0]!;
+    r.DataVersion = "r1";
+    const original = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+    let rev = 1;
+    const requests: string[] = [];
+    vi.spyOn(f.conn.client, "request").mockImplementation(async (...args) => {
+      const [path, method, , tag] = args;
+      if (path.startsWith(RECEIPT + "(") && (method === "PATCH" || method === "POST")) {
+        const action = method === "PATCH" ? "PATCH" : path.includes("/Unpost?") ? "Unpost" : "Post";
+        expect(tag).toBe('W/"r' + rev + '"');
+        const result = await original(...args);
+        requests.push(action + ":r" + rev++);
+        r.DataVersion = "r" + rev;
+        if (mode === "lost" && action === "Unpost") {
+          throw new Error(
+            "Потерян ответ сервера при выполнении запроса. " +
+              "Не удалось прочитать ответ по причине разрыва установленного ранее соединения с информационной базой. ".repeat(
+                3,
+              ),
+          );
+        }
+        return { ...(typeof result === "object" && result ? result : {}), DataVersion: r.DataVersion };
+      }
+      return original(...args);
+    });
+    const child = spawn(
+      pythonForBackend(),
+      [
+        "-m",
+        "pytest",
+        "-o",
+        "addopts=",
+        "-sq",
+        "-p",
+        "no:warnings",
+        "-p",
+        "no:cacheprovider",
+        "--tb=short",
+        "tests/test_snt_import_review.py::test_result_of_reposting_in_the_chat",
+      ],
+      {
+        cwd: backend,
+        env: {
+          ...process.env,
+          PYTHONDONTWRITEBYTECODE: "1",
+          SNT_R4_LINK_MODE: mode,
+          PYTHONPATH: [
+            backend,
+            process.env.PYTHONPATH,
+            resolve(dependencyEnv, "lib/python3.13/site-packages"),
+          ]
+            .filter(Boolean)
+            .join(":"),
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    const end = new Promise<number | null>((done, fail) => {
+      child.once("error", fail);
+      child.once("close", done);
+    });
+    const logs: string[] = [];
+    child.stderr.on("data", (chunk) => logs.push(String(chunk)));
+    try {
+      for await (const line of createInterface({ input: child.stdout })) {
+        if (!line.startsWith("@@R4 ")) {
+          logs.push(line);
+          continue;
+        }
+        const q = JSON.parse(line.slice(5));
+        let answer;
+        if (q.state) answer = { posted: r.Posted, incoming: r.НомерВходящегоДокумента, requests };
+        else {
+          const res = await f.call(q.tool, q.args);
+          const text = res.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
+          answer = {
+            text: (res.isError ? "[Ошибка инструмента] " : "") + text,
+            data: res.structuredContent,
+            failed: !!res.isError,
+          };
+        }
+        child.stdin.write(JSON.stringify(answer) + "\n");
+      }
+      expect(await end, logs.join("\n")).toBe(0);
+    } finally {
+      child.stdin.end();
+      if (child.exitCode === null) child.kill();
+    }
+  },
+  30000,
+);
+
+it.each([502, 503])("a gateway rejection before forwarding (%s) allows the next consent", async (code) => {
+  const f = importBase();
+  const first = await prepare(f, PURCHASE, receiptArgs);
+  const send = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+  const rejected = vi.spyOn(f.conn.client, "request").mockImplementation(async (...args) => {
+    if (args[1] === "POST") throw fromHttpStatus(code, "https://local.invalid", "Запрос не передан в 1С");
+    return send(...args);
+  });
+  expect((await f.call(PURCHASE, first)).isError).toBe(true);
+  expect(data(await f.call(status, { operationId: first.operationId })).status).toBe("rejected");
+  rejected.mockImplementation(send);
+  expect(await confirm(f, PURCHASE, receiptArgs)).toMatchObject({ created: true });
+  expect(f.posts).toHaveLength(1);
+});
+
+it("a late request after the short timeout has the same 1C primary key across journals", async () => {
+  const f = importBase();
+  const next = fake1C({ store: f.store, honorSelect: true });
+  const first = await prepare(f, PURCHASE, receiptArgs);
+  const arrive = lag(f, RECEIPT);
+  expect((await f.call(PURCHASE, first)).isError).toBe(true);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 180000);
+  try {
+    const saved = await confirm(next, PURCHASE, receiptArgs);
+    await expect(arrive()).rejects.toThrow();
+    expect(
+      f.store[RECEIPT]!.filter((r) => r.НомерВходящегоДокумента === receiptArgs.invoiceNumber),
+    ).toMatchObject([{ Ref_Key: saved.ref }]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("a different basis with the same supplier waybill reports the actual existing SNT", async () => {
+  const f = importBase(true);
+  const other = id(873);
+  f.store[RECEIPT]!.push({ ...f.store[RECEIPT]![0], Ref_Key: other, Number: "79" });
+  const found = data(await f.call(DRAFT, { ...draftArgs, basisRef: other, inspectExisting: true }));
+  expect(found).toMatchObject({
+    existingSnt: { basisRef, number: "5" },
+    problem: expect.stringMatching(/другому поступлению/),
+  });
+  expect(f.posts).toHaveLength(0);
+});
+
+it("distinct waybills use distinct short numbers even while the first POST is invisible", async () => {
+  const f = importBase(),
+    other = id(874);
+  f.store[RECEIPT]!.push({
+    ...f.store[RECEIPT]![0],
+    Ref_Key: other,
+    Number: "79",
+    НомерВходящегоДокумента: "I-79",
+  });
+  const first = await prepare(f, DRAFT, draftArgs);
+  const arrive = lag(f, SNT);
+  expect((await f.call(DRAFT, first)).isError).toBe(true);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 180000);
+  const second = await confirm(f, DRAFT, { ...draftArgs, basisRef: other }).finally(() =>
+    clock.mockRestore(),
+  );
+  await arrive();
+  expect(second.sntNumber).toBe("6");
+  expect(f.posts.map((p) => p.body.НомерСНТ).sort()).toEqual(["5", "6"]);
+});
+
+it("the short number allocated directly in 1C counts even when its internal number differs", async () => {
+  const f = importBase();
+  f.store[SNT]!.push({
+    ...f.store[SNT]![0],
+    Ref_Key: id(875),
+    Number: "-И-00002",
+    НомерСНТ: "5",
+    Статус: "Аннулирован",
+  });
+  expect(data(await f.call(DRAFT, draftArgs)).sntNumber).toBe("6");
+});
+
+it("a card found by its name and a conflicting customs code is returned for review", async () => {
+  const f = importBase();
+  f.store[ITEM]!.push({
+    ...f.store[ITEM]![0],
+    Ref_Key: id(872),
+    Артикул: "иной",
+    Description: copyArgs.name,
+    КодТНВЭД: "0000000001",
+  });
+  const found = data(await f.call(COPY, copyArgs));
+  expect(found).toMatchObject({
+    created: false,
+    existing: true,
+    ref: id(872),
+    problem: expect.stringContaining("ТН ВЭД"),
+  });
+  expect(f.posts).toHaveLength(0);
+});
+
+it("an expired legacy operation keeps its old 1C reference after a cold journal migration", async () => {
+  const before = importBase();
+  const after = fake1C({ store: before.store, honorSelect: true });
+  const preview = data(await before.call(PURCHASE, receiptArgs));
+  const current = new WriteOperationJournal(
+    before.conn.behavior.writeJournalDir,
+    before.conn.cfg.name,
+    before.conn.cfg.baseUrl,
+  );
+  const key = (await current.lookup(String(preview.operationId)))!.requestHash;
+  const oldId = randomUUID(),
+    oldRef = randomUUID(),
+    payload = preview.payload as Row;
+  await current.prepare(oldId, RECEIPT, payload, key, oldRef);
+  await expect(
+    current.execute(oldId, RECEIPT, payload, key, async () => {
+      throw new Error("Timeout");
+    }),
+  ).rejects.toThrow();
+  await cp(before.conn.behavior.writeJournalDir, after.conn.behavior.writeJournalDir, { recursive: true });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 180000);
+  try {
+    const state = data(await after.call(status, { operationId: oldId }));
+    expect(state.status).toBe("not_found");
+    const saved = await confirm(after, PURCHASE, receiptArgs);
+    expect(saved.ref).toBe(oldRef);
+    await expect(
+      before.conn.client.request(RECEIPT + "?$format=json", "POST", { ...payload, Ref_Key: oldRef }),
+    ).rejects.toThrow();
+    expect(
+      before.store[RECEIPT]!.filter((r) => r.НомерВходящегоДокумента === receiptArgs.invoiceNumber),
+    ).toHaveLength(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("the first successful POST reports the number assigned by 1C and the agreed number", async () => {
+  const f = importBase();
+  const args = await prepare(f, DRAFT, draftArgs);
+  const send = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+  vi.spyOn(f.conn.client, "request").mockImplementation(async (...q) => {
+    if (q[1] === "POST" && q[0].startsWith(SNT + "?")) return send(q[0], "POST", { ...q[2], НомерСНТ: "6" });
+    return send(...q);
+  });
+  const fact = data(await f.call(DRAFT, args));
+  expect(fact).toMatchObject({ sntNumber: "6", problem: expect.stringMatching(/№ 6.*№ 5/) });
+  expect(data(await f.call(status, { operationId: args.operationId }))).toMatchObject({
+    sntNumber: "6",
+    problem: fact.problem,
+  });
+  expect(f.posts).toHaveLength(1);
+});
+
+it("the same prepared import card can be confirmed after a previous worker stopped before POST", async () => {
+  const f = importBase(),
+    args = await prepare(f, DRAFT, draftArgs);
+  const [dir] = await readdir(f.conn.behavior.writeJournalDir);
+  await writeFile(resolve(f.conn.behavior.writeJournalDir, dir!, String(args.operationId) + ".lock"), "");
+  expect(data(await f.call(DRAFT, args))).toMatchObject({ created: true, sntNumber: "5" });
+  expect(f.posts).toHaveLength(1);
+});
+
+it("a second click reconciles a visible import directly in 1C after a lost reply", async () => {
+  const f = importBase(),
+    args = await prepare(f, DRAFT, draftArgs);
+  const arrive = lag(f, SNT);
+  expect((await f.call(DRAFT, args)).isError).toBe(true);
+  await arrive();
+  expect(data(await f.call(DRAFT, args))).toMatchObject({ sntNumber: "5", replayed: true });
+  expect(f.posts).toHaveLength(1);
+});
+
+it.each([429, 502, 503])(
+  "the agreed receipt can be retried with the same card after a pre-upstream %s",
+  async (code) => {
+    const f = importBase(),
+      args = await prepare(f, PURCHASE, receiptArgs);
+    const send = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
+    let rejected = false;
+    vi.spyOn(f.conn.client, "request").mockImplementation(async (...q) => {
+      if (!rejected && q[1] === "POST") {
+        rejected = true;
+        throw fromHttpStatus(code, "https://local.invalid", "Запрос не передан в 1С");
+      }
+      return send(...q);
+    });
+    expect((await f.call(PURCHASE, args)).isError).toBe(true);
+    expect(data(await f.call(PURCHASE, args))).toMatchObject({ created: true, total: receiptArgs.total });
+    expect(f.posts).toHaveLength(1);
+  },
+);
+
+it.each([
+  [DRAFT, SNT, draftArgs],
+  [COPY, ITEM, copyArgs],
+  [PURCHASE, RECEIPT, receiptArgs],
+] as const)(
+  "an inactive previous %s leaves room for exactly one active replacement",
+  async (tool, entity, args) => {
+    const f = importBase();
+    const first = await confirm(f, tool, args);
+    const archived = f.store[entity]!.find((r) => r.Ref_Key === first.ref)!;
+    if (entity === SNT) archived.Статус = "Отозван";
+    else archived.DeletionMark = true;
+    const second = await confirm(f, tool, args);
+    expect(second.created).toBe(true);
+    expect(second.ref).not.toBe(first.ref);
+    const again = data(await f.call(tool, args));
+    expect(again).toMatchObject({ existing: true, ref: second.ref });
+    expect(f.posts).toHaveLength(2);
+  },
+);

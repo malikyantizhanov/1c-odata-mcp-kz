@@ -1,3 +1,5 @@
+import { importEntities } from "./import-state.js";
+import { canRetryUnsent, importDifference, importFactFields } from "../odata/write-journal.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { analyticsFields, applyLineAnalytics, type LineAnalytics } from "./line-analytics.js";
@@ -1425,12 +1427,15 @@ export async function createOrPreview(
     throw await withEnumValues(conn, e);
   }
   // Карточка документа после записи: одно чтение — дата, сумма и признак проведения.
-  const card =
-    entitySet.startsWith("Document_") && typeof created["Ref_Key"] === "string"
+  const card = created._import_fact
+    ? importFactFields(created)
+    : entitySet.startsWith("Document_") && typeof created["Ref_Key"] === "string"
       ? await readDocumentCard(conn, entitySet, created["Ref_Key"] as string)
       : {};
   return ok({
-    created: true,
+    created: !created._import_existing,
+    ...(created._import_existing ? { existing: true } : {}),
+    ...(created._import_problem ? { problem: created._import_problem } : {}),
     ...(created["_operation_replayed"] === true
       ? {
           replayed: true,
@@ -1686,7 +1691,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "по числу строк документа. Нашёл — фиксирует " +
         "успех, и повторное подтверждение вернёт результат без второго запроса; правка не дошла — закрывает " +
         "операцию, нужен новый предпросмотр. " +
-        "Ничего не создаёт в 1С. Если объект пока не найден, повторите сверку по этому id. Для ввоза другая запись по той же накладной, основанию или артикулу заблокирована до выяснения исхода.",
+        "Ничего не создаёт в 1С. Если объект пока не найден, повторите сверку по этому id. Новый предпросмотр ввоза сверяет накладную, основание или артикул в самой 1С. Предпросмотр без отправки и явный отказ шлюза допускают повтор сразу.",
       inputSchema: {
         database: databaseField,
         operationId: z.string().uuid().describe("operationId из предпросмотра создания"),
@@ -1702,7 +1707,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           return ok({
             ...base,
             status: "not_in_journal",
-            note: "Операция не найдена в локальном журнале этой базы: подтверждение не выполнялось.",
+            note: "В этом каталоге журнала операция не найдена. Проверьте запись в 1С по основанию, накладной или артикулу.",
           });
         }
         const common = { ...base, entitySet: entry.entitySet };
@@ -1712,6 +1717,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             status: "succeeded",
             ref: entry.result?.["Ref_Key"],
             number: entry.result?.["Number"],
+            ...importFactFields(entry.result ?? {}),
+            ...(entry.problem ? { problem: entry.problem } : {}),
           });
         }
         if (entry.state === "prepared") {
@@ -1725,7 +1732,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           return ok({
             ...common,
             status: "rejected",
-            note: "1С отклонила запись; объект не создан. Нужен новый предпросмотр.",
+            note: canRetryUnsent(entry)
+              ? "Шлюз отклонил запрос до записи. Можно повторить эту карточку после восстановления связи."
+              : "1С отклонила запись; объект не создан. Нужен новый предпросмотр.",
           });
         }
         const ageSec = Math.round((Date.now() - Date.parse(entry.updatedAt)) / 1000);
@@ -1765,7 +1774,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (entry.refKey) {
           let found: ODataEntity | undefined;
           try {
-            const select = entry.entitySet === "Document_СНТ" && !entry.agreedSnt ? "" : "&$select=Ref_Key";
+            const select = Object.values(importEntities).includes(entry.entitySet) ? "" : "&$select=Ref_Key";
             found = await conn.client.getEntity(
               entry.entitySet + "(guid'" + entry.refKey + "')?$format=json" + select,
             );
@@ -1778,10 +1787,18 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               ...common,
               status: "found_reconciled",
               ref: entry.refKey,
+              number: found.Number,
+              ...importFactFields(found),
+              ...(importDifference(entry, found) ? { problem: importDifference(entry, found) } : {}),
               note: "Объект с назначенной ссылкой есть в 1С; операция зафиксирована как успешная. Повторное подтверждение вернёт эту ссылку.",
             });
           }
-          if (ageSec >= 120 && !entry.importClaim) {
+          if (
+            ageSec >= 120 &&
+            !entry.importKey &&
+            !entry.importClaim &&
+            !Object.values(importEntities).includes(entry.entitySet)
+          ) {
             await conn.client.markOperationNotApplied(operationId);
             return ok({
               ...common,
@@ -1792,7 +1809,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           return ok({
             ...common,
             status: "not_found",
-            note: `Объекта пока нет (с последней попытки ${ageSec} с): запрос мог ещё выполняться — повторите проверку позже.`,
+            note:
+              ageSec >= 120
+                ? "Объекта по ссылке пока нет. Новый предпросмотр проверит запись по накладной, основанию или артикулу в 1С."
+                : `Объекта пока нет (с последней попытки ${ageSec} с): запрос мог ещё выполняться — повторите проверку позже.`,
           });
         }
         // executing | outcome_unknown, старые операции без Ref_Key — сверяем с 1С по метке

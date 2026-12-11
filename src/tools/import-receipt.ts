@@ -13,8 +13,6 @@ import {
   cents,
   moneyCents,
   goodsSignature,
-  invoiceIdentity,
-  invoiceSources,
   invoiceOrder,
   checkLine,
   importTool,
@@ -30,7 +28,13 @@ import {
   stringOf,
 } from "./import-goods.js";
 import { getDoc } from "./snt-create.js";
-import { receiptHeaderFields, receiptAccountingFields, receiptFingerprint } from "./import-state.js";
+import {
+  receiptHeaderFields,
+  receiptAccountingFields,
+  receiptFingerprint,
+  invoiceIdentity,
+  invoiceSources,
+} from "./import-state.js";
 import { prepareImportSnt } from "./snt-import.js";
 import { confirmField, createOrPreview } from "./write.js";
 
@@ -219,12 +223,11 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
       `Итог строк ${sumCents / 100} RUB расходится с итогом ТОРГ-12 ${total} RUB. Проверьте накладную.`,
     );
   const own = and(
-    "DeletionMark eq false",
     cmp("Организация_Key", "eq", odataGuid(a.organizationRef)),
     cmp("Контрагент_Key", "eq", odataGuid(a.supplierRef)),
   );
   const marker = `ТОРГ-12 № ${a.invoiceNumber} от ${a.invoiceDate}`;
-  const { rows: candidates, truncated } = await fetchAll(
+  const { rows: matches, truncated } = await fetchAll(
     conn.client,
     RECEIPT,
     {
@@ -244,6 +247,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
         "Комментарий",
         "НомерВходящегоДокумента",
         "ДатаВходящегоДокумента",
+        "DeletionMark",
         "ВидВходящегоДокумента",
         "ВидОперации",
         "Товары",
@@ -262,6 +266,11 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
     posted: r.Posted === true,
     total: r.СуммаДокумента,
   });
+  const candidates = matches.filter((r) => !r.DeletionMark);
+  const exact = candidates.filter((r) => {
+    const source = invoiceIdentity(r);
+    return source && source.number === a.invoiceNumber && source.date === a.invoiceDate;
+  });
   const conflicting = candidates.filter((r) => {
     const { header, comment, conflict } = invoiceSources(r);
     return (
@@ -272,7 +281,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
   if (conflicting.length) {
     if (a.inspectExisting && !a.confirm)
       return {
-        possibleDuplicates: conflicting.map((r) => {
+        possibleDuplicates: [...new Set([...exact, ...conflicting])].map((r) => {
           const { header, comment } = invoiceSources(r);
           return { ...describe(r), headerInvoice: header, commentInvoice: comment };
         }),
@@ -284,20 +293,72 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
         ".",
     );
   }
-  const exact = candidates.filter((r) => {
-    const source = invoiceIdentity(r);
-    return source && source.number === a.invoiceNumber && source.date === a.invoiceDate;
-  });
   if (exact.length) {
-    if (a.inspectExisting && !a.confirm && exact.length === 1 && exact[0]!.ВидОперации === "Импорт")
-      return { existingReceipt: describe(exact[0]!) };
+    if (exact.length === 1) {
+      const found = await getDoc(conn, RECEIPT, String(exact[0]!.Ref_Key), "Найденное поступление");
+      const [items, currency, contract] = await Promise.all([
+        itemsByArticle(conn, articles),
+        currencyByRef(conn, refOf(found.ВалютаДокумента_Key)),
+        getDoc(
+          conn,
+          CONTRACT,
+          requiredRef(found.ДоговорКонтрагента_Key, "договор найденного поступления"),
+          "Договор",
+        ),
+      ]);
+      const signature = (article: unknown, qty: unknown, price: unknown, amount: unknown) =>
+        JSON.stringify([article, Number(qty), Number(price), Number(amount)]);
+      const expected = a.lines
+        .map((l, i) => signature(items.get(articles[i]!)?.Ref_Key, l.quantity, l.price, l.amount))
+        .sort();
+      const actual = rowsOf(found, "Товары")
+        .map((l) => signature(l.Номенклатура_Key, l.Количество, l.Цена, l.Сумма))
+        .sort();
+      const issues = [];
+      if (found.ВидОперации !== "Импорт" || rowsOf(found, "ОС").length || rowsOf(found, "Услуги").length)
+        issues.push("вид операции или состав поступления");
+      if (Number(found.СуммаДокумента) !== total || JSON.stringify(expected) !== JSON.stringify(actual))
+        issues.push("строки или итог ТОРГ-12");
+      if (currency?.code !== "643") issues.push("валюта");
+      if (
+        stringOf(contract.НомерДоговора).replace(/^№\s*/, "").toLowerCase() !==
+        a.contractNumber.replace(/^№\s*/, "").toLowerCase()
+      )
+        issues.push("договор");
+      const difference = a.confirm ? await conn.client.agreedImportDifference(found) : undefined;
+      return {
+        existing: true,
+        created: false,
+        ref: found.Ref_Key,
+        existingReceipt: describe(found),
+        payload: found,
+        note:
+          "По ТОРГ-12 уже есть поступление № " +
+          found.Number +
+          " от " +
+          stringOf(found.Date).slice(0, 10) +
+          ".",
+        ...(difference || issues.length
+          ? {
+              problem:
+                difference ||
+                "С найденным поступлением расходятся " + issues.join(", ") + ". Сверьте документы.",
+            }
+          : {}),
+      };
+    }
     throw new InputError(
       "По ТОРГ-12 уже есть поступление " +
         exact.map((r) => "№ " + r.Number + " от " + stringOf(r.Date).slice(0, 10)).join(", ") +
         ". Дубль не создаём.",
     );
   }
-  const posted = and(own, "Posted eq true", cmp("Date", "le", `datetime'${on}T23:59:59'`));
+  const posted = and(
+    "DeletionMark eq false",
+    own,
+    "Posted eq true",
+    cmp("Date", "le", `datetime'${on}T23:59:59'`),
+  );
   // Фильтр по перечислению «ВидОперации» на некоторых базах пропускает документы.
   const last = await conn.client.getCollection<Row>(
     RECEIPT +
@@ -472,6 +533,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
     payload,
     pendingItems,
     sntPreview,
+    retired: matches.filter((r) => r.DeletionMark).map((r) => refOf(r.Ref_Key)),
     foundArticles: [...new Set(articles)].filter((v) => !pendingItems.some((x) => x.article === v)),
   };
 }
@@ -486,11 +548,12 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
       inputSchema: receiptSchema,
       outputSchema: createResultSchema,
     },
-    (a) =>
-      importTool(ctx, "write.purchase.create_import_receipt", a, async (conn) => {
+    (input) =>
+      importTool(ctx, "write.purchase.create_import_receipt", input, async (conn, identity, confirm) => {
+        const a = { ...input, confirm };
         const proposal = await prepareReceipt(conn, a);
         if ("existingReceipt" in proposal || "possibleDuplicates" in proposal)
-          return ok({ dryRun: true, ready: false, ...proposal });
+          return ok({ dryRun: !a.confirm, ready: false, ...proposal });
         const { payload, pendingItems, foundArticles, sntPreview } = proposal;
         if (pendingItems.length) {
           if (a.confirm)
@@ -507,9 +570,16 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
             note: "Для продолжения создайте позиции по образцам из pendingItems.",
           });
         }
-        const result = await createOrPreview(conn, RECEIPT, payload, a.confirm, [], {
-          verifiedContract: true,
-        });
+        const result = await conn.client.withImportClaim(
+          identity,
+          a.confirm,
+          () =>
+            createOrPreview(conn, RECEIPT, payload, a.confirm, [], {
+              verifiedContract: true,
+            }),
+          identity,
+          proposal.retired,
+        );
         return result.isError
           ? result
           : ok({
@@ -517,7 +587,7 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
               foundArticles,
               ...(!a.confirm && sntPreview ? { sntPreview } : {}),
               ...(a.inspectExisting ? { basisFingerprint: receiptFingerprint(payload) } : {}),
-              currency: "RUB",
+              ...(result.structuredContent?.problem ? {} : { currency: "RUB" }),
             });
       }),
   );
@@ -536,15 +606,65 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
       },
       outputSchema: createResultSchema,
     },
-    (a) =>
-      importTool(ctx, "write.catalog.copy_import_item", a, async (conn) => {
+    (input) =>
+      importTool(ctx, "write.catalog.copy_import_item", input, async (conn, identity, confirm) => {
+        const a = { ...input, confirm };
         articleOf(a);
-        if ((await itemsByArticle(conn, [a.article])).size)
-          throw new InputError(
-            `Артикул ${a.article} уже есть в справочнике. Используйте существующую позицию.`,
-          );
         const sample = await getDoc(conn, ITEM, a.sampleRef, "Номенклатура-образец");
-        return createOrPreview(conn, ITEM, copyFields(sample, a.name, a.article), a.confirm);
+        const payload = copyFields(sample, a.name, a.article);
+        const found = await fetchAll(
+          conn.client,
+          ITEM,
+          {
+            filter: and(
+              "IsFolder eq false",
+              or(
+                cmp("Артикул", "eq", odataString(a.article)),
+                cmp("Code", "eq", odataString(a.article)),
+                cmp("Description", "eq", odataString(a.name)),
+                cmp("НаименованиеПолное", "eq", odataString(a.name)),
+              ),
+            ),
+          },
+          conn.behavior.pageSize,
+          conn.behavior.maxRows,
+        );
+        const candidates = found.rows.filter((r) => !r.DeletionMark);
+        if (found.truncated || candidates.length > 1)
+          throw new InputError(
+            "Уточните карточку товара: по коду или наименованию найдено несколько позиций.",
+          );
+        const actual = candidates[0];
+        if (actual) {
+          const agreed = a.confirm ? await conn.client.agreedImportDifference(actual) : undefined;
+          const changes = Object.keys(payload).filter((k) => stringOf(actual[k]) !== stringOf(payload[k]));
+          return ok({
+            dryRun: !a.confirm,
+            created: false,
+            existing: true,
+            ref: actual.Ref_Key,
+            code: actual.Code,
+            description: actual.Description,
+            payload: actual,
+            note: "В 1С уже есть карточка артикула " + stringOf(actual.Артикул) + ".",
+            ...(agreed || changes.length
+              ? {
+                  problem:
+                    agreed ||
+                    "Согласованные поля карточки отличаются: " +
+                      changes.join(", ") +
+                      ". Сверьте товар и ТН ВЭД.",
+                }
+              : {}),
+          });
+        }
+        return conn.client.withImportClaim(
+          identity,
+          a.confirm,
+          () => createOrPreview(conn, ITEM, payload, a.confirm),
+          identity,
+          found.rows.filter((r) => r.DeletionMark).map((r) => refOf(r.Ref_Key)),
+        );
       }),
   );
 }

@@ -20,6 +20,7 @@ export class ODataError extends Error {
   readonly kind: ODataErrorKind;
   readonly status?: number;
   readonly retryable: boolean;
+  readonly notForwarded: boolean;
   readonly url?: string;
 
   constructor(opts: {
@@ -27,6 +28,7 @@ export class ODataError extends Error {
     message: string;
     status?: number;
     retryable?: boolean;
+    notForwarded?: boolean;
     url?: string;
     cause?: unknown;
   }) {
@@ -34,6 +36,7 @@ export class ODataError extends Error {
     this.name = "ODataError";
     this.kind = opts.kind;
     this.status = opts.status;
+    this.notForwarded = opts.notForwarded === true;
     this.retryable = opts.retryable ?? RETRYABLE_DEFAULT[opts.kind];
     this.url = opts.url;
   }
@@ -79,6 +82,19 @@ export function fromHttpStatus(status: number, url: string, body?: string): ODat
   if (status === 429) return base("Слишком много запросов (429)", "rate_limit");
   if (status === 502 || status === 503 || status === 504) {
     const page = body && looksLikeHtml(body) ? htmlText(body, 300) : "";
+    const notForwarded =
+      status !== 504 &&
+      /запрос\s+не\s+(?:был\s+)?(?:передан|отправлен)|request (?:was )?not (?:forwarded|sent)|(?:upstream connect error|connect\(\) failed).*connection refused/i.test(
+        detail || page || body || "",
+      );
+    if (notForwarded)
+      return new ODataError({
+        kind: "unavailable",
+        status,
+        url,
+        notForwarded,
+        message: "Шлюз не передал запрос в 1С (HTTP " + status + "). Повторите предпросмотр.",
+      });
     return new ODataError({
       kind: "unavailable",
       status,
@@ -144,6 +160,7 @@ export function unavailablePageError(status: number, url: string, body: string):
  * до 1С. Не повторяется — исход неизвестен, сначала сверка.
  */
 export function writeOutcomeUnknown(err: ODataError): ODataError {
+  if (err.notForwarded) return err;
   return new ODataError({
     kind: "unavailable",
     status: err.status,

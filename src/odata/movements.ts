@@ -68,11 +68,12 @@ export async function getDocumentMovements(
       try {
         const page = await conn.client.getCollection(`${set}${buildQuery({ filter, top: limit + 1 })}`);
         const rows = page.value ?? [];
-        if (rows.length)
+        const continued = Boolean(page["odata.nextLink"] || page["@odata.nextLink"]);
+        if (rows.length || continued)
           withRecords.push({
             register: set.replace(/_RecordType$/, ""),
             count: Math.min(rows.length, limit),
-            truncated: rows.length > limit,
+            truncated: continued || rows.length > limit,
             rows: rows.slice(0, limit).map(compactRow),
           });
       } catch (e) {

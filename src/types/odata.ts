@@ -25,6 +25,8 @@ export type EntityClass =
 export interface ODataCollection<T> {
   "odata.metadata"?: string;
   "odata.count"?: string;
+  "odata.nextLink"?: string;
+  "@odata.nextLink"?: string;
   value: T[];
 }
 

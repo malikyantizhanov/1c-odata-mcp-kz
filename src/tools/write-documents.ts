@@ -8,7 +8,7 @@ import { fetchAll } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
-import { databaseField, guard, organizationField } from "./_shared.js";
+import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { confirmField, createOrPreview, patchOrPreview, resolveOrg } from "./write.js";
 import { isKazakhstan } from "./write-kz.js";
 import { fillCompositeTypes, fillSubcontoTypes } from "./subconto.js";
@@ -281,7 +281,7 @@ export async function prepareDocument(
     serviceAccounting,
     requireServiceArticles,
   }: PrepareDocumentArgs,
-): Promise<{ payload: Record<string, unknown>; notes: string[] }> {
+): Promise<{ payload: Record<string, unknown>; notes: string[]; missingArticles: string[] }> {
   const em = await documentMeta(conn, entitySet);
   const header = normalizeFields(em, fields, entitySet);
   const hasOrg = em.properties.some((p) => p.name === "Организация_Key");
@@ -376,7 +376,7 @@ export async function prepareDocument(
   notes.push(...composite.notes);
   notes.push(...(await kzCreateNotes(conn, em, payload, { sampleUsed: !!sampleRef })));
   notes.push(...vatRateNotes(when, payload, em, await vatRateNames(conn)));
-  return { payload, notes };
+  return { payload, notes, missingArticles: subconto.missingArticles };
 }
 
 /** Параметры изменения документа: общий путь update_document и профильных инструментов (доверенность, комплектация). */
@@ -592,7 +592,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
       guard("write.document.create_document", async () => {
         const conn = ctx.db(database);
         const plain = await plainFields(conn, entitySet, fields, tables);
-        const { payload, notes } = await prepareDocument(conn, {
+        const { payload, notes, missingArticles } = await prepareDocument(conn, {
           organization,
           entitySet,
           date,
@@ -602,6 +602,8 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
           sampleEntitySet,
           requireServiceArticles: confirm && entitySet === "Document_ПоступлениеТоваровУслуг",
         });
+        if (!confirm && entitySet === "Document_ПоступлениеТоваровУслуг" && missingArticles.length)
+          return ok({ dryRun: true, ready: false, payload: payload, notes, questions: missingArticles });
         notes.push(...payrollSumNotes(entitySet, payload));
         return createOrPreview(conn, entitySet, payload, confirm, notes);
       }),

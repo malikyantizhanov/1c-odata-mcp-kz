@@ -5168,6 +5168,10 @@
             "type": "string",
             "pattern": "^\\{?[0-9a-fA-F-]{36}\\}?$"
           },
+          "receiptStatus": {
+            "description": "Для входящих ЭСФ прочитать связи и проведение СФ и поступлений по ссылкам журнала.",
+            "type": "boolean"
+          },
           "limit": {
             "default": 50,
             "type": "integer",

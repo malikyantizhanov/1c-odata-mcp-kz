@@ -11,7 +11,7 @@ import {
 } from "../odata/write-operation-context.js";
 import { ensurePublished } from "../odata/publication.js";
 import { createResultSchema } from "../schemas/output.js";
-import { databaseField, fail, guard, organizationField } from "./_shared.js";
+import { databaseField, fail, guard, ok, organizationField } from "./_shared.js";
 import { resolveCatalogItem } from "./catalog-lookup.js";
 import { resolveAccountCodes, setupFields } from "./kz-flow.js";
 import { accountLayout, placeAnalytics, STAGES, type Stage } from "./subconto.js";
@@ -331,6 +331,14 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           requireServiceArticles: a.confirm ?? false,
         });
         notes.push(...prepared.notes);
+        if (!a.confirm && prepared.missingArticles.length)
+          return ok({
+            dryRun: true,
+            ready: false,
+            payload: prepared.payload,
+            notes,
+            questions: prepared.missingArticles,
+          });
         if (!a.settlementAccount && !a.sampleRef)
           notes.push(
             "Счёт расчётов с контрагентом не задан: передайте settlementAccount ('3310') и при зачёте аванса advanceAccount ('1610') — иначе проводка уйдёт на пустой счёт.",

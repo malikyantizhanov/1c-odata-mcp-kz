@@ -607,7 +607,7 @@ async function receipt(publishedLayout = true, separateTaxArticle = false, withD
   const close = async () => {
     for (const disconnect of closeClients) await disconnect();
   };
-  return { args, call, openClient, close, line, posts: db.posts };
+  return { args, call, openClient, close, line, db, posts: db.posts };
 }
 
 it("две независимые операции с разными UUID получают каждая актуальный вид НУ", async () => {
@@ -1283,6 +1283,50 @@ with pytest.MonkeyPatch.context() as mp:
   },
 );
 
+integration("раздельная статья НУ в общей форме сохраняет согласованную статью БУ", async () => {
+  const w = await receipt(true, true);
+  try {
+    w.line.СубконтоЗатратНУ1 = "";
+    w.line.СубконтоЗатратНУ1_Type = "StandardODATA.Undefined";
+    const wire = pinnedInput(w.args, w.line);
+    const source = await w.call(wire);
+    expect(source.isError, JSON.stringify(source.content)).not.toBe(true);
+    const [tool, args] = backendInput<[string, Record<string, unknown>]>(
+      `
+import asyncio, json, sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from app.services.accounting_scripts.scenarios import esf
+args, line, schema, preview, chosen = json.load(sys.stdin)
+sample = {'Ref_Key': args['sampleRef'], 'Услуги': [line], '_sample_line': 1}
+assert esf._set_service_costs(args, [sample], [sample], schema) is None
+ctx = SimpleNamespace(cs=None, preview=AsyncMock(return_value=preview))
+print(json.dumps(asyncio.run(esf._apply_service_articles(ctx, "write.purchase.create_services_receipt", args, [sample], schema, [{'СубконтоЗатратНУ1': chosen}]))))
+`,
+      [w.args, w.line, receiptSchema(), source.structuredContent, id(743)],
+    );
+    expect(tool).toBe("write.document.create_document");
+    const agreed = await w.db.call(tool, args);
+    expect(agreed.isError, JSON.stringify(agreed.content)).not.toBe(true);
+    const done = await w.db.call(tool, {
+      ...args,
+      operationId: agreed.structuredContent!.operationId,
+      confirm: true,
+    });
+    expect(done.isError, JSON.stringify(done.content)).not.toBe(true);
+    expect(w.posts).toHaveLength(1);
+    expect(w.posts[0]!.body.Услуги).toMatchObject([
+      {
+        СубконтоЗатратБУ1: id(703),
+        СубконтоЗатратНУ1: id(743),
+        СубконтоЗатратНУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+      },
+    ]);
+  } finally {
+    await w.close();
+  }
+});
+
 const runner = `
 import { startVitest } from "vitest/node";
 import { execFileSync } from "node:child_process";
@@ -1312,7 +1356,7 @@ if (passed.length !== Number(count)) throw new Error("Не прошли все �
 `;
 
 integration.each([
-  ["пин:", 8],
+  ["(?:пин:|раздельная статья НУ)", 9],
   ["путь purchase_esf, опубликована разметка true", 1],
   ["путь purchase_esf, опубликована разметка false", 1],
   ["(?:поступление purchase_esf|итог первичного)", 7],

@@ -28,7 +28,7 @@ import {
 } from "./write-journal.js";
 import { fetchByKeys } from "./pagination.js";
 import { sntNumberConflict } from "./snt-series.js";
-import { basisFingerprint, importFingerprint, invoiceKey, verifySupplier } from "../tools/import-state.js";
+import { basisFingerprint, importFingerprint, invoiceKey } from "../tools/import-state.js";
 import { InputError } from "../errors.js";
 import { uuidV1 } from "./uuid-v1.js";
 import { safeFetch } from "./safe-fetch.js";
@@ -43,6 +43,7 @@ export class ODataClient {
   constructor(
     private readonly conn: ConnectionConfig,
     private readonly behavior: Behavior,
+    private readonly verifyImportSource?: (basis: ODataEntity, actual: ODataEntity) => Promise<string>,
   ) {
     const token = Buffer.from(`${conn.username}:${conn.password}`).toString("base64");
     this.authHeader = `Basic ${token}`;
@@ -208,7 +209,6 @@ export class ODataClient {
     entitySet: string,
     payload: ODataEntity,
     findExisting?: () => Promise<ODataEntity | undefined>,
-    verifySaved?: (actual: ODataEntity) => Promise<unknown>,
   ): Promise<T> {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
@@ -288,7 +288,6 @@ export class ODataClient {
           let problem: string | undefined;
           try {
             ({ problem } = await this.compareImport(entry, actual));
-            if (!problem && verifySaved) await verifySaved(actual);
           } catch (cause) {
             problem =
               cause instanceof InputError
@@ -386,7 +385,7 @@ export class ODataClient {
           !basis ||
           basis.DeletionMark ||
           (isImport && !basis.Posted) ||
-          (entry.basisFingerprint && basisFingerprint(basis, !isImport) !== entry.basisFingerprint) ||
+          (!isImport && entry.basisFingerprint && basisFingerprint(basis, true) !== entry.basisFingerprint) ||
           (isImport && source && keyHash(source) !== entry.sourceHash)
         )
           return {
@@ -394,10 +393,18 @@ export class ODataClient {
             numberOnly: false,
           };
         if (isImport) {
-          const cp = String(basis.Контрагент_Key).toLowerCase();
-          const party = await this.getEntity("Catalog_Контрагенты(guid'" + cp + "')?$format=json");
           try {
-            verifySupplier(cp, party, actual);
+            if (!this.verifyImportSource)
+              throw new InputError("Не удалось проверить реквизиты импортной СНТ в базе.");
+            const fingerprint = await this.verifyImportSource(basis, actual);
+            if (
+              entry.basisFingerprint &&
+              entry.basisFingerprint !== fingerprint &&
+              entry.basisFingerprint !== basisFingerprint(basis)
+            )
+              throw new InputError(
+                "Основание СНТ или код ТН ВЭД изменились после согласования. Сверьте поступление и товары.",
+              );
           } catch (cause) {
             return { problem: (cause as Error).message, numberOnly: false };
           }

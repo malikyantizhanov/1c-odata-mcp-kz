@@ -1,3 +1,4 @@
+import { SntQuestions, type SntForm } from "./snt-questions.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -36,6 +37,8 @@ export function importTool(
       try {
         return await work(conn, identity, args.confirm);
       } catch (error) {
+        if (error instanceof SntQuestions && !args.confirm)
+          return ok({ dryRun: true, ready: false, note: error.message, questions: error.questions });
         if (!(error instanceof ReconciledImport)) throw error;
         const actual = error.actual;
         const fact = await work(conn, identity, false).catch(() => undefined);
@@ -297,6 +300,9 @@ export function continuousSntNumbers(sample: ODataEntity) {
   );
 }
 
+export const importLineKey = (g: ODataEntity, item?: ODataEntity) =>
+  "line." + g.LineNumber + "." + stringOf(item?.Артикул || g.Номенклатура_Key) + ".";
+
 export function importTables(
   goods: ODataEntity[],
   items: Map<string, ODataEntity>,
@@ -307,6 +313,7 @@ export function importTables(
   vat: { key: string; without: boolean },
   total: unknown,
   decisions: LineDecision[] = [],
+  form?: SntForm,
 ) {
   const byLine = new Map(decisions.map((d) => [d.line, d]));
   if (byLine.size !== decisions.length || decisions.some((d) => !weights.has(d.line)))
@@ -336,8 +343,21 @@ export function importTables(
     if (item?.Услуга) throw new InputError("В строке " + n + " поступления указана услуга. Сверьте товар.");
     if (!item || item.DeletionMark || item.IsFolder)
       throw new InputError(`Не найдена номенклатура строки ${n} поступления.`);
-    const name = stringOf(item.НаименованиеПолное) || stringOf(item.Description);
-    const code = stringOf(item.КодТНВЭД);
+    const field = importLineKey(g, item);
+    const name =
+      stringOf(item.НаименованиеПолное) ||
+      stringOf(item.Description) ||
+      form?.field(
+        field + "name",
+        "Строка " + n + ", артикул " + stringOf(item.Артикул) + ". Какое наименование товара указать?",
+      );
+    if (!name && !form) throw new InputError("Уточните наименование товара в строке " + n + ".");
+    const prompt = "Строка " + n + " «" + name + "». ";
+    const code =
+      stringOf(item.КодТНВЭД) ||
+      form?.field(field + "tariff", prompt + "Какой код ТН ВЭД (10 цифр)?", [], (v) => /^\d{10}$/.test(v)) ||
+      "";
+    if (!code && form) continue;
     if (!/^\d{10}$/.test(code))
       throw new InputError(`Уточните код ТН ВЭД для строки ${n} «${name}» в номенклатуре.`);
     const sameItem = (perItem.get(ref) ?? []).filter((e) => stringOf(e.row.КодТНВЭД) === code);
@@ -351,6 +371,14 @@ export function importTables(
           `Уточнённый раздел строки ${n} расходится с данными о товаре ${name}. Проверьте ТН ВЭД ${code}.`,
         );
       section = selected;
+    }
+    if (!section && form) {
+      const selected = form.field(field + "section", prompt + "Какой раздел для ТН ВЭД " + code + "?", [
+        "ВС",
+        "ЭК",
+      ]);
+      if (selected) section = selected === "ЭК" ? EK : VS;
+      else continue;
     }
     if (!section)
       throw new InputError(
@@ -376,13 +404,20 @@ export function importTables(
         sameItem.filter((e) => e.section === section),
         attribute,
       ) ??
-      (!inSection.length && candidates.length === 1 ? candidates[0] : undefined);
+      (!inSection.length && candidates.length === 1 ? candidates[0] : undefined) ??
+      form?.field(field + "origin", prompt + "Какой признак происхождения?", ["1", "2", "3", "4", "5", "6"]);
+    if (!origin && form) continue;
     if (!origin) throw new InputError(`Уточните признак происхождения строки ${n} «${name}».`);
     const unit = requiredRef(
       refOf(g.ЕдиницаИзмерения_Key) || item.БазоваяЕдиницаИзмерения_Key,
       `единицу измерения строки ${n}`,
     );
-    const unitCode = units.get(unit);
+    const unitCode =
+      units.get(unit) ||
+      form?.field(field + "unitCode", prompt + "Какой код у единицы измерения?", [], (v) =>
+        /^\d{3,4}$/.test(v),
+      );
+    if (!unitCode && form) continue;
     if (!unitCode) throw new InputError(`Уточните код единицы измерения строки ${n} «${name}».`);
     const line = checkLine(g.Количество, g.Цена, g.Сумма, n);
     sumCents += cents(line.sum);
@@ -415,6 +450,7 @@ export function importTables(
       ВесНетто: weights.get(n),
     });
   }
+  form?.check();
   if (sumCents !== moneyCents(total, "сумму поступления"))
     throw new InputError(
       `Итог строк ${sumCents / 100} RUB расходится с итогом поступления ${total} RUB. Сверьте суммы.`,

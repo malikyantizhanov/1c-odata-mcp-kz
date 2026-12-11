@@ -6681,13 +6681,25 @@
     {
       "name": "write.snt.create_draft",
       "title": "Черновик исходящей СНТ по реализации",
-      "description": "Создаёт НЕпроведённый черновик исходящей СНТ (Document_СНТ) по реализации товаров (basisRef) — по образцу прошлой СНТ этому же покупателю (sampleRef или последняя принятая ИС ЭСФ): из образца — грузоотправитель и грузополучатель, адреса, транспорт, договор поставки, валютный контроль, а в строках — код ТН ВЭД, единица, признак происхождения; из реализации — основание, дата отгрузки, курс, количество, цена и суммы. Номер — следующий по нумератору СНТ организации (формат НомерСНТ — как у образца). Поля обмена с ИС ЭСФ (рег. номер, идентификатор, ЭЦП, статусы) не переносятся: Статус «Черновик», Состояние «Сформирован». Отказ: в реализации нет товаров; по ней уже есть живая СНТ; у покупателя нет прошлой СНТ-образца (первую оформите в 1С «на основании»); в образце нет строки для товара реализации. Подписание ЭЦП и отправка — только в 1С. Предпросмотр по умолчанию; создание — confirm=true с operationId после согласия бухгалтера.",
+      "description": "Создаёт черновик исходящей СНТ по реализации. Валюта, единицы, коэффициенты, количества, суммы и НДС — из текущей реализации. Реквизиты берет из подходящей СНТ покупателя и карточек 1С. При отсутствии образца или значения возвращает questions с вариантами и возможностью своего ответа (answers). Сверяет уже существующую СНТ. Подписание и отправка выполняются в 1С. Для записи требуется согласованный предпросмотр и operationId.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "database": {
             "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию.",
             "type": "string"
+          },
+          "answers": {
+            "description": "Ответы бухгалтера по id полей из questions. Пустой словарь запрашивает форму уточнения.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
           },
           "basisRef": {
             "type": "string",
@@ -6806,6 +6818,18 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "description": "Ref_Key поступления «Импорт»"
           },
+          "answers": {
+            "description": "Ответы бухгалтера по id полей из questions. Пустой словарь запрашивает форму уточнения.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
           "organizationRef": {
             "description": "Выбранная организация поступления",
             "type": "string",
@@ -6833,6 +6857,29 @@
             "description": "Проверенное бухгалтером поступление без номера исходной накладной",
             "type": "string",
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "previousDelivery": {
+            "description": "Адрес и склад из предыдущей согласованной карточки для сверки изменения адреса",
+            "type": "object",
+            "properties": {
+              "warehouse": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "identifier": {
+                "type": "string",
+                "minLength": 1
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "warehouse",
+              "identifier",
+              "address"
+            ]
           },
           "warehouseSampleRef": {
             "description": "СНТ с подтверждённым адресом и виртуальным складом",
@@ -6965,29 +7012,6 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "previousDelivery": {
-            "description": "Адрес и склад из предыдущей согласованной карточки для сверки изменения адреса",
-            "type": "object",
-            "properties": {
-              "warehouse": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-              },
-              "identifier": {
-                "type": "string",
-                "minLength": 1
-              },
-              "address": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "warehouse",
-              "identifier",
-              "address"
-            ]
           }
         },
         "required": [
@@ -7208,6 +7232,18 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "answers": {
+            "description": "Ответы бухгалтера по id полей из questions. Пустой словарь запрашивает форму уточнения.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
           "database": {
             "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию.",
             "type": "string"

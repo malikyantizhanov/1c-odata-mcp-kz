@@ -1,3 +1,4 @@
+import { numericSntNumber } from "./snt-series.js";
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -129,7 +130,7 @@ export class WriteOperationJournal {
       if (!number?.НомерСНТ) continue;
       if ((entry.importKey ?? entry.importClaim) === key || entry.sourceHash === sourceHash)
         reserved = number;
-      else occupied.add(number.НомерСНТ);
+      else occupied.add(numericSntNumber(number.НомерСНТ));
     }
     return { occupied, reserved };
   }
@@ -138,10 +139,7 @@ export class WriteOperationJournal {
   private async reserveNumber(entry: JournalEntry) {
     if (!entry.importKey || !entry.series || !entry.agreedSnt?.НомерСНТ) return;
     const number = entry.agreedSnt.НомерСНТ;
-    const path = join(
-      this.directory,
-      keyHash([entry.series, number.replace(/^0+(?=\d)/, "")]) + ".snt-number",
-    );
+    const path = join(this.directory, keyHash([entry.series, numericSntNumber(number)]) + ".snt-number");
     for (;;) {
       try {
         await link(this.recordPath(entry.operationId), path);

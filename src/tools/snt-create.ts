@@ -1,5 +1,7 @@
+import { SntForm, sntAnswers, seriesExample, seriesOptions, catalogField } from "./snt-questions.js";
+import { currencyByRef } from "./currency-kz.js";
 import { basisFingerprint } from "./import-state.js";
-import { sntNumberConflict } from "../odata/snt-series.js";
+import { numericSntNumber, sntNumberConflict } from "../odata/snt-series.js";
 import { continuousSntNumbers, importTool } from "./import-goods.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -18,15 +20,7 @@ import { formatNumber, planEsfNumber, splitNumber } from "./esf-fill.js";
 import { confirmField, createOrPreview, stripForCopy } from "./write.js";
 import { docDate, kzNow } from "../odata/kz-time.js";
 
-/**
- * Черновик исходящей СНТ (сопроводительной накладной на товары) по реализации — по образцу прошлой СНТ этому же
- * покупателю. Создать СНТ «на основании» через OData нельзя (заполнение формы 1С не вызывается), а собрать с нуля
- * все ~230 реквизитов ИС ЭСФ (грузоотправитель/получатель, транспорт, ТН ВЭД, признак происхождения, валютный
- * контроль) — значит наугад: по СНТ баз прода (12.11.2026) отказы ИС ЭСФ — как раз «код ТН ВЭД не соответствует
- * признаку происхождения», «не заполнено поле Нерезидент». Поэтому шапка и строки берутся из образца, а основание,
- * даты, курс, количество и суммы — из реализации. Поля обмена с ИС не переносятся; черновик — как у СНТ, созданной в
- * 1С: Статус «Черновик», Состояние «Сформирован». Подписание и отправка — только в 1С.
- */
+/** Черновик по реализации: реквизиты текущей отгрузки сверяются с 1С, недостающие поля заполняет бухгалтер. */
 
 export const SNT = "Document_СНТ";
 const SALE = "Document_РеализацияТоваровУслуг";
@@ -101,7 +95,7 @@ export async function sntsOnBases(conn: Connection, set: string, bases: Set<stri
     "ДокументОснование",
     "ДокументОснование_Type",
   ];
-  const load = async (filter: string) => {
+  const load = async (filter?: string) => {
     const matched: ODataEntity[] = [];
     const top = conn.behavior.pageSize;
     for (let skip = 0; ; skip += top) {
@@ -128,7 +122,7 @@ export async function sntsOnBases(conn: Connection, set: string, bases: Set<stri
   }
   if (bases.size > 1 || !linked.some((r) => !r.DeletionMark)) {
     // Даже ошибочные организация или контрагент в шапке не снимают связь с основанием.
-    const fallback = await load("DeletionMark eq false");
+    const fallback = await load();
     linked = [...new Map([...linked, ...fallback].map((r) => [r.Ref_Key, r])).values()];
   }
   return linked;
@@ -149,7 +143,7 @@ export async function planSntNumber(
   if (
     reserved?.Number &&
     reserved.НомерСНТ &&
-    !occupied.has(reserved.НомерСНТ) &&
+    !occupied.has(numericSntNumber(reserved.НомерСНТ)) &&
     !(await sntNumberConflict(conn.client, {
       Организация_Key: org,
       Date: date,
@@ -163,7 +157,7 @@ export async function planSntNumber(
     const short = sntNumberLike(sample, number);
     if (!short) throw new InputError("Уточните формат короткого номера СНТ по образцу.");
     if (
-      !occupied.has(short) &&
+      !occupied.has(numericSntNumber(short)) &&
       !(await sntNumberConflict(conn.client, {
         Организация_Key: org,
         Date: date,
@@ -176,23 +170,202 @@ export async function planSntNumber(
   throw new InputError("Уточните серию номера СНТ.");
 }
 
+/** Порядок строк в двух разделах может отличаться от реализации; каждое вхождение товара учитывается отдельно. */
+async function saleDifference(
+  conn: Connection,
+  sale: ODataEntity,
+  snt: ODataEntity,
+): Promise<string | undefined> {
+  const goods = (sale.Товары ?? []) as ODataEntity[];
+  const actual = ["ТоварыВС", "ТоварыЭкспортныйКонтроль", "Товары"].flatMap(
+    (section) => (snt[section] ?? []) as ODataEntity[],
+  );
+  const refs = [...goods, ...actual].map((r) => r.СтавкаНДС_Key).filter(isRef);
+  const rates = new Map(
+    (await fetchByKeys(conn.client, "Catalog_СтавкиНДС", refs)).rows.map((r) => [
+      str(r.Ref_Key),
+      vatKey(str(r.Description)),
+    ]),
+  );
+  const items = (
+    await fetchByKeys(
+      conn.client,
+      "Catalog_Номенклатура",
+      goods.map((g) => str(g.Номенклатура_Key)),
+    )
+  ).rows;
+  const baseUnits = new Map(
+    items.map((item) => [guidOf(str(item.Ref_Key)), str(item.БазоваяЕдиницаИзмерения_Key)]),
+  );
+  const knownUnits = new Set(
+    goods
+      .filter((g) => isRef(g.ЕдиницаИзмерения_Key) || isRef(baseUnits.get(guidOf(str(g.Номенклатура_Key)))))
+      .map((g) => guidOf(str(g.Номенклатура_Key))),
+  );
+  const signature = (row: ODataEntity, basis: boolean) => {
+    const item = guidOf(str(basis ? row.Номенклатура_Key : row.Товар));
+    const base = baseUnits.get(item);
+    const unit = str(row.ЕдиницаИзмерения_Key);
+    const factor = Number((basis ? row.Коэффициент : row.КоэффициентПересчета) ?? 1);
+    const measured = basis && base && factor !== 1 ? base : unit || base;
+
+    const vat = money(row.СуммаНДС);
+    const sum = money(row.Сумма);
+    const net = basis ? money(sale.СуммаВключаетНДС ? sum - vat : sum) : money(row.СуммаБезНалогов);
+    return JSON.stringify([
+      item,
+      knownUnits.has(item) ? measured : "",
+      Number(row.Количество) * factor,
+      net,
+      vat,
+      basis ? money(net + vat) : sum,
+      sale.УчитыватьНДС === false
+        ? basis || isWithoutVat(rates.get(str(row.СтавкаНДС_Key)) ?? "")
+        : str(row.СтавкаНДС_Key),
+      basis
+        ? sale.УчитыватьНДС === false ||
+          isWithoutVat(rates.get(str(row.СтавкаНДС_Key)) ?? "") ||
+          row.БезНДС === true
+        : row.БезНДС === true,
+      basis
+        ? sale.УчитыватьНДС === false
+          ? 0
+          : vatPercent(rates.get(str(row.СтавкаНДС_Key)) ?? "") || Number(row.СтавкаНДСЧисло ?? 0)
+        : Number(row.СтавкаНДСЧисло ?? 0),
+    ]);
+  };
+  if (
+    (!((sale.Услуги as ODataEntity[]) ?? []).length &&
+      sale.СуммаДокумента != null &&
+      money(snt.СуммаДокумента) !== money(sale.СуммаДокумента)) ||
+    Number(snt.КурсВалюты ?? 1) !== Number(sale.КурсВзаиморасчетов ?? 1) ||
+    (isRef(sale.ВалютаДокумента_Key) && !same(sale.ВалютаДокумента_Key, snt.Валюта_Key)) ||
+    goods
+      .map((r) => signature(r, true))
+      .sort()
+      .join("|") !==
+      actual
+        .map((r) => signature(r, false))
+        .sort()
+        .join("|")
+  )
+    return (
+      "СНТ № " +
+      (snt.НомерСНТ || snt.Number) +
+      " расходится с текущей реализацией. Сверьте товары, количество, валюту, сумму и НДС."
+    );
+}
+
+async function saleHeader(
+  conn: Connection,
+  sale: ODataEntity,
+  org: string,
+  buyer: string,
+  operation: string,
+  form: SntForm,
+  sample?: ODataEntity,
+) {
+  const header: ODataEntity = { ...sample, Направление: "Исходящий" };
+  const props = (await conn.getMetadata()).entities.get(SNT)?.properties;
+  const published = (key: string) => !sample || key in sample || props?.some((p) => p.name === key);
+  if (published("ВидОперации") && !str(header.ВидОперации))
+    header.ВидОперации =
+      operation || form.field("operation", "Какой вид операции у СНТ покупателю?", ["Реализация", "Вывоз"]);
+
+  const cards = new Map<string, ODataEntity>();
+  const cardFor = async (set: string, ref: string, role: string) => {
+    const key = set + ":" + ref;
+    if (!cards.has(key)) cards.set(key, await getDoc(conn, set, ref, role));
+    return cards.get(key)!;
+  };
+  for (const [legal, cargo, legalSet, legalRef, address] of [
+    ["Поставщик", "Грузоотправитель", "Catalog_Организации", org, "АдресОтправки"],
+    ["Получатель", "Грузополучатель", "Catalog_Контрагенты", buyer, "АдресДоставки"],
+  ] as const) {
+    for (const role of [legal, cargo]) {
+      const stated = sale[role + "_Key"] || sale[role];
+      const ref =
+        role === legal
+          ? legalRef
+          : isRef(stated)
+            ? stated
+            : isRef(header[role])
+              ? str(header[role])
+              : legalRef;
+      const changed = isRef(header[role]) && !same(header[role], ref);
+      const type = str(sale[role + "_Type"] || (!changed && sample?.[role + "_Type"])).replace(
+        /^StandardODATA\./,
+        "",
+      );
+      let set = legalSet as string;
+      if (!same(ref, legalRef)) {
+        if (["Catalog_Организации", "Catalog_Контрагенты"].includes(type)) set = type;
+        else {
+          const candidates = ["Catalog_Организации", "Catalog_Контрагенты"];
+          const matches = await Promise.all(candidates.map((s) => fetchByKeys(conn.client, s, [ref])));
+          const found = candidates.filter((_, i) => matches[i]!.rows.length === 1);
+          if (found.length !== 1)
+            throw new InputError("В 1С не определена карточка стороны «" + role + "» по ссылке реализации.");
+          set = found[0]!;
+        }
+      }
+      if (published(role)) header[role] = ref;
+      if (published(role + "_Type")) header[role + "_Type"] = "StandardODATA." + set;
+      for (const [suffix, key] of [
+        ["Наименование", "name"],
+        ["Идентификатор", "id"],
+      ] as const) {
+        const field = role + suffix;
+        if (!published(field) || (!changed && str(header[field]))) continue;
+        if (role === cargo && same(ref, legalRef) && published(legal + suffix)) {
+          header[field] = header[legal + suffix];
+          continue;
+        }
+        const card = await cardFor(set, ref, role);
+        header[field] =
+          key === "name"
+            ? str(card.НаименованиеПолное || card.НаименованиеДляПечати || card.Description) ||
+              form.field(role + ".name", role + ". Какое наименование указать?")
+            : str(
+                card.ИдентификационныйКодЛичности ||
+                  card.БИН ||
+                  card.ИНН ||
+                  card.НомерНалоговойРегистрацииВСтранеРезидентства,
+              ) ||
+              form.field(role + ".id", role + ". Какой налоговый идентификатор указать?", [], (v) =>
+                /^\d{10,12}$/.test(v),
+              );
+      }
+      if (role !== cargo || !published(address)) continue;
+      const given = str(sale[address]) || (!changed && str(header[address]));
+      if (given) header[address] = given;
+      else {
+        const card = await cardFor(set, ref, role);
+        const suggestion = str(card.ЮридическийАдрес);
+        header[address] = form.field(
+          address,
+          role === "Грузополучатель"
+            ? "Какой адрес доставки у этой отгрузки?"
+            : "Какой адрес отправки у этой отгрузки?",
+          suggestion ? [suggestion] : [],
+          () => true,
+        );
+      }
+    }
+  }
+  return header;
+}
+
 export function registerSntCreateTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "write.snt.create_draft",
     {
       title: "Черновик исходящей СНТ по реализации",
       description:
-        "Создаёт НЕпроведённый черновик исходящей СНТ (Document_СНТ) по реализации товаров (basisRef) — по образцу " +
-        "прошлой СНТ этому же покупателю (sampleRef или последняя принятая ИС ЭСФ): из образца — грузоотправитель и " +
-        "грузополучатель, адреса, транспорт, договор поставки, валютный контроль, а в строках — код ТН ВЭД, единица, " +
-        "признак происхождения; из реализации — основание, дата отгрузки, курс, количество, цена и суммы. Номер — " +
-        "следующий по нумератору СНТ организации (формат НомерСНТ — как у образца). Поля обмена с ИС ЭСФ (рег. номер, " +
-        "идентификатор, ЭЦП, статусы) не переносятся: Статус «Черновик», Состояние «Сформирован». Отказ: в реализации " +
-        "нет товаров; по ней уже есть живая СНТ; у покупателя нет прошлой СНТ-образца (первую оформите в 1С «на " +
-        "основании»); в образце нет строки для товара реализации. Подписание ЭЦП и отправка — только в 1С. " +
-        "Предпросмотр по умолчанию; создание — confirm=true с operationId после согласия бухгалтера.",
+        "Создаёт черновик исходящей СНТ по реализации. Валюта, единицы, коэффициенты, количества, суммы и НДС — из текущей реализации. Реквизиты берет из подходящей СНТ покупателя и карточек 1С. При отсутствии образца или значения возвращает questions с вариантами и возможностью своего ответа (answers). Сверяет уже существующую СНТ. Подписание и отправка выполняются в 1С. Для записи требуется согласованный предпросмотр и operationId.",
       inputSchema: {
         database: databaseField,
+        answers: sntAnswers,
         basisRef: GUID.describe("Ref_Key реализации товаров и услуг"),
         sampleRef: GUID.describe(
           "Ref_Key СНТ-образца (по умолчанию — последняя СНТ этому покупателю)",
@@ -206,6 +379,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
     (a) =>
       importTool(ctx, "write.snt.create_draft", a, async (conn, identity, confirm) => {
         const { basisRef, sampleRef, date, shipmentDate } = a;
+        const form = new SntForm(a.answers);
         const set = await requireEntity(conn, [SNT], "Документ «СНТ» (сопроводительная накладная на товары)");
         const saleSet = await requireEntity(conn, [SALE], "Документ «Реализация товаров и услуг»");
         const warnings: string[] = [];
@@ -239,8 +413,10 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           (!isRef(s.Поставщик) || same(s.Поставщик, org)) &&
           (!isRef(s.Получатель) || same(s.Получатель, cp));
         const matchesSale = (s: ODataEntity) => sameSale(s) && SAMPLE_STATUSES.has(str(s.Статус));
+        const retired = new Set<string>();
         const lookup = async () => {
           const related = await sntsOnBases(conn, SALE, new Set([guidOf(basisRef)]));
+          for (const row of related) if (row.DeletionMark) retired.add(guidOf(str(row.Ref_Key)));
           const refs = related.filter((r) => !r.DeletionMark).map((r) => str(r.Ref_Key));
           if (refs.length > 1) throw new InputError("По реализации несколько СНТ. Сверьте их в 1С.");
           return refs.length ? getDoc(conn, SNT, refs[0]!, "СНТ") : undefined;
@@ -249,9 +425,8 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         if (live) {
           const suitable = sameSale(live) && !!str(live.Статус) && !DEAD_STATUSES.has(str(live.Статус));
           const problem = suitable
-            ? confirm
-              ? await conn.client.agreedImportDifference(live)
-              : undefined
+            ? (await saleDifference(conn, sale, live)) ||
+              (confirm ? await conn.client.agreedImportDifference(live) : undefined)
             : "СНТ № " +
               (live.НомерСНТ || live.Number) +
               " по этой реализации имеет другой вид операции, стороны или статус (" +
@@ -278,20 +453,22 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         }
         checks.push("по реализации живой СНТ ещё нет");
 
-        const { rows: ofBuyer, truncated } = await fetchAll(
-          conn.client,
-          set,
-          {
-            filter: and(
-              cmp("DeletionMark", "eq", "false"),
-              cmp("Организация_Key", "eq", odataGuid(guidOf(org!))),
-              cmp("Контрагент_Key", "eq", odataGuid(guidOf(cp!))),
-            ),
-            // Без $select: строки ТоварыВС нужны, чтобы выбрать образец со всеми товарами реализации.
-          },
-          conn.behavior.pageSize,
-          conn.behavior.maxRows,
-        );
+        const { rows: ofBuyer, truncated } = sampleRef
+          ? { rows: [], truncated: false }
+          : await fetchAll(
+              conn.client,
+              set,
+              {
+                filter: and(
+                  cmp("DeletionMark", "eq", "false"),
+                  cmp("Организация_Key", "eq", odataGuid(guidOf(org!))),
+                  cmp("Контрагент_Key", "eq", odataGuid(guidOf(cp!))),
+                ),
+                // Без $select: строки ТоварыВС нужны, чтобы выбрать образец со всеми товарами реализации.
+              },
+              conn.behavior.pageSize,
+              conn.behavior.maxRows,
+            );
         if (truncated)
           throw new InputError(
             "Не удалось проверить все СНТ покупателя на дубли и выбрать образец по реализации.",
@@ -308,48 +485,41 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
             );
         } else {
           const picks = ofBuyer.filter(matchesSale).sort((a, b) => str(b.Date).localeCompare(str(a.Date)));
-          if (new Set(picks.map((r) => str(r.ВидОперации))).size > 1)
-            throw new InputError(
-              "У покупателя есть СНТ по реализации с разными видами операции. Укажите СНТ-образец (sampleRef).",
-            );
-          const operation = picks[0]?.ВидОперации;
+          const operations = [...new Set(picks.map((r) => str(r.ВидОперации)))];
+          const operation =
+            operations.length > 1
+              ? form.field("operation", "Какой вид операции СНТ выбрать для этой реализации?", operations)
+              : operations[0];
+          form.check();
+          const eligible = picks.filter((r) => str(r.ВидОперации) === operation);
           const pick =
-            picks.find(
-              (r) =>
-                r.ВидОперации === operation &&
-                goods.every((g) =>
-                  sections.some((section) =>
-                    sampleRows(r, section).some((x) => same(x.Товар, g.Номенклатура_Key)),
-                  ),
+            eligible.find((r) =>
+              goods.every((g) =>
+                sections.some((section) =>
+                  sampleRows(r, section).some((x) => same(x.Товар, g.Номенклатура_Key)),
                 ),
-            ) ?? picks[0];
+              ),
+            ) ?? eligible[0];
           if (pick) sample = pick;
         }
-        if (!sample)
-          throw new InputError(
-            "СНТ не создана: у покупателя нет прошлой СНТ-образца — коды ТН ВЭД, признак происхождения, транспорт и " +
-              "валютный контроль взять негде. Первую СНТ этому покупателю оформите в 1С («Создать на основании» " +
-              "реализации), дальше черновики — по её образцу.",
-          );
-        checks.push(`образец — СНТ № ${str(sample["Number"])} от ${day(sample["Date"])}`);
-
+        const noHistory = !sample;
+        const note = noHistory
+          ? "У покупателя нет прошлой СНТ-образца."
+          : "В образце нет строк для товаров реализации или отдельных реквизитов.";
+        if (sample) checks.push("образец — СНТ № " + str(sample.Number) + " от " + day(sample.Date));
+        sample = await saleHeader(conn, sale, org!, cp!, requestedOperation, form, sample);
         const docDay = date ?? kzNow().date;
         const seriesSample = sntNumberLike(sample, str(sample.Number))
           ? sample
-          : ofBuyer
-              .filter((r) => matchesSale(r) && r.ВидОперации === sample.ВидОперации)
-              .sort((a, b) => str(b.Date).localeCompare(str(a.Date)))
-              .find((r) => sntNumberLike(r, str(r.Number)));
-        if (!seriesSample) throw new InputError("Уточните формат короткого номера СНТ по образцу.");
-        const planned = await planSntNumber(conn, docDay, org!, seriesSample, identity);
-        checks.push(`номер ${planned.number} — ${planned.how.replace(/ЭСФ/g, "СНТ")}`);
-
+          : (ofBuyer.find((r) => matchesSale(r) && sntNumberLike(r, str(r.Number))) ??
+            seriesExample(form.field("numberStyle", "Как печатать короткий номер СНТ?", seriesOptions)));
         const payload = stripForCopy(sample);
         for (const k of Object.keys(payload))
           if (SNT_EXCHANGE_FIELDS.includes(k) || EXCHANGE_PREFIXES.some((p) => k.startsWith(p)))
             delete payload[k];
         if (Array.isArray(payload["Ошибки"])) payload["Ошибки"] = [];
         const baseRows = new Map<string, { section: (typeof sections)[number]; row: ODataEntity }>();
+        const mixed = new Set<string>();
         for (const section of sections) {
           for (const row of sampleRows(sample, section)) {
             const ref = guidOf(str(row.Товар));
@@ -358,7 +528,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
               baseRows.get(ref)!.section !== section &&
               goods.some((g) => same(g.Номенклатура_Key, ref))
             )
-              throw new InputError("Уточните раздел товара реализации: он есть в двух разделах образца.");
+              mixed.add(ref);
             baseRows.set(ref, { section, row });
           }
         }
@@ -380,15 +550,155 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           ]),
         );
 
-        const missing: string[] = [];
+        const itemRows = (
+          await fetchByKeys(
+            conn.client,
+            "Catalog_Номенклатура",
+            goods.map((g) => str(g.Номенклатура_Key)),
+          )
+        ).rows;
+        const items = new Map(itemRows.map((item) => [guidOf(str(item.Ref_Key)), item]));
+        const unitRefs = [
+          ...goods.map((g) => g.ЕдиницаИзмерения_Key),
+          ...itemRows.map((item) => item.БазоваяЕдиницаИзмерения_Key),
+        ].filter(isRef);
+        const units = new Map(
+          (await fetchByKeys(conn.client, "Catalog_КлассификаторЕдиницИзмерения", unitRefs)).rows.map(
+            (unit) => [guidOf(str(unit.Ref_Key)), str(unit.Code)],
+          ),
+        );
+        const currency = isRef(sale.ВалютаДокумента_Key)
+          ? await currencyByRef(conn, sale.ВалютаДокумента_Key)
+          : undefined;
+        if (isRef(sale.ВалютаДокумента_Key) && !currency)
+          throw new InputError(
+            "Ссылка на валюту реализации отсутствует в справочнике. Проверьте валюту в 1С.",
+          );
+        const selectedCurrency = currency
+          ? undefined
+          : await catalogField(
+              conn,
+              form,
+              "Catalog_Валюты",
+              "currency",
+              "Какую валюту указать для этой реализации?",
+              undefined,
+              !(await conn.getMetadata()).entities
+                .get(SALE)
+                ?.properties.some((p) => p.name === "ВалютаДокумента_Key"),
+            );
+        if (selectedCurrency && !form.answers["snt.currency"])
+          warnings.push(
+            "В публикации реализации нет поля валюты. Выбрана единственная валюта справочника 1С: " +
+              str(selectedCurrency.Description) +
+              ". Проверьте валюту при согласовании.",
+          );
+
+        delete payload.Валюта_Key;
+        delete payload.ВалютаКод;
+        if (currency || selectedCurrency) {
+          const code = str(currency?.code ?? selectedCurrency?.Code),
+            name = str(currency?.name ?? selectedCurrency?.Description).toUpperCase();
+          const iso =
+            (
+              { "398": "KZT", "643": "RUB", "840": "USD", "978": "EUR", "156": "CNY" } as Record<
+                string,
+                string
+              >
+            )[code] ||
+            (/^[A-Z]{3}$/.test(name)
+              ? name
+              : form.field("currencyCode", "Какой буквенный код у валюты «" + name + "»?", [], (v) =>
+                  /^[A-Z]{3}$/.test(v),
+                ));
+          Object.assign(payload, { Валюта_Key: currency?.ref ?? selectedCurrency?.Ref_Key, ВалютаКод: iso });
+        }
+
+        const rowSources: {
+          base: ODataEntity;
+          section: (typeof sections)[number];
+          code: string;
+          origin: string;
+          name: string;
+          item: ODataEntity | undefined;
+          unitChoice: ODataEntity | undefined;
+        }[] = [];
+        for (const [i, g] of goods.entries()) {
+          const ref = guidOf(str(g.Номенклатура_Key));
+          const item = items.get(ref);
+          const match = baseRows.get(ref);
+          const base = match?.row ?? {};
+          const label =
+            "Строка " + (i + 1) + " «" + str(item?.Description || base.ТоварНаименование || ref) + "». ";
+          const key = "line." + (i + 1) + "." + ref + ".";
+          const name =
+            str(item?.НаименованиеПолное || item?.Description || base.ТоварНаименование) ||
+            form.field(key + "name", label + "Какое наименование товара указать?");
+          const code =
+            str(item?.КодТНВЭД || base.КодТНВЭД) ||
+            form.field(key + "tariff", label + "Какой код ТН ВЭД (10 цифр)?", [], (v) => /^\d{10}$/.test(v));
+          const origin =
+            str(base.ПризнакПроисхождения) ||
+            form.field(key + "origin", label + "Какой признак происхождения?", [
+              "1",
+              "2",
+              "3",
+              "4",
+              "5",
+              "6",
+            ]);
+          const section =
+            (mixed.has(ref) ? undefined : match?.section) ??
+            (form.field(key + "section", label + "В каком разделе указать товар?", ["ВС", "ЭК"]) === "ЭК"
+              ? sections[1]
+              : sections[0]);
+          let unitChoice;
+          if (!isRef(g.ЕдиницаИзмерения_Key) && !isRef(item?.БазоваяЕдиницаИзмерения_Key))
+            unitChoice = await catalogField(
+              conn,
+              form,
+              "Catalog_КлассификаторЕдиницИзмерения",
+              key + "unit",
+              label + "В какой единице указано количество?",
+            );
+          if (unitChoice) units.set(str(unitChoice.Ref_Key), str(unitChoice.Code));
+          const chosenUnit = [
+            g.ЕдиницаИзмерения_Key,
+            item?.БазоваяЕдиницаИзмерения_Key,
+            unitChoice?.Ref_Key,
+          ].find(isRef);
+          if (isRef(chosenUnit) && !units.get(guidOf(chosenUnit)))
+            units.set(
+              guidOf(chosenUnit),
+              form.field(key + "unitCode", label + "Какой код у единицы измерения?", [], (v) =>
+                /^\d{3,4}$/.test(v),
+              ),
+            );
+          rowSources.push({ base, section, code, origin, name, item, unitChoice });
+        }
+        form.check(note);
+        const planned = await planSntNumber(conn, docDay, org!, seriesSample, identity);
+        checks.push("номер " + planned.number + " — " + planned.how.replace(/ЭСФ/g, "СНТ"));
         const rows = goods.map((g, i) => {
-          const match = baseRows.get(guidOf(str(g["Номенклатура_Key"])));
-          if (!match) {
-            missing.push(`строка ${i + 1} (Номенклатура_Key ${str(g["Номенклатура_Key"])})`);
-            return {};
-          }
-          const { row: base, section } = match;
-          const qty = Number(g["Количество"] ?? 0);
+          const { base, section, code, origin, name, item, unitChoice } = rowSources[i]!;
+          const baseUnit = isRef(item?.БазоваяЕдиницаИзмерения_Key)
+            ? item.БазоваяЕдиницаИзмерения_Key
+            : undefined;
+          const saleUnit = isRef(g.ЕдиницаИзмерения_Key)
+            ? g.ЕдиницаИзмерения_Key
+            : (baseUnit ?? str(unitChoice?.Ref_Key));
+          const factor = Number(g.Коэффициент ?? 1);
+          if (!Number.isFinite(factor) || factor <= 0)
+            throw new InputError(
+              "Проверьте коэффициент единицы измерения строки " + (i + 1) + " реализации.",
+            );
+          const convert = factor !== 1 && !!baseUnit;
+          const unit = convert ? baseUnit : saleUnit;
+          if (!unit || !units.get(guidOf(unit)))
+            throw new InputError(
+              "Проверьте код единицы измерения строки " + (i + 1) + " реализации в классификаторе 1С.",
+            );
+          const qty = Number(g.Количество) * (convert ? factor : 1);
           const vat = money(g["СуммаНДС"]);
           const sum = money(g["Сумма"]);
           const without = money(includesVat ? sum - vat : sum);
@@ -401,6 +711,12 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
             LineNumber: grouped[section].length + 1,
             НомерСтрокиСНТ: continuous ? i + 1 : grouped[section].length + 1,
             Товар: guidOf(str(g["Номенклатура_Key"])),
+            Товар_Type: "StandardODATA.Catalog_Номенклатура",
+            ТоварНаименование: name,
+            КодТНВЭД: code,
+            ПризнакПроисхождения: origin,
+            ...(unit ? { ЕдиницаИзмерения_Key: unit, ЕдиницаИзмеренияКод: units.get(guidOf(unit)) } : {}),
+            КоэффициентПересчета: convert ? 1 : factor,
             Количество: qty,
             Цена: qty ? money(without / qty) : money(g["Цена"]),
             СуммаБезНалогов: without,
@@ -432,12 +748,6 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
           grouped[section].push(row);
           return row;
         });
-        if (missing.length)
-          throw new InputError(
-            `СНТ не создана: в образце (СНТ № ${str(sample["Number"])}) нет строк для товаров реализации — ${missing.join(
-              "; ",
-            )}. Код ТН ВЭД, единицу и признак происхождения взять негде: добавьте товар в СНТ в 1С или выберите другой образец (sampleRef).`,
-          );
         const total = money(rows.reduce((s, r) => s + Number(r["Сумма"] ?? 0), 0));
 
         const contractRef = isRef(sale["ДоговорКонтрагента_Key"])
@@ -493,6 +803,30 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
         );
         delete payload["Posted"]; // создаётся непроведённой
         const fitted = await fitToMetadata(conn, set, payload, warnings, new Set(["Состояние"]));
+        for (const key of ["Валюта_Key", "ВалютаКод"]) {
+          if (payload[key] && !fitted[key])
+            throw new InputError("Публикация СНТ не позволяет записать поле " + key + ".");
+        }
+        for (const section of sections) {
+          const savedRows = (fitted[section] ?? []) as ODataEntity[];
+          if (
+            savedRows.length !== grouped[section].length ||
+            grouped[section].some((r, i) =>
+              [
+                "ЕдиницаИзмерения_Key",
+                "ЕдиницаИзмеренияКод",
+                ...(Number(r.КоэффициентПересчета) !== 1 ? ["КоэффициентПересчета"] : []),
+                "КодТНВЭД",
+                "ПризнакПроисхождения",
+                "Количество",
+                "Сумма",
+              ].some((key) => r[key] && !savedRows[i]?.[key]),
+            )
+          )
+            throw new InputError(
+              "Публикация СНТ не позволяет записать все реквизиты товара в разделе " + section + ".",
+            );
+        }
         const agreedBasis = basisFingerprint(sale, true);
         return conn.client.withImportClaim(
           identity,
@@ -519,7 +853,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
               },
             ),
           identity,
-          [],
+          [...retired],
           fitted,
           agreedBasis,
         );

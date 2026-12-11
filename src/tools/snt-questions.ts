@@ -1,0 +1,103 @@
+import { z } from "zod";
+import type { Connection } from "../context.js";
+import { InputError } from "../errors.js";
+import { and, buildQuery, cmp, odataGuid, odataString, or } from "../odata/query.js";
+import type { ODataEntity } from "../types/odata.js";
+
+export const sntAnswers = z
+  .record(z.string(), z.string().trim().min(1).max(1024))
+  .optional()
+  .describe("Ответы бухгалтера по id полей из questions. Пустой словарь запрашивает форму уточнения.");
+type Option = { id: string; label: string };
+type Field = { id: string; question: string; options: Option[]; allow_custom: true };
+
+export class SntQuestions extends InputError {
+  constructor(
+    readonly questions: Field[],
+    note: string,
+  ) {
+    super([note, ...questions.map((q) => q.question)].filter(Boolean).join(" "));
+  }
+}
+
+export class SntForm {
+  private fields: Field[] = [];
+  constructor(readonly answers: Record<string, string> = {}) {}
+  field(
+    key: string,
+    label: string,
+    choices: string[] | Option[] = [],
+    validate?: (s: string) => boolean,
+  ): string {
+    const id = "snt." + key;
+    const options = choices.map((c) => (typeof c === "string" ? { id: c, label: c } : c));
+    const text = this.answers[id]?.trim() ?? "";
+    const matches = options.filter((o) =>
+      [o.id, o.label].some((s) => s.toLowerCase() === text.toLowerCase()),
+    );
+    const value = matches.length === 1 ? matches[0]!.id : text;
+    if (value && (validate ? validate(value) : !options.length || options.some((o) => o.id === value)))
+      return value;
+    this.fields.push({
+      id,
+      question: label + (text ? " Проверьте введённое значение." : ""),
+      options,
+      allow_custom: true,
+    });
+    return "";
+  }
+  check(note = "") {
+    if (this.fields.length) throw new SntQuestions(this.fields, note);
+  }
+}
+
+export const seriesOptions = ["Короткое число", "С ведущими нулями"];
+export function seriesExample(style: string) {
+  return { Number: "00001", НомерСНТ: style === seriesOptions[1] ? "00001" : "1" };
+}
+
+export async function catalogField(
+  conn: Connection,
+  form: SntForm,
+  set: string,
+  key: string,
+  label: string,
+  eligible: (row: ODataEntity) => boolean = () => true,
+  autoSingle = false,
+  scope?: string,
+) {
+  const text = form.answers["snt." + key]?.trim() ?? "";
+  const searchFields = ["Code", "Description", ...(set === "Catalog_Номенклатура" ? ["Артикул"] : [])];
+  const filter = and(
+    scope,
+    text
+      ? /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(text)
+        ? cmp("Ref_Key", "eq", odataGuid(text))
+        : or(...searchFields.map((field) => cmp(field, "eq", odataString(text))))
+      : undefined,
+  );
+  const published = (await conn.available()).has(set);
+  if (!published)
+    throw new InputError(
+      "Справочник " +
+        set.replace("Catalog_", "") +
+        " не опубликован. Для выбора значения нужна карточка из 1С.",
+    );
+  const page = (await conn.client.getCollection(set + buildQuery({ filter, top: 51 }))).value;
+  const rows = page.filter((r) => !r.DeletionMark && !r.IsFolder && eligible(r));
+  const options = rows.map((r) => ({
+    id: String(r.Ref_Key),
+    label: String(r.Description || r.Code || r.Ref_Key),
+  }));
+  if (
+    rows.length === 1 &&
+    page.length < 51 &&
+    ((!text && autoSingle) ||
+      ["Ref_Key", ...searchFields]
+        .map((field) => rows[0]![field])
+        .some((v) => String(v).toLowerCase() === text.toLowerCase()))
+  )
+    return rows[0];
+  const selected = form.field(key, label, options, (value) => options.some((o) => o.id === value));
+  return rows.find((r) => r.Ref_Key === selected);
+}

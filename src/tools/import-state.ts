@@ -33,6 +33,7 @@ export function invoiceSupplier(party: ODataEntity, source: SupplierSource) {
     (source.supplierInn && id && source.supplierInn !== id) ||
     (source.supplierName &&
       source.supplierName !== source.supplierInn &&
+      names.length > 0 &&
       !names.includes(partyText(source.supplierName)))
   )
     throw new InputError(
@@ -48,6 +49,13 @@ export function verifySupplier(
   source: SupplierSource = {},
 ) {
   const names = invoiceSupplier(party, source);
+  if (!names.length) {
+    const printed =
+      source.supplierName && source.supplierName !== source.supplierInn
+        ? source.supplierName
+        : snt.ПоставщикНаименование;
+    if (partyText(printed)) names.push(partyText(printed));
+  }
   const inn = partyInn(party) || stringOf(source.supplierInn) || stringOf(snt.ПоставщикИдентификатор);
   if (
     !/^(?:\d{10}|\d{12})$/.test(inn) ||
@@ -188,6 +196,15 @@ export function basisFingerprint(doc: ODataEntity, includeVersion = false) {
     invoiceSources(doc).conflict,
     ...(includeVersion ? [entityTag(doc) ?? ""] : []),
     values(doc, ["Ref_Key", "Number", "Posted", "DeletionMark", "ВидОперацииСНТ"]),
+  ]);
+}
+
+export function importBasisFingerprint(receipt: ODataEntity, items: ODataEntity[]) {
+  return digest([
+    basisFingerprint(receipt),
+    items
+      .map((item) => [stringOf(item.Ref_Key).toLowerCase(), stringOf(item.КодТНВЭД)])
+      .sort(([a], [b]) => a!.localeCompare(b!)),
   ]);
 }
 

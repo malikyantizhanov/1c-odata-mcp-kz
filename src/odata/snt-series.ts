@@ -1,7 +1,10 @@
 import type { ODataClient } from "./client.js";
-import { and, buildQuery, cmp, odataGuid, odataString, or } from "./query.js";
+import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "./query.js";
 import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
+
+export const numericSntNumber = (number: string) =>
+  /^\d+$/.test(number) ? number.replace(/^0+(?=\d)/, "") : number;
 
 /** Внутренний и короткий номера принадлежат одной годовой серии исходящих СНТ организации. */
 export async function sntNumberConflict(client: ODataClient, doc: ODataEntity): Promise<string | undefined> {
@@ -17,7 +20,7 @@ export async function sntNumberConflict(client: ODataClient, doc: ODataEntity): 
     cmp("Date", "lt", "datetime'" + (Number(year) + 1) + "-01-01T00:00:00'"),
     or(
       cmp("Number", "eq", odataString(number)),
-      ...(short ? [cmp("НомерСНТ", "eq", odataString(short))] : []),
+      ...(short ? [contains("НомерСНТ", numericSntNumber(short))] : []),
     ),
   );
   for (let skip = 0; ; skip += 50) {
@@ -35,7 +38,7 @@ export async function sntNumberConflict(client: ODataClient, doc: ODataEntity): 
         !r.DeletionMark &&
         r.Направление === "Исходящий" &&
         String(r.Ref_Key).toLowerCase() !== String(doc.Ref_Key ?? "").toLowerCase() &&
-        (r.Number === number || (short && String(r.НомерСНТ) === short)),
+        (r.Number === number || (short && numericSntNumber(String(r.НомерСНТ)) === numericSntNumber(short))),
     );
     if (match) {
       const occupied = "Номер СНТ " + (short || number) + " занят другой СНТ № " + match.Number + ".";

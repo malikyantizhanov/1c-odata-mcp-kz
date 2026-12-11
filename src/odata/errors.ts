@@ -79,22 +79,22 @@ export function fromHttpStatus(status: number, url: string, body?: string): ODat
     );
   }
   if (status === 400) return base("Некорректный запрос к OData (400)", "bad_request");
-  if (status === 429) return base("Слишком много запросов (429)", "rate_limit");
-  if (status === 502 || status === 503 || status === 504) {
+  if ([429, 502, 503, 504].includes(status)) {
     const page = body && looksLikeHtml(body) ? htmlText(body, 300) : "";
     const notForwarded =
       status !== 504 &&
-      /запрос\s+не\s+(?:был\s+)?(?:передан|отправлен)|request (?:was )?not (?:forwarded|sent)|(?:upstream connect error|connect\(\) failed).*connection refused/i.test(
+      /(?:^|[.!:]\s*)\s*(?:шлюз\s+)?запрос\s+не\s+(?:был\s+)?(?:передан|отправлен)\s+(?:в|до)\s+1с(?=[\s.,!;:]|$)|(?:^|[.!:]\s*)\s*request (?:was )?not (?:forwarded|sent) (?:to (?:1c|upstream))|(?:upstream connect error|connect\(\) failed).*connection refused/iu.test(
         detail || page || body || "",
       );
     if (notForwarded)
       return new ODataError({
-        kind: "unavailable",
+        kind: status === 429 ? "rate_limit" : "unavailable",
         status,
         url,
         notForwarded,
         message: "Шлюз не передал запрос в 1С (HTTP " + status + "). Повторите предпросмотр.",
       });
+    if (status === 429) return base("Слишком много запросов (429)", "rate_limit");
     return new ODataError({
       kind: "unavailable",
       status,

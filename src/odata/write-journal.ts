@@ -46,6 +46,7 @@ export interface JournalEntry {
   /** Ключ прежнего формата журнала, только для чтения. */
   importClaim?: string;
   importKey?: string;
+  sourceHash?: string;
   series?: string;
   agreedFingerprint?: string;
   problem?: string;
@@ -59,10 +60,9 @@ export interface JournalEntry {
 export class WriteOperationJournal {
   private readonly directory: string;
   private lastPrunedAt = 0;
-  private readonly scope = new AsyncLocalStorage<{ key: string; ref: string }>();
+  private readonly scope = new AsyncLocalStorage<{ key: string; ref: string; sourceHash?: string }>();
   private readonly namespace: string;
-  private readonly legacy: JournalEntry[] = [];
-  private loaded: Promise<void> | undefined;
+  private readonly closed = new Set<string>();
   private static readonly sent = new Map<string, JournalEntry>();
 
   constructor(rootDirectory: string, database: string, baseUrl: string) {
@@ -74,92 +74,100 @@ export class WriteOperationJournal {
 
   private readonly database: string;
 
-  // Для повторной записи учитываем короткую задержку видимости. Для нумерации — все известные незавершённые СНТ серии.
-  private async pending(forNumbers = false): Promise<JournalEntry[]> {
+  // Запрос соседа может уйти уже после нашего предпросмотра. Завершённые записи неизменны.
+  private async pending(): Promise<JournalEntry[]> {
+    const prefix = this.namespace + "/";
     const sent = WriteOperationJournal.sent;
-    const now = Date.now();
-    const active = (e: JournalEntry) =>
-      (e.state === "executing" || e.state === "outcome_unknown") &&
-      now - Date.parse(e.updatedAt) < IMPORT_PENDING_MS;
-    const hasNumber = (e: JournalEntry) =>
-      !!e.agreedSnt?.НомерСНТ && now - Date.parse(e.updatedAt) < UNCERTAIN_RETENTION_MS;
-    if (!this.loaded)
-      this.loaded = (async () => {
-        const files = await readdir(this.directory).catch((e: unknown) => {
-          if (isNodeError(e, "ENOENT")) return [];
-          throw e;
-        });
-        for (const f of files.filter((f) => f.endsWith(".json") && OPERATION_ID_RE.test(f.slice(0, -5)))) {
-          const entry = await this.lookup(f.slice(0, -5));
-          if (!entry || (entry.state !== "executing" && entry.state !== "outcome_unknown")) continue;
-          if (!entry.importKey && entry.refKey) this.legacy.push(entry);
-          if (active(entry) || hasNumber(entry)) sent.set(this.namespace + "/" + entry.operationId, entry);
+    const files = await readdir(this.directory).catch((error: unknown) => {
+      if (isNodeError(error, "ENOENT")) return [];
+      throw error;
+    });
+    for (const file of files) {
+      const id = file.slice(0, -5);
+      if (!file.endsWith(".json") || !OPERATION_ID_RE.test(id) || this.closed.has(id)) continue;
+      const entry = await this.lookup(id);
+      if (!entry) continue;
+      if (entry.state === "executing" || entry.state === "outcome_unknown") sent.set(prefix + id, entry);
+      else {
+        // Один каталог может быть снимком другого: prepared не доказывает, что запрос соседа не ушёл.
+        if (entry.state !== "prepared") {
+          sent.delete(prefix + id);
+          if (entry.state === "succeeded") this.closed.add(id);
         }
-      })().catch((e) => {
-        this.loaded = undefined;
-        throw e;
-      });
-    await this.loaded;
-    const entries: JournalEntry[] = [];
-    for (const [key, e] of sent) {
-      if (!active(e) && !hasNumber(e)) sent.delete(key);
-      else if (key.startsWith(this.namespace + "/") && (forNumbers || active(e))) entries.push(e);
+      }
     }
-    return entries;
+    const pending: JournalEntry[] = [];
+    for (const [key, entry] of sent) {
+      if (Date.now() - Date.parse(entry.updatedAt) > UNCERTAIN_RETENTION_MS) sent.delete(key);
+      else if (key.startsWith(prefix)) pending.push(entry);
+    }
+    return pending;
   }
 
-  async pendingNumbers(org: string, year: string): Promise<Set<string>> {
+  async pendingNumbers(org: string, year: string, identity: string[]) {
+    const own = keyHash(identity);
     return new Set(
-      (await this.pending(true))
-        .filter((e) => e.entitySet === "Document_СНТ" && (!e.series || e.series === org + "/" + year))
+      (await this.pending())
+        .filter(
+          (e) =>
+            e.entitySet === "Document_СНТ" &&
+            (!e.series || e.series === org + "/" + year) &&
+            (e.importKey ?? e.importClaim) !== own,
+        )
         .map((e) => e.agreedSnt?.НомерСНТ)
         .filter((n): n is string => !!n),
     );
   }
 
-  /** Проверяется после поиска по естественному ключу в самой 1С. Предпросмотр место не занимает. */
   async withImportClaim<T>(
     identity: string[],
     confirmation: { id: string; hash: string } | undefined,
     reconcile: (entry: JournalEntry) => Promise<ODataEntity | undefined>,
     work: () => Promise<T>,
-    stableIdentity = identity,
+    source = identity,
     requestHash?: string,
     retired: string[] = [],
+    payload?: ODataEntity,
   ): Promise<T> {
-    const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
-    let ref = naturalRef(createHash("sha256").update(JSON.stringify(stableIdentity)).digest("hex"));
+    const key = keyHash(identity),
+      sourceHash = keyHash(source);
+    let ref = naturalRef(key);
     const set = importEntities[identity[0]!];
+    const material = set && payload && this.payloadHash(set, payload);
+    let previousRef: string | undefined;
     for (const e of await this.pending()) {
-      if (
-        e.entitySet !== set ||
-        ((e.importKey || e.importClaim) && (e.importKey || e.importClaim) !== key && e.refKey !== ref)
-      )
-        continue;
+      if (e.entitySet !== set) continue;
+      const knownKey = e.importKey ?? e.importClaim;
+      const match =
+        knownKey === key ||
+        e.sourceHash === sourceHash ||
+        e.refKey === ref ||
+        e.requestHash === requestHash ||
+        e.payloadHash === material;
+      if (knownKey && !match) continue;
       const found = await reconcile(e);
       if (found) {
         WriteOperationJournal.sent.delete(this.namespace + "/" + e.operationId);
-        if (
-          e.importKey === key ||
-          e.importClaim === key ||
-          e.refKey === ref ||
-          e.requestHash === requestHash
-        ) {
-          throw new ReconciledImport(found);
-        }
+        if (match && found._import_problem) throw new InputError(String(found._import_problem));
+        if (match) throw new ReconciledImport(found);
         continue;
       }
-      throw new InputError(
-        "Результат предыдущей записи ещё не установлен. Проверьте операцию " +
-          e.operationId +
-          " через write.operation.status.",
-      );
+      // Старый случайный Ref_Key можно продолжить, только если удалось отождествить исходную запись.
+      if (
+        !match ||
+        !e.refKey ||
+        (previousRef && previousRef !== e.refKey) ||
+        (e.sourceHash && e.sourceHash !== sourceHash) ||
+        Date.now() - Date.parse(e.updatedAt) < IMPORT_PENDING_MS
+      )
+        throw new InputError(
+          "Результат предыдущей записи ещё не установлен. Проверьте операцию " +
+            e.operationId +
+            " через write.operation.status.",
+        );
+      previousRef = e.refKey;
+      ref = e.refKey;
     }
-    const legacy = this.legacy.find(
-      (e) => e.entitySet === set && e.refKey && (e.importClaim === key || e.requestHash === requestHash),
-    );
-    if (legacy?.refKey) ref = legacy.refKey;
-    // Удалённая карточка или отозванная СНТ продолжает занимать свой Ref_Key в 1С.
     const occupied = new Set(retired);
     while (occupied.delete(ref)) ref = naturalRef(createHash("sha256").update(ref).digest("hex"));
     if (confirmation) {
@@ -168,14 +176,14 @@ export class WriteOperationJournal {
         throw new InputError(
           "Параметры подтверждения отличаются от предпросмотра или операция уже выполнена.",
         );
-      if (e?.importKey && e.refKey !== ref)
+      if (e?.importKey && (e.refKey !== ref || (e.sourceHash && e.sourceHash !== sourceHash)))
         throw new InputError(
           "Запись по естественному ключу изменилась после согласования. Нужен новый предпросмотр.",
         );
       if (e && (canRetryUnsent(e) || !e.importKey))
-        await this.replace({ ...e, state: "prepared", importKey: key, refKey: ref });
+        await this.replace({ ...e, state: "prepared", importKey: key, sourceHash, refKey: ref });
     }
-    return this.scope.run({ key, ref }, work);
+    return this.scope.run({ key, ref, sourceHash }, work);
   }
 
   async prepare(
@@ -205,6 +213,7 @@ export class WriteOperationJournal {
       ...(scope
         ? {
             importKey: scope.key,
+            ...(scope.sourceHash ? { sourceHash: scope.sourceHash } : {}),
             refKey: scope.ref,
             agreedFingerprint: importFingerprint(entitySet, payload),
           }
@@ -274,13 +283,19 @@ export class WriteOperationJournal {
       try {
         result = await send();
       } catch (cause) {
+        if (cause instanceof WriteNotSent) {
+          await this.replace({ ...entry, state: "prepared" });
+          WriteOperationJournal.sent.delete(pendingKey);
+          await rm(lockPath, { force: true });
+          throw cause.cause;
+        }
         const rejected = isDefinitiveRejection(cause);
         const failed: JournalEntry = {
           ...entry,
           state: rejected ? "rejected" : "outcome_unknown",
           updatedAt: new Date().toISOString(),
           ...(cause instanceof ODataError
-            ? { errorKind: cause.notForwarded ? "not_forwarded" : cause.kind }
+            ? { errorKind: cause.notForwarded ? "request_not_forwarded" : cause.kind }
             : {}),
         };
         try {
@@ -484,6 +499,14 @@ export class WriteOperationJournal {
       const entry = JSON.parse(text) as JournalEntry;
       if (entry.version !== 1 || entry.operationId !== operationId || !entry.state)
         throw new Error("invalid entry");
+      if (
+        entry.state === "rejected" &&
+        (entry.errorKind === "rate_limit" || entry.errorKind === "not_forwarded") &&
+        Object.values(importEntities).includes(entry.entitySet)
+      ) {
+        // Старый формат не сохранял доказательство, что в 1С не ушёл именно запрос.
+        return { ...entry, state: "outcome_unknown" };
+      }
       return entry;
     } catch {
       throw new InputError(
@@ -633,6 +656,10 @@ export class WriteOperationJournal {
   }
 }
 
+export class WriteNotSent extends Error {}
+
+export const keyHash = (key: string[]) => createHash("sha256").update(JSON.stringify(key)).digest("hex");
+
 // UUIDv8 из естественного ключа. Две установки получают тот же уникальный первичный ключ 1С.
 function naturalRef(hash: string): string {
   const bytes = Buffer.from(hash.slice(0, 32), "hex");
@@ -643,17 +670,13 @@ function naturalRef(hash: string): string {
 }
 
 export function canRetryUnsent(entry: JournalEntry) {
-  return (
-    !!entry.importKey &&
-    entry.state === "rejected" &&
-    (entry.errorKind === "not_forwarded" || entry.errorKind === "rate_limit")
-  );
+  return !!entry.importKey && entry.state === "rejected" && entry.errorKind === "request_not_forwarded";
 }
 
 function isDefinitiveRejection(error: unknown): boolean {
   return (
     error instanceof ODataError &&
-    (error.notForwarded || ["auth", "not_found", "bad_request", "rate_limit"].includes(error.kind))
+    (error.notForwarded || ["auth", "not_found", "bad_request"].includes(error.kind))
   );
 }
 
@@ -680,7 +703,7 @@ function canonicalize(value: unknown): unknown {
 }
 
 function agreedSeries(entitySet: string, payload: ODataEntity) {
-  return entitySet === "Document_СНТ" && payload.ВидОперации === "Ввоз"
+  return entitySet === "Document_СНТ"
     ? {
         agreedSnt: resultSummary(payload),
         series: String(payload.Организация_Key) + "/" + String(payload.Date).slice(0, 4),
@@ -688,13 +711,13 @@ function agreedSeries(entitySet: string, payload: ODataEntity) {
     : {};
 }
 
-function resultSummary(result: ODataEntity): Record<string, string> {
+export function resultSummary(result: ODataEntity): Record<string, string> {
   const summary: Record<string, string> = {};
   for (const key of ["Ref_Key", "Code", "Number", "НомерСНТ"] as const) {
     const value = result[key];
     if (typeof value === "string") summary[key] = value;
   }
-  if (result.ВидОперации === "Импорт" || (result.ВидОперации === "Ввоз" && result.НомерСНТ)) {
+  if (result.ВидОперации === "Импорт" || result.НомерСНТ) {
     summary.Date = String(result.Date ?? "").slice(0, 10);
     if (result.ВалютаКод) summary.ВалютаКод = String(result.ВалютаКод);
     if (result.СуммаДокумента != null) summary.СуммаДокумента = String(result.СуммаДокумента);
@@ -704,6 +727,10 @@ function resultSummary(result: ODataEntity): Record<string, string> {
 }
 
 export function importDifference(entry: JournalEntry, actual: ODataEntity): string | undefined {
+  if (actual.DeletionMark) return "Найденная запись 1С помечена на удаление. Сверьте документ.";
+  if (actual._import_problem) return String(actual._import_problem);
+  if (!entry.agreedFingerprint && (entry.importClaim || entry.agreedSnt || actual.ВидОперации === "Импорт"))
+    return "В старой карточке нет согласованных реквизитов для сверки. Проверьте первичку найденного документа в 1С.";
   if (!entry.agreedFingerprint && !entry.agreedSnt) return undefined;
   const agreedNumber = entry.agreedSnt?.НомерСНТ;
   const number = String(actual.НомерСНТ ?? "");

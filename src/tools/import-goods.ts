@@ -18,14 +18,20 @@ export function importTool(
   return guard(name, async () => {
     const conn = ctx.db(args.database);
     const fields =
-      name === "write.snt.create_import_draft"
+      name === "write.snt.create_import_draft" || name === "write.snt.create_draft"
         ? ["basisRef"]
         : name === "write.purchase.create_import_receipt"
           ? ["organizationRef", "supplierRef", "invoiceDate", "invoiceNumber"]
           : name === "write.catalog.copy_import_item"
             ? ["article"]
             : [];
-    const identity = [name, ...fields.map((k) => stringOf(args[k]).normalize().toUpperCase())];
+    const identity = [
+      name,
+      ...fields.map((k) => {
+        const value = stringOf(args[k]).normalize().toUpperCase();
+        return k.endsWith("Ref") ? value.replace(/^\{(.+)\}$/, "$1") : value;
+      }),
+    ];
     const run = async () => {
       try {
         return await work(conn, identity, args.confirm);
@@ -58,7 +64,9 @@ export function importTool(
     // Номера СНТ одной базы назначаются последовательно. Остальные записи независимы по ключу.
     const key = JSON.stringify([
       conn.cfg.baseUrl,
-      name === "write.snt.create_import_draft" ? name : identity,
+      name === "write.snt.create_import_draft" || name === "write.snt.create_draft"
+        ? "Document_СНТ"
+        : identity,
     ]);
     const result = (confirmations.get(key) ?? Promise.resolve()).then(run);
     const finished = result.then(

@@ -201,42 +201,28 @@ function fieldsOf(r: Row, keys: string[]): Row {
 }
 
 type ReceiptInput = z.infer<z.ZodObject<typeof receiptSchema>>;
-async function prepareReceipt(conn: Connection, a: ReceiptInput) {
-  const on = a.date ?? kzNow().date,
-    total = a.total;
-  const articles = a.lines.map(articleOf);
-  const names = new Map<string, string>();
-  for (const [i, article] of articles.entries()) {
-    const name = a.lines[i]!.name.trim().toLowerCase().replace(/\s+/g, " ");
-    if (names.has(article) && names.get(article) !== name)
-      throw new InputError(
-        `В ТОРГ-12 артикул ${article} указан с разными наименованиями. Сверьте строки накладной.`,
-      );
-    names.set(article, name);
-  }
-  const sumCents = a.lines.reduce(
-    (sum, l, i) => sum + cents(checkLine(l.quantity, l.price, l.amount, i + 1).sum),
-    0,
-  );
-  if (sumCents !== moneyCents(total, "итог ТОРГ-12"))
-    throw new InputError(
-      `Итог строк ${sumCents / 100} RUB расходится с итогом ТОРГ-12 ${total} RUB. Проверьте накладную.`,
-    );
-  const own = and(
+function receiptScope(a: ReceiptInput) {
+  return and(
     cmp("Организация_Key", "eq", odataGuid(a.organizationRef)),
     cmp("Контрагент_Key", "eq", odataGuid(a.supplierRef)),
   );
-  const marker = `ТОРГ-12 № ${a.invoiceNumber} от ${a.invoiceDate}`;
+}
+const receiptMarker = (a: ReceiptInput) => "ТОРГ-12 № " + a.invoiceNumber + " от " + a.invoiceDate;
+
+async function receiptCandidates(conn: Connection, a: ReceiptInput) {
   const { rows: matches, truncated } = await fetchAll(
     conn.client,
     RECEIPT,
     {
       filter: and(
-        own,
+        cmp("Контрагент_Key", "eq", odataGuid(a.supplierRef)),
         or(
           cmp("НомерВходящегоДокумента", "eq", odataString(a.invoiceNumber)),
-          cmp("СуммаДокумента", "eq", String(total)),
-          contains("Комментарий", marker),
+          and(
+            cmp("Организация_Key", "eq", odataGuid(a.organizationRef)),
+            cmp("СуммаДокумента", "eq", String(a.total)),
+          ),
+          contains("Комментарий", receiptMarker(a)),
         ),
       ),
       select: [
@@ -259,6 +245,41 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
   );
   if (truncated)
     throw new InputError("Не удалось полностью проверить дубли поступления. Уточните накладную.");
+  return matches;
+}
+
+function matchesInvoice(a: ReceiptInput, doc: Row) {
+  const { header, comment } = invoiceSources(doc);
+  return (
+    !doc.DeletionMark &&
+    [header, comment].some((src) => src?.number === a.invoiceNumber && src.date === a.invoiceDate)
+  );
+}
+
+async function prepareReceipt(conn: Connection, a: ReceiptInput) {
+  const on = a.date ?? kzNow().date,
+    total = a.total;
+  const articles = a.lines.map(articleOf);
+  const names = new Map<string, string>();
+  for (const [i, article] of articles.entries()) {
+    const name = a.lines[i]!.name.trim().toLowerCase().replace(/\s+/g, " ");
+    if (names.has(article) && names.get(article) !== name)
+      throw new InputError(
+        `В ТОРГ-12 артикул ${article} указан с разными наименованиями. Сверьте строки накладной.`,
+      );
+    names.set(article, name);
+  }
+  const sumCents = a.lines.reduce(
+    (sum, l, i) => sum + cents(checkLine(l.quantity, l.price, l.amount, i + 1).sum),
+    0,
+  );
+  if (sumCents !== moneyCents(total, "итог ТОРГ-12"))
+    throw new InputError(
+      `Итог строк ${sumCents / 100} RUB расходится с итогом ТОРГ-12 ${total} RUB. Проверьте накладную.`,
+    );
+  const own = receiptScope(a),
+    marker = receiptMarker(a);
+  const matches = await receiptCandidates(conn, a);
   const describe = (r: Row) => ({
     ref: r.Ref_Key,
     number: r.Number,
@@ -315,6 +336,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
         .map((l) => signature(l.Номенклатура_Key, l.Количество, l.Цена, l.Сумма))
         .sort();
       const issues = [];
+      if (refOf(found.Организация_Key) !== refOf(a.organizationRef)) issues.push("организация-получатель");
       if (found.ВидОперации !== "Импорт" || rowsOf(found, "ОС").length || rowsOf(found, "Услуги").length)
         issues.push("вид операции или состав поступления");
       if (Number(found.СуммаДокумента) !== total || JSON.stringify(expected) !== JSON.stringify(actual))
@@ -538,6 +560,30 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
   };
 }
 
+async function articleCandidates(conn: Connection, a: { article: string; name: string }) {
+  const found = await fetchAll(
+    conn.client,
+    ITEM,
+    {
+      filter: and(
+        "IsFolder eq false",
+        or(
+          cmp("Артикул", "eq", odataString(a.article)),
+          cmp("Code", "eq", odataString(a.article)),
+          cmp("Description", "eq", odataString(a.name)),
+          cmp("НаименованиеПолное", "eq", odataString(a.name)),
+        ),
+      ),
+    },
+    conn.behavior.pageSize,
+    conn.behavior.maxRows,
+  );
+  const candidates = found.rows.filter((r) => !r.DeletionMark);
+  if (found.truncated || candidates.length > 1)
+    throw new InputError("Уточните карточку товара: по коду или наименованию найдено несколько позиций.");
+  return found;
+}
+
 export function registerImportReceiptTools(server: McpServer, ctx: ServerContext) {
   server.registerTool(
     "write.purchase.create_import_receipt",
@@ -576,9 +622,22 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
           () =>
             createOrPreview(conn, RECEIPT, payload, a.confirm, [], {
               verifiedContract: true,
+              findExisting: async () => {
+                const matches = (await receiptCandidates(conn, a)).filter((r) => matchesInvoice(a, r));
+                if (matches.length > 1 || matches.some((r) => invoiceSources(r).conflict))
+                  throw new InputError(
+                    "Найдены поступления с реквизитами этой ТОРГ-12. Сверьте номера " +
+                      matches.map((r) => r.Number).join(", ") +
+                      ".",
+                  );
+                return matches[0]
+                  ? getDoc(conn, RECEIPT, String(matches[0].Ref_Key), "Поступление")
+                  : undefined;
+              },
             }),
           identity,
           proposal.retired,
+          payload,
         );
         return result.isError
           ? result
@@ -612,28 +671,9 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
         articleOf(a);
         const sample = await getDoc(conn, ITEM, a.sampleRef, "Номенклатура-образец");
         const payload = copyFields(sample, a.name, a.article);
-        const found = await fetchAll(
-          conn.client,
-          ITEM,
-          {
-            filter: and(
-              "IsFolder eq false",
-              or(
-                cmp("Артикул", "eq", odataString(a.article)),
-                cmp("Code", "eq", odataString(a.article)),
-                cmp("Description", "eq", odataString(a.name)),
-                cmp("НаименованиеПолное", "eq", odataString(a.name)),
-              ),
-            ),
-          },
-          conn.behavior.pageSize,
-          conn.behavior.maxRows,
-        );
+        const lookup = () => articleCandidates(conn, a);
+        const found = await lookup();
         const candidates = found.rows.filter((r) => !r.DeletionMark);
-        if (found.truncated || candidates.length > 1)
-          throw new InputError(
-            "Уточните карточку товара: по коду или наименованию найдено несколько позиций.",
-          );
         const actual = candidates[0];
         if (actual) {
           const agreed = a.confirm ? await conn.client.agreedImportDifference(actual) : undefined;
@@ -661,9 +701,13 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
         return conn.client.withImportClaim(
           identity,
           a.confirm,
-          () => createOrPreview(conn, ITEM, payload, a.confirm),
+          () =>
+            createOrPreview(conn, ITEM, payload, a.confirm, [], {
+              findExisting: async () => (await lookup()).rows.find((r) => !r.DeletionMark),
+            }),
           identity,
           found.rows.filter((r) => r.DeletionMark).map((r) => refOf(r.Ref_Key)),
+          payload,
         );
       }),
   );

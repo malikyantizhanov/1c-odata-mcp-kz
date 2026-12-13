@@ -350,11 +350,13 @@ export async function prepareDocument(
       serviceAccounting,
     );
     payload = filled.payload;
-    notes.push(
-      filled.filled.length
-        ? `Из образца № ${String(sample["Number"] ?? "")} от ${String(sample["Date"] ?? "").slice(0, 10)} взяты настройки учёта: ${filled.filled.join("; ")}.`
-        : `Образец № ${String(sample["Number"] ?? "")}: все настройки учёта уже заданы или в образце пусты — ничего не подставлено.`,
-    );
+    notes.push(...filled.notes);
+    if (filled.filled.length || !filled.notes.length)
+      notes.push(
+        filled.filled.length
+          ? `Из образца № ${String(sample["Number"] ?? "")} от ${String(sample["Date"] ?? "").slice(0, 10)} взяты настройки учёта: ${filled.filled.join("; ")}.`
+          : `Образец № ${String(sample["Number"] ?? "")}: все настройки учёта уже заданы или в образце пусты — ничего не подставлено.`,
+      );
     if (sample["Posted"] !== true)
       notes.push("Образец не проведён — его счета 1С не проверяла; надёжнее взять проведённый документ.");
   }

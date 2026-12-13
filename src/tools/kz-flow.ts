@@ -9,6 +9,7 @@
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
+import { isGuid, sameRef } from "../odata/guid.js";
 import { fetchAll } from "../odata/pagination.js";
 import { cmp, odataString, or } from "../odata/query.js";
 import { PAYROLL_FORM_HINT } from "./payroll-sums.js";
@@ -1263,6 +1264,52 @@ function sampleRowFor(row: Record<string, unknown>, sampleRows: ODataEntity[]): 
   return sampleRows[0];
 }
 
+// Эти виды субконто описывают конкретную операцию. Образец задаёт только вид слота.
+const documentAnalytics: Record<string, string[]> = {
+  Catalog_Контрагенты: ["Контрагент"],
+  Catalog_ДоговорыКонтрагентов: ["ДоговорКонтрагента"],
+  Catalog_ФизическиеЛица: ["ФизическоеЛицо", "ФизЛицо", "Физлицо"],
+  Catalog_Сотрудники: ["Сотрудник"],
+  Catalog_СотрудникиОрганизаций: ["Сотрудник", "СотрудникОрганизации"],
+};
+const entityName = (value: unknown) =>
+  String(value ?? "")
+    .trim()
+    .replace(/^StandardODATA\./, "");
+
+function currentAnalytics(type: string, names: string[], row: ODataEntity, header: ODataEntity) {
+  // Ссылка строки приоритетнее шапки. Явно пустую или несовместимую ссылку не заменяем.
+  for (const part of row === header ? [header] : [row, header]) {
+    if (part === header && row !== header) {
+      // Договор и документ расчётов шапки не относятся к строке другого контрагента.
+      const different = (field: string) => {
+        const key = field + "_Key";
+        return (
+          (Object.hasOwn(row, key) || Object.hasOwn(row, field)) &&
+          !sameRef(row[key] ?? row[field], header[key] ?? header[field])
+        );
+      };
+      if (
+        (type === "Catalog_ДоговорыКонтрагентов" || type.startsWith("Document_")) &&
+        different("Контрагент")
+      )
+        return;
+      if (type.startsWith("Document_") && different("ДоговорКонтрагента")) return;
+    }
+    for (const name of names) {
+      const key = Object.hasOwn(part, name + "_Key") ? name + "_Key" : name;
+      if (!Object.hasOwn(part, key)) continue;
+      const value = part[key];
+      const declared = entityName(part[name + "_Type"]);
+      if (!isGuid(value) || sameRef(value, EMPTY_REF)) return;
+      if (declared && declared !== type) return;
+      // Для ссылки на документ важен конкретный вид документа расчётов.
+      if (type.startsWith("Document_") && !declared) return;
+      return { value, key };
+    }
+  }
+}
+
 /**
  * Подставляет из образца (документ того же вида, рассчитанный и проведённый в 1С) только настройки учёта:
  * счета, субконто, вид учёта НУ, вид операции НДС. Реквизиты по существу (контрагент, суммы, даты) не берутся.
@@ -1274,21 +1321,57 @@ export function fillFromSample(
   sample: ODataEntity,
   serviceSamples: Array<ODataEntity | undefined> = [],
   serviceAccounting: Array<Record<string, unknown> | undefined> = [],
-): { payload: Record<string, unknown>; filled: string[] } {
+): { payload: Record<string, unknown>; filled: string[]; notes: string[] } {
   const filled: string[] = [];
+  const notes: string[] = [];
   const out: Record<string, unknown> = { ...payload };
-  const header = setupFields(em);
-  for (const f of header) {
-    if (isEmpty(out[f]) && !isEmpty(sample[f])) {
-      out[f] = sample[f];
-      if (sample[`${f}_Type`] !== undefined) out[`${f}_Type`] = sample[`${f}_Type`];
-      filled.push(f);
+  const copySetting = (
+    row: ODataEntity,
+    source: ODataEntity,
+    f: string,
+    schema: EntityMeta | undefined,
+    where: string,
+  ) => {
+    if (!isEmpty(row[f]) || isEmpty(source[f])) return false;
+    const typeField = f + "_Type";
+    if (f.startsWith("Субконто")) {
+      const nav = schema?.navigations?.find((n) => n.name === f.replace(/_Key$/, ""));
+      const type = entityName(source[typeField]) || entityName(nav?.toType);
+      if (
+        (!type || type === "Undefined") &&
+        isGuid(source[f]) &&
+        schema?.properties.some((p) => p.name === typeField)
+      ) {
+        notes.push(where + f + " оставлено пустым. У ссылки в образце не указан вид субконто.");
+        return false;
+      }
+      const names = type.startsWith("Document_")
+        ? ["ДокументРасчетовСКонтрагентом", "ДокументРасчетов", "ДокументВзаиморасчетов"]
+        : documentAnalytics[type];
+      if (names) {
+        const current = currentAnalytics(type, names, row, out);
+        if (current && !Object.hasOwn(row, f)) {
+          row[f] = current.value;
+          if (source[typeField] !== undefined) row[typeField] = "StandardODATA." + type;
+          notes.push(where + f + " заполнено из " + current.key + " текущего документа.");
+        } else {
+          notes.push(where + f + " оставлено пустым. Ссылку " + type + " из образца не переносим.");
+        }
+        return false;
+      }
     }
+    row[f] = source[f];
+    if (source[typeField] !== undefined) row[typeField] = source[typeField];
+    return true;
+  };
+  for (const f of setupFields(em)) {
+    if (copySetting(out, sample, f, em, "")) filled.push(f);
   }
   for (const p of em.properties) {
     const m = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(p.type);
     if (!m || !Array.isArray(out[p.name])) continue;
-    const rowFields = setupFields(meta.entities.get(m[1]!));
+    const rowMeta = meta.entities.get(m[1]!);
+    const rowFields = setupFields(rowMeta);
     const sampleRows = (sample[p.name] as ODataEntity[] | undefined) ?? [];
     if (!rowFields.size || (!sampleRows.length && p.name !== "Услуги")) continue;
     let n = 0;
@@ -1310,17 +1393,13 @@ export function fillFromSample(
           row[`СчетЗатрат${stage}_Key`] !== source[`СчетЗатрат${stage}_Key`]
         )
           continue;
-        if (isEmpty(next[f]) && !isEmpty(source[f])) {
-          next[f] = source[f];
-          if (source[`${f}_Type`] !== undefined) next[`${f}_Type`] = source[`${f}_Type`];
-          n++;
-        }
+        if (copySetting(next, source, f, rowMeta, p.name + ", строка " + (index + 1) + ", ")) n++;
       }
       return next;
     });
     if (n) filled.push(`${p.name}: ${n} полей в строках`);
   }
-  return { payload: out, filled };
+  return { payload: out, filled, notes };
 }
 
 /**

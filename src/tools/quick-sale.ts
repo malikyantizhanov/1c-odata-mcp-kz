@@ -797,12 +797,15 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
   if (sampleS) {
     const r = fillFromSample(meta, em, payload, sampleS);
     payload = r.payload;
+    notes.push(...r.notes);
     samples.push({ s: sampleS, table: "Услуги" });
   }
   if (goods.length) {
     payload = { ...payload, Товары: goods };
     if (sampleG) {
-      payload = fillFromSample(meta, em, payload, sampleG).payload;
+      const r = fillFromSample(meta, em, payload, sampleG);
+      payload = r.payload;
+      notes.push(...r.notes.filter((note) => !notes.includes(note)));
       samples.push({ s: sampleG, table: "Товары" });
     }
   }

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { fromHttpStatus } from "../src/odata/errors.js";
+import { buildQuery, contains, exactNameTerms } from "../src/odata/query.js";
 import { withDefaultContract } from "../src/tools/write.js";
 import { BUYER, ORG, UNIT, baseStore, fake1C, id, type Row } from "./support/fake-1c.js";
 
@@ -24,6 +26,99 @@ const text = (result: { content: unknown }) => JSON.stringify(result.content);
 function setup(rows: Row[]) {
   return fake1C({ store: { ...baseStore(), [catalog]: rows }, printOnCreate: false });
 }
+describe("Сравнение строк в БК КЗ", () => {
+  const message = "Нельзя сравнивать поля неограниченной длины и поля несовместимых типов.";
+
+  it.each([catalog, "Catalog_Контрагенты"])(
+    "1С отклоняет всё условие с неограниченным полем в %s",
+    async (set) => {
+      const f = fake1C({ store: { ...baseStore(), [set]: [item(8000, { Description: "Кабель" })] } });
+      const read = (filter: string) => f.conn.client.getCollection(set + buildQuery({ filter }));
+      const short = "Description eq 'кабель'";
+      expect((await read(short)).value).toHaveLength(1);
+      await expect(read(short + " or НаименованиеПолное eq 'Кабель'")).rejects.toMatchObject({
+        status: 500,
+        message: expect.stringContaining(message),
+      });
+      expect(
+        (await read(contains("НаименованиеПолное", "НаименованиеПолное eq 'Кабель'"))).value,
+      ).toHaveLength(0);
+    },
+  );
+
+  it("только стандартные короткие поля допускают eq, кавычки экранируются", () => {
+    for (const field of ["Description", "Code", "Number"])
+      expect(exactNameTerms(field, "O'K")[0]).toBe(field + " eq 'O''K'");
+    for (const field of ["НаименованиеПолное", "Артикул", "Примечание"])
+      expect(exactNameTerms(field, "O'K")[0]).toBe("substringof('O''K', " + field + ")");
+  });
+
+  it("отказ сравнения Description повторяет только чтение и сохраняет точный выбор", async () => {
+    const f = setup([
+      item(7000, { Description: "Кабель удлинённый" }),
+      item(8000, { Description: "Кабель" }),
+    ]);
+    const body = JSON.stringify({
+      "odata.error": {
+        code: "-1",
+        message: { value: message + " ( sourceAlias.Description ) = ( &fc_param1 )" },
+      },
+    });
+    const error = fromHttpStatus(500, catalog, body);
+    expect(error.retryable).toBe(false);
+    f.failGetOn((path) =>
+      path.startsWith(catalog + "?") && path.includes("Description eq") ? error : undefined,
+    );
+    const pre = await f.quick(invoice);
+    expect(pre.structuredContent, text(pre)).toMatchObject({ ready: true, lines: [{ ref: key }] });
+    const result = await f.quick({
+      ...invoice,
+      confirm: true,
+      operationId: pre.structuredContent!.operationId,
+    });
+    expect(result.isError, text(result)).toBeFalsy();
+    expect(f.gets.some((q) => q.includes("substringof('Кабель', Description)"))).toBe(true);
+    expect(f.posts.map((p) => p.set)).toEqual(["Document_СчетНаОплатуПокупателю"]);
+  });
+
+  it("при ошибке Code меняет только этот терм и сверяет код целиком", async () => {
+    const f = fake1C({
+      store: { ...baseStore(), [security]: [item(8000, { Code: "A10", НаименованиеПолное: "Облигация" })] },
+    });
+    const args = { name: "Акция", code: "A1" };
+    f.failGetOn((q) =>
+      q.includes("Code eq 'A1'")
+        ? fromHttpStatus(500, security, message + " ( sourceAlias.Code )")
+        : undefined,
+    );
+    const pre = await f.call("write.catalog.create_security", args);
+    expect(pre.isError, text(pre)).toBeFalsy();
+    const queries = f.gets.filter((p) => p.startsWith(security + "?"));
+    expect(queries.some((q) => q.includes("Description eq") && q.includes("substringof('A1', Code)"))).toBe(
+      true,
+    );
+    expect(queries.join(" ")).not.toContain("НаименованиеПолное eq");
+    f.store[security]!.push(item(8001, { Code: "A1" }));
+    const result = await f.call("write.catalog.create_security", {
+      ...args,
+      confirm: true,
+      operationId: pre.structuredContent!.operationId,
+    });
+    expect(text(result)).toContain("Дубль не создаём");
+    expect(f.posts).toHaveLength(0);
+  });
+
+  it("другая ошибка 500 не разрешает создание и не меняет способ отбора", async () => {
+    const f = setup([]);
+    f.failGetOn((q) =>
+      q.startsWith(catalog + "?") && q.includes("Description eq") ? fromHttpStatus(500, catalog) : undefined,
+    );
+    expect((await f.quick(invoice)).isError).toBe(true);
+    expect(f.gets.filter((q) => q.startsWith(catalog + "?"))).toHaveLength(1);
+    expect(f.posts).toHaveLength(0);
+  });
+});
+
 describe("Номенклатура за первой тысячей подсказок", () => {
   it.each(["Description", "НаименованиеПолное"])("сначала точное совпадение по %s", async (field) => {
     const f = setup([...many(), item(8000, { [field]: "КАБЕЛЬ" })]);
@@ -33,8 +128,9 @@ describe("Номенклатура за первой тысячей подска
       .filter((p) => p.startsWith(catalog + "?"))
       .map((p) => decodeURIComponent(p))
       .find((p) => p.includes("Description eq"));
-    expect(filter).toContain("НаименованиеПолное eq");
-    expect(filter).not.toContain("substringof");
+    expect(filter).not.toContain("НаименованиеПолное eq");
+    for (const name of ["Кабель", "кабель", "КАБЕЛЬ"])
+      expect(filter).toContain("substringof('" + name + "', НаименованиеПолное)");
     const result = await f.quick({
       ...invoice,
       confirm: true,
@@ -150,7 +246,7 @@ describe("Номенклатура за первой тысячей подска
     expect(other.structuredContent).toMatchObject({ ready: true, lines: [{ action: "создать" }] });
   });
 
-  it("при смене кавычек между частями eq итоговое чтение находит полное название", async () => {
+  it("при смене кавычек между частями быстрого запроса итоговое чтение находит полное название", async () => {
     const name = "Услуга «" + "сопровождение ".repeat(30) + "системы»";
     const f = setup([]);
     const args = { ...invoice, lines: [{ ...invoice.lines[0], name }] };
@@ -164,8 +260,8 @@ describe("Номенклатура за первой тысячей подска
     request.mockImplementation(async (...p) => {
       const result = await send(...p);
       const q = decodeURIComponent(p[0]);
-      if (!changed && q.includes("НаименованиеПолное eq '" + name + "'")) {
-        expect(q).not.toContain("НаименованиеПолное eq '" + String(hit.НаименованиеПолное) + "'");
+      if (!changed && q.includes("substringof('" + name + "', НаименованиеПолное)")) {
+        expect(q).not.toContain("substringof('" + String(hit.НаименованиеПолное) + "', НаименованиеПолное)");
         hit.НаименованиеПолное = name;
         changed = true;
       }
@@ -236,6 +332,7 @@ describe("Ценные бумаги при большом числе похож�
     const f = make();
     const preview = await f.call(tool, args);
     expect(text(preview)).not.toContain("неполный");
+    expect(f.gets.filter((q) => q.startsWith(security + "?")).join(" ")).not.toContain("НаименованиеПолное");
     expect(text(preview)).toContain("Кабель 2009");
     expect(text(preview)).not.toContain("Кабель 2010");
     expect((await f.call(tool, { ...args, confirm: true })).isError).toBe(true);
@@ -258,6 +355,9 @@ describe("Ценные бумаги при большом числе похож�
     const f = fake1C({ store: { ...baseStore(), [security]: rows }, honorSelect: true });
     const pre = await f.call(tool, { name });
     expect(pre.isError, text(pre)).toBeFalsy();
+    const filters = f.gets.filter((q) => q.startsWith(security + "?")).join(" ");
+    expect(filters).toContain("substringof('" + name + "', НаименованиеПолное)");
+    expect(filters).not.toContain("НаименованиеПолное eq");
     rows[200]!.НаименованиеПолное = " сЧЁт   «А» ";
     const saved = await f.call(tool, {
       name,
@@ -303,7 +403,8 @@ describe("Создание по имени в справочнике", () => {
       const args = { name: 'Кабель "Е"', ...input };
       const pre = await f.call(tool, args);
       expect(pre.structuredContent?.operationId, text(pre)).toBeTruthy();
-      rows.push({ ...rows[0]!, Ref_Key: key, Description: "каБель   «Ё»" });
+      const field = tool === "write.counterparty.create_counterparty" ? "НаименованиеПолное" : "Description";
+      rows.push({ ...rows[0]!, Ref_Key: key, [field]: "каБель   «Ё»" });
       const saved = await f.call(tool, {
         ...args,
         operationId: pre.structuredContent!.operationId,
@@ -395,7 +496,7 @@ describe("Договоры контрагента за прежним преде
   const args = { ...invoice, lines: [{ ref: id(11), kind: "service", price: 100, quantity: 1 }] };
   it.each([
     [key, "Ref_Key eq"],
-    ["№ 201", "НомерДоговора eq"],
+    ["№ 201", "substringof('201', НомерДоговора)"],
     ["Особые условия", "Description eq"],
     ["20.04.2026", "ДатаДоговора ge"],
     ["№ 201 от 2026-04-20", "ДатаДоговора le"],
@@ -444,7 +545,7 @@ describe("Договоры контрагента за прежним преде
     expect(result.payload.ДоговорКонтрагента_Key).toBe(key);
     const queries = f.gets.filter((p) => p.startsWith(contracts + "?"));
     expect(queries).toHaveLength(1);
-    expect(decodeURIComponent(queries[0]!)).toContain("НомерДоговора eq");
+    expect(decodeURIComponent(queries[0]!)).toContain("substringof('201', НомерДоговора)");
   });
 
   it("для автоматического выбора видит последний договор, подтверждение не создаёт нового", async () => {

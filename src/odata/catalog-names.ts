@@ -3,7 +3,7 @@ import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
 import { guidOf, sameRef } from "./guid.js";
 import { fetchCatalogMatches, fetchDuplicateCandidates, IncompleteDuplicateCheck } from "./pagination.js";
-import { and, cmp, contains, exactNameTerms, odataString, or } from "./query.js";
+import { and, contains, exactNameTerms, or, withTextFilter } from "./query.js";
 
 const NAME_CHECK_LIMIT = 20_000;
 
@@ -50,22 +50,32 @@ interface CatalogNameOptions {
   accept?: (row: ODataEntity) => boolean;
 }
 
-/** Быстрый поиск даёт ссылки с буквальным совпадением. Окончательное решение
- * принимаем по единому постраничному отбору обоих названий после всех частей eq. */
+/** После всех частей быстрого запроса проверяем оба названия
+ * в едином постраничном проходе. Подстрока сама по себе не доказывает совпадения. */
 export async function checkCatalogNames(
   conn: Connection,
   set: string,
   names: string[],
   opts: CatalogNameOptions,
 ) {
+  return withTextFilter((term) => scanCatalogNames(conn, set, names, opts, term));
+}
+
+async function scanCatalogNames(
+  conn: Connection,
+  set: string,
+  names: string[],
+  opts: CatalogNameOptions,
+  term: typeof contains,
+) {
   const normalized = new Set(names.map(normName).filter(Boolean));
   const keys = [...normalized];
   const comparable = keys.map(catalogNameKey);
   if (!normalized.size) throw new InputError("Укажите непустое наименование.");
   const fields = opts.fullName ? ["Description", "НаименованиеПолное"] : ["Description"];
-  const code = opts.code ? cmp("Code", "eq", odataString(opts.code)) : undefined;
+  const code = opts.code ? term("Code", opts.code) : undefined;
   const terms = fields.flatMap((field) => [
-    ...new Set([...names, ...keys].flatMap((s) => exactNameTerms(field, s))),
+    ...new Set([...names, ...keys].flatMap((s) => exactNameTerms(field, s, term))),
   ]);
   if (code) terms.push(code);
   const page = conn.behavior.pageSize ?? 100;
@@ -80,7 +90,7 @@ export async function checkCatalogNames(
       );
     throw error;
   };
-  const exact = await fetchCatalogMatches(
+  const first = await fetchCatalogMatches(
     conn.client,
     set,
     {
@@ -91,7 +101,7 @@ export async function checkCatalogNames(
     },
     page,
   ).catch(overflow);
-  const pending = new Set(exact.map((r) => guidOf(String(r.Ref_Key))));
+  const pending = new Set(first.map((r) => guidOf(String(r.Ref_Key))));
   const candidates = or(...fields.flatMap((field) => keys.map((n) => candidateFilter(field, n))), code);
   const select = [...new Set(["Ref_Key", ...fields, ...(opts.select ?? []), ...(code ? ["Code"] : [])])];
   const { rows } = await fetchDuplicateCandidates(
@@ -118,7 +128,7 @@ export async function checkCatalogNames(
       matches.push(row);
     else if (values.some((v) => comparable.some((n) => v.includes(n)))) similar.push(row);
   }
-  // Если ссылка из eq исчезла из окончательной выборки, мы уже видели изменение справочника.
+  // Если ссылка из первого запроса исчезла из окончательной выборки, мы уже видели изменение справочника.
   if (pending.size)
     throw new InputError(
       "Во время проверки изменились совпадения в «" + set + "». Выполните новый предпросмотр.",

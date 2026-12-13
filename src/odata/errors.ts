@@ -56,6 +56,12 @@ export class UncertainWrite extends ODataError {
   }
 }
 
+const UNBOUNDED_COMPARISON = /нельзя\s+сравнивать\s+поля\s+неограниченной\s+длины/iu;
+
+export function isUnboundedComparison(error: unknown): error is ODataError {
+  return error instanceof ODataError && UNBOUNDED_COMPARISON.test(error.message);
+}
+
 const UNIQUE_TEXT = /уникальн|duplicate key|unique constraint|уже существует/i;
 
 /** Повод для сверки по ключу, не доказательство существования объекта. Код -1 бывает и у других ошибок. */
@@ -100,6 +106,7 @@ export function fromHttpStatus(status: number, url: string, body?: string): ODat
       status,
       odataCode,
       url,
+      ...(detail && UNBOUNDED_COMPARISON.test(detail) ? { retryable: false } : {}),
       message: detail ? `${msg}: ${detail}` : msg,
     });
 
@@ -228,7 +235,7 @@ function extract1cError(body?: string): { detail?: string; odataCode?: string } 
     // не JSON — пробуем грубо выдрать <message> из XML
     const match = body.match(/<message[^>]*>([^<]+)<\/message>/i);
     if (match?.[1]) return { detail: match[1].trim(), odataCode: body.match(/<code>([^<]+)<\/code>/i)?.[1] };
-    if (UNIQUE_TEXT.test(body)) return { detail: htmlText(body, 500) };
+    if (UNIQUE_TEXT.test(body) || UNBOUNDED_COMPARISON.test(body)) return { detail: htmlText(body, 500) };
   }
   return {};
 }

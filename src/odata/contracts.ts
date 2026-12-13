@@ -5,7 +5,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { nameScore, normalizeName } from "./fuzzy.js";
 import { ownerFilter, sameOwner } from "./owner.js";
 import { fetchCatalogMatches, fetchMatches } from "./pagination.js";
-import { and, cmp, exactNameTerms, odataGuid } from "./query.js";
+import { and, cmp, exactNameTerms, odataGuid, withTextFilter } from "./query.js";
 
 /**
  * Договоры контрагента: чтение по владельцу (Owner_Key или составной Owner) и сопоставление того, что написал
@@ -64,7 +64,7 @@ function contractQuery(text: string) {
  * Договоры из items, подходящие под запрос q: Ref_Key, дата, точное наименование или номер («№ 12» = «12»), вхождение,
  * «без договора»/«б/н» — договоры без номера, затем похожее написание (score ≥ 0.85).
  */
-export function matchContracts(items: ODataEntity[], q: string): ODataEntity[] {
+export function matchContracts(items: ODataEntity[], q: string, exactOnly = false): ODataEntity[] {
   const text = q.trim();
   if (!text) return [];
   if (isGuid(text)) return items.filter((r) => sameRef(r.Ref_Key, text));
@@ -78,7 +78,7 @@ export function matchContracts(items: ODataEntity[], q: string): ODataEntity[] {
   );
   if (byFields.length) return byFields;
   const byName = items.filter((r) => n(str(r["Description"])) === n(text));
-  if (byName.length) return byName;
+  if (byName.length || exactOnly) return byName;
   if (isNoNumberQuery(text)) return items.filter(isNoNumberContract);
   const inside = items.filter((r) => n(str(r["Description"])).includes(n(text)));
   if (inside.length) return inside;
@@ -137,16 +137,19 @@ export async function counterpartyContracts(
             cmp("ДатаДоговора", "le", "datetime'" + date + "T23:59:59'"),
           )
         : undefined;
-    const terms = isGuid(text)
-      ? [cmp("Ref_Key", "eq", odataGuid(text))]
-      : exactNameTerms("Description", text);
-    if (!isGuid(text)) {
-      if (number && props.has("НомерДоговора"))
-        terms.push(...exactNameTerms("НомерДоговора", number).map((term) => and(term, byDate)));
-      else if (byDate) terms.push(byDate);
-    }
-    const exact = await fetchCatalogMatches(conn.client, contracts, { filter: scope, terms, select }, 50);
-    const hits = matchContracts(exact.filter(eligible), text);
+    const exact = await withTextFilter((term) => {
+      const terms = isGuid(text)
+        ? [cmp("Ref_Key", "eq", odataGuid(text))]
+        : exactNameTerms("Description", text, term);
+      if (!isGuid(text)) {
+        if (number && props.has("НомерДоговора"))
+          terms.push(...exactNameTerms("НомерДоговора", number, term).map((part) => and(part, byDate)));
+        else if (byDate) terms.push(byDate);
+      }
+      return fetchCatalogMatches(conn.client, contracts, { filter: scope, terms, select }, 50);
+    });
+    // Частичное совпадение номера не должно сузить дальнейший выбор по названию.
+    const hits = matchContracts(exact.filter(eligible), text, true);
     if (hits.length) return hits;
   }
   // Для выбора основного, последнего или похожего договора нужны варианты всего владельца.

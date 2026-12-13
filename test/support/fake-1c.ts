@@ -478,7 +478,7 @@ export function matches(row: Row, filter: string | undefined): boolean {
   const a = typeof actual === "boolean" ? String(actual) : String(actual ?? "");
   switch (op) {
     case "eq":
-      return a === v;
+      return field === "Description" ? a.toLowerCase() === v.toLowerCase() : a === v;
     case "ne":
       return a !== v;
     case "ge":
@@ -673,8 +673,18 @@ export function fake1C(
     if (method === "GET") {
       if (path.length > 8000)
         throw new ODataError({ kind: "unknown", status: 414, message: "Неожиданный ответ OData (414)" });
-      const where =
-        new URLSearchParams(p.slice(p.indexOf("?") + 1).replace(/\+/g, "%2B")).get("$filter") ?? "";
+      const where = new URLSearchParams(path.slice(path.indexOf("?") + 1)).get("$filter") ?? "";
+      // В БК КЗ это строка неограниченной длины. 1С отклоняет всё условие до отбора строк.
+      if (
+        (set === "Catalog_Номенклатура" || set === "Catalog_Контрагенты") &&
+        /(?:^|[\s(])НаименованиеПолное\s+eq\s/i.test(where.replace(/'(?:[^']|'')*'/g, "''"))
+      )
+        throw new ODataError({
+          kind: "server",
+          status: 500,
+          message:
+            "Неверные параметры в операции сравнения. Нельзя сравнивать поля неограниченной длины и поля несовместимых типов. ( sourceAlias.НаименованиеПолное ) = ( &fc_param3 )",
+        });
       if (where.split(" or ").length > 70)
         throw new ODataError({
           kind: "unknown",

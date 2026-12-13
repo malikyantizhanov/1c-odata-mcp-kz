@@ -1,3 +1,4 @@
+import { isUnboundedComparison } from "./errors.js";
 import { guidValue } from "./guid.js";
 
 /**
@@ -43,8 +44,36 @@ export function or(...parts: Array<string | undefined>): string {
   return items.length > 1 ? `(${items.join(" or ")})` : items.join(" or ");
 }
 
-/** Точное наименование в публикациях с разными правилами сравнения регистра. */
-export function exactNameTerms(field: string, name: string): string[] {
+// В $metadata БК КЗ нет MaxLength. Для произвольных строковых реквизитов
+// допустим только отбор кандидатов, точное совпадение проверяем по прочитанным полям.
+const boundedText = new Set(["Description", "Code", "Number"]);
+type TextTerm = typeof contains;
+const textCandidate: TextTerm = (field, value) =>
+  boundedText.has(field) ? cmp(field, "eq", odataString(value)) : contains(field, value);
+
+/** Только для чтения кандидатов. Если 1С отвергла сравнение, перестраиваем
+ * термы указанного поля (без имени поля — все строковые eq) из исходных значений. */
+export async function withTextFilter<T>(read: (term: TextTerm) => Promise<T>): Promise<T> {
+  const fallback = new Set<string>();
+  for (;;) {
+    const compared = new Set<string>();
+    try {
+      return await read((field, value) => {
+        if (!boundedText.has(field) || fallback.has(field)) return contains(field, value);
+        compared.add(field);
+        return textCandidate(field, value);
+      });
+    } catch (error) {
+      if (!isUnboundedComparison(error) || !compared.size) throw error;
+      const field = [...compared].find((f) => error.message.includes("." + f));
+      if (field) fallback.add(field);
+      else for (const f of compared) fallback.add(f);
+    }
+  }
+}
+
+/** Варианты полного названия в публикациях с разными правилами сравнения регистра. */
+export function exactNameTerms(field: string, name: string, term: TextTerm = textCandidate): string[] {
   const collapsed = name.trim().replace(/\s+/g, " ");
   const lower = collapsed.toLowerCase();
   const variants = new Set([
@@ -54,7 +83,7 @@ export function exactNameTerms(field: string, name: string): string[] {
     collapsed.toUpperCase(),
     lower.charAt(0).toUpperCase() + lower.slice(1),
   ]);
-  return [...variants].map((v) => cmp(field, "eq", odataString(v)));
+  return [...variants].map((v) => term(field, v));
 }
 
 /** Опции OData-запроса. */

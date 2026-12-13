@@ -12822,6 +12822,9 @@
           "needsNewCard": {
             "type": "boolean"
           },
+          "refKey": {
+            "type": "string"
+          },
           "operationId": {
             "type": "string",
             "format": "uuid",
@@ -12834,6 +12837,7 @@
             "type": "string",
             "enum": [
               "not_in_journal",
+              "uncertain",
               "prepared",
               "succeeded",
               "rejected",

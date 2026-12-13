@@ -2,7 +2,7 @@ import { checkingPreview, stageExecution, wrapExecution } from "../odata/write-o
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
 import { importEntities } from "./import-state.js";
-import { groupStatus } from "./quick-steps.js";
+import { groupStatus, legacyGroup } from "./quick-steps.js";
 import { pendingSteps, canRetryUnsent, importDifference, importFactFields } from "../odata/write-journal.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -1817,6 +1817,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const base = { operationId, database: conn.cfg.name };
         const entry = await conn.client.operationEntry(operationId);
         if (!entry) {
+          const legacy = await legacyGroup(conn, operationId);
+          if (legacy) return ok({ ...base, ...legacy.result });
           return ok({
             ...base,
             status: "not_in_journal",

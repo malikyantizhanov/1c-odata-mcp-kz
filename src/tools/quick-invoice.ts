@@ -1,7 +1,7 @@
 import { stageExecution } from "../odata/write-operation-context.js";
-import { withGroupStatus } from "./quick-steps.js";
+import { subOperationId, subRequestHash, withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -89,14 +89,7 @@ export function almatyNow(now?: Date): { date: string; dateTime: string } {
   return { date, dateTime };
 }
 
-/** Id шага составной операции: детерминированный UUID (вариант RFC 4122, версия 8) из operationId и имени шага. */
-export function subOperationId(operationId: string, step: string): string {
-  const h = createHash("sha256").update(`${operationId.toLowerCase()}\n${step}`).digest("hex");
-  const variant = ((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
-export const subRequestHash = (requestHash: string, step: string): string =>
-  createHash("sha256").update(`${requestHash}\n${step}`).digest("hex");
+export { subOperationId, subRequestHash } from "./quick-steps.js";
 
 export const lineSchema = z.object({
   name: z
@@ -1423,7 +1416,13 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext):
         // Значения по умолчанию (quantity, kind, sumIncludesVat…) — и при вызове в обход валидации SDK.
         const input = z.object(quickInvoiceInput).parse(args) as QuickInput;
         const conn = ctx.db(input.database);
-        return withGroupStatus(conn, QUICK_INVOICE_TOOL, input, (current) => quickInvoice(conn, current));
+        return withGroupStatus(
+          conn,
+          QUICK_INVOICE_TOOL,
+          input,
+          (current) => quickInvoice(conn, current),
+          args,
+        );
       }),
   );
 }

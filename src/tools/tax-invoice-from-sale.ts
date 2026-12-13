@@ -734,8 +734,12 @@ export function registerTaxInvoiceFromSaleTool(server: McpServer, ctx: ServerCon
       guard(TAX_INVOICE_FROM_SALE_TOOL, async () => {
         const input = z.object(taxInvoiceFromSaleInput).parse(args) as TaxInvoiceFromSaleInput;
         const conn = ctx.db(input.database);
-        return withGroupStatus(conn, TAX_INVOICE_FROM_SALE_TOOL, input, (current) =>
-          taxInvoiceFromSale(conn, current),
+        return withGroupStatus(
+          conn,
+          TAX_INVOICE_FROM_SALE_TOOL,
+          input,
+          (current) => taxInvoiceFromSale(conn, current),
+          args,
         );
       }),
   );

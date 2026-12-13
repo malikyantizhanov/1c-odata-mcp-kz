@@ -678,10 +678,12 @@ export const operationStatusSchema = z
   .object({
     ...writeReportFields,
     needsNewCard: z.boolean().optional(),
+    refKey: z.string().optional(),
     operationId: z.string().uuid(),
     database: z.string().optional(),
     status: z.enum([
       "not_in_journal",
+      "uncertain",
       "prepared",
       "succeeded",
       "rejected",

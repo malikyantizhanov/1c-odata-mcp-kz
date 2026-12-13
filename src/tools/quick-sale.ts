@@ -1055,9 +1055,13 @@ async function finish(
   return result;
 }
 
-export async function quickSale(conn: Connection, input: QuickSaleInput): Promise<CallToolResult> {
+export async function quickSale(
+  conn: Connection,
+  input: QuickSaleInput,
+  original: Record<string, unknown> = input,
+): Promise<CallToolResult> {
   const args = { ...input };
-  return withGroupStatus(conn, QUICK_SALE_TOOL, args, (current) => runQuickSale(conn, current));
+  return withGroupStatus(conn, QUICK_SALE_TOOL, args, (current) => runQuickSale(conn, current), original);
 }
 
 async function runQuickSale(conn: Connection, input: QuickSaleInput): Promise<CallToolResult> {
@@ -1283,7 +1287,7 @@ export function registerQuickSaleTool(server: McpServer, ctx: ServerContext): vo
         const input = z.object(quickSaleInput).parse(args) as QuickSaleInput;
         const conn = ctx.db(input.database);
         if (conn.behavior.printOnCreate === false) input.print = "none";
-        return quickSale(conn, input);
+        return quickSale(conn, input, args);
       }),
   );
 }

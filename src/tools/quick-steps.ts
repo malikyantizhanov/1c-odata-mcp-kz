@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Connection } from "../context.js";
 import type { JournalEntry } from "../odata/write-journal.js";
@@ -10,7 +11,68 @@ import {
   confirmPreview,
 } from "../odata/write-operation-context.js";
 import { UncertainWrite } from "../odata/errors.js";
+import { ok } from "./_shared.js";
 import { InputError } from "../errors.js";
+
+/** Id шага составной операции: детерминированный UUID (вариант RFC 4122, версия 8) из operationId и имени шага. */
+export function subOperationId(operationId: string, step: string): string {
+  const h = createHash("sha256").update(`${operationId.toLowerCase()}\n${step}`).digest("hex");
+  const variant = ((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+export const subRequestHash = (requestHash: string, step: string): string =>
+  createHash("sha256").update(`${requestHash}\n${step}`).digest("hex");
+
+const legacySteps = new Map([
+  ["invoice", "write.sales.quick_invoice"],
+  ["sale", "write.sales.quick_sale"],
+  ["act", "write.counterparty.quick_reconciliation"],
+  ["taxInvoice", "write.sales.tax_invoice_from_sale"],
+]);
+
+/** До формата 2 у плана не было своего файла. Ищем только однозначную связь по ID,
+ * включая незавершённые шаги создания договора и позиций (до ста строк в старой схеме). */
+export async function legacyGroup(conn: Connection, id: string) {
+  const children: { name: string; entry: JournalEntry }[] = [];
+  const names = [
+    ...legacySteps.keys(),
+    "contract",
+    ...Array.from({ length: 100 }, (_, i) => "nomenclature:" + i),
+  ];
+  for (const name of names) {
+    const childId = subOperationId(id, name);
+    const entry = await conn.client.operationEntry(childId);
+    if (entry?.version === 1 && entry.operationId === childId && entry.database === conn.cfg.name)
+      children.push({ name, entry });
+  }
+  if (!children.length) return;
+  const operationSteps = children.map(({ name, entry }) => ({
+    name,
+    operationId: entry.operationId,
+    state: entry.state,
+    ...(entry.result?.Ref_Key ? { savedRef: entry.result.Ref_Key } : {}),
+  }));
+  const documents = children.filter((c) => legacySteps.has(c.name));
+  const doc = documents.length === 1 ? documents[0] : undefined;
+  const ref = doc?.entry.result?.Ref_Key;
+  if (doc && ref && children.every((c) => c.entry.state === "succeeded" && c.entry.result?.Ref_Key))
+    return {
+      step: doc.name,
+      requestHash: doc.entry.requestHash,
+      result: { status: "succeeded", refKey: ref, ref, operationSteps, entitySet: doc.entry.entitySet },
+    };
+  if (children.every((c) => c.entry.state === "prepared"))
+    return { result: { status: "prepared", needsNewCard: true, operationSteps } };
+  return {
+    result: {
+      status: "uncertain",
+      outcome: "outcome_unknown" as const,
+      operationSteps,
+      incomplete: true,
+      problem: "Найдены шаги прежней операции. Сверьте их состояние в 1С до нового создания.",
+    },
+  };
+}
 
 type GroupResult = WriteReport & { status: string; operationSteps: OperationStep[] };
 
@@ -99,6 +161,7 @@ export async function withGroupStatus<T extends { operationId?: string; confirm:
   name: string,
   input: T,
   work: (args: T) => Promise<CallToolResult>,
+  original: Record<string, unknown> = input,
 ): Promise<CallToolResult> {
   if (!input.confirm) {
     if (
@@ -117,6 +180,39 @@ export async function withGroupStatus<T extends { operationId?: string; confirm:
   const { operationId } = input;
   if (!operationId) return work(input);
   const group = await conn.client.operationEntry(operationId);
+  if (!group && typeof conn.client.prepareGroup === "function") {
+    const legacy = await legacyGroup(conn, operationId);
+    if (legacy && legacy.result.status !== "prepared") {
+      const step = legacy.step;
+      if (
+        step &&
+        legacySteps.get(step) === name &&
+        [input, original].some(
+          (args) => legacy.requestHash === subRequestHash(fingerprintWriteInput(name, args), step),
+        )
+      ) {
+        // Старые вызовы без SDK могли не содержать значений по умолчанию.
+        // Отдаём квитанцию из журнала без входа в обработчик создания.
+        return ok({
+          ...legacy.result,
+          database: conn.cfg.name,
+          operationId,
+          created: true,
+          replayed: true,
+          [step]: { ref: legacy.result.ref },
+          note: "Документ найден в прежнем журнале. Повторная запись не выполнялась.",
+        });
+      }
+      throw new WriteReview(
+        {
+          outcome: "outcome_unknown",
+          operationSteps: legacy.result.operationSteps,
+          problem: "Проверьте шаги старой операции по исходному operationId. Повторное создание остановлено.",
+        },
+        { operationId, status: "uncertain" },
+      );
+    }
+  }
   if (!group?.operationSteps?.[0]?.operationId) {
     if (!conn.client.prepareGroup || conn.behavior.readOnly || !conn.cfg.writable)
       return withPreviewClock(operationId, () => work(input));

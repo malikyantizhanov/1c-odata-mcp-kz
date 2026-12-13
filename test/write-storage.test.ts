@@ -2,7 +2,7 @@ import { docDate } from "../src/odata/kz-time.js";
 import { cp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { baseStore, BIN, fake1C, id } from "./support/fake-1c.js";
+import { baseStore, BIN, BUYER, fake1C, id } from "./support/fake-1c.js";
 import { importBase, receiptArgs } from "./support/snt-import.js";
 import { ODataError } from "../src/odata/errors.js";
 
@@ -249,3 +249,53 @@ it.each([0, 1])("identical receipt sample on a newly generated Date, delay in se
     vi.useRealTimers();
   }
 });
+
+it.each(["invoice", "sale", "act", "taxInvoice", "contract", "nomenclature:3"])(
+  "операция старого плана по родительскому ID, шаг %s",
+  async (step) => {
+    const { subOperationId, subRequestHash } = await import("../src/tools/quick-steps.js");
+    const { fingerprintWriteInput } = await import("../src/odata/write-operation-context.js");
+    const f = fake1C({ store: baseStore(), printOnCreate: false });
+    const { dir } = (await f.conn.client.journalSummary())!;
+    const operationId = id(820);
+    const child = subOperationId(operationId, step);
+    const tool = "write.sales.quick_invoice";
+    const input = { database: "default", buyer: BUYER, lines: [{ name: "Услуга", price: 42 }] };
+    const refKey = id(826);
+    const record = {
+      operationId: child,
+      version: 1,
+      database: "default",
+      entitySet: docSet,
+      refKey,
+      state: "succeeded",
+      result: { Ref_Key: refKey },
+      requestHash: subRequestHash(fingerprintWriteInput(tool, input), step),
+      payloadHash: "old",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const file = join(dir, child + ".json");
+    await writeFile(file, JSON.stringify(record));
+    const read = () => f.call(status, { operationId });
+    const result = await read();
+    if (step === "contract" || step.startsWith("nomenclature")) {
+      expect(result.structuredContent).toMatchObject({ status: "uncertain", unknown: true });
+    } else {
+      expect(result.structuredContent).toMatchObject({ status: "succeeded", ref: refKey, refKey });
+    }
+    if (step === "invoice") {
+      const retry = await f.call(tool, { ...input, confirm: true, operationId });
+      expect(retry.structuredContent).toMatchObject({ replayed: true, ref: refKey, operationId });
+    }
+    await writeFile(file, JSON.stringify({ ...record, state: "outcome_unknown", result: undefined }));
+    expect((await read()).structuredContent).toMatchObject({
+      status: "uncertain",
+      outcome: "outcome_unknown",
+      unknown: true,
+    });
+    const confirm = await f.call(tool, { ...input, confirm: true, operationId });
+    expect(confirm.structuredContent).toMatchObject({ unknown: true, operationId });
+    expect(f.posts).toHaveLength(0);
+  },
+);

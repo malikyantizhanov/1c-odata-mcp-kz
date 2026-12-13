@@ -174,6 +174,14 @@ describe("создание по ключу предпросмотра", () => {
       const confirm = () => f.call(name, { ...input, confirm: true, operationId });
       const first = await confirm();
       expect(first.isError).toBe(true);
+      if (mode === "lost-create") {
+        expect(first.structuredContent).toMatchObject({
+          unknown: true,
+          outcome: "outcome_unknown",
+          operationId,
+        });
+        expect(JSON.stringify(first.content)).toMatch(/неизвест/i);
+      }
       expect(first.structuredContent).not.toHaveProperty("ref");
       offline = false;
       const replay = await confirm();
@@ -588,6 +596,7 @@ describe("PATCH заменяет табличную часть целиком", 
           expect(r.isError).toBe(true);
           expect(r.content[0]).toMatchObject({ text: expect.stringMatching(/Не продолжайте/) });
           expect(r.structuredContent).not.toHaveProperty("ref");
+          expect(r.structuredContent?.unknown).toBe(mode === "conflict" ? undefined : true);
           expect(r.structuredContent).toMatchObject({
             operationId,
             done: false,
@@ -605,7 +614,7 @@ describe("PATCH заменяет табличную часть целиком", 
     },
   );
 
-  it.each(["changed", "same", "no-token"])(
+  it.each(["changed", "same", "no-token", "legacy"])(
     "update_document сверяет версию и сохраняет суммы при правке текста %s",
     async (mode) => {
       const doc = initial();
@@ -628,15 +637,18 @@ describe("PATCH заменяет табличную часть целиком", 
         ref,
         tables: { Товары: old.map((r) => ({ Содержание: r.LineNumber === 2 ? "new" : r.Содержание })) },
       };
+      if (mode === "no-token") f.conn.behavior.legacyEditConfirm = false;
       const pre = await f.call(name, input);
       expect(pre.isError, JSON.stringify(pre.content)).toBeFalsy();
       if (mode === "changed") doc.DataVersion = version(start + 1n);
       const res = await f.call(name, {
         ...input,
-        operationId: mode === "no-token" ? undefined : pre.structuredContent?.operationId,
+        operationId:
+          mode === "no-token" || mode === "legacy" ? undefined : pre.structuredContent?.operationId,
         confirm: true,
       });
-      if (mode === "same") {
+      if (mode === "same" || mode === "legacy") {
+        expect(res.structuredContent?.outcome).toBe("applied");
         expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
         expect(f.patches[0]!.body.Товары).toEqual(old.map((r, i) => ({ ...r, ...input.tables.Товары[i] })));
       } else {

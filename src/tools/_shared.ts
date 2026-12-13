@@ -133,6 +133,7 @@ function reviewResult(data: Record<string, unknown>): CallToolResult {
     data.problem || data.note || "Операция выполнена не полностью. Сверьте изменения в 1С.",
   );
   const text =
+    (data.outcome === "outcome_unknown" && !/неизвест/i.test(reason) ? "Исход записи неизвестен. " : "") +
     reason +
     (data.reason ? " " + String(data.reason) : "") +
     " Не продолжайте запись и не повторяйте её с новым operationId.";
@@ -141,6 +142,8 @@ function reviewResult(data: Record<string, unknown>): CallToolResult {
     content: [{ type: "text", text }],
     structuredContent: {
       ...rest,
+      // Старые обработчики пачек сохраняют operationId только при unknown=true.
+      ...(data.outcome === "outcome_unknown" ? { unknown: true } : {}),
       ...(ref ? { targetRef: ref } : {}),
       done: false,
       verified: false,

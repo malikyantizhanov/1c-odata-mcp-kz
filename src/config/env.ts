@@ -69,6 +69,8 @@ export interface Behavior {
    * сверка идёт по назначенному Ref_Key; метка — только для тех, кому нужна видимая в 1С привязка.
    */
   writeOperationMarker: boolean;
+  /** Временная поддержка старого подтверждения правок без operationId. */
+  legacyEditConfirm?: boolean;
   /**
    * Дисковый кеш $metadata: каталог (ODATA_CACHE_DIR, по умолчанию ~/.cache/1c-odata-mcp-kz) и срок жизни
    * (ODATA_METADATA_CACHE_TTL_HOURS, по умолчанию 24; 0 — кеш выключен). Не задан — кеша нет.
@@ -116,6 +118,7 @@ const BehaviorSchema = z.object({
   ODATA_WRITE_JOURNAL_DIR: z.string().min(1).optional(),
   ODATA_PRINT_DIR: z.string().min(1).optional(),
   ODATA_PRINT_TO_DISK: z.enum(["true", "false"]).default("true"),
+  ODATA_LEGACY_EDIT_CONFIRM: z.enum(["true", "false"]).default("true"),
   ODATA_WRITE_OPERATION_MARKER: z.enum(["true", "false"]).default("false"),
   ODATA_CACHE_DIR: z.string().min(1).optional(),
   ODATA_METADATA_CACHE_TTL_HOURS: z.coerce
@@ -285,6 +288,7 @@ function behaviorOf(b: z.infer<typeof BehaviorSchema>): Behavior {
     maxRows: b.ODATA_MAX_ROWS,
     analyticsMaxRows: b.ODATA_ANALYTICS_MAX_ROWS,
     readOnly: b.READ_ONLY === "true",
+    legacyEditConfirm: b.ODATA_LEGACY_EDIT_CONFIRM === "true",
     writeOperationMarker: b.ODATA_WRITE_OPERATION_MARKER === "true",
     writeJournalDir: resolve(b.ODATA_WRITE_JOURNAL_DIR ?? join(homedir(), ".1c-odata-mcp", "write-journal")),
     printDir: resolve(b.ODATA_PRINT_DIR ?? DEFAULT_PRINT_DIR),

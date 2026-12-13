@@ -86,6 +86,13 @@ const EDIT_OPERATION_TOOLS = new Set([
   "write.esf.link_invoice",
 ]);
 
+// Протокол C. Только эти правки раньше подтверждались без идентификатора.
+const LEGACY_CONFIRM_TOOLS = new Set([
+  "write.document.update_document",
+  "write.document.update_document_lines",
+  "write.esf.link_invoice",
+]);
+
 /** Подсказки клиенту о характере инструмента — по имени (одна точка вместо правок 55 конфигов). */
 function annotationsFor(name: string) {
   if (name === "write.document.post_document" || name === "write.entity.mark_for_deletion")
@@ -184,6 +191,15 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
       if (name === "write.esf.link_invoice" && args.repost !== true) return cb(args, extra);
       const operationId = typeof args.operationId === "string" ? args.operationId : undefined;
       if (args.confirm === true && !operationId) {
+        if (LEGACY_CONFIRM_TOOLS.has(name)) {
+          return guard(name, async () => {
+            const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
+            if (conn.behavior.legacyEditConfirm === false)
+              return fail("Передайте operationId согласованного предпросмотра.");
+            // Здесь нет снимка пользователя. Сравниваем с чтением непосредственно перед записью.
+            return cb(args, extra);
+          });
+        }
         return fail("Сначала выполните dry-run. При confirm=true передайте operationId из его результата.");
       }
       const token = operationId ?? randomUUID();

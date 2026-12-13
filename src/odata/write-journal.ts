@@ -4,7 +4,6 @@ import {
   type ExpectedFields,
   type OperationStep,
 } from "./write-verification.js";
-import { kzNow } from "./kz-time.js";
 import { WriteSnapshots } from "./write-snapshot.js";
 import { numericSntNumber } from "./snt-series.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -35,7 +34,9 @@ export type OperationCheck = {
 } & ({ kind: "lineCount"; section: string; before: number; expected: number } | { kind: "fields" });
 
 export interface JournalEntry {
-  version: 1;
+  version: 1 | 2;
+  derivedRef?: true;
+  viewHash?: string;
   operationId: string;
   database: string;
   entitySet: string;
@@ -103,10 +104,58 @@ export class WriteOperationJournal {
   private readonly database: string;
   private readonly snapshots: WriteSnapshots;
 
+  // Меняться могут состояние и квитанции. Согласованные ключи и состав плана защищены GCM.
+  private label(entry: JournalEntry) {
+    if (entry.version === 1) return entry.operationId + "/" + entry.payloadHash;
+    return JSON.stringify([
+      entry.version,
+      this.namespace,
+      entry.database,
+      entry.entitySet,
+      entry.operationId,
+      entry.requestHash,
+      entry.payloadHash,
+      entry.viewHash,
+      entry.copySource,
+      entry.derivedRef,
+      entry.refKey,
+      entry.importKey,
+      entry.sourceHash,
+      entry.basisFingerprint,
+      entry.agreedFingerprint,
+      entry.edvsCatalog,
+      entry.operationSteps?.map((s) => [s.name, s.operationId]),
+    ]);
+  }
+
   async command(entry: JournalEntry): Promise<ODataEntity | undefined> {
-    return entry.command
-      ? this.snapshots.read<ODataEntity>(entry.operationId + "/" + entry.payloadHash, entry.command)
-      : undefined;
+    this.assertCurrent(entry);
+    if (!entry.command && entry.version === 1) return;
+    if (
+      !entry.command ||
+      (entry.derivedRef && entry.refKey !== this.creationRef(entry.operationId, entry.entitySet))
+    )
+      throw new InputError("Повреждён снимок команды. Нужен новый предпросмотр.");
+    const command = await this.snapshots.read<ODataEntity>(this.label(entry), entry.command);
+    if (!command || typeof command !== "object" || Array.isArray(command))
+      throw new InputError("Не удалось прочитать снимок команды. Нужен новый предпросмотр.");
+    return command;
+  }
+
+  private assertCurrent(entry: JournalEntry) {
+    if (entry.version === 1 && entry.state === "prepared")
+      throw new InputError(
+        "Старый снимок операции нельзя подтвердить. Получите новый предпросмотр с новым operationId.",
+      );
+  }
+
+  // Повреждение одного файла видно в health_check. Прямое обращение к его ID по-прежнему запрещено.
+  private async scanEntry(id: string) {
+    try {
+      return await this.lookup(id);
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+    }
   }
 
   async forDisplay(operationId: string) {
@@ -135,7 +184,7 @@ export class WriteOperationJournal {
     for (const file of files) {
       const id = file.slice(0, -5);
       if (!file.endsWith(".json") || !OPERATION_ID_RE.test(id) || this.closed.has(id)) continue;
-      const entry = await this.lookup(id);
+      const entry = await this.scanEntry(id);
       if (!entry) continue;
       if (entry.state === "executing" || entry.state === "outcome_unknown") sent.set(prefix + id, entry);
       else {
@@ -245,7 +294,6 @@ export class WriteOperationJournal {
     retired: string[] = [],
     payload?: ODataEntity,
     basisFingerprint?: string,
-    legacyRequests: string[] = [],
   ): Promise<T> {
     const key = keyHash(identity),
       sourceHash = keyHash(source);
@@ -261,8 +309,11 @@ export class WriteOperationJournal {
         e.sourceHash === sourceHash ||
         e.refKey === ref ||
         e.requestHash === requestHash ||
-        (!knownKey && !e.standardReceipt && legacyRequests.includes(e.requestHash)) ||
-        (payload && this.matchesImportPayload(e, payload));
+        (payload && e.payloadHash === this.payloadHash(e.entitySet, payload));
+      if (!match && e.version === 1 && !knownKey && !e.standardReceipt)
+        throw new InputError(
+          "У старой операции импорта неизвестен исход. Сначала сверьте в 1С операцию " + e.operationId + ".",
+        );
       if (!match) continue;
       const checkedBefore = this.checkedMissing.has(e.operationId);
       const found = await reconcile(e);
@@ -290,6 +341,10 @@ export class WriteOperationJournal {
     while (occupied.delete(ref)) ref = naturalRef(createHash("sha256").update(ref).digest("hex"));
     if (confirmation) {
       const e = await this.lookup(confirmation.id);
+      if (e) {
+        this.assertCurrent(e);
+        if (e.version === 2) await this.command(e);
+      }
       if (e && ((e.state !== "prepared" && !canRetryUnsent(e)) || e.requestHash !== confirmation.hash))
         throw new InputError(
           "Параметры подтверждения отличаются от предпросмотра или операция уже выполнена.",
@@ -301,7 +356,7 @@ export class WriteOperationJournal {
         throw new InputError(
           "Запись по естественному ключу изменилась после согласования. Нужен новый предпросмотр.",
         );
-      if (e && (canRetryUnsent(e) || !e.importKey))
+      if (e && canRetryUnsent(e))
         await this.replace({ ...e, state: "prepared", importKey: key, sourceHash, refKey: e.refKey ?? ref });
     }
     return this.scope.run({ key, ref, sourceHash, basisFingerprint }, work);
@@ -316,7 +371,7 @@ export class WriteOperationJournal {
     edvsCatalog?: JournalEntry["edvsCatalog"],
     dateFields: string[] = [],
     operationSteps?: OperationStep[],
-    snapshot?: { command: ODataEntity; copySource?: string },
+    snapshot?: { command: ODataEntity; copySource?: string; derivedRef?: boolean },
   ): Promise<void> {
     this.validateOperationId(operationId);
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
@@ -326,17 +381,13 @@ export class WriteOperationJournal {
     const scope = this.scope.getStore();
     const payloadHash = this.payloadHash(entitySet, payload);
     const entry: JournalEntry = {
-      version: 1,
+      version: 2,
       operationId,
       database: this.database,
       entitySet,
       payloadHash,
-      ...(snapshot
-        ? {
-            command: await this.snapshots.seal(operationId + "/" + payloadHash, snapshot.command),
-            copySource: snapshot.copySource,
-          }
-        : {}),
+      copySource: snapshot?.copySource,
+      ...(!scope && snapshot?.derivedRef ? { derivedRef: true as const } : {}),
       ...(dateFields.length ? { dateFields } : {}),
       ...(operationSteps?.length ? { operationSteps } : {}),
       requestHash,
@@ -361,12 +412,14 @@ export class WriteOperationJournal {
           : {}),
     };
 
+    entry.command = await this.snapshots.seal(this.label(entry), snapshot?.command ?? payload);
     try {
       await this.writeNew(this.recordPath(operationId), entry);
     } catch (error) {
       if (!isNodeError(error, "EEXIST")) throw error;
       const existing = await this.read(operationId);
       this.assertMatches(existing, entitySet, payload, requestHash);
+      await this.command(existing);
       if (existing.copySource !== snapshot?.copySource)
         throw new InputError("Источник копии изменился. Выполните новый предпросмотр.");
     }
@@ -440,7 +493,8 @@ export class WriteOperationJournal {
       if (racedResult !== undefined) return racedResult;
       if (entry.state !== "prepared" && !retry(entry)) throw this.unknownResult(operationId);
 
-      const command = (await this.command(entry)) ?? payload;
+      const command = await this.command(entry);
+      if (!command) throw this.unknownResult(operationId);
       entry = {
         ...entry,
         state: "executing",
@@ -536,7 +590,22 @@ export class WriteOperationJournal {
    * Сводка для health_check: доступен ли каталог журнала для записи и какие операции ждут
    * сверки (исход неизвестен) — чтобы они не терялись. Каталог создаётся, если его нет.
    */
-  async summary(): Promise<{ dir: string; writable: boolean; uncertain: string[]; error?: string }> {
+  async snapshotKeyOk() {
+    try {
+      await mkdir(this.directory, { recursive: true, mode: 0o700 });
+      return await this.snapshots.healthy();
+    } catch {
+      return false;
+    }
+  }
+
+  async summary(): Promise<{
+    dir: string;
+    writable: boolean;
+    snapshotKeyOk: boolean;
+    uncertain: string[];
+    error?: string;
+  }> {
     try {
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
       const probe = join(this.directory, `.probe-${randomUUID()}`);
@@ -546,6 +615,7 @@ export class WriteOperationJournal {
       return {
         dir: this.directory,
         writable: false,
+        snapshotKeyOk: false,
         uncertain: [],
         error: error instanceof Error ? error.message : String(error),
       };
@@ -566,7 +636,7 @@ export class WriteOperationJournal {
         uncertain.push(file.slice(0, -".json".length));
       }
     }
-    return { dir: this.directory, writable: true, uncertain };
+    return { dir: this.directory, writable: true, snapshotKeyOk: await this.snapshotKeyOk(), uncertain };
   }
 
   // У записи без шага номенклатуры такой шаг позже появиться не может. Активные записи
@@ -587,7 +657,7 @@ export class WriteOperationJournal {
       .filter((id) => OPERATION_ID_RE.test(id) && !this.withoutEdvsCatalog.has(id));
     const found: JournalEntry[] = [];
     for (let i = 0; i < ids.length; i += 32) {
-      const entries = await Promise.all(ids.slice(i, i + 32).map((id) => this.lookup(id)));
+      const entries = await Promise.all(ids.slice(i, i + 32).map((id) => this.scanEntry(id)));
       for (const entry of entries) {
         if (!entry) continue;
         if (!entry.edvsCatalog?.length) this.withoutEdvsCatalog.add(entry.operationId);
@@ -753,6 +823,7 @@ export class WriteOperationJournal {
     payload: Record<string, unknown>,
     requestHash: string,
   ): void {
+    this.assertCurrent(entry);
     if (entry.database !== this.database) {
       throw new InputError("operationId создан для другой базы 1С.");
     }
@@ -781,7 +852,7 @@ export class WriteOperationJournal {
     }
     try {
       const entry = JSON.parse(text) as JournalEntry;
-      if (entry.version !== 1 || entry.operationId !== operationId || !entry.state)
+      if ((entry.version !== 1 && entry.version !== 2) || entry.operationId !== operationId || !entry.state)
         throw new Error("invalid entry");
       if (
         entry.state === "rejected" &&
@@ -936,39 +1007,6 @@ export class WriteOperationJournal {
     return createHash("sha256")
       .update(JSON.stringify([entitySet, canonicalize(payload)]))
       .digest("hex");
-  }
-
-  // Два прежних формата обрезали время. Применять их можно только для поиска
-  // незавершённого импорта и восстановления его ссылки, никогда для допуска к записи.
-  private matchesImportPayload(entry: JournalEntry, payload: ODataEntity) {
-    const matches = (row: ODataEntity) => entry.payloadHash === this.payloadHash(entry.entitySet, row);
-    if (matches(payload)) return true;
-    if (entry.importKey || entry.importClaim || entry.standardReceipt) return false;
-    const normalized = { ...payload };
-    for (const field of entry.dateFields ?? []) {
-      const value = normalized[field];
-      if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value))
-        normalized[field] = value.slice(0, 10);
-    }
-    if (entry.dateFields?.length && matches(normalized)) return true;
-    // Для ранней записи с точным хешем и без метаданных восстановим время Date
-    // по времени подготовки записи журнала, если оно совпало с вычислением Date.
-    if (typeof payload.Date === "string") {
-      const when = new Date(entry.createdAt);
-      if (
-        Number.isFinite(when.getTime()) &&
-        matches({ ...payload, Date: payload.Date.slice(0, 11) + kzNow(when).time })
-      )
-        return true;
-    }
-    const legacy = JSON.parse(
-      JSON.stringify(payload, (_key, value) =>
-        typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)
-          ? value.slice(0, 10)
-          : value,
-      ),
-    );
-    return matches(legacy);
   }
 
   private validateOperationId(operationId: string): void {

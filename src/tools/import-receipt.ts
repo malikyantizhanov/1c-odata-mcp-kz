@@ -1,4 +1,3 @@
-import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { receiptContractKey } from "../odata/write-journal.js";
@@ -824,11 +823,6 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
           proposal.retired,
           payload,
           receiptContractKey(payload.ДоговорКонтрагента_Key, a.contractNumber),
-          // В старых записях без бизнес-ключа флаг просмотра менял хеш запроса.
-          // Это только поиск прежней ссылки. Подтверждение проверяет полный снимок.
-          [undefined, false, true].map((inspectExisting) =>
-            fingerprintWriteInput(identity[0]!, { ...a, inspectExisting }),
-          ),
         );
         return result.isError
           ? result

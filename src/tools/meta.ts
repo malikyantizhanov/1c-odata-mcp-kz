@@ -115,14 +115,17 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
                   // Общий HTTP-режим (printToDisk=false): путь каталога на диске коннектора не отдаём.
                   ...(conn.behavior.printToDisk === false ? {} : { dir: journal.dir }),
                   writable: journal.writable,
+                  snapshotKeyOk: journal.snapshotKeyOk,
                   uncertainOperations: journal.uncertain.length,
                   ...(journal.uncertain.length ? { uncertainIds: journal.uncertain.slice(0, 20) } : {}),
                   ...(journal.error ? { error: journal.error } : {}),
                   note: !journal.writable
                     ? "Каталог журнала недоступен для записи — подтверждение создания и правки строк не пройдёт. Проверьте ODATA_WRITE_JOURNAL_DIR (в Docker — том)."
-                    : journal.uncertain.length
-                      ? "Есть операции с неизвестным исходом. Проверьте их через write.operation.status перед повтором."
-                      : "Журнал в порядке.",
+                    : !journal.snapshotKeyOk
+                      ? "Не читается контрольный снимок. Проверьте ключ и восстановите журнал целиком из одной резервной копии."
+                      : journal.uncertain.length
+                        ? "Есть операции с неизвестным исходом. Проверьте их через write.operation.status перед повтором."
+                        : "Журнал в порядке.",
                 },
               }
             : {}),

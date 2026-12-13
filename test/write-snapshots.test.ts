@@ -1,11 +1,30 @@
 import { randomUUID } from "node:crypto";
-import { readFile, readdir, rm } from "node:fs/promises";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { importBase, receiptArgs } from "./support/snt-import.js";
 import { parseConfig } from "../src/config/env.js";
 import { WriteOperationJournal } from "../src/odata/write-journal.js";
 import { fingerprintWriteInput } from "../src/odata/write-operation-context.js";
 import { baseStore, BUYER, fake1C, id, ruStore, RU_SALE_BASE, type Row } from "./support/fake-1c.js";
+
+async function legacyFile(f: ReturnType<typeof fake1C>, id: string) {
+  const root = f.conn.behavior.writeJournalDir;
+  const path = join(root, (await readdir(root))[0]!, id + ".json");
+  const entry = JSON.parse(await readFile(path, "utf8"));
+  entry.version = 1;
+  for (const key of [
+    "command",
+    "viewHash",
+    "dateFields",
+    "derivedRef",
+    "importKey",
+    "importClaim",
+    "sourceHash",
+  ])
+    delete entry[key];
+  await writeFile(path, JSON.stringify(entry));
+}
 
 const issued = "write.sales.create_issued_invoice";
 const set = "Document_СчетФактураВыданный";
@@ -134,6 +153,7 @@ it("потерянный ответ старой версии сверяется
       throw Error("lost");
     }),
   ).rejects.toThrow();
+  await legacyFile(a, operationId);
   for (const confirm of [false, true]) {
     const attempt = await b.call(folder, { ...args, operationId, confirm });
     expect(attempt.isError).toBe(true);
@@ -167,6 +187,7 @@ it("детерминированная ссылка из журнала без �
       throw Error("lost");
     }),
   ).rejects.toThrow();
+  await legacyFile(f, operationId);
   f.store[folderSet]!.push({ ...payload, Description: "different", Ref_Key: ref });
   for (let i = 0; i < 2; i++) {
     const result = await f.call("write.operation.status", { operationId });
@@ -196,3 +217,37 @@ it("поддержку старого подтверждения можно от
   expect(parseConfig(env).behavior.legacyEditConfirm).toBe(true);
   expect(parseConfig({ ...env, ODATA_LEGACY_EDIT_CONFIRM: "false" }).behavior.legacyEditConfirm).toBe(false);
 });
+
+it.each(["folder", "import", "edit"])(
+  "подготовленную операцию v1 нужно согласовать заново (%s)",
+  async (kind) => {
+    const entitySet = "Document_СчетНаОплатуПокупателю";
+    const f =
+      kind === "edit"
+        ? fake1C({ store: { [entitySet]: [{ Ref_Key: id(421), Комментарий: "before", Posted: false }] } })
+        : importBase();
+    const [tool, input] =
+      kind === "import"
+        ? (["write.purchase.create_import_receipt", receiptArgs] as const)
+        : kind === "edit"
+          ? ([
+              "write.document.update_document",
+              { entitySet, ref: id(421), fields: { Комментарий: "after" } },
+            ] as const)
+          : ([folder, { entitySet: folderSet, name: "First" }] as const);
+    const first = await f.call(tool, input);
+    expect(first.isError, JSON.stringify(first.content)).toBeFalsy();
+    const operationId = String(first.structuredContent!.operationId);
+    await legacyFile(f, operationId);
+    for (const confirm of [false, true]) {
+      const attempt = await f.call(tool, { ...input, operationId, confirm });
+      expect(attempt.isError, JSON.stringify(attempt.content)).toBe(true);
+      expect(JSON.stringify(attempt.content)).toMatch(/предпросмотр/);
+    }
+    expect(f.posts).toHaveLength(0);
+    expect(f.patches).toHaveLength(0);
+    const next = await f.call(tool, input);
+    expect(next.isError).toBeFalsy();
+    expect(next.structuredContent!.operationId).not.toBe(operationId);
+  },
+);

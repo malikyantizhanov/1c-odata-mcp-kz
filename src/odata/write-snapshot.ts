@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
-import { link, readFile, rm, writeFile } from "node:fs/promises";
+import { link, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { InputError } from "../errors.js";
 
@@ -16,7 +16,10 @@ export class WriteSnapshots {
 
   private async key(): Promise<Buffer> {
     try {
-      return await readFile(this.keyPath);
+      const key = await readFile(this.keyPath);
+      if (key.length === 32) return key;
+      // Повреждённый ключ оставляем для восстановления. Новые карточки получат новый ключ.
+      await rename(this.keyPath, this.keyPath + "." + randomUUID() + ".damaged");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -33,12 +36,53 @@ export class WriteSnapshots {
     return readFile(this.keyPath);
   }
 
-  async seal(label: string, value: object): Promise<string> {
+  private encrypt(key: Buffer, label: string, value: object): string {
     const iv = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", await this.key(), iv);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
     cipher.setAAD(Buffer.from(label));
     const encrypted = cipher.update(JSON.stringify(value), "utf8");
     return Buffer.concat([iv, encrypted, cipher.final(), cipher.getAuthTag()]).toString("base64");
+  }
+
+  private get probePath() {
+    return this.keyPath + ".probe";
+  }
+
+  private async createProbe(key: Buffer) {
+    const sealed = this.encrypt(key, "probe", { version: 1 });
+    try {
+      await writeFile(this.probePath, sealed, { flag: "wx", mode: 0o600, flush: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+
+  /** Не заменяем ключ или контрольную запись при проверке после переноса каталога. */
+  async healthy(): Promise<boolean> {
+    try {
+      let sealed: string;
+      try {
+        sealed = await readFile(this.probePath, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+        const key = await readFile(this.keyPath).catch((cause: NodeJS.ErrnoException) => {
+          if (cause.code !== "ENOENT") throw cause;
+          return this.key();
+        });
+        if (key.length !== 32) return false;
+        await this.createProbe(key);
+        sealed = await readFile(this.probePath, "utf8");
+      }
+      return (await this.read<{ version: number }>("probe", sealed)).version === 1;
+    } catch {
+      return false;
+    }
+  }
+
+  async seal(label: string, value: object): Promise<string> {
+    const key = await this.key();
+    await this.createProbe(key);
+    return this.encrypt(key, label, value);
   }
 
   async read<T>(label: string, sealed: string): Promise<T> {
@@ -52,7 +96,7 @@ export class WriteSnapshots {
       );
     } catch {
       throw new InputError(
-        "Не удалось прочитать снимок команды. Восстановите журнал вместе с ключом и сверьте запись в 1С.",
+        "Не удалось прочитать снимок команды. Восстановите журнал вместе с ключом. Сверьте запись в 1С перед новым предпросмотром.",
       );
     }
   }

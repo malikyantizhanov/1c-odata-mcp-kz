@@ -472,6 +472,13 @@ export class ODataClient {
     const entry = await this.operationEntry(id);
     if (!entry) throw new InputError("Шаг отсутствует в исходном плане. Выполните новый предпросмотр.");
     this.writeJournal.assertMatches(entry, entitySet, payload, requestHash);
+    return this.preparedCommand(entry);
+  }
+
+  async preparedCommand(entry: JournalEntry) {
+    const command = await this.writeJournal.command(entry);
+    if (!command) throw new InputError("Не найден снимок команды. Получите новый предпросмотр.");
+    return command;
   }
 
   async readAssigned(entitySet: string, refKey: string): Promise<ODataEntity | undefined> {
@@ -525,7 +532,7 @@ export class ODataClient {
       edvsCatalog,
       [],
       steps?.map((name) => ({ name, state: "prepared" })),
-      { command: fields ?? payload, copySource },
+      { command: fields ?? payload, copySource, derivedRef: withRefKey && !refKey },
     );
   }
 
@@ -587,7 +594,6 @@ export class ODataClient {
     retired: string[] = [],
     payload?: ODataEntity,
     agreedBasis?: string,
-    legacyRequests?: string[],
   ): Promise<T> {
     const id = currentWriteOperationId();
     const hash = currentWriteRequestHash();
@@ -603,7 +609,6 @@ export class ODataClient {
       retired,
       payload,
       agreedBasis,
-      legacyRequests,
     );
   }
 
@@ -904,7 +909,7 @@ export class ODataClient {
       entitySet,
       key,
       requestHash,
-      (entry, command) => send(entry.command ? command : (fields as ODataEntity)),
+      (_entry, command) => send(command),
       check,
     );
   }
@@ -979,6 +984,19 @@ export class ODataClient {
   }
 
   /** Состояние журнала для health_check (только когда запись в базу включена). */
+  private startupCheck?: Promise<void>;
+
+  checkJournalOnStartup() {
+    if (this.behavior.readOnly || !this.conn.writable) return;
+    this.startupCheck ??= this.writeJournal.snapshotKeyOk().then((ok) => {
+      if (!ok)
+        logger.warn(
+          "Не удалось проверить ключ снимков журнала записи. Проверьте writeJournal в health_check.",
+        );
+    });
+    return this.startupCheck;
+  }
+
   async journalSummary() {
     if (this.behavior.readOnly || !this.conn.writable) return undefined;
     return this.writeJournal.summary();

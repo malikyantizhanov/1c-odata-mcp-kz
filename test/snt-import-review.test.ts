@@ -2480,6 +2480,16 @@ it("a retry with the same unique 1C reference does not consume two numbers of on
   }
 });
 
+async function asLegacyTimeout(f: Base, operationId: string) {
+  const root = f.conn.behavior.writeJournalDir;
+  const file = join(root, (await readdir(root))[0]!, operationId + ".json");
+  const entry = JSON.parse(await readFile(file, "utf8"));
+  expect(entry.state).toBe("outcome_unknown");
+  entry.version = 1;
+  delete entry.command;
+  await writeFile(file, JSON.stringify(entry));
+}
+
 async function legacyReceipt(first: Base) {
   const initial = data(await first.call(PURCHASE, receiptArgs));
   const payload = initial.payload as Row;
@@ -2498,6 +2508,7 @@ async function legacyReceipt(first: Base) {
       throw new Error("Таймаут");
     }),
   ).rejects.toThrow();
+  await asLegacyTimeout(first, oldId);
   return {
     oldId,
     ref,
@@ -2536,7 +2547,7 @@ for (const mode of ["lost", "copied-with-inspect", "copied-exact"] as const)
   });
 
 it.each(["exact", "day", "typed", "inspect"])(
-  "узнаёт старый импорт по отпечатку %s после смены минуты",
+  "не выдаёт новый ключ для несверенного импорта v1 (%s) после смены минуты",
   async (mode) => {
     const start = Date.parse("2026-11-30T06:01:01.950Z");
     vi.useFakeTimers({ toFake: ["Date"], now: start });
@@ -3353,7 +3364,7 @@ describe("Запись и восстановление СНТ", () => {
     expect(records.map((r) => [r.ДокументОснование, r.Ref_Key])).toHaveLength(1);
   });
 
-  it("a still unknown legacy T-2 does not block the unrelated invoice T-303", async () => {
+  it("an unrelated invoice is allowed when a pending import has a full snapshot", async () => {
     const f = importBase(),
       purchase = "write.purchase.create_import_receipt";
     const old = data(await f.call(purchase, receiptArgs)),
@@ -3434,6 +3445,7 @@ describe("Запись и восстановление СНТ", () => {
         throw new Error("Ответ не получен");
       }),
     ).rejects.toThrow();
+    await asLegacyTimeout(f, oldId);
     const actual = f.store[RECEIPT]!.find((r) => r.Ref_Key === oldRef)!;
     Object.assign(actual, { ВидОперации: "Покупка", НомерВходящегоДокумента: "T-303", Комментарий: "" });
     const outcome = data(await f.call(status, { operationId: oldId }));

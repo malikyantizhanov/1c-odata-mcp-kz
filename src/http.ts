@@ -105,6 +105,8 @@ export function buildHttpServer(opts: HttpServerOptions): Server & { inflight: (
       const lease = await opts.pool.acquire(cfg);
       release = lease.release;
       if (closed) return release();
+      await lease.conn.client.checkJournalOnStartup();
+      if (closed) return;
       const mcp = createServer(ServerContext.forConnection(lease.conn, { writeTools: [...writes].sort() }), {
         toolFilter: (name) => sharedToolFilter(name, writes),
       });

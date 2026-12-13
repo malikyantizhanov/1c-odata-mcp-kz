@@ -10,6 +10,7 @@ async function main(): Promise<void> {
   // Предупреждения конфигурации (права файла баз, переопределения) — в stderr: stdout занят JSON-RPC.
   for (const w of cfg.warnings ?? []) process.stderr.write(`1c-odata-mcp: предупреждение: ${w}\n`);
   const ctx = new ServerContext(cfg);
+  await Promise.all(cfg.connections.map((c) => ctx.db(c.name).client.checkJournalOnStartup()));
   const server = createServer(ctx);
 
   const transport = new StdioServerTransport();

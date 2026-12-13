@@ -229,6 +229,7 @@ export const healthCheckResultSchema = z
       .object({
         dir: z.string().optional(),
         writable: z.boolean(),
+        snapshotKeyOk: z.boolean(),
         uncertainOperations: z.number(),
         uncertainIds: z.array(z.string()).optional(),
         error: z.string().optional(),

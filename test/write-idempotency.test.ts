@@ -17,7 +17,12 @@ describe("create tool operationId flow", () => {
       cfg: { name: "default", writable: true },
       behavior: { writeOperationMarker: false },
       available: async () => new Set(CATALOGS.counterparties),
-      client: { prepareCreate, create, operationSettled: async () => undefined },
+      client: {
+        prepareCreate,
+        create,
+        getCollection: async () => ({ value: [] }),
+        operationSettled: async () => undefined,
+      },
     };
     const server = createServer({ db: () => connection } as never) as unknown as {
       _registeredTools: Record<
@@ -75,7 +80,7 @@ describe("operation marker and write.operation.status", () => {
       behavior: { writeOperationMarker: enabled },
       getMetadata: async () => meta(withComment),
       available: async () => new Set(CATALOGS.counterparties),
-      client: { prepareCreate: vi.fn(), create: vi.fn() },
+      client: { prepareCreate: vi.fn(), create: vi.fn(), getCollection: async () => ({ value: [] }) },
     };
     const res = await toolsOf(connection)["write.counterparty.create_counterparty"]!.handler(
       { database: "default", name: "Example", confirm: false },

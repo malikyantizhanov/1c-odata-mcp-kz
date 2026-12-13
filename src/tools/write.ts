@@ -1,3 +1,4 @@
+import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { sameRef } from "../odata/guid.js";
 import { checkingPreview, stageExecution, wrapExecution } from "../odata/write-operation-context.js";
 import { draftStatus } from "./edvs-source.js";
@@ -38,7 +39,7 @@ import {
 } from "../odata/contracts.js";
 import { fuzzyCandidates } from "../odata/fuzzy.js";
 import { fetchAll, fetchMatches } from "../odata/pagination.js";
-import { and, buildQuery, cmp, contains, odataString } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, odataGuid, odataString } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 import {
   createResultSchema,
@@ -2135,6 +2136,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       guard("write.counterparty.create_counterparty", async () => {
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.counterparties, "Контрагенты");
+        if (!inn?.trim())
+          await checkNewCatalogName(conn, set, fullName ? [name, fullName] : [name], {
+            fullName: true,
+            filter: cmp("DeletionMark", "eq", "false"),
+            select: ["IsFolder"],
+            accept: (r) => r.IsFolder !== true,
+          });
         if (await isKazakhstan(conn)) {
           const kz = kzCounterpartyPayload({
             name,
@@ -2245,6 +2253,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.nomenclature, "Номенклатура");
         const parentRef = await folderRefOf(conn, set, folder);
+        await checkNewCatalogName(conn, set, fullName ? [name, fullName] : [name], {
+          fullName: true,
+          filter: cmp("DeletionMark", "eq", "false"),
+          select: ["Услуга", "IsFolder"],
+          accept: (r) => r.IsFolder !== true && (r.Услуга === true) === Boolean(isService),
+        });
         const payload = clean({
           Description: name,
           НаименованиеПолное: fullName,
@@ -4502,6 +4516,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       guard("write.counterparty.create_contact_person", async () => {
         const conn = ctx.db(database);
         const set = await requireEntity(conn, ["Catalog_КонтактныеЛица"], "Справочник «Контактные лица»");
+        await checkNewCatalogName(conn, set, [name], {
+          fullName: false,
+          filter: cmp("ОбъектВладелец", "eq", "cast(" + odataGuid(ownerRef) + ", 'Catalog_Контрагенты')"),
+          select: ["DeletionMark"],
+          accept: (r) => r.DeletionMark !== true,
+        });
         const payload = clean({
           Description: name,
           Фамилия: lastName,
@@ -4551,6 +4571,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const conn = ctx.db(database);
         ensurePublished(await conn.available(), entitySet);
         const parentRef = await folderRefOf(conn, entitySet, parent);
+        await checkNewCatalogName(conn, entitySet, [name], {
+          fullName: false,
+          filter: and(
+            cmp("IsFolder", "eq", "true"),
+            parentRef ? cmp("Parent_Key", "eq", odataGuid(parentRef)) : undefined,
+          ),
+          select: ["Parent_Key", "DeletionMark"],
+          accept: (r) =>
+            r.DeletionMark !== true && sameRef(r.Parent_Key || EMPTY_REF, parentRef ?? EMPTY_REF),
+        });
         const payload = clean({ Description: name, IsFolder: true, Parent_Key: parentRef });
         return createOrPreview(conn, entitySet, payload, confirm);
       }),

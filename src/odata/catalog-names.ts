@@ -1,7 +1,7 @@
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
-import { guidOf } from "./guid.js";
+import { guidOf, sameRef } from "./guid.js";
 import { fetchCatalogMatches, fetchDuplicateCandidates, IncompleteDuplicateCheck } from "./pagination.js";
 import { and, cmp, contains, exactNameTerms, odataString, or } from "./query.js";
 
@@ -33,19 +33,21 @@ function candidateFilter(field: string, name: string): string {
   );
 }
 
+interface CatalogNameOptions {
+  fullName: boolean;
+  code?: string | undefined;
+  filter?: string;
+  select?: string[];
+  accept?: (row: ODataEntity) => boolean;
+}
+
 /** Быстрый поиск даёт ссылки с буквальным совпадением. Окончательное решение
  * принимаем по единому постраничному отбору обоих названий после всех частей eq. */
 export async function checkCatalogNames(
   conn: Connection,
   set: string,
   names: string[],
-  opts: {
-    fullName: boolean;
-    code?: string | undefined;
-    filter?: string;
-    select?: string[];
-    accept?: (row: ODataEntity) => boolean;
-  },
+  opts: CatalogNameOptions,
 ) {
   const normalized = new Set(names.map(normName).filter(Boolean));
   const keys = [...normalized];
@@ -109,4 +111,33 @@ export async function checkCatalogNames(
       "Во время проверки изменились совпадения в «" + set + "». Выполните новый предпросмотр.",
     );
   return { matches, similar };
+}
+
+/** При повторе после потери ответа объект с назначенной ссылкой проверяет клиент по всей команде. */
+export async function checkNewCatalogName(
+  conn: Connection,
+  set: string,
+  names: string[],
+  opts: CatalogNameOptions,
+) {
+  const { matches, similar } = await checkCatalogNames(conn, set, names, opts);
+  const assigned = matches.length ? await conn.client.currentCreationRef(set) : undefined;
+  const duplicate = matches.find((r) => !assigned || !sameRef(r.Ref_Key, assigned));
+  if (duplicate) {
+    const code = duplicate.Code ? "код " + String(duplicate.Code) + ", " : "";
+    const deleted = duplicate.DeletionMark === true ? ", помечен на удаление" : "";
+    throw new InputError(
+      "В справочнике «" +
+        set +
+        "» уже есть «" +
+        String(duplicate.Description) +
+        "» (" +
+        code +
+        "Ref_Key " +
+        String(duplicate.Ref_Key) +
+        deleted +
+        "). Дубль не создаём.",
+    );
+  }
+  return similar;
 }

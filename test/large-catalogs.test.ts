@@ -257,6 +257,94 @@ describe("Ценные бумаги при большом числе похож�
   );
 });
 
+describe("Создание по имени в справочнике", () => {
+  it.each([
+    ["write.catalog.create_nomenclature", catalog, { isService: true }, { Услуга: true }],
+    ["write.counterparty.create_counterparty", "Catalog_Контрагенты", {}, {}],
+    ["write.entity.create_folder", catalog, { entitySet: catalog }, { IsFolder: true }],
+    [
+      "write.counterparty.create_contact_person",
+      "Catalog_КонтактныеЛица",
+      { ownerRef: BUYER },
+      {
+        ОбъектВладелец: BUYER,
+        ОбъектВладелец_Type: "StandardODATA.Catalog_Контрагенты",
+      },
+    ],
+  ] as const)(
+    "%s проверяет совпадения до записи, включая последнюю страницу",
+    async (tool, set, input, fields) => {
+      const rows = many(4).map((r) => ({ ...r, ...fields }));
+      const f = fake1C({ store: { ...baseStore(), [set]: rows }, honorSelect: true });
+      f.conn.behavior.pageSize = 2;
+      const args = { name: 'Кабель "Е"', ...input };
+      const pre = await f.call(tool, args);
+      expect(pre.structuredContent?.operationId, text(pre)).toBeTruthy();
+      rows.push({ ...rows[0]!, Ref_Key: key, Description: "каБель   «Ё»" });
+      const saved = await f.call(tool, {
+        ...args,
+        operationId: pre.structuredContent!.operationId,
+        confirm: true,
+      });
+      expect(text(saved)).toContain("Дубль не создаём");
+      expect(f.posts).toHaveLength(0);
+    },
+  );
+
+  it("явное создание сверяет оба названия и различает услугу и товар", async () => {
+    const f = setup([item(8000, { НаименованиеПолное: "Расчёт   по договору" })]);
+    const args = { name: "Расчет", fullName: "Расчет по договору" };
+    const tool = "write.catalog.create_nomenclature";
+    expect(text(await f.call(tool, args))).toContain("Дубль не создаём");
+    const pre = await f.call(tool, { ...args, isService: true });
+    expect(pre.isError, text(pre)).toBeFalsy();
+  });
+
+  it("одинаковые папки у разных родителей и контакты других владельцев не мешают", async () => {
+    const name = "Тест";
+    const f = fake1C({
+      store: {
+        ...baseStore(),
+        [catalog]: [item(8000, { Description: name, IsFolder: true, Parent_Key: id(8001) })],
+        Catalog_КонтактныеЛица: [
+          {
+            Ref_Key: key,
+            Description: name,
+            ОбъектВладелец: id(8001),
+            ОбъектВладелец_Type: "StandardODATA.Catalog_Контрагенты",
+          },
+        ],
+      },
+    });
+    const folder = await f.call("write.entity.create_folder", { entitySet: catalog, name });
+    expect(folder.isError, text(folder)).toBeFalsy();
+    const contact = await f.call("write.counterparty.create_contact_person", { name, ownerRef: BUYER });
+    expect(contact.isError, text(contact)).toBeFalsy();
+  });
+
+  it("ошибка чтения страницы до POST останавливает запись", async () => {
+    const f = setup([]);
+    const tool = "write.catalog.create_nomenclature";
+    const name = "Тест";
+    const pre = await f.call(tool, { name });
+    const request = vi.mocked(f.conn.client.request);
+    const run = request.getMockImplementation()!;
+    request.mockImplementation(async (...p) => {
+      if (p[0].startsWith(catalog + "?") && decodeURIComponent(p[0]).includes("substringof"))
+        throw new Error("offline");
+      return run(...p);
+    });
+    const saved = await f.call(tool, {
+      name,
+      operationId: pre.structuredContent!.operationId,
+      confirm: true,
+    });
+    expect(saved.isError).toBe(true);
+    expect(saved.structuredContent?.unknown).not.toBe(true);
+    expect(f.posts).toHaveLength(0);
+  });
+});
+
 describe("Договоры контрагента за прежним пределом в 100 записей", () => {
   const contracts = "Catalog_ДоговорыКонтрагентов";
   function setupContracts() {

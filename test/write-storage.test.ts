@@ -179,6 +179,7 @@ it("missing key while reconciling a committed POST does not turn a retry into an
   const run = request.getMockImplementation()!;
   request.mockImplementation(async (...input) => {
     const out = await run(...input);
+    if (!f.posts.length) return out;
     throw new ODataError({ kind: "timeout", message: "lost " + !!out });
   });
   const confirm = () => f.call(folder, { ...args, operationId, confirm: true });

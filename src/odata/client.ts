@@ -532,6 +532,20 @@ export class ODataClient {
     }
   }
 
+  /** При повторе в другом экземпляре свою ссылку сверит обычный путь создания. */
+  async currentCreationRef(entitySet: string) {
+    const id = currentWriteOperationId();
+    if (!id) return;
+    if (id[14] === "8") return this.writeJournal.creationRef(id, entitySet);
+    const entry = await this.writeJournal.lookup(id);
+    if (!entry)
+      throw new UncertainWrite(
+        id,
+        "Для старого operationId нужен исходный журнал. Сверьте ранее назначенную ссылку.",
+      );
+    return entry.refKey;
+  }
+
   /**
    * Предпросмотр операции записи: отпечаток в журнал. Для создания (withRefKey) назначается и
    * Ref_Key будущего объекта — подтверждение отправит именно его.

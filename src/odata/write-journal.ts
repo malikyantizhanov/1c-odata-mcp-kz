@@ -32,6 +32,7 @@ export type OperationCheck = {
   version?: string;
   fields?: ExpectedFields;
   previous?: ExpectedFields;
+  normalized?: boolean;
 } & ({ kind: "lineCount"; section: string; before: number; expected: number } | { kind: "fields" });
 
 export interface JournalEntry {

@@ -40,7 +40,12 @@ import {
   operationStatusSchema,
 } from "../schemas/output.js";
 import { currentWriteOperationId, fingerprintWriteInput } from "../odata/write-operation-context.js";
-import { verifiedWrite, verifyObservation, WriteReview } from "../odata/write-verification.js";
+import {
+  normalizeEntity,
+  verifiedWrite,
+  verifyObservation,
+  WriteReview,
+} from "../odata/write-verification.js";
 import { entityTag, receiptFingerprint } from "./import-state.js";
 import { InputError } from "../errors.js";
 import { kzContactApply, kzContactPlan, kzContactPreview, type KzContactInput } from "./contact-info-kz.js";
@@ -1928,7 +1933,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             const report = verifyObservation(
               { DataVersion: version },
               fields,
-              actual,
+              actual && entry.check.normalized
+                ? normalizeEntity(set, actual, await conn.getMetadata().catch(() => undefined))
+                : actual,
               true,
               {
                 entitySet: set,

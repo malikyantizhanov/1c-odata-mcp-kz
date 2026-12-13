@@ -1,0 +1,118 @@
+import { expect, it, vi } from "vitest";
+import { ODataError } from "../src/odata/errors.js";
+
+import { baseStore, BUYER, ORG, SERVICE_NAME, fake1C, id } from "./support/fake-1c.js";
+
+const invoice = "Document_СчетНаОплатуПокупателю";
+const sourceRef = id(780);
+const args = { entitySet: invoice, ref: sourceRef };
+function source() {
+  const store = baseStore();
+  store[invoice] = [
+    {
+      Ref_Key: sourceRef,
+      Организация_Key: ORG,
+      Контрагент_Key: BUYER,
+      Number: "00328",
+      Posted: false,
+      СуммаДокумента: 400,
+      Комментарий: "old",
+      DataVersion: "AAAAAAAAAAA=",
+    },
+  ];
+  return fake1C({
+    store,
+    entities: {
+      [invoice]: {
+        class: "document",
+        properties: [
+          { name: "СуммаДокумента", type: "Edm.Decimal" },
+          { name: "Комментарий", type: "Edm.String" },
+        ],
+        navigations: [],
+      },
+    },
+  });
+}
+const update = "write.document.update_document";
+it.each(["lost", "normal", "same", "short"])("PATCH Decimal comparison %s", async (mode) => {
+  const f = source();
+  f.conn.behavior.legacyEditConfirm = false;
+  const input = { ...args, fields: { СуммаДокумента: 200 } };
+  const pre = await f.call(update, input);
+  expect(pre.isError, JSON.stringify(pre.content)).toBeFalsy();
+  const r = vi.mocked(f.conn.client.request);
+  const send = r.getMockImplementation()!;
+  let sent = false;
+  r.mockImplementation(async (...req) => {
+    if (mode === "short" && sent) throw new ODataError({ kind: "timeout", message: "read timed out" });
+    const out = await send(...req);
+    if (req[1] === "PATCH") {
+      sent = true;
+      const row = f.store[invoice]![0]!;
+      row.СуммаДокумента = mode === "short" ? 250 : mode === "same" ? 200 : "200.00";
+      if (mode === "lost" || mode === "same") throw new ODataError({ kind: "timeout", message: "lost" });
+      if (mode === "short") return { Ref_Key: sourceRef, DataVersion: row.DataVersion };
+      return { ...row };
+    }
+    return out;
+  });
+  const result = await f.call(update, {
+    ...input,
+    confirm: true,
+    operationId: pre.structuredContent!.operationId,
+  });
+  expect(f.patches).toHaveLength(1);
+  if (mode === "short") {
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      outcome: "applied",
+      incomplete: true,
+      comparisonIncomplete: true,
+    });
+    expect(result.structuredContent?.problem).toContain("Фактические поля не проверены");
+    const status = await f.call("write.operation.status", {
+      operationId: pre.structuredContent!.operationId,
+    });
+    expect(status.structuredContent).toMatchObject({ incomplete: true, comparisonIncomplete: true });
+  } else expect(result.structuredContent?.outcome, JSON.stringify(result.structuredContent)).toBe("applied");
+});
+
+it.each(["short", "full", "lost", "same"])(
+  "verified dependent quick invoice contract POST %s",
+  async (mode) => {
+    const store = baseStore();
+    store.Catalog_ДоговорыКонтрагентов = [];
+    const db = fake1C({ store, printOnCreate: false });
+    const vals = {
+      buyer: BUYER,
+      date: "2026-10-08",
+      lines: [{ name: SERVICE_NAME, quantity: 1, price: 42, kind: "service" }],
+    };
+    const pre = await db.quick(vals);
+    expect(pre.structuredContent?.ready, JSON.stringify(pre.content)).toBe(true);
+    const request = vi.mocked(db.conn.client.request);
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (...req) => {
+      const out = await original(...req);
+      if (req[1] === "POST" && req[0].startsWith("Catalog_ДоговорыКонтрагентов") && mode !== "same") {
+        const saved = store.Catalog_ДоговорыКонтрагентов!.at(-1)!;
+        saved.Owner_Key = id(994);
+        if (mode === "lost") throw new ODataError({ kind: "timeout", message: "lost" });
+        if (mode === "short") return { Ref_Key: saved.Ref_Key };
+        return { ...saved };
+      }
+      return out;
+    });
+    const r = await db.quick({ ...vals, confirm: true, operationId: pre.structuredContent!.operationId });
+    expect(db.posts[0]?.set).toBe("Catalog_ДоговорыКонтрагентов");
+    if (mode === "same") expect(r.structuredContent?.created, JSON.stringify(r.content)).toBe(true);
+    else {
+      expect(
+        db.posts.map((p) => p.set),
+        JSON.stringify(r.structuredContent),
+      ).toEqual(["Catalog_ДоговорыКонтрагентов"]);
+      expect(r.isError).toBe(true);
+    }
+  },
+);

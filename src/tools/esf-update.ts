@@ -1,6 +1,11 @@
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { writeReportFields } from "../schemas/output.js";
-import { expectedFields, withWriteDetails, WriteReview } from "../odata/write-verification.js";
+import {
+  normalizeEntity,
+  expectedFields,
+  withWriteDetails,
+  WriteReview,
+} from "../odata/write-verification.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -311,12 +316,15 @@ export async function patchAndRepost(
   fields: ODataEntity,
 ): Promise<ODataEntity> {
   const ref = String(before.Ref_Key);
+  const meta = await conn.getMetadata().catch(() => undefined);
+  const set = path.split("(")[0]!;
   const check = (row: ODataEntity, expected: ODataEntity) => ({
+    normalized: !!meta,
     kind: "fields" as const,
     ref,
     version: typeof row.DataVersion === "string" ? row.DataVersion : undefined,
-    fields: expectedFields(expected),
-    previous: expectedFields(row),
+    fields: expectedFields(normalizeEntity(set, expected, meta, { submitted: true })),
+    previous: expectedFields(normalizeEntity(set, row, meta)),
   });
   const unposted = await conn.client.writeStep(
     "Unpost",

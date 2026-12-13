@@ -379,7 +379,8 @@ describe("uuidV1 и назначенный Ref_Key", () => {
     );
     const sent: unknown[] = [];
     (client as unknown as { request: (p: string, m: string, b: unknown) => Promise<unknown> }).request =
-      async (_p, _m, b) => {
+      async (_p, method, b) => {
+        if (method !== "POST") return sent[0];
         sent.push(b);
         return { Ref_Key: (b as { Ref_Key: string }).Ref_Key };
       };
@@ -390,6 +391,7 @@ describe("uuidV1 и назначенный Ref_Key", () => {
     expect(body.Description).toBe("A");
     expect(body.Ref_Key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-/);
     expect(res.Ref_Key).toBe(body.Ref_Key);
+    expect(sent).toHaveLength(1);
   });
 });
 

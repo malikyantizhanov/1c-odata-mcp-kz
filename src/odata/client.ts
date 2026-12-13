@@ -49,6 +49,8 @@ import { InputError } from "../errors.js";
 import { uuidV1 } from "./uuid-v1.js";
 import {
   expectedFields,
+  missingFields,
+  normalizeEntity,
   verifyCreated,
   verifiedWrite,
   WriteReview,
@@ -299,19 +301,12 @@ export class ODataClient {
         // проверяем возвращённые поля, перед зависимой записью обязательно читаем недостающие.
         if (entry && !entry.importKey) {
           const expected = comparisonFields(command);
-          const observed = Object.fromEntries(
-            Object.entries(expected).filter(([name]) => Object.hasOwn(created, name)),
-          );
           const metadata = await this.metadata?.().catch(() => undefined);
-          verifyCreated(entitySet, refKey, observed, created, metadata);
-          if (
-            (entry.operationSteps?.length || guard) &&
-            Object.keys(observed).length !== Object.keys(expected).length
-          ) {
-            const actual = await this.readAssigned(entitySet, refKey);
-            if (!actual) throw new UnconfirmedCreate(entitySet, refKey, undefined);
-            verifyCreated(entitySet, refKey, expected, actual, metadata);
-          }
+          const short = missingFields(expected, created);
+          if (short) verifyCreated(entitySet, refKey, {}, created, metadata);
+          const actual = short ? await this.readAssigned(entitySet, refKey).catch(() => undefined) : created;
+          if (!actual) throw new UnconfirmedCreate(entitySet, refKey, undefined);
+          verifyCreated(entitySet, refKey, expected, actual, metadata);
         }
         return created;
       } catch (error) {
@@ -928,12 +923,18 @@ export class ODataClient {
     this.assertWritable("PATCH");
     const snapshot = before ?? (await this.getEntity(path));
     const send = (command: ODataEntity) => this.patch<T>(path, command, snapshot);
+    const meta = await this.metadata?.().catch(() => undefined);
     const verification: OperationCheck = {
+      normalized: !!meta,
       ...(check ?? { kind: "fields", ref: String(key.ref) }),
       ...(typeof snapshot.DataVersion === "string" ? { version: snapshot.DataVersion } : {}),
-      fields: expectedFields(payload),
+      fields: expectedFields(normalizeEntity(entitySet, payload as ODataEntity, meta, { submitted: true })),
       previous: expectedFields(
-        Object.fromEntries(Object.entries(snapshot).filter(([k]) => !Object.hasOwn(payload, k))),
+        Object.fromEntries(
+          Object.entries(normalizeEntity(entitySet, snapshot, meta)).filter(
+            ([k]) => !Object.hasOwn(payload, k),
+          ),
+        ),
       ),
     };
     return this.editOnce(entitySet, key, payload, send, verification);

@@ -142,7 +142,16 @@ function decimal(value: unknown, scale?: number): unknown {
   return (parts[1] === "-" ? "-" : "") + digits + "e" + -places;
 }
 
-export function commandDifferences(entitySet: string, command: Row, actual: Row, metadata?: MetadataMap) {
+/** Общее представление значений для сравнения команды, карточки и факта в 1С. */
+export function normalizeEntity(
+  entitySet: string,
+  data: Row,
+  metadata?: MetadataMap,
+  options: {
+    submitted?: boolean;
+    shape?: Row;
+  } = {},
+) {
   const normalize = (
     row: Row,
     set: string,
@@ -182,9 +191,29 @@ export function commandDifferences(entitySet: string, command: Row, actual: Row,
       }),
     );
   const properties = metadata?.entities.get(entitySet)?.properties ?? [];
-  const sent = normalize(command, entitySet, properties, true, command);
-  const read = normalize(actual, entitySet, properties, false, command);
+  return normalize(data, entitySet, properties, !!options.submitted, options.shape ?? {});
+}
+
+export function commandDifferences(entitySet: string, command: Row, actual: Row, metadata?: MetadataMap) {
+  const sent = normalizeEntity(entitySet, command, metadata, { submitted: true, shape: command });
+  const read = normalizeEntity(entitySet, actual, metadata, { shape: command });
   return differences(expectedFields(sent), read);
+}
+
+/** Даже при наличии самой таблицы ответ может содержать лишь ключи строк. */
+export function missingFields(expected: Row, actual: Row): boolean {
+  return Object.entries(expected).some(([name, value]) => {
+    if (value === undefined) return false;
+    if (!Object.hasOwn(actual, name)) return true;
+    if (!Array.isArray(value)) return false;
+    const rows = actual[name];
+    if (!Array.isArray(rows) || rows.length !== value.length) return true;
+    const numbered = new Map(rows.map((r) => [String(r?.LineNumber), r]));
+    return value.some((item, i) => {
+      const row = item?.LineNumber == null ? rows[i] : numbered.get(String(item.LineNumber));
+      return !row || missingFields(item, row);
+    });
+  });
 }
 
 /** В ответе GET допустимы вычисленные поля 1С, но должны совпадать все переданные значения. */
@@ -318,7 +347,6 @@ export async function verifiedWrite<T>({
   metadata?: () => Promise<MetadataMap>;
 }) {
   const snapshot = { ...before };
-  const expected = expectedFields(fields);
   const target: WriteReport = {
     entitySet: path.split("(")[0],
     ref: /guid'([^']+)'/.exec(path)?.[1],
@@ -341,7 +369,7 @@ export async function verifiedWrite<T>({
   else if (
     v !== undefined &&
     next !== undefined &&
-    (next > v + 1n || (next === v + 1n && Object.keys(fields).some((name) => !Object.hasOwn(returned, name))))
+    (next > v + 1n || (next === v + 1n && missingFields(fields as Row, returned)))
   ) {
     // Короткий ответ дополняем чтением. При недоступном GET сохраняем версию из PATCH.
     const current = await read().catch(() => undefined);
@@ -349,19 +377,29 @@ export async function verifiedWrite<T>({
   }
   if (target.ref && actual?.Ref_Key && actual.Ref_Key.toLowerCase() !== target.ref.toLowerCase())
     actual = undefined;
-  const report = verifyObservation(snapshot, expected, actual, lost, target, {
-    partial: !!returned && returned === actual,
-  });
+  const meta = await metadata?.().catch(() => undefined);
+  const set = target.entitySet!;
+  const shape = fields as Row;
+  const expected = expectedFields(normalizeEntity(set, shape, meta, { submitted: true, shape }));
+  const report = verifyObservation(
+    normalizeEntity(set, snapshot, meta),
+    expected,
+    actual && normalizeEntity(set, actual, meta, { shape }),
+    lost,
+    target,
+    { partial: !!returned && returned === actual },
+  );
   if (!action && !lost && actual) {
-    const observed = Object.fromEntries(
-      Object.entries(fields).filter(([name]) => Object.hasOwn(actual, name)),
-    );
-    const changed = commandDifferences(
-      target.entitySet!,
-      observed,
-      actual,
-      await metadata?.().catch(() => undefined),
-    );
+    if (missingFields(shape, actual))
+      throw new WriteReview({
+        ...target,
+        ...report,
+        incomplete: true,
+        comparisonIncomplete: true,
+        problem:
+          "Изменение записано. Фактические поля не проверены. Сверьте документ в 1С перед продолжением.",
+      });
+    const changed = commandDifferences(set, shape, actual, meta);
     if (changed.length)
       throw new WriteReview({
         ...target,

@@ -405,21 +405,8 @@ const emptyValue = (v: unknown): boolean =>
  * колонки, которых в новой строке нет (та же номенклатура или новая строка её не задаёт); явное null/"" — очистка.
  * Суммы не переносим (NOT_KEPT_ROW_FIELDS). → заметки о сохранённом.
  */
-async function keepRowColumns(
-  conn: Connection,
-  em: EntityMeta,
-  entitySet: string,
-  guid: string,
-  patch: Record<string, unknown>,
-): Promise<string[]> {
+function keepRowColumns(em: EntityMeta, cur: ODataEntity, patch: Record<string, unknown>): string[] {
   const tables = tableNames(em).filter((t) => Array.isArray(patch[t]));
-  if (!tables.length) return [];
-  let cur: ODataEntity;
-  try {
-    cur = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({ select: tables })}`);
-  } catch {
-    return []; // строки не прочитались — правка как раньше
-  }
   const kept: string[] = [];
   for (const t of tables) {
     const old = (Array.isArray(cur[t]) ? cur[t] : []) as ODataEntity[];
@@ -450,7 +437,7 @@ async function keepRowColumns(
 export async function prepareDocumentPatch(
   conn: Connection,
   { entitySet, ref, fields = {}, tables = {} }: PrepareDocumentPatchArgs,
-): Promise<{ guid: string; patch: Record<string, unknown>; notes: string[] }> {
+): Promise<{ guid: string; patch: Record<string, unknown>; notes: string[]; snapshot: ODataEntity }> {
   const em = await documentMeta(conn, entitySet);
   if (!Object.keys(fields).length && !Object.keys(tables).length)
     throw new InputError("Не заданы fields или tables для изменения.");
@@ -461,9 +448,8 @@ export async function prepareDocumentPatch(
     })
   ).payload;
   const guid = ref.replace(/[{}']/g, "");
-  const doc = await conn.client.getEntity(
-    `${entitySet}(guid'${guid}')${buildQuery({ select: ["Posted", "DeletionMark"] })}`,
-  );
+  // Заголовок, сохраняемые колонки строк и DataVersion должны принадлежать одному чтению.
+  const doc = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
   if (doc["DeletionMark"] === true) {
     throw new InputError(
       "Документ помечен на удаление — не используйте его и не снимайте пометку: создайте новый документ.",
@@ -476,7 +462,7 @@ export async function prepareDocumentPatch(
     );
   }
   const notes: string[] = [];
-  notes.push(...(await keepRowColumns(conn, em, entitySet, guid, patch)));
+  notes.push(...keepRowColumns(em, doc, patch));
   // единица и «К» строк по номенклатуре — после переноса прежних колонок (там могли быть пустая единица и К = 0)
   const units = await fillLineUnits(conn, em, patch);
   Object.assign(patch, units.payload);
@@ -485,20 +471,12 @@ export async function prepareDocumentPatch(
     const codes = Object.keys(patch).some(
       (k) => k === "КодБК" || k === "КодНазначенияПлатежа" || k === "ВидОперации",
     );
-    if (codes) {
-      const cur = await conn.client.getEntity(
-        `${entitySet}(guid'${guid}')${buildQuery({ select: ["КодБК", "КодНазначенияПлатежа", "ВидОперации"] })}`,
-      );
-      notes.push(...paymentCodeNotes({ ...cur, ...patch }));
-    }
+    if (codes) notes.push(...paymentCodeNotes({ ...doc, ...patch }));
   }
   notes.push(...enumNotes(entitySet, patch));
   // Курс взаиморасчётов в заменяемых строках — как при создании: дата и валюта — из документа (patch их может не нести)
   if (Object.keys(tables).length) {
-    const head = await conn.client.getEntity(
-      `${entitySet}(guid'${guid}')${buildQuery({ select: ["Date", ...(em.properties.some((p) => p.name === "ВалютаДокумента_Key") ? ["ВалютаДокумента_Key"] : []), ...(em.properties.some((p) => p.name === "ДоговорКонтрагента_Key") ? ["ДоговорКонтрагента_Key"] : [])] })}`,
-    );
-    const rates = await fillSettlementRates(conn, em, { ...head, ...patch });
+    const rates = await fillSettlementRates(conn, em, { ...doc, ...patch });
     for (const t of Object.keys(patch)) if (Array.isArray(patch[t])) patch[t] = rates.payload[t];
     notes.push(...rates.notes);
   }
@@ -514,7 +492,7 @@ export async function prepareDocumentPatch(
       "Оплачено=true ставят по факту списания/зачисления по выписке и с согласия пользователя; проверьте, что ДатаВыписки заполнена.",
     );
   }
-  return { guid, patch, notes };
+  return { guid, patch, notes, snapshot: doc };
 }
 
 export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext): void {
@@ -641,7 +619,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
       guard("write.document.update_document", async () => {
         const conn = ctx.db(database);
         const plain = await plainFields(conn, entitySet, fields, tables);
-        const { guid, patch, notes } = await prepareDocumentPatch(conn, {
+        const { guid, patch, notes, snapshot } = await prepareDocumentPatch(conn, {
           entitySet,
           ref,
           fields: plain.fields,
@@ -650,10 +628,10 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
         notes.push(...payrollSumNotes(entitySet, patch, true));
         if (!confirm) {
           notes.push(
-            "operationId для update_document не нужен: изменение идемпотентно — повтор с confirm=true запишет те же поля.",
+            "operationId для update_document не нужен. После сбоя сначала сверьте поля и версию документа.",
           );
         }
-        return patchOrPreview(conn, entitySet, guid, patch, confirm, notes);
+        return patchOrPreview(conn, entitySet, guid, patch, confirm, notes, snapshot);
       }),
   );
 }

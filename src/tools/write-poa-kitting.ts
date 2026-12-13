@@ -645,19 +645,22 @@ export function registerPoaKittingTools(server: McpServer, ctx: ServerContext): 
           tables: rows ? { Товары: rows } : {},
         });
         if (a.validUntil) {
-          const cur = await conn.client.getEntity(
-            `${POWER_OF_ATTORNEY}(guid'${prepared.guid}')${buildQuery({ select: ["Date"] })}`,
-          );
+          const cur = prepared.snapshot;
           const d = String(cur["Date"] ?? "");
           if (d && a.validUntil.slice(0, 10) < d.slice(0, 10))
             throw new InputError(
               `Срок действия ${a.validUntil.slice(0, 10)} раньше даты доверенности ${d.slice(0, 10)}.`,
             );
         }
-        return patchOrPreview(conn, POWER_OF_ATTORNEY, prepared.guid, prepared.patch, a.confirm ?? false, [
-          ...notes,
-          ...prepared.notes,
-        ]);
+        return patchOrPreview(
+          conn,
+          POWER_OF_ATTORNEY,
+          prepared.guid,
+          prepared.patch,
+          a.confirm ?? false,
+          [...notes, ...prepared.notes],
+          prepared.snapshot,
+        );
       }),
   );
 
@@ -780,9 +783,7 @@ export function registerPoaKittingTools(server: McpServer, ctx: ServerContext): 
         });
         const patch = prepared.patch as Record<string, unknown>;
         if (patch["Номенклатура_Key"] || Array.isArray(patch["Комплектующие"])) {
-          const cur = await conn.client.getEntity(
-            `${KITTING}(guid'${prepared.guid}')${buildQuery({ select: ["Организация_Key"] })}`,
-          );
+          const cur = prepared.snapshot;
           notes.push(
             ...(await applyKittingDefaults(
               conn,
@@ -793,10 +794,15 @@ export function registerPoaKittingTools(server: McpServer, ctx: ServerContext): 
             )),
           );
         }
-        return patchOrPreview(conn, KITTING, prepared.guid, prepared.patch, a.confirm ?? false, [
-          ...notes,
-          ...dropStaleAccountNote(prepared.notes, patch["Комплектующие"]),
-        ]);
+        return patchOrPreview(
+          conn,
+          KITTING,
+          prepared.guid,
+          prepared.patch,
+          a.confirm ?? false,
+          [...notes, ...dropStaleAccountNote(prepared.notes, patch["Комплектующие"])],
+          prepared.snapshot,
+        );
       }),
   );
 }

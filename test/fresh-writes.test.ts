@@ -238,3 +238,135 @@ describe("проверка версии после записи", () => {
     expect(methods).toEqual(["GET", "PATCH"]);
   });
 });
+
+describe("PATCH заменяет табличную часть целиком", () => {
+  const initial = () => ({
+    Ref_Key: ref,
+    Posted: false,
+    DataVersion: version(start),
+    Товары: ["A", "B", "C"].map((label, i) => ({
+      LineNumber: i + 1,
+      Номенклатура: randomUUID(),
+      Количество: 2,
+      Цена: 5,
+      Сумма: 9,
+      Содержание: label,
+      СчетУчета_Key: randomUUID(),
+    })),
+  });
+  const remove = "write.document.remove_document_line";
+  const args = { entitySet: document, ref, lineNumber: 2, raw: true };
+
+  it.each(["remove", "add"])("%s сохраняет остальные строки, скидки и счета", async (mode) => {
+    const doc = initial();
+    const original = structuredClone(doc.Товары);
+    const bodies: Row[] = [];
+    const { call } = transport((_path, init) => {
+      if (init.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        bodies.push(body);
+        Object.assign(doc, body, { DataVersion: version(start + 1n) });
+        throw new TypeError("socket closed");
+      }
+      return Response.json(doc);
+    });
+    const tool = mode === "add" ? "write.document.add_document_line" : remove;
+    const input =
+      mode === "add"
+        ? {
+            entitySet: document,
+            ref,
+            line: { nomenclatureRef: randomUUID(), quantity: 1, price: 10, vatRate: "БезНДС" },
+            raw: true,
+          }
+        : args;
+    const preview = await call(tool, input);
+    const operationId = preview.structuredContent?.operationId;
+    const confirm = { ...input, confirm: true, operationId };
+    const result = await call(tool, confirm);
+    expect(result.structuredContent, JSON.stringify(result.content)).toMatchObject({
+      updated: true,
+      outcome: "applied",
+      reconciled: true,
+      operationId,
+    });
+    expect(doc.Товары).toHaveLength(mode === "add" ? 4 : 2);
+    const kept = mode === "add" ? original : [original[0], { ...original[2], LineNumber: 2 }];
+    expect(doc.Товары.slice(0, kept.length)).toEqual(kept);
+    expect(bodies[0]?.СуммаДокумента).toBe(mode === "add" ? 37 : 18);
+    expect((await call(tool, confirm)).structuredContent).toMatchObject({ replayed: true });
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("скачок версии не превращается в успех при повторе или проверке статуса", async () => {
+    const doc = initial();
+    let writes = 0;
+    const { call } = transport((_path, init) => {
+      if (init.method === "PATCH") {
+        writes++;
+        Object.assign(doc, JSON.parse(String(init.body)), { DataVersion: version(start + 2n) });
+        doc.Товары[0]!.Цена = 12;
+      }
+      return Response.json(doc);
+    });
+    const operationId = (await call(remove, args)).structuredContent?.operationId;
+    const confirmed = { ...args, operationId, confirm: true };
+    for (const r of [
+      await call(remove, confirmed),
+      await call(remove, confirmed),
+      await call("write.operation.status", { operationId }),
+    ]) {
+      expect(r.isError).toBeFalsy();
+      expect(r.structuredContent).toMatchObject({
+        outcome: "applied_with_conflict",
+        operationId,
+        differingFields: ["Товары[1].Цена"],
+      });
+      expect(r.structuredContent?.updated).not.toBe(true);
+    }
+    expect(writes).toBe(1);
+  });
+
+  it("после обрыва совпадения числа строк недостаточно, сверка проверяет поля и версию", async () => {
+    const doc = initial();
+    let saved: Row | undefined;
+    const { call, client } = transport((_path, init) => {
+      if (init.method === "PATCH") {
+        saved = JSON.parse(String(init.body));
+        doc.Товары.pop();
+        doc.DataVersion = version(start + 1n);
+        throw new TypeError("socket closed");
+      }
+      return Response.json(doc);
+    });
+    const operationId = String((await call(remove, args)).structuredContent?.operationId);
+    const result = await call(remove, { ...args, operationId, confirm: true });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent?.outcome).toBe("outcome_unknown");
+    expect((await call("write.operation.status", { operationId })).structuredContent?.status).toBe(
+      "outcome_unknown",
+    );
+    const entry = await client.operationEntry(operationId);
+    expect(JSON.stringify(entry?.check)).not.toContain(doc.Товары[0]!.Номенклатура);
+    Object.assign(doc, saved);
+    expect((await call("write.operation.status", { operationId })).structuredContent).toMatchObject({
+      status: "found_reconciled",
+      outcome: "applied",
+    });
+  });
+
+  it("не удаляет другую строку при изменении версии между планом и подтверждением", async () => {
+    const doc = initial();
+    const requests: string[] = [];
+    const { call } = transport((_path, init) => {
+      requests.push(String(init.method));
+      return Response.json(doc);
+    });
+    const operationId = (await call(remove, args)).structuredContent?.operationId;
+    doc.DataVersion = version(start + 1n);
+    doc.Товары.reverse();
+    const r = await call(remove, { ...args, operationId, confirm: true });
+    expect(r.isError).toBe(true);
+    expect(requests).not.toContain("PATCH");
+  });
+});

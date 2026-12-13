@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { baseStore, BUYER, fake1C, id, ORG, SERVICE, type Row } from "./support/fake-1c.js";
 
 /**
@@ -194,6 +194,30 @@ const UPD = "write.document.update_document_lines";
 const ES = "Document_ПоступлениеТоваровУслуг";
 
 describe("update_document_lines: analytics (точечная правка существующих строк)", () => {
+  it("правит одну строку в полном снимке и замечает чужую запись во время подбора аналитики", async () => {
+    const f = setup();
+    const doc = f.store[ES]![0]!;
+    const [row] = doc.Услуги as Row[];
+    doc.Услуги = [row, { ...row, LineNumber: 2, Содержание: "Other" }];
+    doc.DataVersion = "AAAAAAAAAAA=";
+    const http = vi.mocked(f.conn.client.request).getMockImplementation()!;
+    vi.mocked(f.conn.client.request).mockImplementation(async (...args) => {
+      if (args[1] === "PATCH") doc.DataVersion = "AAAAAAAAAAI=";
+      return http(...args);
+    });
+    const result = await f.call(UPD, {
+      entitySet: ES,
+      ref: DOC,
+      analytics: [{ lineNumber: 1, costArticle: "104" }],
+      confirm: true,
+    });
+    expect(result.structuredContent).toMatchObject({ outcome: "applied_with_conflict" });
+    expect(f.patches[0]!.body.Услуги).toMatchObject([
+      { LineNumber: 1, СубконтоЗатратБУ1: ART_LOAN },
+      { LineNumber: 2, Содержание: "Other", СубконтоЗатратБУ1: row!.СубконтоЗатратБУ1 },
+    ]);
+  });
+
   it("статья по коду 104 и контрагент по названию → слоты БУ с _Type; остальное в строке и сумма не меняются", async () => {
     const { call, posts } = setup();
     const res = (await call(UPD, {

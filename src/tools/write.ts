@@ -661,7 +661,7 @@ async function getDocInfo(
 ): Promise<{
   orgKey: string;
   posted: boolean;
-  lines: GoodsLine[];
+  snapshot: ODataEntity;
   section: Section;
   otherTotal: number;
   counterparty?: string | undefined;
@@ -681,7 +681,7 @@ async function getDocInfo(
   return {
     orgKey: String(doc["Организация_Key"] ?? ""),
     posted: doc["Posted"] === true,
-    lines: sectionRows(doc, section).map(lineFromRow),
+    snapshot: doc,
     section,
     otherTotal: rowsSum(sectionRows(doc, otherSection(section))),
     counterparty: refOrUndefined(doc["Контрагент_Key"]),
@@ -820,16 +820,23 @@ async function buildSectionRows(
   orgKey: string,
   lines: GoodsLine[],
   section: Section,
+  kept: ODataEntity[] = [],
 ): Promise<{ rows: Array<Record<string, unknown>>; total: number } | undefined> {
+  // Сохранённые строки не пересчитываем. В них могут быть ручные скидки, НДС и свои счета.
+  const finish = (added: ODataEntity[]) => {
+    const rows = [...kept, ...added].map(rawRowForPatch);
+    return { rows, total: rowsSum(rows) };
+  };
   const inList = (arr: readonly string[]): boolean => arr.includes(entitySet);
   if (inList(DOCUMENTS.customerInvoice)) {
     const rows = buildInvoiceRows(lines);
-    return { rows, total: rowsTotal(rows) };
+    return finish(rows);
   }
   if (inList(DOCUMENTS.servicesAct)) {
+    if (!lines.length) return finish([]);
     const { lineAccountsFor } = await goodsAccounts(conn, orgKey, lines, "service");
     const rows = buildGoodsRows(lines, lineAccountsFor);
-    return { rows, total: rowsTotal(rows) };
+    return finish(rows);
   }
   // Реализация/поступление и возвраты: возврат покупателя считается как реализация
   // (Дт 90/62), возврат поставщику — как поступление (Дт 41/19).
@@ -841,11 +848,13 @@ async function buildSectionRows(
   ) {
     const sale = inList(DOCUMENTS.sales) || inList(DOCUMENTS.returnFromCustomer);
     const kind = sale ? (section === "Услуги" ? "service" : "shipment") : "purchase";
+    if (!lines.length) return finish([]);
     const { lineAccountsFor } = await goodsAccounts(conn, orgKey, lines, kind);
     const rows = buildGoodsRows(lines, lineAccountsFor);
-    return { rows, total: rowsTotal(rows) };
+    return finish(rows);
   }
   if (inList(DOCUMENTS.surplus) || inList(DOCUMENTS.writeoff) || inList(DOCUMENTS.transfer)) {
+    if (!lines.length) return finish([]);
     const lineAcc = await goodsOnlyAccounts(conn, orgKey, lines);
     const withSum = !inList(DOCUMENTS.transfer); // у перемещения в ТЧ нет суммы
     const rows = lines.map((l, i) =>
@@ -860,7 +869,7 @@ async function buildSectionRows(
         ...lineAcc(l.nomenclatureRef),
       }),
     );
-    return { rows, total: rowsTotal(rows) };
+    return finish(rows);
   }
   return undefined;
 }
@@ -1052,7 +1061,7 @@ const lineAnalyticsEdit = z.object({
 function rawRowForPatch(r: Record<string, unknown>, i: number): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(r)) {
-    if (k === "Ref_Key" || k.includes("@") || k.startsWith("odata.")) continue;
+    if (k === "Ref_Key" || k === "DataVersion" || k.includes("@") || k.startsWith("odata.")) continue;
     out[k] = v;
   }
   out["LineNumber"] = i + 1;
@@ -1489,14 +1498,15 @@ export async function patchOrPreview(
   fields: Record<string, unknown>,
   confirm: boolean,
   notes?: string[],
+  snapshot?: ODataEntity,
 ) {
   const guid = ref.replace(/[{}']/g, "");
   const extra = notes?.length ? { notes } : {};
   if (!confirm) {
     // «Было» для changes: одно чтение документа; не читается — предпросмотр без changes.
-    const before = await conn.client
-      .getEntity(`${entitySet}(guid'${guid}')?$format=json`)
-      .catch(() => undefined);
+    const before =
+      snapshot ??
+      (await conn.client.getEntity(`${entitySet}(guid'${guid}')?$format=json`).catch(() => undefined));
     const view = await buildPreviewView(conn, entitySet, fields, { before }).catch(() => undefined);
     return ok({
       dryRun: true,
@@ -1510,7 +1520,11 @@ export async function patchOrPreview(
         : `Предпросмотр. ВНИМАНИЕ: ${notWritableMessage(conn.cfg)}`,
     });
   }
-  const updated = await conn.client.patch<ODataEntity>(`${entitySet}(guid'${guid}')?$format=json`, fields);
+  const updated = await conn.client.patch<ODataEntity>(
+    `${entitySet}(guid'${guid}')?$format=json`,
+    fields,
+    snapshot,
+  );
   return ok({
     updated: true,
     database: conn.cfg.name,
@@ -1524,8 +1538,7 @@ export async function patchOrPreview(
 /**
  * Правка строк документа, которую нельзя слепо повторять (добавление/удаление строки:
  * инструмент заново читает документ, и повтор добавил бы ещё одну строку или удалил соседнюю).
- * Подтверждение идёт через журнал операций; для сверки после таймаута в журнал пишется число
- * строк до записи и ожидаемое после.
+ * В журнале сохраняются версия и хеши ожидаемых полей, в том числе всех строк.
  */
 async function patchLinesOrPreview(
   conn: Connection,
@@ -1534,14 +1547,15 @@ async function patchLinesOrPreview(
   fields: Record<string, unknown>,
   confirm: boolean,
   check: { section: string; before: number; expected: number },
+  snapshot: ODataEntity,
   notes?: string[],
 ) {
   const guid = ref.replace(/[{}']/g, "");
-  const key = { ref: guid };
+  const key = { ref: guid, ...(snapshot.DataVersion ? { version: snapshot.DataVersion } : {}) };
   const extra = notes?.length ? { notes } : {};
   if (!confirm) {
     await conn.client.prepareCreate(entitySet, key, { withRefKey: false });
-    return patchOrPreview(conn, entitySet, ref, fields, false, notes);
+    return patchOrPreview(conn, entitySet, ref, fields, false, notes, snapshot);
   }
   const updated = await conn.client.patchOnce<ODataEntity>(
     `${entitySet}(guid'${guid}')?$format=json`,
@@ -1549,6 +1563,7 @@ async function patchLinesOrPreview(
     entitySet,
     key,
     { kind: "lineCount", ref: guid, ...check },
+    snapshot,
   );
   return ok({
     updated: true,
@@ -1827,7 +1842,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         // Совместимость со старыми записями без версии и хешей полей.
         if (entry.check?.kind === "lineCount") {
           const { ref, before, expected } = entry.check;
-          const count = (await getDocInfo(conn, entry.entitySet, ref)).lines.length;
+          const count = (await getDocInfo(conn, entry.entitySet, ref)).rawRows.length;
           if (count === expected && count !== before) {
             await conn.client.reconcileOperation(operationId, { Ref_Key: ref });
             return ok({
@@ -3117,6 +3132,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           { [info.section]: rows, ...(total === undefined ? {} : { СуммаДокумента: total }) },
           confirm,
           notes,
+          info.snapshot,
         );
       }),
   );
@@ -3479,8 +3495,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           conn,
           entitySet,
           info.orgKey,
-          [...info.lines, line],
+          [line],
           info.section,
+          info.rawRows,
         );
         if (!built)
           return fail(
@@ -3495,7 +3512,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           // Вторая ТЧ остаётся как есть, но в сумму документа входит.
           { [info.section]: rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
           confirm,
-          { section: info.section, before: info.lines.length, expected: info.lines.length + 1 },
+          { section: info.section, before: info.rawRows.length, expected: info.rawRows.length + 1 },
+          info.snapshot,
           notes,
         );
       }),
@@ -3622,11 +3640,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         ensurePublished(await conn.available(), entitySet);
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
         if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
-        if (lineNumber > info.lines.length) return fail(`В документе всего ${info.lines.length} строк(и).`);
-        const kept = info.lines.filter((_, i) => i + 1 !== lineNumber);
+        if (lineNumber > info.rawRows.length)
+          return fail(`В документе всего ${info.rawRows.length} строк(и).`);
+        const kept = info.rawRows.filter((_, i) => i + 1 !== lineNumber);
         if (kept.length === 0)
           return fail("Нельзя удалить последнюю строку — в документе должна остаться хотя бы одна позиция.");
-        const built = await buildSectionRows(conn, entitySet, info.orgKey, kept, info.section);
+        const built = await buildSectionRows(conn, entitySet, info.orgKey, [], info.section, kept);
         if (!built)
           return fail(
             "Поддерживаются: счёт, поступление/реализация, акт услуг, возвраты, перемещение, оприходование, списание.",
@@ -3638,7 +3657,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           // Вторая ТЧ остаётся как есть, но в сумму документа входит.
           { [info.section]: built.rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
           confirm,
-          { section: info.section, before: info.lines.length, expected: kept.length },
+          { section: info.section, before: info.rawRows.length, expected: kept.length },
+          info.snapshot,
         );
       }),
   );

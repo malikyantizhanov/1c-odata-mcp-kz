@@ -72,6 +72,13 @@ export const RU_KPP_SUPPLIER = "773401001";
  * только те, что читают/пишут 18 инструментов и правки строк (write.ts).
  */
 export function ruStore(): Store {
+  // Счета сохранённых строк входят в снимок документа для правки.
+  const savedAccounts = {
+    СчетУчета_Key: id(540),
+    СчетДоходов_Key: id(550),
+    СчетРасходов_Key: id(551),
+    СчетУчетаНДСПоРеализации_Key: id(552),
+  };
   const chart = (n: number, code: string): Row => ({
     Ref_Key: id(540 + n),
     Code: code,
@@ -228,6 +235,7 @@ export function ruStore(): Store {
         СуммаДокумента: 3000,
         Товары: [
           {
+            ...savedAccounts,
             LineNumber: 1,
             Номенклатура_Key: RU_GOODS,
             Количество: 2,
@@ -237,6 +245,7 @@ export function ruStore(): Store {
             СтавкаНДС: "НДС20",
           },
           {
+            ...savedAccounts,
             LineNumber: 2,
             Номенклатура_Key: RU_GOODS,
             Количество: 1,

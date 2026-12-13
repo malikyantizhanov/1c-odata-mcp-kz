@@ -1902,7 +1902,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           return ok({
             ...common,
             status: "prepared",
-            note: "Предпросмотр был, подтверждение не отправлялось.",
+            ...(entry.version === 1
+              ? {
+                  needsNewCard: true,
+                  note: "Старый формат журнала. Нужен новый предпросмотр с новым operationId.",
+                }
+              : { note: "Предпросмотр был, подтверждение не отправлялось." }),
           });
         }
         if (entry.state === "rejected") {

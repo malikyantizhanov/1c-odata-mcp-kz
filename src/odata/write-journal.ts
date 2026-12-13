@@ -92,7 +92,8 @@ export class WriteOperationJournal {
     if (found) this.checkedMissing.delete(id);
     else this.checkedMissing.add(id);
   }
-  private static readonly sent = new Map<string, JournalEntry>();
+  // У двух подключений к одной публикации могут быть разные каталоги и ключи снимков.
+  private static readonly sent = new Map<string, { entry: JournalEntry; journal: WriteOperationJournal }>();
 
   constructor(rootDirectory: string, database: string, baseUrl: string) {
     const namespace = createHash("sha256").update(`${database}\n${baseUrl}`).digest("hex").slice(0, 24);
@@ -198,7 +199,8 @@ export class WriteOperationJournal {
       if (!file.endsWith(".json") || !OPERATION_ID_RE.test(id) || this.closed.has(id)) continue;
       const entry = await this.scanEntry(id);
       if (!entry) continue;
-      if (entry.state === "executing" || entry.state === "outcome_unknown") sent.set(prefix + id, entry);
+      if (entry.state === "executing" || entry.state === "outcome_unknown")
+        sent.set(prefix + id, { entry, journal: this });
       else {
         // Один каталог может быть снимком другого: prepared не доказывает, что запрос соседа не ушёл.
         if (entry.state !== "prepared") {
@@ -208,7 +210,7 @@ export class WriteOperationJournal {
       }
     }
     const pending: JournalEntry[] = [];
-    for (const [key, entry] of sent) {
+    for (const [key, { entry }] of sent) {
       if (!entry.series && Date.now() - Date.parse(entry.updatedAt) > UNCERTAIN_RETENTION_MS)
         sent.delete(key);
       else if (key.startsWith(prefix)) pending.push(entry);
@@ -331,6 +333,14 @@ export class WriteOperationJournal {
           "У старой операции импорта неизвестен исход. Сначала сверьте в 1С операцию " + e.operationId + ".",
         );
       if (!match) continue;
+      if (e.version === 2) {
+        try {
+          const owner = WriteOperationJournal.sent.get(this.namespace + "/" + e.operationId)?.journal ?? this;
+          await owner.command(e);
+        } catch (error) {
+          throw this.unknownResult(e.operationId, error);
+        }
+      }
       const checkedBefore = this.checkedMissing.has(e.operationId);
       const found = await reconcile(e);
       if (found) {
@@ -579,7 +589,7 @@ export class WriteOperationJournal {
       };
       await this.replace(entry);
       const pendingKey = this.namespace + "/" + operationId;
-      WriteOperationJournal.sent.set(pendingKey, entry);
+      WriteOperationJournal.sent.set(pendingKey, { entry, journal: this });
       this.checkedMissing.delete(operationId);
       requestStarted = true;
 
@@ -631,7 +641,7 @@ export class WriteOperationJournal {
           WriteOperationJournal.sent.delete(pendingKey);
           throw cause;
         }
-        WriteOperationJournal.sent.set(pendingKey, failed);
+        WriteOperationJournal.sent.set(pendingKey, { entry: failed, journal: this });
         if (review) throw cause;
         throw this.unknownResult(operationId, cause);
       }
@@ -944,7 +954,7 @@ export class WriteOperationJournal {
       return entry;
     } catch {
       throw new InputError(
-        `Запись operationId ${operationId} в локальном журнале повреждена. Повторная отправка заблокирована; проверьте базу 1С вручную.`,
+        `Запись operationId ${operationId} в локальном журнале повреждена. Повторная отправка заблокирована. Сверьте запись в 1С перед новым предпросмотром.`,
       );
     }
   }

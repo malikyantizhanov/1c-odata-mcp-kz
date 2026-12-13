@@ -1,5 +1,6 @@
 import { InputError } from "../errors.js";
-import { importFactFields } from "../odata/write-journal.js";
+import { UncertainWrite } from "../odata/errors.js";
+import { canRetryUnsent, importFactFields } from "../odata/write-journal.js";
 import { importEntities } from "../tools/import-state.js";
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -313,9 +314,26 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
             if (!args.confirm) return reviewPreview(token, false, () => cb(args, extra));
             const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
             const entry = await conn.client.operationEntry?.(token);
-            if (entry?.state === "prepared" || entry?.errorKind === "request_not_forwarded") {
-              const checked = await reviewPreview(token, true, () => cb({ ...args, confirm: false }, extra));
-              if (checked.isError) return checked;
+            // После обрыва сначала работает сверка выше. Если объект ещё не найден,
+            // перед повторным POST с прежней ссылкой снова проверяем согласие.
+            const retry =
+              entry?.state === "outcome_unknown" &&
+              entry.refKey &&
+              !entry.importKey &&
+              !entry.review &&
+              name !== "write.warehouse.create_kitting_edvs";
+            if (entry && (entry.state === "prepared" || canRetryUnsent(entry) || retry)) {
+              const checked = await guard(name, () =>
+                reviewPreview(token, true, () => cb({ ...args, confirm: false }, extra)),
+              );
+              if (checked.isError) {
+                if (retry)
+                  throw new UncertainWrite(
+                    token,
+                    "Не удалось повторно подтвердить исходный снимок. Сверьте предыдущую попытку в 1С.",
+                  );
+                return checked;
+              }
             }
             return cb(args, extra);
           });

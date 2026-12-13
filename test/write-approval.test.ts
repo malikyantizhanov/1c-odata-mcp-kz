@@ -159,44 +159,52 @@ it.each(["bik", "owner", "main", "same"])("bank before confirm %s", async (mode)
   }
 });
 
-it.each(["response", "lost", "unchanged"])("makeMain if 1C persisted another owner, %s", async (mode) => {
-  const store = baseStore();
-  const bank = store.Catalog_Банки![0]!;
-  bank.IsFolder = false;
-  const owner = store.Catalog_Контрагенты![0]!;
-  owner.ОсновнойБанковскийСчет_Key = id(400);
-  const other = id(995);
-  store.Catalog_Контрагенты!.push({ ...owner, Ref_Key: other, Description: "Другой контрагент" });
-  const f = fake1C({ store });
-  const tool = "write.counterparty.create_bank_account";
-  const input = { ownerRef: BUYER, accountNumber: "TEST-02", bik: bank.БИК, makeMain: true };
-  const plan = await f.call(tool, input);
-  expect(plan.isError).toBeFalsy();
-  const request = vi.mocked(f.conn.client.request);
-  const send = request.getMockImplementation()!;
-  request.mockImplementation(async (...req) => {
-    const result = await send(...req);
-    if (req[1] === "POST" && mode !== "unchanged") {
-      const saved = store.Catalog_БанковскиеСчета!.at(-1)!;
-      saved.Owner = other;
-      if (mode === "lost") throw new ODataError({ kind: "timeout", message: "response lost" });
-      return { ...saved };
+it.each(["response", "short", "lost", "unchanged"])(
+  "makeMain if 1C persisted another owner, %s",
+  async (mode) => {
+    const store = baseStore();
+    const bank = store.Catalog_Банки![0]!;
+    bank.IsFolder = false;
+    const owner = store.Catalog_Контрагенты![0]!;
+    owner.ОсновнойБанковскийСчет_Key = id(400);
+    const other = id(995);
+    store.Catalog_Контрагенты!.push({ ...owner, Ref_Key: other, Description: "Другой контрагент" });
+    const f = fake1C({ store });
+    const tool = "write.counterparty.create_bank_account";
+    const input = { ownerRef: BUYER, accountNumber: "TEST-02", bik: bank.БИК, makeMain: true };
+    const plan = await f.call(tool, input);
+    expect(plan.isError).toBeFalsy();
+    const request = vi.mocked(f.conn.client.request);
+    const send = request.getMockImplementation()!;
+    request.mockImplementation(async (...req) => {
+      const result = await send(...req);
+      if (req[1] === "POST" && mode !== "unchanged") {
+        const saved = store.Catalog_БанковскиеСчета!.at(-1)!;
+        saved.Owner = other;
+        if (mode === "lost") throw new ODataError({ kind: "timeout", message: "response lost" });
+        if (mode === "short") return { Ref_Key: saved.Ref_Key };
+        return { ...saved };
+      }
+      return result;
+    });
+    const r = await f.call(tool, {
+      ...input,
+      confirm: true,
+      operationId: plan.structuredContent!.operationId,
+    });
+    expect(f.posts).toHaveLength(1);
+    const actual = store.Catalog_БанковскиеСчета!.at(-1)!;
+    expect(actual.Owner).toBe(mode === "unchanged" ? BUYER : other);
+    if (mode === "unchanged") {
+      expect(owner.ОсновнойБанковскийСчет_Key).toBe(actual.Ref_Key);
+      expect(r.isError).toBeFalsy();
+    } else {
+      expect(owner.ОсновнойБанковскийСчет_Key, JSON.stringify(r.structuredContent)).toBe(id(400));
+      expect(f.patches).toHaveLength(0);
+      expect(r.isError).toBe(true);
     }
-    return result;
-  });
-  const r = await f.call(tool, { ...input, confirm: true, operationId: plan.structuredContent!.operationId });
-  expect(f.posts).toHaveLength(1);
-  const actual = store.Catalog_БанковскиеСчета!.at(-1)!;
-  expect(actual.Owner).toBe(mode === "unchanged" ? BUYER : other);
-  if (mode === "unchanged") {
-    expect(owner.ОсновнойБанковскийСчет_Key).toBe(actual.Ref_Key);
-    expect(r.isError).toBeFalsy();
-  } else {
-    expect(owner.ОсновнойБанковскийСчет_Key, JSON.stringify(r.structuredContent)).toBe(id(400));
-    expect(f.patches).toHaveLength(0);
-    expect(r.isError).toBe(true);
-  }
-});
+  },
+);
 
 const esfRef = id(604),
   invoiceRef = id(605);
@@ -282,4 +290,55 @@ it.each([
     );
     expect(result.isError).toBe(true);
   }
+});
+
+it("не затирает смену основного счёта во время POST", async () => {
+  const f = fake1C();
+  const owner = f.store.Catalog_Контрагенты![0]!;
+  const bank = f.store.Catalog_Банки![0]!;
+  bank.IsFolder = false;
+  const tool = "write.counterparty.create_bank_account";
+  const input = { ownerRef: BUYER, accountNumber: "TEST-04", bik: bank.БИК, makeMain: true };
+  const plan = await f.call(tool, input);
+  const request = vi.mocked(f.conn.client.request),
+    run = request.getMockImplementation()!;
+  request.mockImplementation(async (...args) => {
+    const out = await run(...args);
+    if (args[1] === "POST") owner.ОсновнойБанковскийСчет_Key = id(404);
+    return out;
+  });
+  const result = await f.call(tool, {
+    ...input,
+    operationId: plan.structuredContent!.operationId,
+    confirm: true,
+  });
+  expect(f.posts).toHaveLength(1);
+  expect(f.patches).toHaveLength(0);
+  expect(owner.ОсновнойБанковскийСчет_Key).toBe(id(404));
+  expect(result.structuredContent).toMatchObject({
+    unknown: true,
+    incomplete: true,
+    savedRef: f.posts[0]!.body.Ref_Key,
+  });
+});
+
+it("после таймаута повторный POST тоже требует прежних реквизитов владельца", async () => {
+  const f = fake1C();
+  const bank = f.store.Catalog_Банки![0]!;
+  bank.IsFolder = false;
+  const tool = "write.counterparty.create_bank_account";
+  const input = { ownerRef: BUYER, accountNumber: "TEST-05", bik: bank.БИК, makeMain: true };
+  const plan = await f.call(tool, input);
+  const confirm = () =>
+    f.call(tool, { ...input, operationId: plan.structuredContent!.operationId, confirm: true });
+  f.failOn(() => new ODataError({ kind: "timeout", message: "lost" }));
+  expect((await confirm()).structuredContent?.unknown).toBe(true);
+  f.failOn(() => undefined);
+  f.store.Catalog_Контрагенты![0]!.ОсновнойБанковскийСчет_Key = id(409);
+  expect((await confirm()).structuredContent).toMatchObject({
+    unknown: true,
+    operationId: plan.structuredContent!.operationId,
+  });
+  expect(f.posts).toHaveLength(0);
+  expect(f.patches).toHaveLength(0);
 });

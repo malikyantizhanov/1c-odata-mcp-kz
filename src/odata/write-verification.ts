@@ -158,11 +158,18 @@ export function commandDifferences(entitySet: string, command: Row, actual: Row,
           const rowType = property?.type?.match(/Collection\((?:[^.]+\.)?([^)]+)\)/)?.[1];
           const fields =
             metadata?.entities.get(section) ?? (rowType ? metadata?.entities.get(rowType) : undefined);
-          const sample = shape[name] as Row[] | undefined;
+          const sample = Array.isArray(shape[name]) ? (shape[name] as Row[]) : [];
+          const byNumber = new Map(sample.map((row) => [String(row?.LineNumber), row]));
           return [
             name,
             value.map((item, i) =>
-              normalize(item ?? {}, section, fields?.properties ?? [], submitted, sample?.[i] ?? {}),
+              normalize(
+                item ?? {},
+                section,
+                fields?.properties ?? [],
+                submitted,
+                (item?.LineNumber == null ? sample[i] : byNumber.get(String(item.LineNumber))) ?? {},
+              ),
             ),
           ];
         }
@@ -331,8 +338,12 @@ export async function verifiedWrite<T>({
   let actual = returned;
   if (lost || action || !returned || (v !== undefined && next === undefined))
     actual = await read().catch(() => undefined);
-  else if (v !== undefined && next !== undefined && next > v + 1n) {
-    // Даже при недоступном GET скачок уже доказан ответом PATCH.
+  else if (
+    v !== undefined &&
+    next !== undefined &&
+    (next > v + 1n || (next === v + 1n && Object.keys(fields).some((name) => !Object.hasOwn(returned, name))))
+  ) {
+    // Короткий ответ дополняем чтением. При недоступном GET сохраняем версию из PATCH.
     const current = await read().catch(() => undefined);
     if (current && (counter(current.DataVersion) ?? 0n) >= next) actual = current;
   }

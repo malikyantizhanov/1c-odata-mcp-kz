@@ -3131,6 +3131,9 @@ describe("Запись и восстановление СНТ", () => {
         const initial = JSON.parse(await readFile(path, "utf8"));
         // ed63eda regarded every 429, and "Ответ на запрос не был передан клиенту" in 502,
         // as a definitive rejection. Its journal did not yet contain sourceHash/series.
+        initial.version = 1;
+        delete initial.command;
+        delete initial.viewHash;
         delete initial.sourceHash;
         delete initial.series;
         await writeFile(

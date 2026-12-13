@@ -76,16 +76,20 @@ export async function guard(toolName: string, fn: () => Promise<CallToolResult>)
       const result = await fn();
       const data = result.structuredContent;
       if (
-        !result.isError &&
         toolName.startsWith("write.") &&
         data &&
+        (!result.isError || data.unknown !== true) &&
         (data.outcome === "applied_with_conflict" ||
           data.outcome === "creation_conflict" ||
           data.outcome === "outcome_unknown" ||
           data.versionCheck === "unavailable" ||
           data.incomplete === true)
       )
-        return reviewResult(data);
+        return reviewResult(
+          result.isError && !data.problem && result.content[0]?.type === "text"
+            ? { ...data, problem: result.content[0].text }
+            : data,
+        );
       const report = writeReport();
       if (!report || result.isError || !result.structuredContent) return result;
       const structuredContent = { ...result.structuredContent, ...report };

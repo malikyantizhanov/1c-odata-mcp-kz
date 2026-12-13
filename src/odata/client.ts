@@ -18,6 +18,7 @@ import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.j
 import {
   currentCreateGuard,
   checkingPreview,
+  checkedView,
   stagePreview,
   bindEditPreview,
   currentWriteOperationId,
@@ -264,10 +265,11 @@ export class ODataClient {
     entitySet: string,
     payload: ODataEntity,
     findExisting?: () => Promise<ODataEntity | undefined>,
+    comparisonFields: (command: ODataEntity) => ODataEntity = (command) => command,
   ): Promise<T> {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
-    const send = async (refKey: string, command: ODataEntity, dependent = false): Promise<ODataEntity> => {
+    const send = async (refKey: string, command: ODataEntity, entry?: JournalEntry): Promise<ODataEntity> => {
       const guard = currentCreateGuard();
       if (guard) {
         try {
@@ -293,13 +295,23 @@ export class ODataClient {
             kind: "unknown",
             message: "1С ответила на создание без ссылки. Результат записи нужно сверить.",
           });
-        if (dependent) {
-          // Укороченный ответ не разрешает менять владельца без чтения всех реквизитов.
-          const actual = Object.keys(command).some((key) => !Object.hasOwn(created, key))
-            ? await this.readAssigned(entitySet, refKey)
-            : created;
-          if (!actual) throw new UnconfirmedCreate(entitySet, refKey, undefined);
-          verifyCreated(entitySet, refKey, command, actual, await this.metadata?.());
+        // Импорт ниже сверяет документ целиком с учётом источника. Для обычного POST
+        // проверяем возвращённые поля, перед зависимой записью обязательно читаем недостающие.
+        if (entry && !entry.importKey) {
+          const expected = comparisonFields(command);
+          const observed = Object.fromEntries(
+            Object.entries(expected).filter(([name]) => Object.hasOwn(created, name)),
+          );
+          const metadata = await this.metadata?.().catch(() => undefined);
+          verifyCreated(entitySet, refKey, observed, created, metadata);
+          if (
+            (entry.operationSteps?.length || guard) &&
+            Object.keys(observed).length !== Object.keys(expected).length
+          ) {
+            const actual = await this.readAssigned(entitySet, refKey);
+            if (!actual) throw new UnconfirmedCreate(entitySet, refKey, undefined);
+            verifyCreated(entitySet, refKey, expected, actual, metadata);
+          }
         }
         return created;
       } catch (error) {
@@ -314,7 +326,13 @@ export class ODataClient {
             throw new UnconfirmedCreate(entitySet, refKey, error);
           throw error;
         }
-        verifyCreated(entitySet, refKey, command, saved, await this.metadata?.().catch(() => undefined));
+        verifyCreated(
+          entitySet,
+          refKey,
+          comparisonFields(command),
+          saved,
+          await this.metadata?.().catch(() => undefined),
+        );
         noteReconciliation();
         return { ...saved, _create_reconciled: true };
       }
@@ -358,7 +376,7 @@ export class ODataClient {
                 verifyCreated(
                   entitySet,
                   refKey,
-                  command,
+                  comparisonFields(command),
                   actual,
                   await this.metadata?.().catch(() => undefined),
                 );
@@ -377,8 +395,7 @@ export class ODataClient {
                 throw new WriteNotSent("Предзаписная сверка не пройдена", { cause });
               }
             }
-            const created =
-              found ?? (await send(refKey, command, !!entry.operationSteps?.length || !!entry.edvsCatalog));
+            const created = found ?? (await send(refKey, command, entry));
             if (!entry.importKey) return created;
             const reconciled = created._create_reconciled === true;
             const existing = !!found || reconciled;
@@ -763,7 +780,7 @@ export class ODataClient {
     const outcome = await this.readImportOutcome(entry);
     if (!outcome) return undefined;
     if (outcome.problem) return { ...outcome.actual, _import_problem: outcome.problem };
-    if (await this.operationEntry(entry.operationId))
+    if (!checkingPreview() && (await this.operationEntry(entry.operationId)))
       await this.reconcileOperation(entry.operationId, outcome.actual);
     return outcome.actual;
   }
@@ -812,7 +829,15 @@ export class ODataClient {
       const path = entitySet + "(guid'" + ref + "')?$format=json";
       const fields = { [field]: savedRef };
       const before = await this.getEntity(path);
-      if (before[field] === savedRef) return;
+      if (before[field] === savedRef && !before.DeletionMark) return;
+      const owner = checkedView()?.owner as ODataEntity | undefined;
+      if (
+        before.DeletionMark ||
+        (owner && (before[field] !== owner.currentMain || before.DataVersion !== owner.dataVersion))
+      )
+        throw new InputError(
+          "Во время создания изменились владелец или его основной счёт. Проверьте сохранённую запись.",
+        );
       const id = currentWriteOperationId();
       if (id)
         await this.writeJournal.setStep(id, "makeMain", "executing", {

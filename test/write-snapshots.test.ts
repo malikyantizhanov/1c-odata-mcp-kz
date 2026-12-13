@@ -5,7 +5,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { importBase, receiptArgs } from "./support/snt-import.js";
 import { parseConfig } from "../src/config/env.js";
 import { WriteOperationJournal } from "../src/odata/write-journal.js";
-import { fingerprintWriteInput } from "../src/odata/write-operation-context.js";
+import { docDate } from "../src/odata/kz-time.js";
+import {
+  newCreateId,
+  withPreviewClock,
+  fingerprintWriteInput,
+} from "../src/odata/write-operation-context.js";
 import { baseStore, BUYER, fake1C, id, ruStore, RU_SALE_BASE, type Row } from "./support/fake-1c.js";
 
 async function legacyFile(f: ReturnType<typeof fake1C>, id: string) {
@@ -239,6 +244,10 @@ it.each(["folder", "import", "edit"])(
     expect(first.isError, JSON.stringify(first.content)).toBeFalsy();
     const operationId = String(first.structuredContent!.operationId);
     await legacyFile(f, operationId);
+    expect((await f.call("write.operation.status", { operationId })).structuredContent).toMatchObject({
+      status: "prepared",
+      needsNewCard: true,
+    });
     for (const confirm of [false, true]) {
       const attempt = await f.call(tool, { ...input, operationId, confirm });
       expect(attempt.isError, JSON.stringify(attempt.content)).toBe(true);
@@ -251,3 +260,18 @@ it.each(["folder", "import", "edit"])(
     expect(next.structuredContent!.operationId).not.toBe(operationId);
   },
 );
+
+it("параллельные подтверждения сохраняют время своего предпросмотра при переходе года", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-31T18:59:59.990Z") });
+  const first = newCreateId();
+  vi.setSystemTime(Date.now() + 61000);
+  const times = await Promise.all(
+    [first, newCreateId()].map((id) =>
+      withPreviewClock(id, async () => {
+        await Promise.resolve();
+        return docDate();
+      }),
+    ),
+  );
+  expect(times).toEqual(["2026-12-31T23:59:59", "2027-01-01T00:01:00"]);
+});

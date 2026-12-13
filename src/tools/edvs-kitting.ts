@@ -31,7 +31,7 @@ import {
 } from "./edvs-source.js";
 export { productSource } from "./edvs-source.js";
 import { catalogForDocument } from "./edvs-edit.js";
-import { WriteReview } from "../odata/write-verification.js";
+import { commandDifferences, WriteReview } from "../odata/write-verification.js";
 import { subOperationId } from "./quick-invoice.js";
 import { confirmField } from "./write.js";
 
@@ -109,26 +109,22 @@ async function ensureSource(conn: Connection, doc: Row, row: Row) {
   return saved.Ref_Key;
 }
 
-function checkSaved(doc: Row, plan: Plan) {
-  const matches = (saved: Row, expected: Row, skip: string[]) =>
-    Object.entries(expected).every(
-      ([k, v]) => skip.includes(k) || (typeof v === "boolean" ? saved[k] === v : str(saved[k]) === str(v)),
-    );
-  if (
-    doc.Posted !== false ||
-    doc.DeletionMark ||
-    !matches(doc, plan.document, ["Товары", "ИсходныеТовары"]) ||
-    ["Товары", "ИсходныеТовары"].some((table) => {
-      const actual = rows(doc[table]),
-        expected = rows(plan.document[table]);
-      return (
-        actual.length !== expected.length ||
-        expected.some(
-          (r, i) => !matches(actual[i]!, r, table === "Товары" ? ["ИсточникПроисхождения_Key"] : []),
-        )
-      );
-    })
-  )
+// При сохранении 1С может сама назначить источник изделия. Его реквизиты
+// проверяет linkedSource, а остальную команду сравниваем на общих основаниях.
+function draftFields(command: Row) {
+  return {
+    ...command,
+    Товары: rows(command.Товары).map((row) => {
+      const fields = { ...row };
+      delete fields.ИсточникПроисхождения_Key;
+      return fields;
+    }),
+  };
+}
+
+async function checkSaved(conn: Connection, doc: Row, plan: Plan) {
+  const expected = draftFields({ ...plan.document, Posted: false });
+  if (doc.DeletionMark || commandDifferences(EDVS, expected, doc, await conn.getMetadata()).length)
     throw new InputError("Записанный ЭДВС расходится с согласованной карточкой. Сверьте документ.");
 }
 
@@ -157,7 +153,7 @@ async function existingResult(conn: Connection, doc: Row, requireFilled = false)
 
 // При повторе перечитываем документ: бухгалтер мог открыть, изменить или провести его вручную.
 async function completeDraft(conn: Connection, doc: Row, req: Request, plan: Plan) {
-  checkSaved(doc, plan);
+  await checkSaved(conn, doc, plan);
   let product = rows(doc.Товары)[0]!;
   if (!ref(product.ИсточникПроисхождения_Key)) {
     const source = await ensureSource(conn, doc, product);
@@ -170,7 +166,7 @@ async function completeDraft(conn: Connection, doc: Row, req: Request, plan: Pla
       );
     doc = await getRow(conn, EDVS, str(doc.Ref_Key));
     if (doc.Posted) return existingResult(conn, doc, true);
-    checkSaved(doc, plan);
+    await checkSaved(conn, doc, plan);
     product = rows(doc.Товары)[0]!;
     if (!ref(product.ИсточникПроисхождения_Key)) {
       await conn.client.patch(
@@ -180,7 +176,7 @@ async function completeDraft(conn: Connection, doc: Row, req: Request, plan: Pla
       );
       doc = await getRow(conn, EDVS, str(doc.Ref_Key));
       if (doc.Posted) return existingResult(conn, doc, true);
-      checkSaved(doc, plan);
+      await checkSaved(conn, doc, plan);
     }
   }
   const source = await linkedSource(conn, doc);
@@ -207,7 +203,7 @@ class ChangedEdvs extends InputError {
   }
 }
 
-function changedDraft(doc: Row, error: ChangedEdvs) {
+function changedDraft(doc: Row, error: ChangedEdvs, catalogUpdates: string[]) {
   return {
     ...fail(
       "Черновик ЭДВС " +
@@ -221,6 +217,7 @@ function changedDraft(doc: Row, error: ChangedEdvs) {
       outcome: "incomplete",
       incomplete: true,
       savedRef: doc.Ref_Key,
+      ...(catalogUpdates.length ? { catalogUpdates } : {}),
       ...(error.freshPlan ? { currentPlan: error.freshPlan } : {}),
     },
   };
@@ -485,7 +482,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
         if (duplicate) return existingResult(conn, await getRow(conn, EDVS, str(duplicate.Ref_Key)));
       } catch (error) {
         if (!(error instanceof ChangedEdvs)) throw error;
-        return changedDraft(doc, error);
+        return changedDraft(doc, error, written);
       }
   } else {
     if (entry.state === "succeeded")
@@ -505,11 +502,12 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
         hash,
         async () => {
           if (attempt !== op) await conn.client.prepareCreate(EDVS, body, { refKey: key });
-          return conn.client.create(EDVS, body);
+          return conn.client.create(EDVS, body, undefined, draftFields);
         },
         beforeCreate,
       );
     } catch (error) {
+      if (error instanceof WriteReview) throw error;
       const visible = await lookup(key);
       if (!visible) {
         if (error instanceof ODataError && error.cause instanceof ChangedEdvs)
@@ -548,7 +546,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     if (live.Posted) return manuallyPosted(await getRow(conn, EDVS, key));
     if (entry.edvsCatalog?.length && plan.catalogChanges?.length) {
       const saved = await getRow(conn, EDVS, key);
-      checkSaved(saved, plan);
+      await checkSaved(conn, saved, plan);
       await linkedSource(conn, saved);
       await fillCatalog(conn, plan.catalogChanges, written, op);
       const final = await lookup(key);
@@ -585,7 +583,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     } catch (readError) {
       if (readError instanceof DuplicateEdvs) throw new DuplicateEdvs(readError.message + receipt());
     }
-    if (error instanceof ChangedEdvs) return changedDraft(doc, error);
+    if (error instanceof ChangedEdvs) return changedDraft(doc, error, written);
     if (error instanceof InvalidEdvsSource) throw error;
     const problem =
       error instanceof CatalogWriteError

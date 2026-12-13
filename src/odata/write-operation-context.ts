@@ -6,6 +6,7 @@ import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
 
 interface WriteOperationContext {
+  checkedView?: Record<string, unknown>;
   beforeCreate?: () => Promise<ODataEntity | undefined>;
   operationId: string;
   requestHash: string;
@@ -65,6 +66,10 @@ export function withWriteOperation<T>(
   beforeCreate?: WriteOperationContext["beforeCreate"],
 ): Promise<T> {
   return operationContext.run({ operationId, requestHash, beforeCreate }, fn);
+}
+
+export function checkedView() {
+  return operationContext.getStore()?.checkedView;
 }
 
 export function currentCreateGuard() {
@@ -145,6 +150,8 @@ export async function reviewPreview(id: string, checking: boolean, build: () => 
     // operationId назначается обёрткой после построения карточки. Время измерения не часть согласия.
     const viewHash = fingerprintWriteInput("preview", { ...result.structuredContent, elapsedMs: undefined });
     await capture.finish(viewHash);
+    const operation = operationContext.getStore();
+    if (checking && operation) operation.checkedView = result.structuredContent;
     await capture.afterSave?.();
     return result;
   });

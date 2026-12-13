@@ -14,7 +14,7 @@ import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { confirmField, createOrPreview, patchLinesOrPreview, resolveOrg } from "./write.js";
 import { isKazakhstan } from "./write-kz.js";
-import { fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
+import { changedSlotAccount, fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
 import { fillSettlementRates } from "./settlement-rate.js";
 import { fillLineUnits } from "./line-units.js";
 import { payrollSumNotes } from "./payroll-sums.js";
@@ -445,7 +445,8 @@ function keepRowColumns(
           k === "Ref_Key" ||
           (recalculate && ROW_TOTALS.has(k)) ||
           k.includes("@") ||
-          supplied.has(k)
+          supplied.has(k) ||
+          changedSlotAccount(k, prev, row)
         )
           continue;
         if (k.endsWith("_Type") && supplied.has(k.slice(0, -5))) continue;

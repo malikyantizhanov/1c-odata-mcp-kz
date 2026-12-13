@@ -326,6 +326,16 @@ const subcontoAccount = (field: string): { account: string; stage: Stage; index:
   return { account: `Счет${m[1]}_Key`, stage: m[1]!.endsWith("НУ") ? "НУ" : "БУ", index: Number(m[2]) };
 };
 
+/** При смене счёта даже одноимённые слоты могут относиться к другим справочникам. */
+export function changedSlotAccount(field: string, before: ODataEntity, patch: ODataEntity): boolean {
+  const slot = subcontoAccount(field.replace(/_Type$/, ""));
+  return (
+    !!slot &&
+    Object.hasOwn(patch, slot.account) &&
+    !sameReferenceValue(before[slot.account], patch[slot.account])
+  );
+}
+
 /** При очистке слота его вид нельзя определить по пустой ссылке. Берём тип из того же
  * снимка документа, пока счёт не изменился. Явный выбор типа всегда важнее. */
 export function retainEmptyTypes(before: ODataEntity, patch: ODataEntity): void {
@@ -333,15 +343,13 @@ export function retainEmptyTypes(before: ODataEntity, patch: ODataEntity): void 
     if (!isEmptyReferenceValue(value)) continue;
     const key = field + "_Type";
     const type = before[key];
-    if (Object.hasOwn(patch, key) || typeof type !== "string" || !isReferenceType(type)) continue;
-    const slot = subcontoAccount(field);
-    if (
-      slot &&
-      Object.hasOwn(patch, slot.account) &&
-      !sameReferenceValue(before[slot.account], patch[slot.account])
-    )
+    if (Object.hasOwn(patch, key) || typeof type !== "string" || changedSlotAccount(field, before, patch))
       continue;
-    if (slot || isEmptyReferenceValue(before[field])) patch[key] = type;
+    if (
+      type === "Edm.String" ||
+      (isReferenceType(type) && (subcontoAccount(field) || isEmptyReferenceValue(before[field])))
+    )
+      patch[key] = type;
   }
 }
 

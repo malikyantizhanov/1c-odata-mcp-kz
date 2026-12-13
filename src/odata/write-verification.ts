@@ -44,6 +44,15 @@ class CalendarDay {
 
 function digest(value: unknown, expected?: string): string {
   // При отложенной сверке PATCH доступен только отпечаток. Старые отпечатки остаются точными.
+  // У Edm.String формат GUID, скобки и регистр являются частью текста.
+  // Новый префикс сохраняет совместимость со старыми отпечатками журнала.
+  if (expected?.startsWith("text:"))
+    return (
+      "text:" +
+      createHash("sha256")
+        .update(JSON.stringify([typeof value, value]))
+        .digest("hex")
+    );
   if (expected?.startsWith("day:")) value = CalendarDay.from(value);
   if (value instanceof CalendarDay) return "day:" + digest(value.day);
   const text = value !== null && typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -82,7 +91,12 @@ function comparisonEntries(fields: object) {
 
 export function expectedFields(fields: object): ExpectedFields {
   return Object.fromEntries(
-    comparisonEntries(fields).map(([k, v]) => [k, Array.isArray(v) ? v.map(expectedFields) : digest(v)]),
+    comparisonEntries(fields).map(([k, v]) => [
+      k,
+      Array.isArray(v)
+        ? v.map(expectedFields)
+        : digest(v, (fields as Row)[k + "_Type"] === "Edm.String" ? "text:" : undefined),
+    ]),
   );
 }
 

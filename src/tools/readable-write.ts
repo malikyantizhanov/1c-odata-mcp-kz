@@ -171,7 +171,18 @@ export async function fromReadable(
     for (const [i, row] of rows.entries()) {
       const r: Record<string, Scalar> = {};
       for (const [name, value] of Object.entries(row)) {
-        if (name === "line_number") continue; // номер строки проставляется сам
+        if (name === "line_number" || name === "LineNumber") {
+          if (
+            Object.hasOwn(r, "LineNumber") ||
+            !["string", "number"].includes(typeof value) ||
+            !/^[1-9][0-9]*$/.test(String(value)) ||
+            !Number.isSafeInteger(Number(value))
+          )
+            throw new InputError(ru + ": неверный или повторяющийся исходный номер строки.");
+          // Только для выбора прежних колонок. В новой таблице номера идут по порядку.
+          r.LineNumber = value as string | number;
+          continue;
+        }
         await field(conn, rm, name, value, `${ru}, строка ${i + 1}`, r, ROW_FROM, ctx, row);
       }
       outTables[ru].push(r);

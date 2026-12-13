@@ -642,15 +642,15 @@ export function fake1C(
   const origSend = rawSend.send.bind(conn.client);
   vi.spyOn(rawSend, "send").mockImplementation(async (url: string, init?: RequestInit) => {
     const act = /([^/()]+)\(guid'([^']+)'\)\/(Post|Unpost)$/.exec(
-      decodeURIComponent(String(url).split("?")[0]),
+      decodeURIComponent(String(url).split("?")[0]!),
     );
     if (!act) return origSend(url, init as RequestInit);
     const [, set, ref, actionName] = act;
-    const row = (store[set] ?? []).find(
+    const row = (store[set!] ?? []).find(
       (r) =>
         String(r["Ref_Key"] ?? "")
           .replace(/[{}]/g, "")
-          .toLowerCase() === ref.toLowerCase(),
+          .toLowerCase() === ref!.toLowerCase(),
     );
     if (!row) return { ok: false, status: 404, text: async () => "" } as Response;
     advance(row);

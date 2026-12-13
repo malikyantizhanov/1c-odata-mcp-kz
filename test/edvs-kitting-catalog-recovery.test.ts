@@ -48,7 +48,8 @@ it.each(["opaque", "second"])(
     const http = vi.mocked(f.conn.client.request);
     const perform = http.getMockImplementation()!;
     http.mockImplementation(async (...params) => {
-      if (params[1] === "PATCH" && params[0].includes(part.Ref_Key)) part.DataVersion = "AAAAAAAAAAE=";
+      if (params[1] === "PATCH" && params[0].includes(String(part.Ref_Key)))
+        part.DataVersion = "AAAAAAAAAAE=";
       return perform(...params);
     });
     const r = await f.call(WRITE, button);
@@ -106,7 +107,7 @@ it("если справочник отклонил второй реквизит
   const http = vi.mocked(f.conn.client.request);
   const original = http.getMockImplementation()!;
   http.mockImplementation(async (...params) => {
-    if (params[1] === "PATCH" && params[0].includes(ITEMS) && params[0].includes(part.Ref_Key)) {
+    if (params[1] === "PATCH" && params[0].includes(ITEMS) && params[0].includes(String(part.Ref_Key))) {
       throw new ODataError({ kind: "bad_request", status: 400, message: "1С отклонила изменение признака." });
     }
     return original(...params);
@@ -123,7 +124,7 @@ it("если справочник отклонил второй реквизит
   restart.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
   const fresh = data(await restart.call(READ, args));
   expect(fresh.status).toBe("existing");
-  const doc = fresh.documents[0];
+  const doc = rows(fresh.documents)[0]!;
   expect(doc.productSourceRef).toBeTruthy();
   http.mockImplementation(original);
   expect(data(await f.call(WRITE, button)).ref).toBe(doc.Ref_Key);
@@ -133,7 +134,7 @@ it("если справочник отклонил второй реквизит
   expect(doc.warning).toContain(part.Description);
   expect(doc.warning).toContain(button.operationId);
   expect(doc.warning).not.toContain(master.Description);
-  expect(data(await restart.call(READ, args)).documents[0].warning).toBeUndefined();
+  expect(rows(data(await restart.call(READ, args)).documents)[0]!.warning).toBeUndefined();
 });
 
 it("после изменения поля в другом сеансе берёт фактический статус ЭДВС из последнего чтения", async () => {
@@ -168,7 +169,7 @@ it("после отказа первого элемента справочник
   const http = vi.mocked(f.conn.client.request);
   const original = http.getMockImplementation()!;
   http.mockImplementation(async (...params) => {
-    if (params[1] === "PATCH" && params[0].includes(ITEMS) && params[0].includes(master.Ref_Key))
+    if (params[1] === "PATCH" && params[0].includes(ITEMS) && params[0].includes(String(master.Ref_Key)))
       throw new ODataError({
         kind: "bad_request",
         status: 400,
@@ -189,7 +190,9 @@ it("после отказа первого элемента справочник
   expect(message).toContain(part.Description);
   expect(message).toContain("ПризнакУчетаНаВиртуальномСкладе");
   expect(message).toMatch(/^Не записаны/);
-  expect(message.indexOf(part.Description)).toBeLessThan(message.indexOf("Продолжите исходную операцию"));
+  expect(message.indexOf(String(part.Description))).toBeLessThan(
+    message.indexOf("Продолжите исходную операцию"),
+  );
 });
 
 it("просьба заполнить код только в ЭДВС сохраняет документ без записи в номенклатуру", async () => {
@@ -210,8 +213,8 @@ it("просьба заполнить код только в ЭДВС сохра
   const proposed = structuredClone(plan);
   delete proposed.catalogChanges;
   const result = data(await f.call(READ, { ...request, proposedPlan: proposed }));
-  expect(result.status, result.message).toBe("ready");
-  expect(result.plan.catalogChanges ?? []).toHaveLength(0);
+  expect(result.status, String(result.message)).toBe("ready");
+  expect((result.plan as Plan).catalogChanges ?? []).toHaveLength(0);
   const input = { ...request, plan: result.plan };
   const pre = data(await f.call(WRITE, input));
   const done = data(await f.call(WRITE, { ...input, operationId: pre.operationId, confirm: true }));
@@ -232,7 +235,7 @@ it("заданный вопрос о GTIN нового изделия остаё
   const partial = data(await f.call(READ, { ...args, answers }));
   const explicit = data(await f.call(READ, { ...args, answers: { ...answers, [gtin]: "0000000000017" } }));
   expect(explicit.status).toBe("ready");
-  expect(rows(explicit.plan.document.Товары)[0]?.GTIN).toBe("0000000000017");
+  expect(rows((explicit.plan as Plan).document.Товары)[0]?.GTIN).toBe("0000000000017");
   expect(rows(partial.choices).map((q) => q.field)).toContain(gtin);
 });
 
@@ -272,9 +275,8 @@ it.each(["Деталь", "Опора"])(
     f.store[ITEMS]!.push(sibling);
     const options = async () => {
       const response = data(await f.call(READ, args));
-      return rows(response.choices)
-        .find((q) => q.field === "edvs_tn_" + master.Ref_Key)!
-        .options.map((o: Row) => o.value);
+      const choice = rows(response.choices).find((q) => q.field === "edvs_tn_" + master.Ref_Key)!;
+      return rows(choice.options).map((o) => o.value);
     };
     const first = await options();
     f.store[ITEMS]!.pop();
@@ -324,7 +326,7 @@ it("квитанция нескольких реквизитов перечис�
   const http = vi.mocked(f.conn.client.request);
   const send = http.getMockImplementation()!;
   http.mockImplementation(async (...params) => {
-    if (params[1] === "PATCH" && params[0].includes(ITEMS) && params[0].includes(refused.Ref_Key))
+    if (params[1] === "PATCH" && params[0].includes(ITEMS) && params[0].includes(String(refused.Ref_Key)))
       throw new ODataError({ kind: "bad_request", status: 400, message: "Реквизит недоступен для записи." });
     return send(...params);
   });
@@ -349,7 +351,7 @@ it("при выборочном отказе от справочника сох�
   const proposed = { ...plan, catalogChanges: plan.catalogChanges!.filter((c) => c.item === part.Ref_Key) };
   const edited = data(await f.call(READ, { ...request, proposedPlan: proposed }));
   expect(edited.status).toBe("ready");
-  expect(edited.plan.catalogChanges).toEqual(proposed.catalogChanges);
+  expect((edited.plan as Plan).catalogChanges).toEqual(proposed.catalogChanges);
   const input = { ...request, plan: edited.plan };
   const preview = data(await f.call(WRITE, input));
   const button = { ...input, operationId: preview.operationId, confirm: true };
@@ -387,7 +389,7 @@ it("после ручного проведения проверяет резул
   const unfinished = await f.call(WRITE, button);
   expect(unfinished.isError).toBe(true);
   expect(JSON.stringify(unfinished.content)).toMatch(/проведения/);
-  expect(data(await f.call(READ, request)).documents[0].warning).toContain("КодТНВЭД");
+  expect(rows(data(await f.call(READ, request)).documents)[0]!.warning).toContain("КодТНВЭД");
   master.КодТНВЭД = "1234567890";
   const existing = data(await f.call(WRITE, button));
   expect(existing).toMatchObject({ posted: true, ref: doc.Ref_Key });

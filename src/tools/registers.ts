@@ -511,6 +511,20 @@ async function orgKeyOf(conn: Connection, organization?: string): Promise<{ key?
   return { key: org.ref, name: org.name };
 }
 
+const reportOffset = z
+  .number()
+  .int()
+  .min(0)
+  .default(0)
+  .describe("Начало страницы, передайте nextOffset. Итоги относятся ко всему отбору.");
+
+function continuation(total: number, offset: number, limit: number) {
+  return {
+    ...(offset || total > limit ? { totalCount: total, offset } : {}),
+    ...(offset + limit < total ? { truncated: true, nextOffset: offset + limit } : {}),
+  };
+}
+
 export function registerRegisterTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "read.analytics.get_sales",
@@ -605,11 +619,12 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         database: databaseField,
         organization: organizationField,
         asOf: dateField("Дата сальдо — на конец этой даты (без параметра — текущее)").optional(),
+        offset: reportOffset,
         limit: z.number().int().positive().max(1000).default(100).describe("Сколько контрагентов вернуть"),
       },
       outputSchema: getDebtorsResultSchema,
     },
-    ({ database, organization, asOf, limit = 100 }) =>
+    ({ database, organization, asOf, limit = 100, offset = 0 }) =>
       guard("read.analytics.get_debtors", async () => {
         const t0 = Date.now();
         const conn = ctx.db(database);
@@ -633,15 +648,15 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         const cpSet = resolveEntity(CATALOGS.counterparties, await conn.available());
         const names = cpSet ? await resolveNames(conn, cpSet, byCp.keys()) : new Map<string, string>();
 
-        const debtors = [...byCp.entries()]
+        const ordered = [...byCp.entries()]
           .filter(([, cents]) => cents > 0)
           .map(([ref, cents]) => ({
             counterparty: names.get(ref) ?? ref,
             ref,
             amount: fromCents(cents),
           }))
-          .sort((a, b) => b.amount - a.amount)
-          .slice(0, limit);
+          .sort((a, b) => b.amount - a.amount || a.ref.localeCompare(b.ref));
+        const debtors = ordered.slice(offset, offset + limit);
 
         const totalCents = [...byCp.values()].filter((c) => c > 0).reduce((s, c) => s + c, 0);
         return ok({
@@ -650,6 +665,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           ...(asOf ? { asOf } : {}),
           accounts: accounts.map((a) => `${a.code} ${a.description}`),
           totalReceivable: fromCents(totalCents),
+          ...continuation(ordered.length, offset, limit),
           count: debtors.length,
           debtors,
           scan: { rowsScanned: rows.length, elapsedMs: Date.now() - t0 },
@@ -684,6 +700,14 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           .describe("Код счёта или префикс субсчетов, напр. 51, 60, 62, 90.01"),
         from: dateField("Дата начала периода"),
         to: dateField("Дата конца периода"),
+        offset: reportOffset,
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .max(1000)
+          .default(100)
+          .describe("Число строк аналитики при byAnalytics=true."),
         byAnalytics: z
           .boolean()
           .default(false)
@@ -702,7 +726,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
       },
       outputSchema: getAccountTurnoverResultSchema,
     },
-    ({ database, organization, account, from, to, byAnalytics, currency }) =>
+    ({ database, organization, account, from, to, byAnalytics, currency, offset = 0, limit = 100 }) =>
       guard("read.accounting.get_account_turnover", async () => {
         const t0 = Date.now();
         if (from > to) return fail(`Период задан наоборот: from (${from}) позже to (${to}).`);
@@ -735,7 +759,9 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           ? rows.filter((r) => String(r["Валюта_Key"] ?? "").toLowerCase() === curRef!.ref.toLowerCase())
           : rows;
         const agg = aggregateAccountTurnover(scoped, accounts);
-        const analytics = byAnalytics ? await turnoverAnalytics(conn, scoped, accounts) : undefined;
+        const analytics = byAnalytics
+          ? await turnoverAnalytics(conn, scoped, accounts, offset, limit)
+          : undefined;
         const curGroups = aggregateByCurrency(scoped);
         const curNames = curGroups.length
           ? await resolveNames(
@@ -765,7 +791,11 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
             ...turnoverToRub(sums),
           })),
           ...(analytics
-            ? { analytics: analytics.items, ...(analytics.truncated ? { analyticsTruncated: true } : {}) }
+            ? {
+                analytics: analytics.items,
+                ...continuation(analytics.total, offset, limit),
+                ...(offset + limit < analytics.total ? { analyticsTruncated: true } : {}),
+              }
             : {}),
           ...(curRef ? { currencyFilter: curRef.name } : {}),
           ...(byCurrency.length ? { byCurrency } : {}),
@@ -882,11 +912,12 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         database: databaseField,
         organization: organizationField,
         asOf: dateField("Дата остатков — на конец этой даты (без параметра — текущие)").optional(),
+        offset: reportOffset,
         limit: z.number().int().positive().max(1000).default(200).describe("Сколько позиций вернуть"),
       },
       outputSchema: getInventoryResultSchema,
     },
-    ({ database, organization, asOf, limit = 200 }) =>
+    ({ database, organization, asOf, limit = 200, offset = 0 }) =>
       guard("read.analytics.get_inventory", async () => {
         const t0 = Date.now();
         const conn = ctx.db(database);
@@ -923,8 +954,8 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
             quantity: Math.round(v.qty * 1000) / 1000,
             amount: fromCents(v.cents),
           }))
-          .sort((a, b) => b.amount - a.amount)
-          .slice(0, limit);
+          .sort((a, b) => b.amount - a.amount || a.ref.localeCompare(b.ref))
+          .slice(offset, offset + limit);
 
         const totalCents = present.reduce((s, [, v]) => s + v.cents, 0);
         return ok({
@@ -933,6 +964,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           ...(asOf ? { asOf } : {}),
           accounts: accounts.map((a) => `${a.code} ${a.description}`),
           totalAmount: fromCents(totalCents),
+          ...continuation(present.length, offset, limit),
           count: items.length,
           items,
           scan: { rowsScanned: rows.length, elapsedMs: Date.now() - t0 },
@@ -940,9 +972,6 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
       }),
   );
 }
-
-/** Строк разбивки по аналитике в ответе; остальное — флаг analyticsTruncated. */
-const ANALYTICS_LIMIT = 100;
 
 /**
  * Разбивка ОСВ по аналитике (субконто 1–2) с названиями: кто именно должен и кому должны.
@@ -952,7 +981,9 @@ async function turnoverAnalytics(
   conn: Connection,
   rows: readonly ODataEntity[],
   accounts: readonly Account[],
-): Promise<{ items: Array<Record<string, unknown>>; truncated: boolean }> {
+  offset: number,
+  limit: number,
+): Promise<{ items: Array<Record<string, unknown>>; total: number }> {
   const f = BALANCE_AND_TURNOVERS.fields;
   const codes = new Map(accounts.map((a) => [a.key, a.code]));
   const groups = new Map<
@@ -978,10 +1009,15 @@ async function turnoverAnalytics(
     g.sums.closingCr += toCents(r[f.closingCr]);
     groups.set(key, g);
   }
+  const ordered = [...groups.entries()]
+    .filter(([, g]) => Object.values(g.sums).some((c) => c !== 0))
+    .map(([key, g]) => ({ key, g, net: g.sums.closingDr - g.sums.closingCr }))
+    .sort((a, b) => Math.abs(b.net) - Math.abs(a.net) || a.key.localeCompare(b.key));
+  const page = ordered.slice(offset, offset + limit);
   // Названия GUID — из справочника, указанного в *_Type (StandardODATA.Catalog_X → Catalog_X);
   // значения перечислений (напр. «Налог») приходят строкой и показываются как есть.
   const bySet = new Map<string, Set<string>>();
-  for (const g of groups.values()) {
+  for (const { g } of page) {
     for (const d of g.dims) {
       const set = d.type.slice(d.type.lastIndexOf(".") + 1);
       if (GUID_RE.test(d.ref) && set.startsWith("Catalog_"))
@@ -992,15 +1028,11 @@ async function turnoverAnalytics(
   for (const [set, refs] of bySet) {
     for (const [ref, name] of await resolveNames(conn, set, refs)) if (name) names.set(ref, name);
   }
-  const items = [...groups.values()]
-    .filter((g) => Object.values(g.sums).some((c) => c !== 0))
-    .map((g) => ({ g, net: g.sums.closingDr - g.sums.closingCr }))
-    .sort((a, b) => Math.abs(b.net) - Math.abs(a.net))
-    .map(({ g, net }) => ({
-      account: g.account,
-      analytics: g.dims.map((d) => names.get(d.ref) ?? d.ref),
-      ...turnoverToRub(g.sums),
-      closingNet: net / 100,
-    }));
-  return { items: items.slice(0, ANALYTICS_LIMIT), truncated: items.length > ANALYTICS_LIMIT };
+  const items = page.map(({ g, net }) => ({
+    account: g.account,
+    analytics: g.dims.map((d) => names.get(d.ref) ?? d.ref),
+    ...turnoverToRub(g.sums),
+    closingNet: net / 100,
+  }));
+  return { items, total: ordered.length };
 }

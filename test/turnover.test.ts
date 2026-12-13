@@ -409,3 +409,19 @@ describe("redBalanceNote — пояснение «красного» сальд�
     expect(redBalanceNote({ ...t, closingDr: 100, closingCr: 0 })).toEqual({});
   });
 });
+
+it("возвращает все строки ОСВ по страницам с устойчивым порядком при равных остатках", async () => {
+  const source = Array.from({ length: 137 }, (_, i) => ({
+    ...row(guid(1), { openingDr: 1, closingDr: 1 }),
+    ExtDimension1: "slot" + i,
+  }));
+  const args = { account: "60", from: "2025-01-01", to: "2025-01-31", byAnalytics: true };
+  const a = (await callTool(fakeCtx(source).ctx, args)).structuredContent!;
+  expect(a).toMatchObject({ analyticsTruncated: true, nextOffset: 100, totalCount: 137, closingDebit: 137 });
+  const b = (await callTool(fakeCtx(source.reverse()).ctx, { ...args, offset: a.nextOffset }))
+    .structuredContent!;
+  expect(b.nextOffset).toBeUndefined();
+  expect(b.closingDebit).toBe(137);
+  const all = [...(a.analytics as unknown[]), ...(b.analytics as unknown[])];
+  expect(new Set(all.map((x) => JSON.stringify(x))).size).toBe(137);
+});

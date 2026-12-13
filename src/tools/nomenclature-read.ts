@@ -14,7 +14,7 @@ export function registerNomenclatureRead(server: McpServer, ctx: ServerContext):
     {
       title: "Номенклатура базы 1С",
       description:
-        "Читает справочник номенклатуры: название, код, единицу и признак услуги, если они опубликованы. query — поиск по названию; пустой query — список. Для следующих страниц передавайте nextOffset. Поля подбираются по метаданным выбранной базы, включая Казахстан.",
+        "Читает справочник номенклатуры: название, код, артикул, единицу и признак услуги, если они опубликованы. query — поиск по названию; пустой query — список. Для следующих страниц передавайте nextOffset. Поля подбираются по метаданным выбранной базы, включая Казахстан.",
       inputSchema: {
         database: databaseField,
         query: z.string().max(200).default(""),
@@ -30,6 +30,7 @@ export function registerNomenclatureRead(server: McpServer, ctx: ServerContext):
                 ref: z.string(),
                 name: z.string(),
                 code: z.string().optional(),
+                article: z.string().optional(),
                 unit: z.string().optional(),
                 unitRef: z.string().optional(),
                 isService: z.boolean().optional(),
@@ -43,7 +44,7 @@ export function registerNomenclatureRead(server: McpServer, ctx: ServerContext):
         })
         .passthrough(),
     },
-    ({ database, query, limit = 20, offset = 0 }) =>
+    ({ database, query = "", limit = 20, offset = 0 }) =>
       guard("read.nomenclature.list_nomenclature", async () => {
         const conn = ctx.db(database);
         const set = await requireEntity(conn, CATALOGS.nomenclature, "Справочник «Номенклатура»");
@@ -52,6 +53,8 @@ export function registerNomenclatureRead(server: McpServer, ctx: ServerContext):
         const properties = meta.entities.get(set)!.properties;
         const choose = (names: string[], type?: string) =>
           names.find((n) => properties.some((p) => p.name === n && (!type || p.type === type))) ?? "";
+        const article = choose(["Артикул", "АртикулПроизводителя", "Article"], "Edm.String");
+        const deletion = choose(["DeletionMark"], "Edm.Boolean");
         const unitKey = choose([
           "ЕдиницаИзмерения_Key",
           "БазоваяЕдиницаИзмерения_Key",
@@ -61,20 +64,26 @@ export function registerNomenclatureRead(server: McpServer, ctx: ServerContext):
         const service = choose(["Услуга", "ЭтоУслуга"], "Edm.Boolean");
         const filter = and(
           query.trim() ? contains(fields.name, query.trim()) : undefined,
+          deletion ? cmp(deletion, "eq", "false") : undefined,
           fields.isFolder ? cmp(fields.isFolder, "eq", "false") : undefined,
         );
-        const { rows, truncated } = await fetchAll(
+        const size = Math.min(limit, conn.behavior.maxRows);
+        const page = await fetchAll(
           conn.client,
           set,
           {
-            select: [fields.ref, fields.name, fields.code, unitKey, unitText, service].filter(Boolean),
+            select: [fields.ref, fields.name, fields.code, article, unitKey, unitText, service].filter(
+              Boolean,
+            ),
             filter,
             orderby: fields.name + "," + fields.ref,
             skip: offset,
           },
           conn.behavior.pageSize,
-          Math.min(limit, conn.behavior.maxRows),
+          size + 1,
         );
+        const rows = page.rows.slice(0, size);
+        const truncated = page.truncated || page.rows.length > size;
         const unitNames = new Map<string, string>();
         let unitWarning = false;
         const refs = [
@@ -107,6 +116,7 @@ export function registerNomenclatureRead(server: McpServer, ctx: ServerContext):
             ref: String(r[fields.ref]),
             name: String(r[fields.name]),
             ...(r[fields.code] ? { code: String(r[fields.code]) } : {}),
+            ...(article && r[article] != null ? { article: String(r[article]) } : {}),
             ...(unitRef ? { unitRef } : {}),
             ...(r[unitText]
               ? { unit: String(r[unitText]) }
@@ -121,7 +131,7 @@ export function registerNomenclatureRead(server: McpServer, ctx: ServerContext):
           rows: result,
           count: result.length,
           truncated,
-          ...(truncated ? { nextOffset: offset + rows.length } : {}),
+          ...(truncated && rows.length ? { nextOffset: offset + rows.length } : {}),
           ...(unitWarning
             ? { note: "Наименования единиц получить не удалось; доступны ссылки unitRef." }
             : {}),

@@ -59,6 +59,7 @@ import {
   missingDocumentTotal,
   missingFields,
   normalizeEntity,
+  patchValues,
   verifyCreated,
   type CreationCheck,
   verifiedWrite,
@@ -1180,14 +1181,15 @@ export class ODataClient {
   ): Promise<T> {
     this.assertWritable("PATCH");
     const read = () => this.getEntity<T>(path.split("?")[0] + "?$format=json");
+    const fields = patchValues(payload as ODataEntity);
     const { actual } = await verifiedWrite({
       path,
       before: typeof before === "object" ? before : await read(),
-      fields: payload,
+      fields,
       verification,
       metadata: this.metadata,
       read,
-      send: (tag) => this.request<T>(path, "PATCH", payload, typeof before === "string" ? before : tag),
+      send: (tag) => this.request<T>(path, "PATCH", fields, typeof before === "string" ? before : tag),
     });
     return actual as T;
   }

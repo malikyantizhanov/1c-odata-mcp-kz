@@ -53,6 +53,7 @@ import {
   byLineNumber,
   type CreationCheck,
   normalizeEntity,
+  patchValues,
   verifiedWrite,
   verifyObservation,
   WriteReview,
@@ -1663,6 +1664,7 @@ export async function patchLinesOrPreview(
   const guid = ref.replace(/[{}']/g, "");
   // Журнал сравнит снимок, включая версию и содержимое строк, до отправки PATCH.
   const metadata = await conn.getMetadata();
+  fields = patchValues(fields);
   if (!confirm && conn.client.previewCommand) fields = await conn.client.previewCommand(entitySet, fields);
   const key = {
     ref: guid,

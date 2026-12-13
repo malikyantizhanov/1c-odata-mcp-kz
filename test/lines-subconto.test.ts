@@ -371,12 +371,13 @@ describe("update_document_lines: analytics (точечная правка сущ
   });
 
   it("смена счёта затрат: прежние субконто очищаются, пустой слот статьи даёт предупреждение", async () => {
-    const { call } = setup();
-    const res = (await call(UPD, {
+    const f = setup();
+    const input = {
       entitySet: ES,
       ref: DOC,
       analytics: [{ lineNumber: 1, costAccount: "7210", department: "Администрация" }],
-    })) as Res;
+    };
+    const res = (await f.call(UPD, input)) as Res;
     expect(res.isError, text(res)).toBeFalsy();
     const r = plan(res).fields.Услуги[0]!;
     expect(r["СчетЗатратБУ_Key"]).toBe(ACC_7210);
@@ -384,6 +385,13 @@ describe("update_document_lines: analytics (точечная правка сущ
     expect(r["СубконтоЗатратБУ2_Type"]).toBe(TYPE("Catalog_ПодразделенияОрганизаций"));
     expect(r["СубконтоЗатратБУ1"]).toBe("00000000-0000-0000-0000-000000000000");
     expect((plan(res).notes ?? []).join("\n")).toMatch(/слот 1 \(вид «Статьи затрат»\).*не заполнен/);
+    const done = await f.call(UPD, { ...input, operationId: plan(res).operationId, confirm: true });
+    expect(done.isError, text(done)).toBeFalsy();
+    expect(done.structuredContent?.outcome).toBe("applied");
+    expect(f.patches[0]!.body.Услуги).toMatchObject([{ СубконтоЗатратБУ1: r.СубконтоЗатратБУ1 }]);
+    expect(f.store[ES]![0]!.Услуги).toMatchObject([
+      { СубконтоЗатратБУ1: "", СубконтоЗатратБУ1_Type: TYPE("Undefined"), СубконтоЗатратБУ2: DEP_ADM },
+    ]);
   });
 
   it("проведённый документ: dry-run показывает план с пометкой, confirm=true — отказ", async () => {

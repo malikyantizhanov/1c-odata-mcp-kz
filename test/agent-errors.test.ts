@@ -538,7 +538,9 @@ describe("5. составные поля: _Type дописывается сам"
         ],
       },
     ];
-    const subconto = [1, 2, 3].flatMap((n) => [`СубконтоДоходовБУ${n}`, `СубконтоДоходовБУ${n}_Type`]);
+    const subconto = ["БУ", "НУ"].flatMap((stage) =>
+      [1, 2, 3].flatMap((n) => [`СубконтоДоходов${stage}${n}`, `СубконтоДоходов${stage}${n}_Type`]),
+    );
     return fake1C({
       store,
       entities: {
@@ -575,6 +577,63 @@ describe("5. составные поля: _Type дописывается сам"
       },
     });
   };
+
+  it.each(["полная строка", "только изменения", "пустые поля без типа"])(
+    "Unpost → PATCH → Post с пустыми субконто (%s)",
+    async (mode) => {
+      const slots = Object.fromEntries(
+        ["БУ1", "БУ3", "НУ1", "НУ3"].flatMap((slot) => {
+          const field = "СубконтоДоходов" + slot;
+          return [
+            [field, ""],
+            [field + "_Type", "StandardODATA.Undefined"],
+          ];
+        }),
+      );
+      const analytics = {
+        ...slots,
+        СубконтоДоходовБУ2: GROUP,
+        СубконтоДоходовБУ2_Type: "StandardODATA.Catalog_НоменклатурныеГруппы",
+      };
+      const f = setup(analytics);
+      f.conn.behavior.legacyEditConfirm = false;
+      const doc = f.store[SALE]![0]!;
+      Object.assign(doc, { Posted: true, DataVersion: "AAAAAAAAAAA=" });
+      const target = { entitySet: SALE, ref: SALE_DOC };
+      const post = (post: boolean) =>
+        f.call("write.document.post_document", { ...target, post, confirm: true });
+      const unposted = await post(false);
+      expect(unposted.isError, text(unposted)).toBeFalsy();
+      expect(doc.Posted).toBe(false);
+      const sent =
+        mode === "полная строка"
+          ? slots
+          : mode === "пустые поля без типа"
+            ? Object.fromEntries(Object.entries(slots).filter(([name]) => !name.endsWith("_Type")))
+            : {};
+      const change = {
+        ...target,
+        fields: { СуммаДокумента: 2000 },
+        tables: { Услуги: [{ LineNumber: 1, Количество: 2, Сумма: 2000, ...sent }] },
+      };
+      const update = "write.document.update_document";
+      const preview = await f.call(update, change);
+      expect(preview.isError, text(preview)).toBeFalsy();
+      const operationId = sc(preview).operationId;
+      const patched = await f.call(update, { ...change, confirm: true, operationId });
+      expect(patched.isError, text(patched)).toBeFalsy();
+      expect(sc(patched)).toMatchObject({ outcome: "applied", updated: true });
+      expect(sc(patched)).not.toHaveProperty("differingFields");
+      const line = { ...analytics, LineNumber: 1, Количество: 2, Цена: 1000, Сумма: 2000 };
+      expect(sc(preview).fields.Услуги).toMatchObject([line]);
+      expect(f.patches[0]!.body.Услуги).toMatchObject([line]);
+      expect(doc.Услуги).toMatchObject([line]);
+      const posted = await post(true);
+      expect(posted.isError, text(posted)).toBeFalsy();
+      expect(doc).toMatchObject({ Posted: true, СуммаДокумента: 2000, DataVersion: "AAAAAAAAAAM=" });
+      expect(f.patches).toHaveLength(1);
+    },
+  );
 
   it("update_document: СубконтоДоходовБУ2 по субконто счёта 6010 → _Type номенклатурной группы", async () => {
     const f = setup();

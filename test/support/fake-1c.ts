@@ -665,6 +665,20 @@ export function fake1C(
   const actions: string[] = [];
   let failNext: ((set: string) => Error | undefined) | undefined;
   let failGet: ((path: string) => Error | undefined) | undefined;
+  // В ответе и при последующем GET пустое значение составного типа Undefined — пустая строка.
+  function storedFields(body: Row): Row {
+    const saved = { ...body };
+    for (const [key, value] of Object.entries(body)) {
+      if (Array.isArray(value))
+        saved[key] = value.map((v) => (v && typeof v === "object" ? storedFields(v) : v));
+      else if (
+        body[key + "_Type"] === "StandardODATA.Undefined" &&
+        (value === null || value === "00000000-0000-0000-0000-000000000000")
+      )
+        saved[key] = "";
+    }
+    return saved;
+  }
   let counter = 0;
   vi.spyOn(conn.client, "request").mockImplementation((async (path: string, method = "GET", body?: Row) => {
     const p = decodeURIComponent(path);
@@ -791,7 +805,7 @@ export function fake1C(
           status: 409,
           message: "Объект с таким Ref_Key уже существует",
         });
-      const created: Row = { ...body, Ref_Key: ref };
+      const created: Row = { ...storedFields(body ?? {}), Ref_Key: ref };
       if (set.startsWith("Document_")) created["Number"] ??= String(++counter).padStart(11, "0");
       else created["Code"] ??= String(++counter).padStart(11, "0");
       // Для бумажного акта 1С заполняет дату подписания из Date вместе со временем.
@@ -828,7 +842,7 @@ export function fake1C(
       if (!ref || !row)
         throw new ODataError({ kind: "not_found", status: 404, message: `${set}(${ref}) не найден` });
       advance(row);
-      Object.assign(row, body);
+      Object.assign(row, storedFields(body ?? {}));
       patches.push({ set, ref, body: body ?? {} });
       return { ...row };
     }

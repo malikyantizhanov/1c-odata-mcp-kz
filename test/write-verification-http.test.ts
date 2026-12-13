@@ -94,6 +94,32 @@ it.each(["lost", "late", "normal", "same", "short"])("PATCH Decimal comparison %
   } else expect(result.structuredContent?.outcome, JSON.stringify(result.structuredContent)).toBe("applied");
 });
 
+it.each(["Владелец", "Владелец_Type"])("PATCH сохраняет расхождение по полю %s", async (field) => {
+  const f = source();
+  const input = { ...args, fields: { Владелец: BUYER, Владелец_Type: "StandardODATA.Catalog_Контрагенты" } };
+  const pre = await f.call(update, input);
+  expect(pre.isError, JSON.stringify(pre.content)).toBeFalsy();
+  const operationId = pre.structuredContent!.operationId;
+  const request = vi.mocked(f.conn.client.request);
+  const send = request.getMockImplementation()!;
+  request.mockImplementation(async (...req) => {
+    const out = await send(...req);
+    if (req[1] !== "PATCH") return out;
+    const row = f.store[invoice]![0]!;
+    row[field] = field === "Владелец" ? "" : "StandardODATA.Catalog_Организации";
+    return { ...row };
+  });
+  const confirm = () => f.call(update, { ...input, confirm: true, operationId });
+  for (const result of [
+    await confirm(),
+    await f.call("write.operation.status", { operationId }),
+    await confirm(),
+  ]) {
+    expect(result.structuredContent).toMatchObject({ incomplete: true, differingFields: [field] });
+  }
+  expect(f.patches).toHaveLength(1);
+});
+
 it("после потери PATCH статус сверяет пустые ссылки по журналу без повторной записи", async () => {
   const f = source();
   const fields = { Склад_Key: null, Владелец: null, Владелец_Type: "StandardODATA.Undefined" };

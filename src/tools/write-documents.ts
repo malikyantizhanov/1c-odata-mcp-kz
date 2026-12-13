@@ -1,4 +1,4 @@
-import { guidOf, sameRef } from "../odata/guid.js";
+import { guidOf, isEmptyReferenceValue, sameRef } from "../odata/guid.js";
 import { checkingPreview } from "../odata/write-operation-context.js";
 import { fromReadable, type Loose } from "./readable-write.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -436,17 +436,26 @@ function keepRowColumns(
           String(row[k]) !== String(prev[k]),
       );
       const names: string[] = [];
+      // Значение и его тип переносим вместе, независимо от порядка ключей в ответе 1С.
+      const supplied = new Set(Object.keys(row));
       for (const [k, v] of Object.entries(prev)) {
-        const base = k.endsWith("_Type") ? k.slice(0, -5) : k;
         if (
           k === "LineNumber" ||
           k === "Ref_Key" ||
           (recalculate && ROW_TOTALS.has(k)) ||
           k.includes("@") ||
-          k in row ||
-          base in row
+          supplied.has(k)
         )
           continue;
+        if (k.endsWith("_Type")) {
+          const base = k.slice(0, -5);
+          // Для нового значения тип определится заново. Пустой слот сохраняет Undefined.
+          const sameEmpty =
+            v === "StandardODATA.Undefined" &&
+            isEmptyReferenceValue(prev[base]) &&
+            isEmptyReferenceValue(row[base]);
+          if (supplied.has(base) && !sameEmpty) continue;
+        }
         row[k] = v;
         if (!k.endsWith("_Type") && !emptyValue(v)) names.push(k);
       }

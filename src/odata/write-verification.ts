@@ -269,6 +269,21 @@ export function normalizeEntity(
   );
 }
 
+/** 1С хранит null у составного значения Undefined как пустую строку.
+ * Явное очищение ссылки нулевым GUID и обычные nullable-поля передаём без изменений. */
+export function patchValues(fields: Row): Row {
+  const out = { ...fields };
+  for (const [key, value] of Object.entries(fields)) {
+    if (Array.isArray(value)) {
+      out[key] = value.map((row) => (row && typeof row === "object" ? patchValues(row) : row));
+    } else if (value === null) {
+      const type = fields[key + "_Type"];
+      if (type === "StandardODATA.Undefined" || type === "Undefined") out[key] = "";
+    }
+  }
+  return out;
+}
+
 export function commandDifferences(
   entitySet: string,
   command: Row,

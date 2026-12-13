@@ -311,6 +311,33 @@ describe("Календарный день в команде создания", (
 });
 
 describe("Сверка фактической команды создания", () => {
+  it.each(["full", "lost"] as const)(
+    "при создании сверяет пустые субконто по назначенной ссылке (%s)",
+    async (mode) => {
+      const f = setup();
+      const a = inputs();
+      const empty = { [slot(1)]: null, [slot(1) + "_Type"]: "StandardODATA.Undefined" };
+      const card = await preview(f, {
+        ...a,
+        fields: { ...a.fields, ...empty },
+        tables: { [section]: a.tables[section].map((row) => ({ ...row, ...empty })) },
+      });
+      if (mode === "lost") savedDocument(f, (doc) => expect(doc[slot(1)]).toBe(""), mode);
+      const result = await card.confirm();
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+      expect(result.structuredContent?.verified).toMatchObject({
+        ok: true,
+        compared: expect.arrayContaining([slot(1), section]),
+        notCompared: [],
+      });
+      const stored = f.store[payment]![0]!;
+      expect(stored[slot(1)]).toBe("");
+      expect((stored[section] as Row[])[0]![slot(1)]).toBe("");
+      expect((await card.confirm()).isError).toBeFalsy();
+      expect(f.posts).toHaveLength(1);
+    },
+  );
+
   it.each([
     "Document_ПриходныйКассовыйОрдер",
     "Document_РасходныйКассовыйОрдер",

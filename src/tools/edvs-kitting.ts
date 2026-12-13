@@ -1,3 +1,4 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -7,6 +8,7 @@ import { InputError } from "../errors.js";
 import { and, cmp, odataGuid, odataString } from "../odata/query.js";
 import {
   checkingPreview,
+  stageExecution,
   currentWriteOperationId,
   currentWriteRequestHash,
   fingerprintWriteInput,
@@ -356,10 +358,13 @@ async function fillCatalog(
   }
 }
 
-async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: boolean) {
+async function writeEdvs(
+  conn: Connection,
+  req: Request,
+  plan: Plan,
+  confirm: boolean,
+): Promise<CallToolResult> {
   const payload = plan.document;
-  const op = currentWriteOperationId()!,
-    hash = currentWriteRequestHash()!;
   if (
     payload.ДокументОснование !== req.basisRef ||
     payload.Организация_Key !== req.organizationRef ||
@@ -424,6 +429,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
         })),
       },
     );
+    stageExecution(() => handleEdvs(() => executeEdvs(conn, req, plan, draft)));
     return ok({
       dryRun: true,
       willCreate: EDVS,
@@ -434,6 +440,12 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
       notes: [...notes, ...(verified.status === "ready" ? (verified.changes ?? []) : [])],
     });
   }
+  return executeEdvs(conn, req, plan, draft);
+}
+
+async function executeEdvs(conn: Connection, req: Request, plan: Plan, draft: Row) {
+  const op = currentWriteOperationId()!,
+    hash = currentWriteRequestHash()!;
   const entry = await conn.client.operationEntry(op);
   if (!entry?.refKey || entry.entitySet !== EDVS || entry.requestHash !== hash)
     throw new InputError("Подтвердите исходный предпросмотр ЭДВС.");
@@ -601,6 +613,16 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
   }
 }
 
+async function handleEdvs(work: () => Promise<CallToolResult>) {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof DuplicateEdvs || error instanceof InvalidEdvsSource)
+      return { ...fail(error.message), structuredContent: { manualReview: true } };
+    throw error;
+  }
+}
+
 export function registerEdvsKitting(server: McpServer, ctx: ServerContext) {
   server.registerTool(
     READ,
@@ -656,14 +678,6 @@ export function registerEdvsKitting(server: McpServer, ctx: ServerContext) {
       outputSchema: createResultSchema,
     },
     ({ database, plan, confirm, ...req }) =>
-      guard(WRITE, async () => {
-        try {
-          return await writeEdvs(ctx.db(database), req, plan, confirm);
-        } catch (error) {
-          if (error instanceof DuplicateEdvs || error instanceof InvalidEdvsSource)
-            return { ...fail(error.message), structuredContent: { manualReview: true } };
-          throw error;
-        }
-      }),
+      guard(WRITE, () => handleEdvs(() => writeEdvs(ctx.db(database), req, plan, confirm))),
   );
 }

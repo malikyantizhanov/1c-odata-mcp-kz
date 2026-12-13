@@ -7,6 +7,7 @@ import {
   newCreateId,
   withPreviewClock,
   reviewPreview,
+  confirmPreview,
 } from "../odata/write-operation-context.js";
 import { UncertainWrite } from "../odata/errors.js";
 import { InputError } from "../errors.js";
@@ -130,8 +131,7 @@ export async function withGroupStatus<T extends { operationId?: string; confirm:
   try {
     return await withPreviewClock(operationId, async () => {
       if (prior.status === "prepared") {
-        const checked = await reviewPreview(operationId, true, () => work({ ...input, confirm: false }));
-        if (checked.isError) return checked;
+        return confirmPreview(operationId, () => work({ ...input, confirm: false }));
       }
       return work(input);
     });

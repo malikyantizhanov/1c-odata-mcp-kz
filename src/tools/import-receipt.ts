@@ -1,3 +1,5 @@
+import { wrapExecution } from "../odata/write-operation-context.js";
+import type { CallToolResult as ReceiptResult } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { receiptContractKey } from "../odata/write-journal.js";
@@ -824,15 +826,18 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
           payload,
           receiptContractKey(payload.ДоговорКонтрагента_Key, a.contractNumber),
         );
-        return result.isError
-          ? result
-          : ok({
-              ...result.structuredContent,
-              foundArticles,
-              ...(!a.confirm && sntPreview ? { sntPreview } : {}),
-              ...(a.inspectExisting ? { basisFingerprint: receiptFingerprint(payload) } : {}),
-              ...(result.structuredContent?.problem ? {} : { currency: "RUB" }),
-            });
+        const decorate = (result: ReceiptResult, confirmed: boolean) =>
+          result.isError
+            ? result
+            : ok({
+                ...result.structuredContent,
+                foundArticles,
+                ...(!confirmed && sntPreview ? { sntPreview } : {}),
+                ...(a.inspectExisting ? { basisFingerprint: receiptFingerprint(payload) } : {}),
+                ...(result.structuredContent?.problem ? {} : { currency: "RUB" }),
+              });
+        wrapExecution(async (execute) => decorate(await execute(), true));
+        return decorate(result, a.confirm);
       }),
   );
   server.registerTool(

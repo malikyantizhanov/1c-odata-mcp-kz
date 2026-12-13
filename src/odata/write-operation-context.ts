@@ -2,6 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 
+import { UncertainWrite } from "./errors.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
 
@@ -108,7 +109,10 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
+type Execution = () => Promise<CallToolResult>;
+
 interface Preview {
+  execute?: Execution;
   id: string;
   checking: boolean;
   finish?: (viewHash: string) => Promise<void>;
@@ -137,8 +141,50 @@ export async function afterPreviewSaved(work: () => Promise<void>) {
   if (!current.checking) current.afterSave = work;
 }
 
-export async function reviewPreview(id: string, checking: boolean, build: () => Promise<CallToolResult>) {
-  const capture: Preview = { id, checking };
+/** Исполнение замыкает только что проверенные данные. Внутри построения карточки писать нельзя. */
+export function stageExecution(execute: Execution) {
+  const current = preview.getStore();
+  if (!current?.checking) return;
+  if (current.execute) throw new InputError("Для карточки уже подготовлен план записи.");
+  current.execute = execute;
+}
+
+/** Внешний шаг может дополнить квитанцию или установить резерв вокруг уже подготовленной записи. */
+export function wrapExecution(wrap: (execute: Execution) => Promise<CallToolResult>) {
+  const current = preview.getStore();
+  const execute = current?.execute;
+  if (current && execute) current.execute = () => wrap(execute);
+}
+
+export function reviewPreview(id: string, checking: boolean, build: Execution) {
+  return buildPreview({ id, checking }, build);
+}
+
+export async function confirmPreview(id: string, build: Execution, retry = false) {
+  const capture: Preview = { id, checking: true };
+  const checked = await buildPreview(capture, build).catch((error) => {
+    if (retry)
+      throw new UncertainWrite(
+        id,
+        "Не удалось проверить прежний снимок. Сверьте предыдущую попытку в 1С.",
+        error,
+      );
+    throw error;
+  });
+  if (checked.isError || !capture.execute) {
+    if (retry)
+      throw new UncertainWrite(
+        id,
+        "Не удалось повторно подтвердить исходный снимок. Сверьте предыдущую попытку в 1С.",
+      );
+    if (checked.isError) return checked;
+    throw new InputError("Нет проверенного плана записи. Выполните новый предпросмотр.");
+  }
+  return capture.execute();
+}
+
+async function buildPreview(capture: Preview, build: Execution) {
+  const { checking } = capture;
   return preview.run(capture, async () => {
     const result = await build();
     if (result.isError) return result;

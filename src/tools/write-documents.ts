@@ -1,3 +1,4 @@
+import { checkingPreview } from "../odata/write-operation-context.js";
 import { fromReadable, type Loose } from "./readable-write.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -598,7 +599,8 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
           tables: plain.tables,
           sampleRef,
           sampleEntitySet,
-          requireServiceArticles: confirm && entitySet === "Document_ПоступлениеТоваровУслуг",
+          requireServiceArticles:
+            (confirm || checkingPreview()) && entitySet === "Document_ПоступлениеТоваровУслуг",
         });
         if (!confirm && entitySet === "Document_ПоступлениеТоваровУслуг" && missingArticles.length)
           return ok({ dryRun: true, ready: false, payload: payload, notes, questions: missingArticles });
@@ -646,12 +648,9 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
           tables: plain.tables,
         });
         notes.push(...payrollSumNotes(entitySet, patch, true));
-        if (!confirm) {
-          notes.push(
-            "Передайте operationId из этого предпросмотра. Если документ изменится, потребуется новый предпросмотр.",
-          );
-        }
-        return patchLinesOrPreview(conn, entitySet, guid, patch, confirm, undefined, snapshot, notes);
+        return patchLinesOrPreview(conn, entitySet, guid, patch, confirm, undefined, snapshot, notes, [
+          "Передайте operationId из этого предпросмотра. Если документ изменится, потребуется новый предпросмотр.",
+        ]);
       }),
   );
 }

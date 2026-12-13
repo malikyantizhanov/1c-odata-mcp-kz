@@ -1,3 +1,4 @@
+import { stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
@@ -587,7 +588,7 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
   );
   const blocked = writeBlocked(conn);
 
-  if (input.confirm) {
+  const execute = async (plan?: Plan, command?: ODataEntity) => {
     if (!input.operationId)
       throw new InputError("Сначала план (confirm=false). При confirm=true передайте operationId из плана.");
     if (blocked) throw new InputError(blocked);
@@ -595,20 +596,9 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
     const hash = subRequestHash(requestHash, "act");
     const settled = await conn.client.operationSettled(id, hash);
     let actRef = settled?.result["Ref_Key"] ? String(settled.result["Ref_Key"]) : "";
-    let plan: Plan | undefined;
     if (!actRef) {
-      if (!(await conn.client.operationEntry(id)))
-        throw new InputError(
-          `План с operationId ${input.operationId} не найден (план менялся или делался в режиме только-чтение). Ничего не ` +
-            "создано — выполните новый план.",
-        );
-      plan = await planReconciliation(conn, input);
-      if (!plan.ready)
-        throw new InputError(
-          `Нужен выбор: ${plan.choices.map((c) => `${c.reason} ${c.howTo}`).join(" ")} Затем новый план.`,
-        );
-      const payload = await reconciliationPayload(conn, plan, almatyNow().dateTime);
-      const created = await withWriteOperation(id, hash, () => conn.client.create<ODataEntity>(set, payload));
+      if (!command) throw new InputError("Отсутствует проверенный план. Выполните новый предпросмотр.");
+      const created = await withWriteOperation(id, hash, () => conn.client.create<ODataEntity>(set, command));
       actRef = str(created["Ref_Key"]);
     }
     let pdf: Record<string, unknown> | undefined;
@@ -666,7 +656,8 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
         },
       });
     return result;
-  }
+  };
+  if (input.confirm) return execute();
 
   const plan = await planReconciliation(conn, input);
   if (!plan.ready)
@@ -681,6 +672,7 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
   const operationId = input.operationId ?? randomUUID();
   if (!blocked) {
     const payload = await reconciliationPayload(conn, plan, almatyNow().dateTime);
+    stageExecution(() => execute(plan, payload));
     await withWriteOperation(subOperationId(operationId, "act"), subRequestHash(requestHash, "act"), () =>
       conn.client.prepareCreate(set, payload),
     );

@@ -6,6 +6,7 @@ import { InputError } from "../errors.js";
 import {
   currentWriteOperationId,
   checkingPreview,
+  wrapExecution,
   reviewPreview,
   afterPreviewSaved,
   currentWriteRequestHash,
@@ -332,7 +333,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           sampleRef: a.sampleRef ?? a.lines.find((item) => item.costSample)?.costSample?.ref,
           serviceSamples: a.lines.map((item) => item.costSample),
           serviceAccounting: a.lines.map((item) => item.sampleAccounting),
-          requireServiceArticles: a.confirm ?? false,
+          requireServiceArticles: a.confirm || checkingPreview(),
         });
         notes.push(...prepared.notes);
         if (!a.confirm && prepared.missingArticles.length)
@@ -433,11 +434,11 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         }
         // Между HTTP-запросами нет общей MCP-сессии. Сам по себе новый UUID
         // из анонимного dry-run не доказывает, что клиент продолжил согласованную операцию.
-        if (a.confirm && legacy && !previous?.previewedById && !previous?.firstPayload)
+        if ((a.confirm || checkingPreview()) && legacy && !previous?.previewedById && !previous?.firstPayload)
           throw new InputError(
             "Повторите предпросмотр с operationId из согласованной карточки и сверьте реквизиты перед записью.",
           );
-        if (previous?.needsPreview && a.confirm)
+        if (previous?.needsPreview && (a.confirm || checkingPreview()))
           throw new InputError(
             "Сначала получите отдельный предпросмотр с этим operationId и согласуйте его.",
           );
@@ -446,6 +447,12 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           for (const [i, row] of services.entries()) replaceAccounting(row, lineFields, agreed.rows[i]!);
         }
         const result = await createOrPreview(conn, RECEIPT, prepared.payload, a.confirm ?? false, notes);
+        wrapExecution(async (execute) => {
+          const saved = await execute();
+          pending.delete(operation);
+          if (last?.operation === operation) lastPreview.delete(conn);
+          return saved;
+        });
         if (a.confirm || result.isError) {
           pending.delete(operation);
           if (last?.operation === operation) lastPreview.delete(conn);

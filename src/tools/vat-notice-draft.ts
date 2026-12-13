@@ -1,3 +1,4 @@
+import { wrapExecution } from "../odata/write-operation-context.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -631,6 +632,7 @@ export function registerVatNoticeDraftTools(server: McpServer, ctx: ServerContex
           `Проверено: номер ${docNumber} — ${number ? "задан вручную, не занят" : planned.how}`,
           ...warnings,
         ]);
+        wrapExecution(async (execute) => withPreview(await execute(), { preview }));
         return withPreview(res, { preview });
       }),
   );

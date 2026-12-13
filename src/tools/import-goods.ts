@@ -1,3 +1,4 @@
+import { wrapExecution } from "../odata/write-operation-context.js";
 import { lineOrigin, lineTariff, SntQuestions, type SntForm } from "./snt-questions.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -38,7 +39,8 @@ export function importTool(
         return k.endsWith("Ref") ? value.replace(/^\{(.+)\}$/, "$1") : value;
       }),
     ];
-    const run = async () => {
+    const run = async (execute?: () => Promise<CallToolResult>) => {
+      const confirming = args.confirm || !!execute;
       let basis: ODataEntity | undefined;
       const questionBasis = (doc: ODataEntity) => {
         basis = {
@@ -49,6 +51,7 @@ export function importTool(
         };
       };
       try {
+        if (execute) return await execute();
         return await work(conn, identity, args.confirm, questionBasis);
       } catch (error) {
         if (error instanceof SntQuestions && !args.confirm)
@@ -63,14 +66,14 @@ export function importTool(
         const actual = error.actual;
         const fact = await work(conn, identity, false, questionBasis).catch(() => undefined);
         if (fact?.structuredContent?.existing) {
-          const problem = args.confirm ? await conn.client.agreedImportDifference(actual) : undefined;
-          return ok({ ...fact.structuredContent, dryRun: !args.confirm, ...(problem ? { problem } : {}) });
+          const problem = confirming ? await conn.client.agreedImportDifference(actual) : undefined;
+          return ok({ ...fact.structuredContent, dryRun: !confirming, ...(problem ? { problem } : {}) });
         }
         return ok({
           existing: true,
           created: false,
           ready: false,
-          dryRun: !args.confirm,
+          dryRun: !confirming,
           ref: actual.Ref_Key,
           number: actual.Number,
           code: actual.Code,
@@ -83,24 +86,32 @@ export function importTool(
         });
       }
     };
-    if (!args.confirm) return run();
-    // Номера СНТ одной базы назначаются последовательно. Остальные записи независимы по ключу.
-    const key = JSON.stringify([
-      conn.cfg.baseUrl,
-      name === "write.snt.create_import_draft" || name === "write.snt.create_draft"
-        ? "Document_СНТ"
-        : identity,
-    ]);
-    const result = (confirmations.get(key) ?? Promise.resolve()).then(run);
-    const finished = result.then(
-      () => {},
-      () => {},
-    );
-    confirmations.set(key, finished);
-    try {
-      return await result;
-    } finally {
-      if (confirmations.get(key) === finished) confirmations.delete(key);
+    if (!args.confirm) {
+      const result = await run();
+      wrapExecution((execute) => serialize(() => run(execute)));
+      return result;
+    }
+    return serialize(run);
+
+    async function serialize(task: () => Promise<CallToolResult>) {
+      // Номера СНТ одной базы назначаются последовательно. Остальные записи независимы по ключу.
+      const key = JSON.stringify([
+        conn.cfg.baseUrl,
+        name === "write.snt.create_import_draft" || name === "write.snt.create_draft"
+          ? "Document_СНТ"
+          : identity,
+      ]);
+      const result = (confirmations.get(key) ?? Promise.resolve()).then(task);
+      const finished = result.then(
+        () => {},
+        () => {},
+      );
+      confirmations.set(key, finished);
+      try {
+        return await result;
+      } finally {
+        if (confirmations.get(key) === finished) confirmations.delete(key);
+      }
     }
   });
 }

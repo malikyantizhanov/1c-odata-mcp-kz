@@ -1,5 +1,4 @@
 import { InputError } from "../errors.js";
-import { UncertainWrite } from "../odata/errors.js";
 import { canRetryUnsent, importFactFields } from "../odata/write-journal.js";
 import { importEntities } from "../tools/import-state.js";
 import { randomUUID } from "node:crypto";
@@ -15,6 +14,7 @@ import {
   newCreateId,
   withPreviewClock,
   reviewPreview,
+  confirmPreview,
   withEditPreview,
   withWriteOperation,
 } from "../odata/write-operation-context.js";
@@ -323,17 +323,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
               !entry.review &&
               name !== "write.warehouse.create_kitting_edvs";
             if (entry && (entry.state === "prepared" || canRetryUnsent(entry) || retry)) {
-              const checked = await guard(name, () =>
-                reviewPreview(token, true, () => cb({ ...args, confirm: false }, extra)),
-              );
-              if (checked.isError) {
-                if (retry)
-                  throw new UncertainWrite(
-                    token,
-                    "Не удалось повторно подтвердить исходный снимок. Сверьте предыдущую попытку в 1С.",
-                  );
-                return checked;
-              }
+              return confirmPreview(token, () => cb({ ...args, confirm: false }, extra), Boolean(retry));
             }
             return cb(args, extra);
           });

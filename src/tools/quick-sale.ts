@@ -1,3 +1,4 @@
+import { stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
@@ -1096,26 +1097,60 @@ async function runQuickSale(conn: Connection, input: QuickSaleInput): Promise<Ca
         [],
       );
     }
-    const plan = await planQuickSale(conn, input);
-    if (!plan.ready)
-      throw new InputError(
-        `Нужен выбор: ${plan.choices.map((c) => `${c.field} — ${c.reason} ${c.howTo}`).join(" ")} Затем новый план.`,
-      );
-    const assigned = new Map<string, string | undefined>();
-    for (const s of steps(plan, assigned)) {
-      const entry = await conn.client.operationEntry(sub(s.step).id);
-      if (!entry)
-        throw new InputError(
-          `Шаг «${s.label}» не подготовлен планом с operationId ${opId} (план менялся или делался в режиме только-чтение). Ничего не создано — выполните новый план.`,
-        );
-      assigned.set(s.step, entry.refKey);
+  }
+
+  const plan = await planQuickSale(conn, input);
+  const view = planView(plan);
+  if (!plan.ready)
+    return ok({
+      dryRun: true,
+      ready: false,
+      database: conn.cfg.name,
+      choices: plan.choices,
+      ...view,
+      ...(plan.notes.length ? { notes: plan.notes } : {}),
+      note: "Нужно уточнение — выберите вариант и повторите план. Ничего не создано.",
+      elapsedMs: Date.now() - started,
+    });
+  const opId = input.operationId ?? randomUUID();
+  const sub = (step: string) => ({ id: subOperationId(opId, step), hash: subRequestHash(requestHash, step) });
+  const assigned = new Map<string, string | undefined>();
+  const prepare = async (s: Step) => {
+    const { id, hash } = sub(s.step);
+    await withWriteOperation(id, hash, () => conn.client.prepareCreate(s.entitySet, s.payload));
+    return (await conn.client.operationEntry(id))?.refKey;
+  };
+  if (!blocked && !input.confirm)
+    for (const s of steps(plan, assigned)) if (s.step !== "sale") assigned.set(s.step, await prepare(s));
+
+  if (input.confirm) {
+    // Старый адаптер хранит только дочерние записи. Без них подтверждение недопустимо.
+    for (const step of steps(plan, assigned)) {
+      const entry = await conn.client.operationEntry(sub(step.step).id);
+      if (!entry) throw new InputError("Шаг не подготовлен. Выполните новый план.");
+      assigned.set(step.step, entry.refKey);
     }
-    const all = steps(plan, assigned);
-    // Сверяем весь план до первого POST, включая реквизиты последнего документа.
+  }
+  const all = steps(plan, assigned);
+  if (!blocked && !input.confirm) {
+    const last = all[all.length - 1]!;
+    await prepare(last);
+    // Для старого адаптера одного документа журнал шага уже хранит весь план.
+    if (all.length > 1 || conn.client.prepareGroup)
+      await conn.client.prepareGroup(
+        opId,
+        requestHash,
+        last.entitySet,
+        all.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
+      );
+  }
+
+  const execute = async () => {
+    if (blocked) throw new InputError(blocked);
     if (all.length > 1)
-      for (const s of all) {
-        const { id, hash } = sub(s.step);
-        await conn.client.checkPrepared(id, s.entitySet, s.payload, hash);
+      for (const step of all) {
+        const { id, hash } = sub(step.step);
+        await conn.client.checkPrepared(id, step.entitySet, step.payload, hash);
       }
     const created: Array<Record<string, unknown>> = [];
     let saleRef = "";
@@ -1174,44 +1209,9 @@ async function runQuickSale(conn: Connection, input: QuickSaleInput): Promise<Ca
         "Реализация создана без проведения: проверьте и проведите её в 1С (write.document.post_document).",
       ],
     );
-  }
-
-  const plan = await planQuickSale(conn, input);
-  const view = planView(plan);
-  if (!plan.ready)
-    return ok({
-      dryRun: true,
-      ready: false,
-      database: conn.cfg.name,
-      choices: plan.choices,
-      ...view,
-      ...(plan.notes.length ? { notes: plan.notes } : {}),
-      note: "Нужно уточнение — выберите вариант и повторите план. Ничего не создано.",
-      elapsedMs: Date.now() - started,
-    });
-  const opId = input.operationId ?? randomUUID();
-  const sub = (step: string) => ({ id: subOperationId(opId, step), hash: subRequestHash(requestHash, step) });
-  const assigned = new Map<string, string | undefined>();
-  const prepare = async (s: Step) => {
-    const { id, hash } = sub(s.step);
-    await withWriteOperation(id, hash, () => conn.client.prepareCreate(s.entitySet, s.payload));
-    return (await conn.client.operationEntry(id))?.refKey;
   };
-  if (!blocked)
-    for (const s of steps(plan, assigned)) if (s.step !== "sale") assigned.set(s.step, await prepare(s));
-  const all = steps(plan, assigned);
-  if (!blocked) {
-    const last = all[all.length - 1]!;
-    await prepare(last);
-    // Для старого адаптера одного документа журнал шага уже хранит весь план.
-    if (all.length > 1 || conn.client.prepareGroup)
-      await conn.client.prepareGroup(
-        opId,
-        requestHash,
-        last.entitySet,
-        all.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
-      );
-  }
+  if (input.confirm) return execute();
+  stageExecution(execute);
   const forms =
     input.print === "none"
       ? ""

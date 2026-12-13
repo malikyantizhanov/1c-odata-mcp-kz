@@ -1,3 +1,5 @@
+import { wrapExecution } from "../odata/write-operation-context.js";
+import type { CallToolResult as ReceiptResult } from "@modelcontextprotocol/sdk/types.js";
 import { WriteReview } from "../odata/write-verification.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SntForm, sntAnswers, catalogField, seriesExample, seriesOptions } from "./snt-questions.js";
@@ -1557,23 +1559,26 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
           payload,
           sourceFingerprint,
         );
-        return result.isError
-          ? result
-          : ok({
-              ...result.structuredContent,
-              ...(a.inspectExisting
-                ? {
-                    receipt: receiptState,
-                    ...(entityTag(doc) ? { basisVersion: entityTag(doc) } : {}),
-                    basisFingerprint: receiptFingerprint(doc),
-                    sntFingerprint: sntState(payload),
-                  }
-                : {}),
-              basisNumber: doc.Number,
-              basisDate: doc.Date,
-              sntNumber: a.confirm ? result.structuredContent?.sntNumber : payload.НомерСНТ,
-              currency: a.confirm ? result.structuredContent?.currency : payload.ВалютаКод,
-            });
+        const decorate = (result: ReceiptResult, confirmed: boolean) =>
+          result.isError
+            ? result
+            : ok({
+                ...result.structuredContent,
+                ...(a.inspectExisting
+                  ? {
+                      receipt: receiptState,
+                      ...(entityTag(doc) ? { basisVersion: entityTag(doc) } : {}),
+                      basisFingerprint: receiptFingerprint(doc),
+                      sntFingerprint: sntState(payload),
+                    }
+                  : {}),
+                basisNumber: doc.Number,
+                basisDate: doc.Date,
+                sntNumber: confirmed ? result.structuredContent?.sntNumber : payload.НомерСНТ,
+                currency: confirmed ? result.structuredContent?.currency : payload.ВалютаКод,
+              });
+        wrapExecution(async (execute) => decorate(await execute(), true));
+        return decorate(result, a.confirm);
       }),
   );
   server.registerTool(

@@ -1,3 +1,4 @@
+import { stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -1239,27 +1240,61 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
         [],
       );
     }
-    const plan = await planQuickInvoice(conn, input);
-    if (!plan.ready)
-      throw new InputError(
-        `Нужен выбор: ${plan.choices.map((c) => `${c.field} — ${c.reason} ${c.howTo}`).join(" ")} Затем новый план.`,
-      );
-    const assigned = new Map<string, string | undefined>();
-    const pre = createSteps(plan, assigned, input);
-    // Все шаги должны быть подготовлены планом с этим operationId — иначе ни одного POST.
-    for (const s of pre) {
-      const entry = await conn.client.operationEntry(sub(s.step).id);
-      if (!entry)
-        throw new InputError(
-          `Шаг «${s.label}» не подготовлен планом с operationId ${opId} (план менялся или делался в режиме только-чтение). Ничего не создано — выполните новый план.`,
-        );
-      assigned.set(s.step, entry.refKey);
+  }
+
+  const plan = await planQuickInvoice(conn, input);
+  const view = planView(plan);
+  if (!plan.ready)
+    return ok({
+      dryRun: true,
+      ready: false,
+      database: conn.cfg.name,
+      choices: plan.choices,
+      ...view,
+      ...(plan.notes.length ? { notes: plan.notes } : {}),
+      note: "Нужно уточнение — выберите вариант и повторите план. Ничего не создано.",
+      elapsedMs: Date.now() - started,
+    });
+  const opId = input.operationId ?? randomUUID();
+  const assigned = new Map<string, string | undefined>();
+  const sub = (step: string) => ({ id: subOperationId(opId, step), hash: subRequestHash(requestHash, step) });
+  const prepare = async (s: CreateStep) => {
+    const { id, hash } = sub(s.step);
+    await withWriteOperation(id, hash, () => conn.client.prepareCreate(s.entitySet, s.payload));
+    return (await conn.client.operationEntry(id))?.refKey;
+  };
+  if (!blocked && !input.confirm) {
+    // Отпечатки шагов в журнал. Ref_Key создаваемым договору/номенклатуре назначаются сейчас — счёт ссылается на них.
+    for (const s of createSteps(plan, assigned, input))
+      if (s.step !== "invoice") assigned.set(s.step, await prepare(s));
+  }
+
+  if (input.confirm) {
+    // Старый адаптер хранит только дочерние записи. Без них подтверждение недопустимо.
+    for (const step of createSteps(plan, assigned, input)) {
+      const entry = await conn.client.operationEntry(sub(step.step).id);
+      if (!entry) throw new InputError("Шаг не подготовлен. Выполните новый план.");
+      assigned.set(step.step, entry.refKey);
     }
-    const steps = createSteps(plan, assigned, input); // счёт — с назначенными ссылками
+  }
+  const steps = createSteps(plan, assigned, input);
+  if (!blocked && !input.confirm) {
+    const last = steps[steps.length - 1]!;
+    await prepare(last);
+    await conn.client.prepareGroup(
+      opId,
+      requestHash,
+      last.entitySet,
+      steps.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
+    );
+  }
+
+  const execute = async () => {
+    if (blocked) throw new InputError(blocked);
     if (steps.length > 1)
-      for (const s of steps) {
-        const { id, hash } = sub(s.step);
-        await conn.client.checkPrepared(id, s.entitySet, s.payload, hash);
+      for (const step of steps) {
+        const { id, hash } = sub(step.step);
+        await conn.client.checkPrepared(id, step.entitySet, step.payload, hash);
       }
     const created: Array<Record<string, unknown>> = [];
     let invoiceRef = "";
@@ -1319,46 +1354,9 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
         "Счёт создан без проведения (счёт на оплату проводок не делает).",
       ],
     );
-  }
-
-  // План.
-  const plan = await planQuickInvoice(conn, input);
-  const view = planView(plan);
-  if (!plan.ready)
-    return ok({
-      dryRun: true,
-      ready: false,
-      database: conn.cfg.name,
-      choices: plan.choices,
-      ...view,
-      ...(plan.notes.length ? { notes: plan.notes } : {}),
-      note: "Нужно уточнение — выберите вариант и повторите план. Ничего не создано.",
-      elapsedMs: Date.now() - started,
-    });
-  const opId = input.operationId ?? randomUUID();
-  const assigned = new Map<string, string | undefined>();
-  const sub = (step: string) => ({ id: subOperationId(opId, step), hash: subRequestHash(requestHash, step) });
-  const prepare = async (s: CreateStep) => {
-    const { id, hash } = sub(s.step);
-    await withWriteOperation(id, hash, () => conn.client.prepareCreate(s.entitySet, s.payload));
-    return (await conn.client.operationEntry(id))?.refKey;
   };
-  if (!blocked) {
-    // Отпечатки шагов в журнал. Ref_Key создаваемым договору/номенклатуре назначаются сейчас — счёт ссылается на них.
-    for (const s of createSteps(plan, assigned, input))
-      if (s.step !== "invoice") assigned.set(s.step, await prepare(s));
-  }
-  const steps = createSteps(plan, assigned, input);
-  if (!blocked) {
-    const last = steps[steps.length - 1]!;
-    await prepare(last);
-    await conn.client.prepareGroup(
-      opId,
-      requestHash,
-      last.entitySet,
-      steps.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
-    );
-  }
+  if (input.confirm) return execute();
+  stageExecution(execute);
   const pdf = conn.behavior.printOnCreate === false ? "" : " + PDF";
   const willCreate = steps.map((s) =>
     s.step === "invoice" ? `Счёт на оплату покупателю (без проведения)${pdf}` : s.label,

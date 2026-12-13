@@ -18,6 +18,7 @@ import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.j
 import {
   currentCreateGuard,
   checkingPreview,
+  wrapExecution,
   checkedView,
   stagePreview,
   bindEditPreview,
@@ -630,7 +631,7 @@ export class ODataClient {
     const hash = currentWriteRequestHash();
     if (confirm && (!id || !hash))
       throw new Error("Для записи импорта требуется подтверждённый предпросмотр.");
-    return this.writeJournal.withImportClaim(
+    const result = await this.writeJournal.withImportClaim(
       identity,
       confirm ? { id: id!, hash: hash! } : undefined,
       (entry) => this.findImportEntry(entry),
@@ -641,6 +642,11 @@ export class ODataClient {
       payload,
       agreedBasis,
     );
+    if (!confirm)
+      wrapExecution((execute) =>
+        this.withImportClaim(identity, true, execute, source, retired, payload, agreedBasis),
+      );
+    return result;
   }
 
   private async compareImport(

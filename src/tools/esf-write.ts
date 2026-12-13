@@ -1,3 +1,4 @@
+import { stageExecution } from "../odata/write-operation-context.js";
 import { writeReportFields } from "../schemas/output.js";
 import { withWriteDetails } from "../odata/write-verification.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -343,7 +344,38 @@ async function applyOrPreview(
 ) {
   if (info.changes.length === 0) return fail("Менять нечего: перечисленные поля уже имеют нужные значения.");
   const key = esfEditKey(guidOf(ref), snapshot, fields);
+  const execute = async () => {
+    if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
+    await withWriteDetails(info, () =>
+      currentWriteOperationId()
+        ? conn.client.patchOnce(
+            set + "(guid'" + guidOf(ref) + "')?$format=json",
+            fields,
+            set,
+            key,
+            undefined,
+            snapshot,
+          )
+        : conn.client.patch(`${set}(guid'${guidOf(ref)}')?$format=json`, fields, snapshot),
+    );
+    const after = await conn.client.getEntity(
+      `${set}(guid'${guidOf(ref)}')${buildQuery({ select: Object.keys(fields) })}`,
+    );
+    const mismatched = Object.entries(fields).filter(
+      ([k, v]) => !(k.endsWith("_Type") ? sameValue(typeOf(after[k]), typeOf(v)) : sameValue(after[k], v)),
+    );
+    return ok({
+      updated: true,
+      ...info,
+      verified: mismatched.length === 0,
+      ...(mismatched.length ? { notVerified: mismatched.map(([k]) => k) } : {}),
+      note: mismatched.length
+        ? "1С приняла запрос, но после перечитывания часть полей отличается — проверьте документ в 1С."
+        : "Записано и проверено повторным чтением.",
+    });
+  };
   if (!confirm) {
+    stageExecution(execute);
     if (currentWriteOperationId()) await conn.client.prepareCreate(set, key, { withRefKey: false, fields });
     const base = await buildPreviewView(conn, set, fields).catch(() => undefined);
     const view = base
@@ -367,34 +399,7 @@ async function applyOrPreview(
         : `Предпросмотр. ВНИМАНИЕ: ${notWritableMessage(conn.cfg)}`,
     });
   }
-  if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
-  await withWriteDetails(info, () =>
-    currentWriteOperationId()
-      ? conn.client.patchOnce(
-          set + "(guid'" + guidOf(ref) + "')?$format=json",
-          fields,
-          set,
-          key,
-          undefined,
-          snapshot,
-        )
-      : conn.client.patch(`${set}(guid'${guidOf(ref)}')?$format=json`, fields, snapshot),
-  );
-  const after = await conn.client.getEntity(
-    `${set}(guid'${guidOf(ref)}')${buildQuery({ select: Object.keys(fields) })}`,
-  );
-  const mismatched = Object.entries(fields).filter(
-    ([k, v]) => !(k.endsWith("_Type") ? sameValue(typeOf(after[k]), typeOf(v)) : sameValue(after[k], v)),
-  );
-  return ok({
-    updated: true,
-    ...info,
-    verified: mismatched.length === 0,
-    ...(mismatched.length ? { notVerified: mismatched.map(([k]) => k) } : {}),
-    note: mismatched.length
-      ? "1С приняла запрос, но после перечитывания часть полей отличается — проверьте документ в 1С."
-      : "Записано и проверено повторным чтением.",
-  });
+  return execute();
 }
 
 /**
@@ -419,7 +424,30 @@ async function repostAndPatch(
     `2) записать поля: ${Object.keys(fields).join(", ")}`,
     `3) провести заново: ${set}(${g})/Post`,
   ];
+  const execute = async () => {
+    if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
+    const after = await withWriteDetails({ ...info, repost: true, steps }, () =>
+      conn.client.editOnce(set, key, fields, (command) =>
+        patchAndRepost(conn, set + "(guid'" + g + "')", snapshot, command),
+      ),
+    );
+    const mismatched = Object.entries(fields).filter(
+      ([k, v]) => !(k.endsWith("_Type") ? sameValue(typeOf(after[k]), typeOf(v)) : sameValue(after[k], v)),
+    );
+    return ok({
+      updated: true,
+      ...info,
+      repost: true,
+      steps,
+      verified: mismatched.length === 0,
+      ...(mismatched.length ? { notVerified: mismatched.map(([k]) => k) } : {}),
+      note: mismatched.length
+        ? "ЭСФ перепроведён, но после перечитывания часть полей отличается — проверьте документ в 1С."
+        : "Проведение отменено, связь записана, ЭСФ проведён заново; проверено повторным чтением.",
+    });
+  };
   if (!confirm) {
+    stageExecution(execute);
     const base = await buildPreviewView(conn, set, fields).catch(() => undefined);
     const view = base
       ? {
@@ -444,26 +472,7 @@ async function repostAndPatch(
         : `Предпросмотр. ВНИМАНИЕ: ${notWritableMessage(conn.cfg)}`,
     });
   }
-  if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
-  const after = await withWriteDetails({ ...info, repost: true, steps }, () =>
-    conn.client.editOnce(set, key, fields, (command) =>
-      patchAndRepost(conn, set + "(guid'" + g + "')", snapshot, command),
-    ),
-  );
-  const mismatched = Object.entries(fields).filter(
-    ([k, v]) => !(k.endsWith("_Type") ? sameValue(typeOf(after[k]), typeOf(v)) : sameValue(after[k], v)),
-  );
-  return ok({
-    updated: true,
-    ...info,
-    repost: true,
-    steps,
-    verified: mismatched.length === 0,
-    ...(mismatched.length ? { notVerified: mismatched.map(([k]) => k) } : {}),
-    note: mismatched.length
-      ? "ЭСФ перепроведён, но после перечитывания часть полей отличается — проверьте документ в 1С."
-      : "Проведение отменено, связь записана, ЭСФ проведён заново; проверено повторным чтением.",
-  });
+  return execute();
 }
 
 const resultSchema = z

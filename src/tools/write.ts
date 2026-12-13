@@ -1,3 +1,4 @@
+import { checkingPreview, stageExecution, wrapExecution } from "../odata/write-operation-context.js";
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
 import { importEntities } from "./import-state.js";
@@ -1416,24 +1417,29 @@ async function kzCreateWithContacts(
     steps: plan.items.map((item) => item.field),
   });
   if (res.isError || !plan.items.length) return res;
-  const sc = { ...(res.structuredContent as Record<string, unknown>) };
-  if (!confirm) return ok({ ...sc, contactInfo: kzContactPreview(plan.items) });
-  const ref = typeof sc["ref"] === "string" ? sc["ref"] : undefined;
-  if (!ref)
-    return ok({
-      ...sc,
-      notes: [...allNotes, "Контактная информация не записана: 1С не вернула ссылку на контрагента."],
-    });
-  const written = [];
-  for (const item of plan.items) {
-    const result = await conn.client.writeStep(item.field, ref, async () => {
-      const applied = await kzContactApply(conn, ref, [item]);
-      if (applied.notes.length) throw new InputError(applied.notes.join(" "));
-      return applied.written;
-    });
-    written.push(...result);
-  }
-  return ok({ ...sc, contactInfo: written });
+  const saveContacts = async (result: CallToolResult) => {
+    if (result.isError) return result;
+    const sc = { ...result.structuredContent };
+    const ref = typeof sc["ref"] === "string" ? sc["ref"] : undefined;
+    if (!ref)
+      return ok({
+        ...sc,
+        notes: [...allNotes, "Контактная информация не записана: 1С не вернула ссылку на контрагента."],
+      });
+    const written = [];
+    for (const item of plan.items) {
+      const result = await conn.client.writeStep(item.field, ref, async () => {
+        const applied = await kzContactApply(conn, ref, [item]);
+        if (applied.notes.length) throw new InputError(applied.notes.join(" "));
+        return applied.written;
+      });
+      written.push(...result);
+    }
+    return ok({ ...sc, contactInfo: written });
+  };
+  if (confirm) return saveContacts(res);
+  wrapExecution(async (execute) => saveContacts(await execute()));
+  return ok({ ...res.structuredContent, contactInfo: kzContactPreview(plan.items) });
 }
 
 function creationDetails(created: ODataEntity) {
@@ -1471,7 +1477,41 @@ export async function createOrPreview(
     ...(allNotes.length ? { notes: allNotes } : {}),
     ...(contract.contractAutoSelected ? { contractAutoSelected: contract.contractAutoSelected } : {}),
   };
+  const execute = async () => {
+    let created: ODataEntity;
+    try {
+      created = await conn.client.create<ODataEntity>(entitySet, payload, options.findExisting);
+    } catch (e) {
+      throw await withEnumValues(conn, e);
+    }
+    // Карточка документа после записи: одно чтение — дата, сумма и признак проведения.
+    const card = created._import_fact
+      ? importFactFields(created)
+      : entitySet.startsWith("Document_") && typeof created["Ref_Key"] === "string"
+        ? await readDocumentCard(conn, entitySet, created["Ref_Key"] as string)
+        : {};
+    return ok({
+      created: !created._import_existing,
+      ...(created._import_existing
+        ? {
+            existing: true,
+            payload: Object.fromEntries(Object.entries(created).filter(([key]) => !key.startsWith("_"))),
+          }
+        : {}),
+      ...(created._import_problem ? { problem: created._import_problem } : {}),
+      ...creationDetails(created),
+      database: conn.cfg.name,
+      entitySet,
+      ref: created["Ref_Key"],
+      code: created["Code"],
+      number: created["Number"],
+      description: created["Description"],
+      ...card,
+      ...extra,
+    });
+  };
   if (!confirm) {
+    stageExecution(execute);
     await conn.client.prepareCreate(
       entitySet,
       payload,
@@ -1495,37 +1535,7 @@ export async function createOrPreview(
         : `Предпросмотр. ВНИМАНИЕ: ${notWritableMessage(conn.cfg)}`,
     });
   }
-  let created: ODataEntity;
-  try {
-    created = await conn.client.create<ODataEntity>(entitySet, payload, options.findExisting);
-  } catch (e) {
-    throw await withEnumValues(conn, e);
-  }
-  // Карточка документа после записи: одно чтение — дата, сумма и признак проведения.
-  const card = created._import_fact
-    ? importFactFields(created)
-    : entitySet.startsWith("Document_") && typeof created["Ref_Key"] === "string"
-      ? await readDocumentCard(conn, entitySet, created["Ref_Key"] as string)
-      : {};
-  return ok({
-    created: !created._import_existing,
-    ...(created._import_existing
-      ? {
-          existing: true,
-          payload: Object.fromEntries(Object.entries(created).filter(([key]) => !key.startsWith("_"))),
-        }
-      : {}),
-    ...(created._import_problem ? { problem: created._import_problem } : {}),
-    ...creationDetails(created),
-    database: conn.cfg.name,
-    entitySet,
-    ref: created["Ref_Key"],
-    code: created["Code"],
-    number: created["Number"],
-    description: created["Description"],
-    ...card,
-    ...extra,
-  });
+  return execute();
 }
 
 /** Общий путь изменения (PATCH): dry-run при confirm=false, иначе применяет. */
@@ -1589,37 +1599,42 @@ export async function patchLinesOrPreview(
   check: { section: string; before: number; expected: number } | undefined,
   snapshot: ODataEntity,
   notes?: string[],
+  previewNotes: string[] = [],
 ) {
   const guid = ref.replace(/[{}']/g, "");
   // Журнал сравнит снимок, включая версию и содержимое строк, до отправки PATCH.
   const key = { ref: guid, preview: fingerprintWriteInput(entitySet, { snapshot, fields }) };
   const extra = notes?.length ? { notes } : {};
+  const execute = async () => {
+    const updated = await conn.client.patchOnce<ODataEntity>(
+      `${entitySet}(guid'${guid}')?$format=json`,
+      fields,
+      entitySet,
+      key,
+      check ? { kind: "lineCount", ref: guid, ...check } : undefined,
+      snapshot,
+    );
+    return ok({
+      updated: true,
+      ...(updated["_operation_replayed"] === true
+        ? {
+            replayed: true,
+            note: "Эта правка уже была применена с данным operationId; повторный PATCH не выполнялся.",
+          }
+        : {}),
+      database: conn.cfg.name,
+      entitySet,
+      ref: updated["Ref_Key"] ?? guid,
+      description: updated["Description"],
+      ...extra,
+    });
+  };
   if (!confirm) {
+    stageExecution(execute);
     await conn.client.prepareCreate(entitySet, key, { withRefKey: false, fields });
-    return patchOrPreview(conn, entitySet, ref, fields, false, notes, snapshot);
+    return patchOrPreview(conn, entitySet, ref, fields, false, [...(notes ?? []), ...previewNotes], snapshot);
   }
-  const updated = await conn.client.patchOnce<ODataEntity>(
-    `${entitySet}(guid'${guid}')?$format=json`,
-    fields,
-    entitySet,
-    key,
-    check ? { kind: "lineCount", ref: guid, ...check } : undefined,
-    snapshot,
-  );
-  return ok({
-    updated: true,
-    ...(updated["_operation_replayed"] === true
-      ? {
-          replayed: true,
-          note: "Эта правка уже была применена с данным operationId; повторный PATCH не выполнялся.",
-        }
-      : {}),
-    database: conn.cfg.name,
-    entitySet,
-    ref: updated["Ref_Key"] ?? guid,
-    description: updated["Description"],
-    ...extra,
-  });
+  return execute();
 }
 
 /**
@@ -1633,43 +1648,43 @@ async function createSubordinate(
   confirm: boolean,
   main?: { ownerSet: string; ownerRef: string; field: string },
 ) {
-  if (!confirm) {
-    const preview = await createOrPreview(conn, set, payload, false, undefined, {
-      steps: main ? ["makeMain"] : undefined,
-    });
-    if (!main || preview.isError) return preview;
-    const owner = await conn.client.getEntity(
-      main.ownerSet + "(guid'" + main.ownerRef.replace(/[{}']/g, "") + "')?$format=json",
-    );
-    if (owner.DeletionMark)
-      throw new InputError(
-        "Владелец помечен на удаление. Проверьте карточку и выполните новый предпросмотр.",
-      );
-    return ok({
-      ...preview.structuredContent,
-      owner: {
-        ref: owner.Ref_Key,
-        description: owner.Description,
-        dataVersion: owner.DataVersion,
-        field: main.field,
-        currentMain: owner[main.field],
-      },
-    });
+  const result = await createOrPreview(conn, set, payload, confirm, undefined, {
+    steps: main ? ["makeMain"] : undefined,
+  });
+  const receipt = (saved: CallToolResult) => {
+    if (saved.isError) return saved;
+    const data = { ...saved.structuredContent };
+    delete data.code;
+    return ok(data);
+  };
+  if (!main || result.isError) {
+    if (confirm) return receipt(result);
+    wrapExecution(async (execute) => receipt(await execute()));
+    return result;
   }
-  const created = await conn.client.create<ODataEntity>(set, await withOperationMarker(conn, set, payload));
-  const ref = String(created["Ref_Key"] ?? "");
-  if (main && ref) {
-    const g = main.ownerRef.replace(/[{}']/g, "");
-    await conn.client.setMain(ref, main.ownerSet, g, main.field);
-  }
+  const makeMain = async (saved: CallToolResult) => {
+    if (saved.isError) return saved;
+    const ref = String(saved.structuredContent?.ref ?? "");
+    if (!ref) throw new InputError("1С не вернула ссылку для назначения основного реквизита.");
+    await conn.client.setMain(ref, main.ownerSet, main.ownerRef.replace(/[{}']/g, ""), main.field);
+    return ok({ ...receipt(saved).structuredContent, setAsMain: true });
+  };
+  if (confirm) return makeMain(result);
+  wrapExecution(async (execute) => makeMain(await execute()));
+  const owner = await conn.client.getEntity(
+    main.ownerSet + "(guid'" + main.ownerRef.replace(/[{}']/g, "") + "')?$format=json",
+  );
+  if (owner.DeletionMark)
+    throw new InputError("Владелец помечен на удаление. Проверьте карточку и выполните новый предпросмотр.");
   return ok({
-    created: true,
-    ...creationDetails(created),
-    database: conn.cfg.name,
-    entitySet: set,
-    ref,
-    description: created["Description"],
-    ...(main ? { setAsMain: true } : {}),
+    ...result.structuredContent,
+    owner: {
+      ref: owner.Ref_Key,
+      description: owner.Description,
+      dataVersion: owner.DataVersion,
+      field: main.field,
+      currentMain: owner[main.field],
+    },
   });
 }
 
@@ -3183,7 +3198,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
         const withAnalytics = !!analytics?.length;
-        if (info.posted && (confirm || !withAnalytics)) {
+        if (info.posted && (confirm || checkingPreview() || !withAnalytics)) {
           return fail(
             "Документ проведён. Сначала отмените проведение (post_document с post=false), затем меняйте строки.",
           );
@@ -4358,7 +4373,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Банк_Key: bank.ref,
           ВалютаДенежныхСредств_Key: cur.ref,
         });
-        if (confirm) {
+        if (confirm || checkingPreview()) {
           const existing = await fetchAll(
             conn.client,
             set,

@@ -1,3 +1,4 @@
+import { stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
@@ -619,7 +620,7 @@ export async function taxInvoiceFromSale(
     ...(plan.notes.length ? { notes: plan.notes } : {}),
   });
 
-  if (input.confirm) {
+  const execute = async (plan?: TaxInvoicePlan, command?: ODataEntity) => {
     if (!input.operationId)
       throw new InputError("Сначала план (confirm=false). При confirm=true передайте operationId из плана.");
     if (blocked) throw new InputError(blocked);
@@ -627,25 +628,13 @@ export async function taxInvoiceFromSale(
     const hash = subRequestHash(requestHash, "taxInvoice");
     const settled = await conn.client.operationSettled(id, hash);
     let ref = settled?.result["Ref_Key"] ? str(settled.result["Ref_Key"]) : "";
-    let replayed = !!ref;
-    let plan: TaxInvoicePlan | undefined;
+    const replayed = !!ref;
     if (!ref) {
-      plan = await planTaxInvoiceFromSale(conn, input);
-      if (!plan.ready)
-        throw new InputError(
-          `Нужен выбор: ${plan.choices.map((c) => `${c.field} — ${c.reason} ${c.howTo}`).join(" ")} Затем новый план.`,
-        );
-      if (!(await conn.client.operationEntry(id)))
-        throw new InputError(
-          `Счёт-фактура не подготовлен планом с operationId ${input.operationId} (план менялся или делался в режиме ` +
-            "только-чтение). Ничего не создано — выполните новый план.",
-        );
-      const fitted = await fitToMetadata(conn, INVOICE_OUT, plan.payload, plan.notes);
+      if (!command) throw new InputError("Отсутствует проверенный план. Выполните новый предпросмотр.");
       const created = await withWriteOperation(id, hash, () =>
-        conn.client.create<ODataEntity>(INVOICE_OUT, fitted),
+        conn.client.create<ODataEntity>(INVOICE_OUT, command),
       );
       ref = str(created["Ref_Key"]);
-      replayed = false;
     }
     const doc = await conn.client
       .getEntity(
@@ -671,7 +660,8 @@ export async function taxInvoiceFromSale(
         "Счёт-фактура создан без проведения: проверьте и проведите его (write.document.post_document). ЭСФ — " +
         "отдельно (write.esf.create_draft или модуль ЭСФ в 1С), отправка в ИС ЭСФ — только из 1С с ЭЦП.",
     });
-  }
+  };
+  if (input.confirm) return execute();
 
   const plan = await planTaxInvoiceFromSale(conn, input);
   if (!plan.ready)
@@ -695,6 +685,7 @@ export async function taxInvoiceFromSale(
   await conn.client.prepareGroup(opId, requestHash, INVOICE_OUT, [
     { name: "taxInvoice", operationId: subOperationId(opId, "taxInvoice") },
   ]);
+  stageExecution(() => execute(plan, fitted));
   return ok({
     dryRun: true,
     ready: true,

@@ -677,6 +677,7 @@ export const organizationCardResultSchema = z
 export const operationStatusSchema = z
   .object({
     ...writeReportFields,
+    needsNewCard: z.boolean().optional(),
     operationId: z.string().uuid(),
     database: z.string().optional(),
     status: z.enum([

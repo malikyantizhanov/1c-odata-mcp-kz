@@ -1296,7 +1296,7 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
           ...(entity["_operation_replayed"] === true ? { replayed: true } : {}),
         });
     }
-    // Дубли перепроверены этим же вызовом (план пересобран до записи) — не блокируют, но видны в ответе.
+    // Согласованные дубли показываем и после записи. Изменение списка при сверке требует нового плана.
     return finish(
       conn,
       plan,
@@ -1406,7 +1406,7 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext):
         "пользователю до подтверждения: «используй №N» (PDF — read.document.print_invoice) или «создай ещё». confirm=true с тем же operationId " +
         "и теми же аргументами — создаёт недостающее и счёт БЕЗ проведения, перечитывает его из базы и сразу печатает PDF: " +
         "PDF идёт ресурсом MCP в ответе записи, при записи на диск — путь в pdf.path (в общем режиме printToDisk=false — только " +
-        "ресурсом, поля path нет); дубли перепроверяются и возвращаются в possibleDuplicates, но не блокируют. Повтор после сбоя с тем же operationId не создаёт дубликатов. Показывайте план пользователю " +
+        "ресурсом, поля path нет). При изменении possibleDuplicates требуется новый план и новое согласие. Повтор после сбоя с тем же operationId не создаёт дубликатов. Показывайте план пользователю " +
         "и подтверждайте только с его согласия.",
       inputSchema: quickInvoiceInput,
       outputSchema: z

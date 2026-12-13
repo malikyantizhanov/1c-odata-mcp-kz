@@ -50,7 +50,7 @@ describe("документация совпадает с кодом", () => {
     expect(names.filter(inManifest)).toEqual(names.filter(withOperationId));
   });
 
-  it("manifest.json содержит актуальные статусы и схемы ответов всех write.*", async () => {
+  it("manifest.json содержит актуальные статусы и схемы ответов всех write.* и диагностики журнала", async () => {
     const client = new Client({ name: "contract", version: "1" });
     const server = createServer({ db: () => undefined } as never);
     const [a, b] = InMemoryTransport.createLinkedPair();
@@ -61,7 +61,9 @@ describe("документация совпадает с кодом", () => {
       expect(declared.get("write.operation.status")?.properties?.status?.enum).toEqual(
         operationStatusSchema.shape.status.options,
       );
-      for (const tool of (await client.listTools()).tools.filter((t) => t.name.startsWith("write."))) {
+      for (const tool of (await client.listTools()).tools.filter(
+        (t) => t.name.startsWith("write.") || t.name === "read.system.health_check",
+      )) {
         expect(declared.get(tool.name), tool.name).toEqual(tool.outputSchema);
       }
     } finally {

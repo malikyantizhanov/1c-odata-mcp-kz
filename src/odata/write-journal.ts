@@ -23,6 +23,11 @@ const STALE_FILE_MS = 24 * 60 * 60 * 1_000;
 const IMPORT_PENDING_MS = 120_000;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
 
+export interface BatchPlan {
+  hash: string;
+  visible: string[];
+}
+
 export type OperationState = OperationStep["state"];
 
 /** До отправки PATCH сохраняем версию и хеши ожидаемых полей. Старые записи содержат только счётчик строк. */
@@ -475,10 +480,50 @@ export class WriteOperationJournal {
   }
 
   async rememberEdit(requestHash: string, id: string) {
-    const path = this.editIndex(requestHash);
+    return this.writePointer(this.editIndex(requestHash), id);
+  }
+
+  private async writePointer(path: string, id: string) {
     const tmp = path + "." + randomUUID() + ".tmp";
     await writeFile(tmp, id, { mode: 0o600, flag: "wx", flush: true });
     await rename(tmp, path);
+  }
+
+  private batchIndex(hash: string, ref: string) {
+    return join(this.directory, keyHash(["batch", hash, ref.toLowerCase()]) + ".batch");
+  }
+
+  async rememberBatch(hash: string, operationId: string, documentId: string) {
+    const child = await this.read(documentId);
+    if (!child.refKey) throw new InputError("У документа пачки нет назначенной ссылки.");
+    await this.writePointer(this.batchIndex(hash, child.refKey), operationId);
+  }
+
+  /** Индекс — только подсказка. Подтверждаем принадлежность по защищённому плану
+   * и успешной дочерней записи именно этого документа в этой базе. */
+  async batchMember(hash: string, set: string, ref: string, since: string) {
+    try {
+      const id = await readFile(this.batchIndex(hash, ref), "utf8");
+      const group = await this.lookup(id);
+      if (!group || group.entitySet !== set) return false;
+      const plan = await this.command(group);
+      if ((plan?.batch as BatchPlan | undefined)?.hash !== hash) return false;
+      const childId = group.operationSteps?.at(-1)?.operationId;
+      const child = childId && (await this.lookup(childId));
+      if (
+        !child ||
+        child.state !== "succeeded" ||
+        child.entitySet !== set ||
+        child.updatedAt < since ||
+        child.refKey?.toLowerCase() !== ref ||
+        child.result?.Ref_Key?.toLowerCase() !== ref
+      )
+        return false;
+      return !!(await this.command(child));
+    } catch {
+      // При утрате связи документ остаётся в проверке дублей.
+      return false;
+    }
   }
 
   private static readonly preparing = new Map<string, Promise<string>>();
@@ -1092,7 +1137,7 @@ export class WriteOperationJournal {
     );
     await Promise.all(
       files.map(async (file) => {
-        if (file.endsWith(".latest")) {
+        if (file.endsWith(".latest") || file.endsWith(".batch")) {
           if ((await ageOf(file)) > TERMINAL_RETENTION_MS) {
             const id = await readFile(join(this.directory, file), "utf8").catch(() => undefined);
             if (id && !states.has(id)) await remove(file);

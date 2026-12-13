@@ -48,6 +48,11 @@ describe("документация совпадает с кодом", () => {
     const inManifest = (n: string) =>
       "operationId" in (manifest.tools.find((t) => t.name === n)!.inputSchema.properties ?? {});
     expect(names.filter(inManifest)).toEqual(names.filter(withOperationId));
+    for (const name of ["write.sales.quick_invoice", "write.sales.quick_sale"]) {
+      const schema = manifest.tools.find((t) => t.name === name)?.inputSchema;
+      expect(schema?.properties?.batchKey).toMatchObject({ type: "string" });
+      expect(registered[name]?.inputSchema?.shape).toHaveProperty("batchKey");
+    }
   });
 
   it("manifest.json содержит актуальные статусы и схемы ответов всех write.* и диагностики журнала", async () => {

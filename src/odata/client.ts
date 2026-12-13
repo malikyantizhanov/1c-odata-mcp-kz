@@ -36,6 +36,7 @@ import {
   importDifference,
   WriteOperationJournal,
   type JournalEntry,
+  type BatchPlan,
   type OperationCheck,
 } from "./write-journal.js";
 import { fetchByKeys } from "./pagination.js";
@@ -585,13 +586,14 @@ export class ODataClient {
     requestHash: string,
     entitySet: string,
     steps: { name: string; operationId: string }[],
+    batch?: BatchPlan,
   ) {
     if (this.behavior.readOnly || !this.conn.writable) return;
-    const prepare = (viewHash?: string) =>
-      this.writeJournal.prepare(
+    const prepare = async (viewHash?: string) => {
+      await this.writeJournal.prepare(
         operationId,
         entitySet,
-        { steps },
+        { steps, ...(batch ? { batch } : {}) },
         requestHash,
         undefined,
         undefined,
@@ -600,7 +602,14 @@ export class ODataClient {
         undefined,
         viewHash,
       );
+      if (batch && !checkingPreview())
+        await this.writeJournal.rememberBatch(batch.hash, operationId, steps.at(-1)!.operationId);
+    };
     if (!stagePreview(operationId, prepare)) await prepare();
+  }
+
+  batchMember(hash: string, set: string, ref: string, since: string) {
+    return this.writeJournal.batchMember(hash, set, ref, since);
   }
 
   edvsCatalogFor(ref: string) {

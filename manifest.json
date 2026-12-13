@@ -24301,6 +24301,12 @@
             "description": "false (по умолчанию) — только план, ничего не создаётся. true — создать недостающее и счёт (без проведения) и сразу PDF: передайте operationId из плана и те же аргументы. После таймаута/сбоя повторяйте с тем же operationId.",
             "type": "boolean"
           },
+          "batchKey": {
+            "description": "Непрозрачный ключ одной пачки. Передавайте при предпросмотре и подтверждении каждого документа вместе с его отдельным operationId.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
           "operationId": {
             "description": "operationId из плана (обязателен при confirm=true)",
             "type": "string",
@@ -24477,6 +24483,37 @@
           },
           "incomplete": {
             "type": "boolean"
+          },
+          "batchDocuments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                },
+                "total": {
+                  "type": "number"
+                },
+                "posted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ref",
+                "number",
+                "date",
+                "total",
+                "posted"
+              ],
+              "additionalProperties": false
+            }
           },
           "operationId": {
             "type": "string"
@@ -24659,6 +24696,12 @@
             "description": "false (по умолчанию) — только план, ничего не создаётся. true — создать реализацию (без проведения) и PDF: передайте operationId из плана и те же аргументы. После таймаута/сбоя повторяйте с тем же operationId.",
             "type": "boolean"
           },
+          "batchKey": {
+            "description": "Непрозрачный ключ одной пачки. Передавайте при предпросмотре и подтверждении каждого документа вместе с его отдельным operationId.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
           "operationId": {
             "description": "operationId из плана (обязателен при confirm=true)",
             "type": "string",
@@ -24831,6 +24874,37 @@
           },
           "incomplete": {
             "type": "boolean"
+          },
+          "batchDocuments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                },
+                "total": {
+                  "type": "number"
+                },
+                "posted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ref",
+                "number",
+                "date",
+                "total",
+                "posted"
+              ],
+              "additionalProperties": false
+            }
           },
           "operationId": {
             "type": "string"

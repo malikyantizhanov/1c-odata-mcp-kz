@@ -1,5 +1,6 @@
+import { orderedCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
 import { stageExecution } from "../odata/write-operation-context.js";
-import { orderedCandidates, withGroupStatus } from "./quick-steps.js";
+import { withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -147,6 +148,7 @@ export const quickSaleInput = {
       "false (по умолчанию) — только план, ничего не создаётся. true — создать реализацию (без проведения) и PDF: " +
         "передайте operationId из плана и те же аргументы. После таймаута/сбоя повторяйте с тем же operationId.",
     ),
+  batchKey: batchKeyField,
   operationId: z.string().uuid().optional().describe("operationId из плана (обязателен при confirm=true)"),
 };
 
@@ -169,6 +171,7 @@ export type QuickSaleInput = {
   print: "auto" | "act" | "waybill" | "none";
   outputDir?: string | undefined;
   confirm: boolean;
+  batchKey?: string | undefined;
   operationId?: string | undefined;
 };
 
@@ -332,11 +335,15 @@ export async function findDuplicateSales(
       100,
       500,
     );
-    const rows = orderedCandidates(candidates);
     const sameBasis = (r: ODataEntity) =>
       !!q.basisRef && r["ДокументОснование"] === q.basisRef && r["ДокументОснование_Type"] === BASIS_TYPE;
     const sameDay = (r: ODataEntity) => str(r["Date"]).slice(0, 10) === q.date;
     const sameSum = (r: ODataEntity) => Math.abs(Number(r["СуммаДокумента"] ?? 0) - q.total) < 0.005;
+    const rows = await orderedCandidates(
+      conn,
+      saleSet,
+      candidates.filter((r) => sameBasis(r) || sameDay(r)),
+    );
     const hits = rows.filter((r) => sameBasis(r) || (sameDay(r) && sameSum(r)));
     const live = hits.filter((r) => r["DeletionMark"] !== true);
     const marked = hits.length - live.length;
@@ -1147,6 +1154,7 @@ async function runQuickSale(conn: Connection, input: QuickSaleInput): Promise<Ca
         requestHash,
         last.entitySet,
         all.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
+        batchPlan(),
       );
   }
 
@@ -1279,6 +1287,7 @@ export function registerQuickSaleTool(server: McpServer, ctx: ServerContext): vo
           ready: z.boolean().optional(),
           created: z.boolean().optional(),
           ...writeReportFields,
+          batchDocuments: batchDocumentsField,
           operationId: z.string().optional(),
         })
         .passthrough(),

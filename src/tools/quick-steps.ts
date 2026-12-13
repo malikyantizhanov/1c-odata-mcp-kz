@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { ODataEntity } from "../types/odata.js";
+import { withBatch } from "./quick-batch.js";
 import type { Connection } from "../context.js";
 import type { JournalEntry } from "../odata/write-journal.js";
 import { WriteReview, type OperationStep, type WriteReport } from "../odata/write-verification.js";
@@ -24,16 +24,6 @@ export function subOperationId(operationId: string, step: string): string {
 }
 export const subRequestHash = (requestHash: string, step: string): string =>
   createHash("sha256").update(`${requestHash}\n${step}`).digest("hex");
-
-/** Дата без дополнительных ключей не задаёт порядок нескольких документов за день. */
-export function orderedCandidates(rows: ODataEntity[]) {
-  return [...rows].sort(
-    (a, b) =>
-      String(a.Date).localeCompare(String(b.Date)) ||
-      String(a.Number).localeCompare(String(b.Number)) ||
-      String(a.Ref_Key).localeCompare(String(b.Ref_Key)),
-  );
-}
 
 const legacySteps = new Map([
   ["invoice", "write.sales.quick_invoice"],
@@ -168,7 +158,9 @@ export async function groupStatus(
 }
 
 /** Итоговый документ не может скрыть незавершённый договор или номенклатуру. */
-export async function withGroupStatus<T extends { operationId?: string; confirm: boolean }>(
+export async function withGroupStatus<
+  T extends { operationId?: string; confirm: boolean; batchKey?: string },
+>(
   conn: Connection,
   name: string,
   input: T,
@@ -188,7 +180,9 @@ export async function withGroupStatus<T extends { operationId?: string; confirm:
     input.operationId ??= newCreateId();
     const id = input.operationId;
     return withPreviewClock(id, () =>
-      reviewPreview(id, false, () => completePreview(conn, () => work(input))),
+      reviewPreview(id, false, () =>
+        withBatch(conn, id, input.batchKey, () => completePreview(conn, () => work(input))),
+      ),
     );
   }
   const { operationId } = input;
@@ -242,7 +236,9 @@ export async function withGroupStatus<T extends { operationId?: string; confirm:
     return await withPreviewClock(operationId, async () => {
       if (prior.status === "prepared") {
         return confirmPreview(operationId, () =>
-          completePreview(conn, () => work({ ...input, confirm: false })),
+          withBatch(conn, operationId, input.batchKey, () =>
+            completePreview(conn, () => work({ ...input, confirm: false })),
+          ),
         );
       }
       return work(input);

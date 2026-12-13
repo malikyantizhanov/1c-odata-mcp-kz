@@ -1,5 +1,6 @@
+import { orderedCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
 import { stageExecution } from "../odata/write-operation-context.js";
-import { subOperationId, subRequestHash, orderedCandidates, withGroupStatus } from "./quick-steps.js";
+import { subOperationId, subRequestHash, withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -184,6 +185,7 @@ export const quickInvoiceInput = {
       "false (по умолчанию) — только план, ничего не создаётся. true — создать недостающее и счёт (без проведения) " +
         "и сразу PDF: передайте operationId из плана и те же аргументы. После таймаута/сбоя повторяйте с тем же operationId.",
     ),
+  batchKey: batchKeyField,
   operationId: z.string().uuid().optional().describe("operationId из плана (обязателен при confirm=true)"),
 };
 export type QuickInput = {
@@ -201,6 +203,7 @@ export type QuickInput = {
   sumIncludesVat: boolean;
   outputDir?: string | undefined;
   confirm: boolean;
+  batchKey?: string | undefined;
   operationId?: string | undefined;
 };
 
@@ -315,7 +318,7 @@ export async function findDuplicateInvoices(
       50,
       50,
     );
-    const rows = orderedCandidates(candidates);
+    const rows = await orderedCandidates(conn, invoiceSet, candidates);
     const sameTotal = rows.filter((r) => Math.abs(Number(r["СуммаДокумента"] ?? 0) - q.total) < 0.005);
     const live = sameTotal.filter((r) => r["DeletionMark"] !== true);
     const marked = sameTotal.length - live.length;
@@ -1280,6 +1283,7 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
       requestHash,
       last.entitySet,
       steps.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
+      batchPlan(),
     );
   }
 
@@ -1408,6 +1412,7 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext):
           ready: z.boolean().optional(),
           created: z.boolean().optional(),
           ...writeReportFields,
+          batchDocuments: batchDocumentsField,
           operationId: z.string().optional(),
         })
         .passthrough(),

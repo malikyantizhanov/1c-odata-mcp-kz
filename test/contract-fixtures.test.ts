@@ -1,5 +1,6 @@
 import { importBase, draftArgs, receiptArgs, copyArgs, basisRef, newSntRef } from "./support/snt-import.js";
 import { describe, expect, it, vi } from "vitest";
+import { ODataError } from "../src/odata/errors.js";
 import { currentWriteOperationId } from "../src/odata/write-operation-context.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2220,6 +2221,84 @@ describe("контрактные фикстуры: российская база
       30000,
     );
   }
+});
+
+describe("создание после потери ответа на каждом POST", () => {
+  const routes: WriteCase[] = [
+    ...[...writeCases, ...ruWriteCases].filter((c) =>
+      /\.(create_|copy_|quick_|tax_invoice_from_sale$)/.test(c.tool),
+    ),
+    { kind: "write", tool: writeEdvs, build: edvsFixture, args: edvsArgs },
+  ];
+  it("покрывает все 47 путей создания", () => expect(new Set(routes.map((c) => c.tool)).size).toBe(47));
+  it.each(routes)(
+    "$tool",
+    async ({ tool, args, build }) => {
+      const f = build();
+      const input = tool === writeEdvs ? { ...args, plan: sc(await f.call(readEdvs, edvsArgs)).plan } : args;
+      const pre = await f.call(tool, input);
+      const operationId = String(sc(pre).operationId);
+      expect(pre.isError, failed(pre)).toBeFalsy();
+      expect(f.posts).toHaveLength(0);
+
+      // Второй журнал той же публикации видит те же исходные данные.
+      const other = fake1C({
+        store: f.store,
+        entities: Object.fromEntries((await f.conn.getMetadata()).entities),
+        printOnCreate: f.conn.behavior.printOnCreate,
+      });
+      const again = await other.call(tool, { ...input, operationId });
+      expect(again.isError, failed(again)).toBeFalsy();
+      const reserved = async (db: typeof f) => {
+        const record = await db.conn.client.operationEntry(operationId);
+        if (record?.refKey) return [record.refKey];
+        return Promise.all(
+          record!.operationSteps!.map(
+            async (s) => (await db.conn.client.operationEntry(s.operationId!))?.refKey,
+          ),
+        );
+      };
+      const keys = await reserved(f);
+      expect(keys.every(Boolean)).toBe(true);
+      expect(await reserved(other)).toEqual(keys);
+
+      const http = vi.mocked(f.conn.client.request);
+      const perform = http.getMockImplementation()!;
+      let attempts = 0;
+      http.mockImplementation(async (...params) => {
+        const create = params[1] === "POST" && /^(Document|Catalog)_[^(]+$/.test(params[0].split("?")[0]!);
+        if (create) attempts++;
+        const result = await perform(...params);
+        if (create) throw new ODataError({ kind: "timeout", message: "response lost" });
+        return result;
+      });
+      const confirm = () => f.call(tool, { ...input, operationId, confirm: true });
+      const resultRef = (response: CallToolResult) => {
+        expect(response.isError, failed(response)).toBeFalsy();
+        const data = sc(response);
+        return (
+          data.ref ?? ((data.invoice ?? data.sale ?? data.act ?? data.taxInvoice) as Row | undefined)?.ref
+        );
+      };
+      const created = resultRef(await confirm());
+      expect(created).toBeTruthy();
+      expect(keys).toContain(created);
+      const count = attempts;
+      expect(count).toBeGreaterThan(0);
+      expect(resultRef(await confirm())).toBe(created);
+      expect(attempts).toBe(count);
+      for (const { set, body } of f.posts) {
+        expect(body.Ref_Key).toBeTruthy();
+        expect(f.store[set]!.filter((r) => r.Ref_Key === body.Ref_Key)).toHaveLength(1);
+      }
+      if (tool === "write.purchase.create_services_receipt") {
+        const replay = await other.call(tool, { ...input, operationId, confirm: true });
+        if (!replay.isError) expect(resultRef(replay)).toBe(created);
+        expect(other.posts).toHaveLength(0);
+      }
+    },
+    30000,
+  );
 });
 
 describe("контрактные фикстуры: чтение", () => {

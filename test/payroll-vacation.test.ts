@@ -25,7 +25,8 @@ const OWN_VAC = id(525);
 const USER = id(541);
 const OP = "11111111-2222-4333-8444-555555555555";
 
-const props = (names: string[]) => names.map((name) => ({ name, type: "Edm.String" }));
+const props = (names: string[]) =>
+  names.map((name) => ({ name, type: name === "Date" ? "Edm.DateTime" : "Edm.String" }));
 const entities = {
   [ACCRUAL]: {
     properties: [

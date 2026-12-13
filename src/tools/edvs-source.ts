@@ -167,7 +167,15 @@ export async function draftStatus(conn: Connection, entry: JournalEntry) {
   } catch (error) {
     if (!(error instanceof InputError || (error instanceof ODataError && error.kind === "not_found")))
       throw error;
-    return { ...fields, status: "unverifiable", problem: error.message, note: error.message };
+    return {
+      ...fields,
+      status: "unverifiable",
+      outcome: "incomplete",
+      incomplete: true,
+      savedRef: key,
+      problem: error.message,
+      note: error.message,
+    };
   }
   if (entry.state !== "succeeded" || entry.edvsCatalog)
     await conn.client.reconcileOperation(entry.operationId, doc, true);

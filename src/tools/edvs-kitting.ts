@@ -138,7 +138,7 @@ async function existingResult(conn: Connection, doc: Row, requireFilled = false)
   return ok({
     existing: true,
     created: false,
-    ...(warning ? { incomplete: true } : {}),
+    ...(warning ? { incomplete: true, savedRef: doc.Ref_Key } : {}),
     posted: doc.Posted === true,
     entitySet: EDVS,
     ref: doc.Ref_Key,
@@ -217,6 +217,8 @@ function changedDraft(doc: Row, error: ChangedEdvs) {
     ),
     structuredContent: {
       needsNewCard: true,
+      outcome: "incomplete",
+      incomplete: true,
       savedRef: doc.Ref_Key,
       ...(error.freshPlan ? { currentPlan: error.freshPlan } : {}),
     },
@@ -257,6 +259,7 @@ async function fillCatalog(
   conn: Connection,
   changes: NonNullable<Plan["catalogChanges"]>,
   written: string[],
+  confirmedFields: string[],
 ) {
   const show = (v: unknown) => (v === ZERO || !str(v) ? "пусто" : str(v));
   try {
@@ -266,6 +269,7 @@ async function fillCatalog(
       for (const change of changes.filter((c) => c.item === item)) {
         if (!master.DeletionMark && master[change.field] === change.value) {
           written.push(change.name + " · " + change.field + " уже в 1С: " + show(change.value));
+          confirmedFields.push(item + " · " + change.field);
           continue;
         }
         if (
@@ -315,6 +319,7 @@ async function fillCatalog(
       }
       const confirmed = attempted.filter((a) => !saved.DeletionMark && saved[a.field] === a.value);
       written.push(...confirmed.map((a) => a.description));
+      confirmedFields.push(...confirmed.map((a) => item + " · " + a.field));
       if (confirmed.length !== attempted.length)
         throw failure ?? new InputError("1С не подтвердила согласованное изменение.");
     }
@@ -510,6 +515,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
   const doc = await getRow(conn, EDVS, key);
   if (doc.Posted) return manuallyPosted(doc);
   const written: string[] = [];
+  const confirmedFields: string[] = [];
   const receipt = () =>
     written.length ? " Подтверждены записи в справочнике: " + written.join(", ") + "." : "";
   try {
@@ -521,7 +527,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
       const saved = await getRow(conn, EDVS, key);
       checkSaved(saved, plan);
       await linkedSource(conn, saved);
-      await fillCatalog(conn, plan.catalogChanges, written);
+      await fillCatalog(conn, plan.catalogChanges, written, confirmedFields);
       const final = await lookup(key);
       if (final?.Ref_Key !== key) throw new InputError("ЭДВС больше не найден по основанию.");
       await conn.client.reconcileOperation(op, final, true);
@@ -536,7 +542,13 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     return result;
   } catch (error) {
     if (error instanceof WriteReview) {
-      await conn.client.recordReview(op, error.report);
+      // У источника собственный журнал и стабильный ключ. При повторе сначала ищем его
+      // по изделию и ЭДВС. Не блокируем этим исходом сверку родительского черновика.
+      if (error.report.entitySet !== SOURCES)
+        await conn.client.recordReview(op, {
+          ...error.report,
+          ...(confirmedFields.length ? { catalogUpdates: confirmedFields } : {}),
+        });
       throw new WriteReview(error.report, {
         savedRef: doc.Ref_Key,
         incomplete: true,
@@ -552,15 +564,18 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     }
     if (error instanceof ChangedEdvs) return changedDraft(doc, error);
     if (error instanceof InvalidEdvsSource) throw error;
-    if (error instanceof CatalogWriteError)
-      throw new InputError(error.message + " Черновик ЭДВС " + describe(doc) + " записан.");
-    throw new InputError(
-      "Черновик ЭДВС " +
-        describe(doc) +
-        " записан. " +
-        (error instanceof Error ? error.message : "Не удалось подтвердить заполнение источника изделия.") +
-        receipt() +
-        " Продолжите исходную операцию.",
+    const problem =
+      error instanceof CatalogWriteError
+        ? error.message + " Черновик ЭДВС " + describe(doc) + " записан."
+        : "Черновик ЭДВС " +
+          describe(doc) +
+          " записан. " +
+          (error instanceof Error ? error.message : "Не удалось подтвердить заполнение источника изделия.") +
+          receipt() +
+          " Продолжите исходную операцию.";
+    throw new WriteReview(
+      { outcome: "incomplete", incomplete: true, savedRef: doc.Ref_Key, problem },
+      { catalogUpdates: written },
     );
   }
 }

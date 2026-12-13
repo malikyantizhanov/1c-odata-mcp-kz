@@ -40,10 +40,13 @@ it("не завершает операцию создания заполненн
   const { operationId } = await refuseSource(f);
   const afterRestart = fake1C({ store: f.store, honorSelect: true });
   afterRestart.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
-  const result = data(await afterRestart.call("write.operation.status", { operationId }));
+  const check = await afterRestart.call("write.operation.status", { operationId });
+  expect(check.isError).toBe(true);
+  const result = check.structuredContent;
   expect(result).toMatchObject({
     status: "unverifiable",
-    ref: documents(f)[0]!.Ref_Key,
+    incomplete: true,
+    savedRef: documents(f)[0]!.Ref_Key,
     problem: expect.stringMatching(/источник/i),
   });
 });
@@ -89,9 +92,12 @@ it("повтор сохраняет предупреждение о неверн
   expect(f.actions).toEqual([]);
   expect(retry.isError).toBe(true);
   expect(JSON.stringify(retry.content)).toMatch(/источник изделия.*расходится/i);
-  expect(data(await f.call("write.operation.status", { operationId: req.operationId }))).toMatchObject({
+  expect(
+    (await f.call("write.operation.status", { operationId: req.operationId })).structuredContent,
+  ).toMatchObject({
     status: "unverifiable",
-    ref: documents(f)[0]!.Ref_Key,
+    incomplete: true,
+    savedRef: documents(f)[0]!.Ref_Key,
     problem: expect.stringMatching(/источник изделия.*расходится/i),
   });
   const corrected = f.store[SOURCES]!.find((s) => s.Ref_Key === output(f).ИсточникПроисхождения_Key)!;
@@ -493,9 +499,9 @@ it("между заполнением справочника и привязко
     currentPlan: { document: { ОбщаяСуммаТоваров: 302 } },
   });
   expect(f.patches).toEqual([]);
-  expect(data(await f.call("write.operation.status", { operationId: request.operationId })).status).toBe(
-    "unverifiable",
-  );
+  expect(
+    (await f.call("write.operation.status", { operationId: request.operationId })).structuredContent,
+  ).toMatchObject({ status: "unverifiable", incomplete: true, savedRef: expect.any(String) });
 });
 
 it.each(["карточка", "регистр"])(

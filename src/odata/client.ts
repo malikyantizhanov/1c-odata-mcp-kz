@@ -284,12 +284,13 @@ export class ODataClient {
           });
         return created;
       } catch (error) {
-        if (!isUniqueViolation(error) && !isLostWriteResponse(error)) throw error;
+        const lost = isLostWriteResponse(error);
+        if (!isUniqueViolation(error) && !lost) throw error;
         const saved = await this.readAssigned(entitySet, refKey).catch(() => undefined);
         if (!saved) {
-          if (!(error instanceof ODataError && error.status === 500) && !isLostWriteResponse(error))
-            throw error;
-          throw new UnconfirmedCreate(entitySet, refKey, error);
+          if (currentWriteOperationId() && (lost || (error instanceof ODataError && error.status === 500)))
+            throw new UnconfirmedCreate(entitySet, refKey, error);
+          throw error;
         }
         noteReconciliation();
         return { ...saved, _create_reconciled: true };

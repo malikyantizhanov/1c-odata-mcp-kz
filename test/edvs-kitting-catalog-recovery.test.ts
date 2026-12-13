@@ -59,6 +59,13 @@ it.each(["opaque", "second"])(
       expect(master.КодТНВЭД).toBe("1234567890");
       expect(r.structuredContent?.catalogUpdates).toEqual([expect.stringContaining("КодТНВЭД")]);
       expect(r.structuredContent?.outcome).toBe("applied_with_conflict");
+      for (const replay of [
+        await f.call(WRITE, button),
+        await f.call("write.operation.status", { operationId: button.operationId }),
+      ]) {
+        expect(replay.isError).toBe(true);
+        expect(replay.structuredContent?.catalogUpdates).toEqual([expect.stringContaining("КодТНВЭД")]);
+      }
     }
   },
 );
@@ -107,9 +114,9 @@ it("если справочник отклонил второй реквизит
   expect(JSON.stringify(failed.content)).toContain(part.Description);
   expect(master.КодТНВЭД).toBe("1234567890");
   expect(part.ПризнакУчетаНаВиртуальномСкладе).toBeNull();
-  expect(data(await f.call("write.operation.status", { operationId: button.operationId })).status).toBe(
-    "unverifiable",
-  );
+  expect(
+    (await f.call("write.operation.status", { operationId: button.operationId })).structuredContent,
+  ).toMatchObject({ status: "unverifiable", incomplete: true, savedRef: expect.any(String) });
   const restart = fake1C({ store: f.store, honorSelect: true });
   restart.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
   const fresh = data(await restart.call(READ, args));

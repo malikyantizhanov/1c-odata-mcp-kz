@@ -76,6 +76,8 @@ export async function guard(toolName: string, fn: () => Promise<CallToolResult>)
       const result = await fn();
       const data = result.structuredContent;
       if (
+        !result.isError &&
+        toolName.startsWith("write.") &&
         data &&
         (data.outcome === "applied_with_conflict" ||
           data.outcome === "outcome_unknown" ||
@@ -126,6 +128,7 @@ async function publishedAfterAll(toolName: string, e: NotPublishedError): Promis
 // Старые клиенты продолжают операцию при любом ref. Причину оставляем и в тексте MCP.
 function reviewResult(data: Record<string, unknown>): CallToolResult {
   const { ref, ...rest } = data;
+  if (data.incomplete && !data.outcome) rest.outcome = "incomplete";
   const reason = String(
     data.problem || data.note || "Операция выполнена не полностью. Сверьте изменения в 1С.",
   );

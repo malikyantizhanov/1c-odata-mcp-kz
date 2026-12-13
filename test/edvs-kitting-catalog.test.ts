@@ -193,9 +193,9 @@ it("при частичном отказе справочника называе
     "ПризнакУчетаНаВиртуальномСкладе пусто → false",
   ])
     expect(text).toContain(value);
-  expect(data(await f.call("write.operation.status", { operationId: pre.operationId })).status).toBe(
-    "unverifiable",
-  );
+  expect(
+    (await f.call("write.operation.status", { operationId: pre.operationId })).structuredContent,
+  ).toMatchObject({ status: "unverifiable", incomplete: true, savedRef: expect.any(String) });
   vi.mocked(f.conn.client.request).mockImplementation(remote);
   const done = data(await f.call(WRITE, button));
   expect(f.posts.filter((p) => p.set === EDVS)).toHaveLength(1);

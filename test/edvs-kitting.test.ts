@@ -34,14 +34,10 @@ describe("ЭДВС по комплектации", () => {
     const preview = data(await f.call(WRITE, { ...args, plan }));
     const doc = data(await f.call(WRITE, { ...args, plan, confirm: true, operationId: preview.operationId }));
     expect(doc.ref).toBeTruthy();
-    const patch = data(
-      await f.call("write.document.update_document", {
-        entitySet: EDVS,
-        ref: doc.ref,
-        fields: { ВидДетализации: "Комплектация" },
-        confirm: true,
-      }),
-    );
+    const change = { entitySet: EDVS, ref: doc.ref, fields: { ВидДетализации: "Комплектация" } };
+    const edit = "write.document.update_document";
+    const { operationId } = data(await f.call(edit, change));
+    const patch = data(await f.call(edit, { ...change, operationId, confirm: true }));
     expect(patch.updated).toBe(true);
     const posted = await f.call("write.document.post_document", {
       entitySet: EDVS,

@@ -78,6 +78,7 @@ export interface WriteReport {
   incomplete?: boolean;
   savedRef?: string;
   operationSteps?: OperationStep[];
+  catalogUpdates?: string[];
   versionCheck?: "unavailable";
   dataVersionBefore?: string;
   dataVersionAfter?: string;

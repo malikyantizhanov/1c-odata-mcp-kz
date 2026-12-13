@@ -79,6 +79,7 @@ export const writeReportFields = {
   ...writeCheckFields,
   writeChecks: z.array(z.object(writeCheckFields).passthrough()).optional(),
   targetRef: z.string().optional(),
+  catalogUpdates: z.array(z.string()).optional(),
   done: z.boolean().optional(),
   verified: z.boolean().optional(),
   operationSteps: z

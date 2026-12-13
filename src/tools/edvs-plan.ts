@@ -13,7 +13,7 @@ export const typeOf = (set: string) => "StandardODATA." + set;
 export const str = (v: unknown) => String(v ?? "").trim();
 export const ref = (v: unknown) => (sameRef(str(v), ZERO) ? "" : guidOf(str(v)).toLowerCase());
 export const rows = (v: unknown): Row[] => (Array.isArray(v) ? v : []);
-export const componentKey = (item: unknown, unit: unknown) => str(item) + "/" + str(unit);
+export const componentKey = (item: unknown, unit: unknown) => ref(item) + "/" + ref(unit);
 
 export function carriesBatch(row: Row) {
   return !!(
@@ -108,7 +108,7 @@ function invoiceLines(d: Snapshot) {
     if (invoice.DeletionMark) continue;
     for (const row of [...rows(invoice.Товары)].sort((a, b) => Number(a.LineNumber) - Number(b.LineNumber))) {
       const source = ref(row.ИсточникПроисхождения_Key);
-      if (!source || d.sources[source]?.ДокументПартии !== doc) continue;
+      if (!source || !sameRef(d.sources[source]?.ДокументПартии, doc)) continue;
       const previous = result.get(source);
       const number = Number(row.LineNumber);
       const positions = [...(previous?.batch.lines ?? []), number];
@@ -233,7 +233,7 @@ function physicalLots(
     } else if (
       !source ||
       source.DeletionMark ||
-      source.Номенклатура !== item ||
+      !sameRef(source.Номенклатура, item) ||
       !invoice ||
       source.ДокументПартии_Type !== typeOf(ESF) ||
       b.ДокументПартии_Type !== typeOf(ESF) ||
@@ -260,7 +260,7 @@ export function stockByUnit(d: Snapshot) {
       sameRef(b.Склад_Key, d.sender.СкладОтправитель_Key),
   );
   return (item: string) => {
-    const balances = inventory.filter((b) => b.Номенклатура === item);
+    const balances = inventory.filter((b) => sameRef(b.Номенклатура, item));
     const hasBatches = balances.some(carriesBatch);
     const byUnit = new Map<string, number>();
     for (const u of new Set(balances.map((b) => str(b.ЕдиницаИзмерения_Key)))) {
@@ -421,7 +421,7 @@ export function buildEdvs(d: Snapshot) {
   const history = d.history
     .filter((h) => str(h.Date) < d.at)
     .sort((a, b) => str(b.Date).localeCompare(str(a.Date)) || str(b.Ref_Key).localeCompare(str(a.Ref_Key)));
-  const productRef = str(k.Номенклатура_Key);
+  const productRef = ref(k.Номенклатура_Key);
   const previousProduct =
     history.flatMap((h) => rows(h.Товары)).find((r) => sameRef(r.Товар, productRef)) ?? {};
   const previous = new Map<string, Row>();
@@ -452,8 +452,8 @@ export function buildEdvs(d: Snapshot) {
   }
   const costs = new Map<string, { sum: number; qty: number }>();
   for (const p of d.postings) {
-    if (p.Active === false || p.ExtDimensionDr1 !== productRef) continue;
-    const item = str(p.ExtDimensionCr1);
+    if (p.Active === false || !sameRef(p.ExtDimensionDr1, productRef)) continue;
+    const item = ref(p.ExtDimensionCr1);
     const key = p.edvsUnit ? componentKey(item, p.edvsUnit) : item;
     const cost = costs.get(key) ?? { sum: 0, qty: 0 };
     cost.sum += cents(p.Сумма);
@@ -483,7 +483,7 @@ export function buildEdvs(d: Snapshot) {
       (b) =>
         sameRef(b.Организация_Key, k.Организация_Key) &&
         sameRef(b.Склад_Key, d.sender.СкладОтправитель_Key) &&
-        b.Номенклатура === item,
+        sameRef(b.Номенклатура, item),
     );
     const priorBatch = lastBatchRow.get(item);
     const lastKey = ref(priorBatch?.ИсточникПроисхождения_Key);
@@ -546,7 +546,8 @@ export function buildEdvs(d: Snapshot) {
         ГСВС_Key: gs || ZERO,
         GTIN: Object.hasOwn(card, "GTIN") ? str(card.GTIN) : str(src.GTIN) || str(prior?.GTIN),
         СтранаПроисхожденияТовара_Key: country || ZERO,
-        СтранаПроисхожденияТовараКод: d.countryCodes[country] ?? (country && country === d.kz ? "KZ" : ""),
+        СтранаПроисхожденияТовараКод:
+          d.countryCodes[country] ?? (country && sameRef(country, d.kz) ? "KZ" : ""),
         СоставнойКодГСВС:
           d.goodsCodes[gs] ??
           ((gs && gs === ref(src.ГСВС_Key) ? str(src.ГСВСТоварПартии) : "") ||

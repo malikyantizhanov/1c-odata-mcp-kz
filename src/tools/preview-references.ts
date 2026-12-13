@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { InputError } from "../errors.js";
 import { withPreviewReads } from "../odata/preview-reads.js";
@@ -29,11 +30,16 @@ export async function withPreviewReferences<T>(conn: Connection, work: () => Pro
   let changed = false;
   const observe = (set: string, row: ODataEntity, full: boolean) => {
     if (!supported.test(set)) return;
-    const key = set + "/" + text(row.Ref_Key).toLowerCase();
+    const key = set + "/" + guidOf(text(row.Ref_Key));
     const record = state.observed.get(key) ?? { fields: {}, full: false };
     for (const field of projection(set)) {
       if (!(field in row)) continue;
-      if (field in record.fields && text(record.fields[field]) !== text(row[field])) changed = true;
+      if (field in record.fields) {
+        const previous = text(record.fields[field]);
+        const current = text(row[field]);
+        if (field.endsWith("_Key") || field === "Owner" ? !sameRef(previous, current) : previous !== current)
+          changed = true;
+      }
       record.fields[field] = row[field];
     }
     record.full ||= full;
@@ -106,11 +112,11 @@ export async function readPreviewReferences(conn: Connection, wanted: Map<string
       }
     }
     for (const row of rows) {
-      const ref = text(row.Ref_Key).toLowerCase();
+      const ref = guidOf(text(row.Ref_Key));
       if (!refs.has(ref)) continue;
       const name = referenceName(row, target);
       const taxId = parties.has(target) && partyIds.map((k) => text(row[k])).find(Boolean);
-      const owner = target === bank && text(row.Owner || row.Owner_Key || row.Владелец_Key).toLowerCase();
+      const owner = target === bank && guidOf(text(row.Owner || row.Owner_Key || row.Владелец_Key));
       const ownerType = target === bank && text(row.Owner_Type);
       const accountNumber = target === bank && text(row.НомерСчета);
       result.set(target + "/" + ref, {

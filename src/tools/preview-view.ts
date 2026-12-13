@@ -1,4 +1,4 @@
-import { sameRef } from "../odata/guid.js";
+import { guidOf, guidValue, sameRef } from "../odata/guid.js";
 import type { Connection } from "../context.js";
 import { readPreviewReferences } from "./preview-references.js";
 import { buildQuery } from "../odata/query.js";
@@ -46,10 +46,7 @@ export interface PreviewView {
 }
 
 const EMPTY = "00000000-0000-0000-0000-000000000000";
-const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-const isGuid = (v: unknown): v is string =>
-  typeof v === "string" && v !== "" && v !== EMPTY && GUID_RE.test(v.trim().replace(/[{}]/g, ""));
-const normGuid = (v: string): string => v.trim().replace(/[{}]/g, "").toLowerCase();
+const isGuid = (v: unknown): v is string => guidValue(v) !== undefined && !sameRef(v, EMPTY);
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
 /** Техническое имя 1С — человеческая подпись: «ДоговорКонтрагента_Key» → «Договор контрагента». */
@@ -172,7 +169,7 @@ export async function buildPreviewView(
   let requested = 0;
   const want = (target: string | undefined, value: unknown) => {
     if (!target || !isGuid(value)) return;
-    const ref = normGuid(value);
+    const ref = guidOf(value);
     let refs = wanted.get(target);
     if (!refs?.has(ref)) {
       if (requested >= 50) return;
@@ -216,7 +213,7 @@ export async function buildPreviewView(
 
   const references = await readPreviewReferences(conn, wanted);
   const textOf = (value: unknown, target: string | undefined) =>
-    isGuid(value) && target ? references.get(target + "/" + normGuid(value))?.name : undefined;
+    isGuid(value) && target ? references.get(target + "/" + guidOf(value))?.name : undefined;
   const fields: PreviewField[] = fieldEntries.map(([name, value]) => ({
     name,
     label: humanize(name),

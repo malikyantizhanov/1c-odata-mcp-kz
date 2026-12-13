@@ -1,4 +1,4 @@
-import { guidOf } from "../odata/guid.js";
+import { guidOf, sameRef } from "../odata/guid.js";
 import { wrapExecution } from "../odata/write-operation-context.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -189,7 +189,7 @@ export function buildNoticeRows(input: {
       });
       continue;
     }
-    const own = links.filter((l) => guidOf(l.esfRef) === guidOf(c.ref));
+    const own = links.filter((l) => sameRef(l.esfRef, c.ref));
     const mine: ODataEntity[] = [];
     const sum = zero();
     for (const l of own) {
@@ -585,7 +585,7 @@ export function registerVatNoticeDraftTools(server: McpServer, ctx: ServerContex
           date: docDate,
           totals: built.totals,
           lines: built.lines.map((l) => {
-            const c = byRef.get(String(l["ЭСФ_Key"]));
+            const c = byRef.get(guidOf(String(l["ЭСФ_Key"])));
             return {
               lineNumber: l["LineNumber"],
               esfRef: l["ЭСФ_Key"],
@@ -599,7 +599,7 @@ export function registerVatNoticeDraftTools(server: McpServer, ctx: ServerContex
               vatOffset: l["СуммаНДСВЗачет"],
               turnoverNotOffset: l["ОборотБезНДС"],
               vatNotOffset: l["СуммаНДСНеВЗачет"],
-              details: built.details.filter((d) => d["ЭСФ_Key"] === l["ЭСФ_Key"]).length,
+              details: built.details.filter((d) => sameRef(d["ЭСФ_Key"], l["ЭСФ_Key"])).length,
             };
           }),
           details: built.details.map((d) => {

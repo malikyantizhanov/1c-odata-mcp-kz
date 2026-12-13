@@ -93,7 +93,7 @@ export async function inspectCatalog<T extends CatalogCheck>(conn: Connection, c
       if (error instanceof ODataError && error.kind === "not_found") master = { DeletionMark: true };
       // Если чтение не удалось, подтверждения изменения тоже нет.
     }
-    for (const c of checks.filter((c) => c.item === item))
+    for (const c of checks.filter((c) => sameRef(c.item, item)))
       observations.push({
         check: c,
         name: str(master?.Description || item),

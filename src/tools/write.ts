@@ -2799,7 +2799,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           const kept = existing.filter(
             (row) =>
               !added.some((contact) =>
-                row.Вид_Key ? row.Вид_Key === contact.Вид_Key : row.Тип === contact.Тип,
+                row.Вид_Key ? sameRef(row.Вид_Key, contact.Вид_Key) : row.Тип === contact.Тип,
               ),
           );
           fields["КонтактнаяИнформация"] = [...kept, ...added].map(rawRowForPatch);
@@ -2811,9 +2811,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               ? snapshot.ДополнительныеРеквизиты
               : [];
             const rows = existing.map((row) =>
-              row.Свойство_Key === prop ? { ...row, Значение: ogrn } : row,
+              sameRef(row.Свойство_Key, prop) ? { ...row, Значение: ogrn } : row,
             );
-            if (!rows.some((row) => row.Свойство_Key === prop))
+            if (!rows.some((row) => sameRef(row.Свойство_Key, prop)))
               rows.push({ Свойство_Key: prop, Значение: ogrn });
             fields["ДополнительныеРеквизиты"] = rows.map(rawRowForPatch);
           } else notes.push("ОГРН не записан: в базе нет доп.реквизита «ОГРН» для контрагентов.");

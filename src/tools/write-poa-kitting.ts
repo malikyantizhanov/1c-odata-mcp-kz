@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -281,7 +282,7 @@ function kitNotes(
   components: Array<z.infer<typeof kitComponent>> | undefined,
 ): string[] {
   const notes: string[] = [];
-  if (components && kitRef && components.some((c) => c.nomenclatureRef === kitRef))
+  if (components && kitRef && components.some((c) => sameRef(c.nomenclatureRef, kitRef)))
     throw new InputError(
       "Комплект не может быть своей же комплектующей: nomenclatureRef совпадает со строкой.",
     );

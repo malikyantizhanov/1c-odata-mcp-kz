@@ -110,9 +110,9 @@ export function catalogForDocument(normal: Plan, approved: Plan): Plan {
   if (requested.length !== permitted.length) throw unapproved();
   const all = [...rows(approved.document.Товары), ...rows(approved.document.ИсходныеТовары)];
   const next = permitted.flatMap((change) => {
-    const wanted = requested.find((c) => c.item === change.item && c.field === change.field);
+    const wanted = requested.find((c) => sameRef(c.item, change.item) && c.field === change.field);
     if (!wanted || wanted.name !== change.name) throw unapproved();
-    const lines = all.filter((r) => r.Товар === change.item);
+    const lines = all.filter((r) => sameRef(r.Товар, change.item));
     if (!lines.length) return [];
     if (change.field === "ПризнакУчетаНаВиртуальномСкладе") {
       if (wanted.value !== change.value) throw unapproved();

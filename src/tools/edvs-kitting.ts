@@ -268,7 +268,7 @@ async function fillCatalog(
     for (const item of new Set(changes.map((c) => c.item))) {
       const master = { ...(await getRow(conn, ITEMS, item)) },
         update: Row = {};
-      for (const change of changes.filter((c) => c.item === item)) {
+      for (const change of changes.filter((c) => sameRef(c.item, item))) {
         if (!master.DeletionMark && master[change.field] === change.value) {
           const label = change.name + " · " + change.field + " ";
           if (!written.some((line) => line.startsWith(label))) {

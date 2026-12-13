@@ -259,7 +259,7 @@ async function vacationLines(
   const out: VacationLine[] = [];
   for (const d of rows as ODataEntity[]) {
     for (const l of (d["Начисления"] as ODataEntity[] | undefined) ?? []) {
-      const kindRef = String(l["ВидРасчета_Key"] ?? "");
+      const kindRef = guidOf(String(l["ВидРасчета_Key"] ?? ""));
       if (!opts.kinds.has(kindRef)) continue;
       const start = day(l["ДатаНачала"]);
       const end = day(l["ДатаОкончания"]);
@@ -392,7 +392,7 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
           orgRef: org.ref,
           fromMonth: shiftMonth(minStart < month ? minStart : month, -3),
           toMonth: shiftMonth(maxEnd > month ? maxEnd : month, 3),
-          kinds: new Map((await vacationKinds(conn)).map((k) => [k.ref, k.name])),
+          kinds: new Map((await vacationKinds(conn)).map((k) => [guidOf(k.ref), k.name])),
         });
         const clashes = existing.filter((x) =>
           lines.some(
@@ -499,7 +499,7 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
         const conn = ctx.db(database);
         if (to < from) throw new InputError(`to=${to} раньше from=${from}.`);
         const org = organization ? await resolveOrgOrDefault(conn, organization) : undefined;
-        const kinds = new Map((await vacationKinds(conn)).map((k) => [k.ref, k.name]));
+        const kinds = new Map((await vacationKinds(conn)).map((k) => [guidOf(k.ref), k.name]));
         const all = await vacationLines(conn, {
           orgRef: org?.ref,
           fromMonth: shiftMonth(monthStart(from), -3),

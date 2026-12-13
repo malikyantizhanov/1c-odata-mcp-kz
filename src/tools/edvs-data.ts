@@ -86,7 +86,7 @@ async function byRefs(
       filter: and(or(...ids.slice(i, i + 24).map((id) => linked("Ref_Key", id))), filter),
       select,
     });
-    for (const row of batch) if (row.Ref_Key) result[row.Ref_Key] = row;
+    for (const row of batch) if (row.Ref_Key) result[ref(row.Ref_Key)] = row;
   }
   return result;
 }
@@ -134,7 +134,7 @@ async function readClassifiers(
     for (const key of batch) {
       const card = items[key]!;
       const effective = records.filter(
-        (r) => r[itemField] === key && r.Active !== false && (!r.Period || str(r.Period) <= date),
+        (r) => sameRef(r[itemField], key) && r.Active !== false && (!r.Period || str(r.Period) <= date),
       );
       const latest = effective.reduce(
         (period, row) => (str(row.Period) > period ? str(row.Period) : period),
@@ -269,8 +269,8 @@ async function historyOf(conn: Connection, filter: string, kit: Row) {
       history.push(h);
       product ||= rows(h.Товары).some((r) => sameRef(r.Товар, kit.Номенклатура_Key));
       for (const r of rows(h.ИсходныеТовары)) {
-        if (ref(r.ИсточникПроисхождения_Key)) sources.add(str(r.Товар));
-        units.add(str(r.Товар) + "/" + str(r.ЕдиницаИзмерения_Key));
+        if (ref(r.ИсточникПроисхождения_Key)) sources.add(ref(r.Товар));
+        units.add(componentKey(r.Товар, r.ЕдиницаИзмерения_Key));
       }
     }
     if (
@@ -278,8 +278,8 @@ async function historyOf(conn: Connection, filter: string, kit: Row) {
       (product &&
         need.every(
           (r) =>
-            sources.has(str(r.Номенклатура_Key)) &&
-            units.has(str(r.Номенклатура_Key) + "/" + str(r.ЕдиницаИзмерения_Key)),
+            sources.has(ref(r.Номенклатура_Key)) &&
+            units.has(componentKey(r.Номенклатура_Key, r.ЕдиницаИзмерения_Key)),
         ))
     )
       break;
@@ -530,7 +530,7 @@ export async function prepareKitting(
   // Периодический регистр дополняет данные для ЭДВС. Его поля могут отсутствовать в справочнике.
   const items = Object.fromEntries(Object.entries(catalogItems).map(([key, item]) => [key, { ...item }]));
   await readClassifiers(conn, meta, items, date);
-  const product = items[str(kit.Номенклатура_Key)] ?? {};
+  const product = items[ref(kit.Номенклатура_Key)] ?? {};
   const relatedProducts = await similarProducts(conn, meta, product, date, req.answers);
   const requestedGoods = Object.entries(req.answers ?? {})
     .filter(([k]) => k.startsWith("edvs_goods_"))

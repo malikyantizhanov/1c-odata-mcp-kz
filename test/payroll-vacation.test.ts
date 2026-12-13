@@ -246,6 +246,20 @@ describe("write.payroll.create_vacation_accrual", () => {
     expect(posts).toHaveLength(0);
   });
 
+  it("формат ссылок сотрудника и вида расчёта не скрывает повторный отпуск", async () => {
+    const { call, store } = setup();
+    const doc = store[ACCRUAL]![1]!;
+    Object.assign((doc.Начисления as Row[])[0]!, {
+      ВидРасчета_Key: "guid'" + VAC + "'",
+      Сотрудник_Key: "{" + EMP1 + "}",
+    });
+    const result = await call(T, {
+      employees: [{ employee: EMP1, startDate: "2026-12-15", endDate: "2026-12-28" }],
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result as Res)).toContain("Оплата отпуска");
+  });
+
   it("пересечение с начисленным отпуском — отказ; allowDuplicate — предупреждение; помеченный не мешает", async () => {
     const { call } = setup();
     const dup = (await call(T, {

@@ -1,3 +1,4 @@
+import { notePreviewRead } from "./preview-reads.js";
 import { noteReconciliation } from "./call-scope.js";
 import type { Behavior, ConnectionConfig } from "../config/env.js";
 import { logger } from "../logger.js";
@@ -257,12 +258,16 @@ export class ODataClient {
 
   /** Запрос коллекции (массив в поле value). */
   async getCollection<T extends ODataEntity = ODataEntity>(path: string): Promise<ODataCollection<T>> {
-    return this.request<ODataCollection<T>>(path);
+    const page = await this.request<ODataCollection<T>>(path);
+    notePreviewRead(this, path, page.value ?? []);
+    return page;
   }
 
   /** Запрос одной сущности по полному пути с ключом. */
   async getEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T> {
-    return this.request<T>(path);
+    const row = await this.request<T>(path);
+    notePreviewRead(this, path, [row]);
+    return row;
   }
 
   /** Создаёт объект (POST). Возвращает созданную сущность с Ref_Key. */

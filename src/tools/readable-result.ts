@@ -326,7 +326,7 @@ async function shapeResult(conn: Connection | undefined, data: unknown) {
 /** На экране и в тексте используются одни и те же факты. Дополнительное разрешение
  * английских имён и составных ссылок тоже выполняется до фиксации карточки. */
 export function completePreview(conn: Connection, build: () => Promise<CallToolResult>) {
-  return withPreviewReferences(async () => {
+  return withPreviewReferences(conn, async () => {
     const result = await build();
     const data = result.structuredContent;
     if (result.isError || !data || !data.dryRun || data.ready === false) return result;

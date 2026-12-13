@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { completePreview } from "../src/tools/readable-result.js";
+import { readPreviewReferences } from "../src/tools/preview-references.js";
 import {
   ruStore,
   fake1C,
@@ -215,3 +217,30 @@ it.each(["same", "name", "account", "owner", "bin"])(
       ).toEqual([]);
   },
 );
+
+it("uses full reads once per preview and rejects inconsistent reads before approval", async () => {
+  const f = payment();
+  const set = "Catalog_Контрагенты";
+  const supplier = f.store[set]!.find((r) => r.Ref_Key === RU_SUPPLIER)!;
+  supplier.НаименованиеПолное = "Original";
+  const read = () => f.conn.client.getEntity(set + "(guid'" + RU_SUPPLIER + "')?$format=json");
+  const calls = vi.mocked(f.conn.client.request);
+  const preview = (change: boolean) =>
+    completePreview(f.conn, async () => {
+      await read();
+      const references = await readPreviewReferences(f.conn, new Map([[set, new Set([RU_SUPPLIER])]]));
+      if (change) {
+        supplier.НаименованиеПолное = "Changed";
+        await read();
+      }
+      return {
+        content: [],
+        structuredContent: { dryRun: true, name: references.get(set + "/" + RU_SUPPLIER)?.name },
+      };
+    });
+  calls.mockClear();
+  expect((await preview(false)).structuredContent).toMatchObject({ name: "Original" });
+  expect(calls).toHaveBeenCalledTimes(1);
+  await expect(preview(true)).rejects.toThrow(/изменились/);
+  expect((await preview(false)).structuredContent).toMatchObject({ name: "Changed" });
+});

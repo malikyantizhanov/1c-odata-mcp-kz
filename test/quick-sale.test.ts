@@ -141,6 +141,7 @@ async function withSaleMeta(f: ReturnType<typeof fake1C>) {
         (n) => p(n),
       ),
       p("УчитыватьКПН", "Edm.Boolean"),
+      p("ДатаПодписанияГЗ", "Edm.DateTime"),
       p("ДатаНачалаОтчетногоПериода", "Edm.DateTime"),
       p("ДатаОкончанияОтчетногоПериода", "Edm.DateTime"),
       p("Услуги", `Collection(StandardODATA.${SALE_SET}_Услуги_RowType)`),
@@ -276,10 +277,13 @@ describe("quick_sale: план на основании счёта (confirm=false
     const f = await make();
     const plan = sc(await quick(f, ON_BASIS));
     const done = await quick(f, { ...ON_BASIS, confirm: true, operationId: plan["operationId"] });
-    expect(done.isError).toBeFalsy();
+    expect(done.isError, JSON.stringify(done.structuredContent)).toBeFalsy();
     expect(f.posts).toHaveLength(1);
     expect(f.posts[0]!.set).toBe(SALE_SET);
     const body = f.posts[0]!.body;
+    expect(plan.payload).not.toHaveProperty("ДатаПодписанияГЗ");
+    expect(body).not.toHaveProperty("ДатаПодписанияГЗ");
+    expect(f.store[SALE_SET]!.at(-1)!.ДатаПодписанияГЗ).toBe(body.Date);
     expect(body).toMatchObject({
       Date: expect.stringMatching(/^2026-10-08T\d{2}:\d{2}:\d{2}$/), // время создания по Алматы, не полночь
       Posted: false,
@@ -293,7 +297,6 @@ describe("quick_sale: план на основании счёта (confirm=false
       ДокументОснование_Type: BASIS_TYPE,
       ВидОперации: "Услуги",
       СпособВыпискиАктовВыполненныхРабот: "ВБумажномВиде",
-      ДатаПодписанияГЗ: "2026-10-08T00:00:00",
       СуммаДокумента: 1550000,
       УчитыватьКПН: true,
       Услуги: [

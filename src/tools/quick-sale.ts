@@ -757,8 +757,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
 
   const kind = operationKind(goods.length, services.length);
   header["ВидОперации"] = kind;
-  if (header["СпособВыпискиАктовВыполненныхРабот"] === "ВБумажномВиде")
-    header["ДатаПодписанияГЗ"] = `${dateTime.slice(0, 10)}T00:00:00`; // дата, без времени
+  // Дату подписания бумажного акта 1С заполняет сама по Date.
   // Отчётный период услуг (реквизиты шапки документа) — колонка 3 «Дата выполнения работ (оказания услуг)» Р-1.
   for (const [field, value] of [
     ["ДатаНачалаОтчетногоПериода", input.periodStart],

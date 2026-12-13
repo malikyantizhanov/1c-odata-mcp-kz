@@ -794,6 +794,15 @@ export function fake1C(
       const created: Row = { ...body, Ref_Key: ref };
       if (set.startsWith("Document_")) created["Number"] ??= String(++counter).padStart(11, "0");
       else created["Code"] ??= String(++counter).padStart(11, "0");
+      // Для бумажного акта 1С заполняет дату подписания из Date вместе со временем.
+      if (
+        set === "Document_РеализацияТоваровУслуг" &&
+        created.СпособВыпискиАктовВыполненныхРабот === "ВБумажномВиде" &&
+        typeof created.Date === "string" &&
+        (created.ДатаПодписанияГЗ == null ||
+          created.ДатаПодписанияГЗ === created.Date.slice(0, 10) + "T00:00:00")
+      )
+        created.ДатаПодписанияГЗ = created.Date;
       // Публикуемый итог счёта 1С заполняет по строкам, даже когда в POST его нет.
       if (set === "Document_СчетНаОплатуПокупателю" && created.СуммаДокумента === undefined) {
         const lines = [created.Товары, created.Услуги].filter(Array.isArray).flat();

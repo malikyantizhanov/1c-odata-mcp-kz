@@ -2638,34 +2638,42 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const notes: string[] = [];
         if ((phone || email || address) && (await isKazakhstan(conn)))
           return kzUpdateWithContacts(conn, set, ref, fields, { phone, email, address }, confirm);
-        // Контакты — со слиянием: заменяем только заданные виды, прочие сохраняем.
+        // Обе табличные части заменяются целиком. Переносим прочие виды и свойства из одного снимка.
+        const guid = ref.replace(/[{}']/g, "");
+        const snapshot =
+          phone || email || address || ogrn
+            ? await conn.client.getEntity(`${set}(guid'${guid}')${buildQuery({})}`)
+            : undefined;
         if (phone || email || address) {
           const kinds = await contactKindsForCounterparties(conn);
-          const guid = ref.replace(/[{}']/g, "");
-          const existing =
-            ((await conn.client.getEntity(`${set}(guid'${guid}')${buildQuery({})}`))[
-              "КонтактнаяИнформация"
-            ] as Array<Record<string, unknown>>) ?? [];
-          const replacedTypes = new Set(
-            [phone && kinds.phone?.тип, email && kinds.email?.тип, address && kinds.address?.тип].filter(
-              Boolean,
-            ),
+          const existing: ODataEntity[] = Array.isArray(snapshot?.КонтактнаяИнформация)
+            ? snapshot.КонтактнаяИнформация
+            : [];
+          const added = buildContactRows(kinds, { phone, email, address });
+          const kept = existing.filter(
+            (row) =>
+              !added.some((contact) =>
+                row.Вид_Key ? row.Вид_Key === contact.Вид_Key : row.Тип === contact.Тип,
+              ),
           );
-          const kept = existing.filter((r) => !replacedTypes.has(String(r["Тип"])));
-          const merged = [...kept, ...buildContactRows(kinds, { phone, email, address })].map((r, i) => ({
-            ...r,
-            LineNumber: i + 1,
-          }));
-          fields["КонтактнаяИнформация"] = merged;
+          fields["КонтактнаяИнформация"] = [...kept, ...added].map(rawRowForPatch);
         }
         if (ogrn) {
           const prop = await resolveAdditionalProperty(conn, "ОГРН");
-          if (prop)
-            fields["ДополнительныеРеквизиты"] = [{ LineNumber: 1, Свойство_Key: prop, Значение: ogrn }];
-          else notes.push("ОГРН не записан: в базе нет доп.реквизита «ОГРН» для контрагентов.");
+          if (prop) {
+            const existing: ODataEntity[] = Array.isArray(snapshot?.ДополнительныеРеквизиты)
+              ? snapshot.ДополнительныеРеквизиты
+              : [];
+            const rows = existing.map((row) =>
+              row.Свойство_Key === prop ? { ...row, Значение: ogrn } : row,
+            );
+            if (!rows.some((row) => row.Свойство_Key === prop))
+              rows.push({ Свойство_Key: prop, Значение: ogrn });
+            fields["ДополнительныеРеквизиты"] = rows.map(rawRowForPatch);
+          } else notes.push("ОГРН не записан: в базе нет доп.реквизита «ОГРН» для контрагентов.");
         }
         if (Object.keys(fields).length === 0) return fail("Не задано ни одного поля для изменения.");
-        return patchOrPreview(conn, set, ref, fields, confirm, notes);
+        return patchOrPreview(conn, set, ref, fields, confirm, notes, snapshot);
       }),
   );
 

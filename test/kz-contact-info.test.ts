@@ -224,6 +224,40 @@ describe("юр. адрес контрагента в казахстанской 
     expect(card["contacts"]).toEqual({ address: ADDR });
   });
 
+  it("сохраняет прочие дополнительные реквизиты и проверяет версию исходной карточки", async () => {
+    const store = ruStore();
+    const set = "Catalog_Контрагенты";
+    const card = store[set]!.find((row) => row.Ref_Key === RU_BUYER)!;
+    const prop = id(714);
+    store.ChartOfCharacteristicTypes_ДополнительныеРеквизитыИСведения = [
+      { Ref_Key: prop, Description: "ОГРН" },
+    ];
+    const other = { Свойство_Key: id(712), Значение: "other", LineNumber: 1 };
+    card.ДополнительныеРеквизиты = [other, { Свойство_Key: prop, Значение: "old", LineNumber: 2 }];
+    card.DataVersion = "AAAAAAAAAAA=";
+    const f = fake1C({ store });
+    const http = vi.mocked(f.conn.client.request);
+    const perform = http.getMockImplementation()!;
+    http.mockImplementation(async (...args) => {
+      if (args[1] === "PATCH") card.DataVersion = "AAAAAAAAAAI=";
+      const result = await perform(...args);
+      if (args[0].includes("ChartOfCharacteristicTypes_")) card.DataVersion = "AAAAAAAAAAE=";
+      return result;
+    });
+    const result = sc(
+      await f.call("write.counterparty.update_counterparty", {
+        ref: RU_BUYER,
+        ogrn: "new",
+        confirm: true,
+      }),
+    );
+    expect(result.outcome).toBe("applied_with_conflict");
+    expect(f.patches[0]!.body.ДополнительныеРеквизиты).toEqual([
+      other,
+      { Свойство_Key: prop, Значение: "new", LineNumber: 2 },
+    ]);
+  });
+
   it("российская база: контакты — по-прежнему в табличную часть карточки", async () => {
     const store = ruStore();
     store[KIND_SET] = [

@@ -3,6 +3,7 @@ import type { Behavior, ConnectionConfig } from "../config/env.js";
 import { logger } from "../logger.js";
 import {
   ODataError,
+  UncertainWrite,
   fromHttpStatus,
   htmlText,
   isLostWriteResponse,
@@ -286,7 +287,10 @@ export class ODataClient {
       } catch (error) {
         const lost = isLostWriteResponse(error);
         if (!isUniqueViolation(error) && !lost) throw error;
-        const saved = await this.readAssigned(entitySet, refKey).catch(() => undefined);
+        const saved = await this.readAssigned(entitySet, refKey).catch((cause) => {
+          if (currentWriteOperationId()) throw new UnconfirmedCreate(entitySet, refKey, cause);
+          throw error;
+        });
         if (!saved) {
           if (currentWriteOperationId() && (lost || (error instanceof ODataError && error.status === 500)))
             throw new UnconfirmedCreate(entitySet, refKey, error);
@@ -301,6 +305,11 @@ export class ODataClient {
       const requestHash = currentWriteRequestHash();
       if (!requestHash) throw new Error("Для подтверждённой записи отсутствует отпечаток предпросмотра.");
       const previous = await this.writeJournal.lookup(operationId);
+      if (!previous)
+        throw new UncertainWrite(
+          operationId,
+          "Не найден исходный dry-run в журнале. Восстановите журнал и сверьте запись в 1С.",
+        );
       const retryRefKey =
         previous?.state === "outcome_unknown" &&
         !previous.importKey &&

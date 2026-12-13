@@ -45,6 +45,17 @@ export class ODataError extends Error {
   }
 }
 
+/** Запрос мог дойти до 1С, а в журнале пока нет подтверждённого результата. */
+export class UncertainWrite extends ODataError {
+  constructor(
+    readonly operationId: string,
+    message: string,
+    cause?: unknown,
+  ) {
+    super({ kind: "unknown", message, cause });
+  }
+}
+
 const UNIQUE_TEXT = /уникальн|duplicate key|unique constraint|уже существует/i;
 
 /** Повод для сверки по ключу, не доказательство существования объекта. Код -1 бывает и у других ошибок. */

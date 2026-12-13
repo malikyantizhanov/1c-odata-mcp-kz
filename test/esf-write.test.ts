@@ -303,6 +303,28 @@ describe("write.esf.link_invoice", () => {
     expect(f.actions).toHaveLength(0);
   });
 
+  it.each([true, false])(
+    "старое подтверждение связи ЭСФ с перепроведением разрешено = %s",
+    async (enabled) => {
+      const f = make();
+      f.conn.behavior.legacyEditConfirm = enabled;
+      f.store["Document_ЭСФ"]![0]!.Posted = true;
+      const result = await f.call("write.esf.link_invoice", {
+        esfRef: ESF,
+        invoiceRef: INV,
+        repost: true,
+        confirm: true,
+      });
+      if (enabled) {
+        expect(result.isError, text(result)).toBeFalsy();
+        expect(result.structuredContent?.outcome).toBe("applied");
+        expect(result.structuredContent?.writeChecks).toHaveLength(3);
+      } else expect(result.isError).toBe(true);
+      expect(f.patches).toHaveLength(enabled ? 1 : 0);
+      expect(f.actions).toHaveLength(enabled ? 2 : 0);
+    },
+  );
+
   it("repost=true, confirm: отмена проведения → запись связи → проведение, проверено перечитыванием", async () => {
     const f = make();
     f.store["Document_ЭСФ"]![0]!["Posted"] = true;

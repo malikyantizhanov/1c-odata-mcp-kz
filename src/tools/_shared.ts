@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { ODataError } from "../odata/errors.js";
+import { ODataError, UncertainWrite } from "../odata/errors.js";
 import { NotPublishedError, publicationHelp } from "../odata/publication.js";
 import { AggregateOverflowError } from "../odata/aggregate.js";
 import { InputError } from "../errors.js";
@@ -180,6 +180,8 @@ function failure(toolName: string, e: unknown): CallToolResult {
     logger.warn({ tool: toolName, entitySet: e.entitySet, cap: e.cap }, "aggregate overflow");
     return fail(e.message);
   }
+  if (e instanceof UncertainWrite)
+    return reviewResult({ operationId: e.operationId, outcome: "outcome_unknown", problem: e.message });
   if (e instanceof ODataError) {
     logger.warn({ tool: toolName, kind: e.kind }, e.message);
     return fail(`[${e.kind}] ${e.message}`);

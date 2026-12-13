@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { InputError } from "../errors.js";
 import { importEntities, importFingerprint } from "../tools/import-state.js";
 import type { ODataEntity } from "../types/odata.js";
-import { ODataError } from "./errors.js";
+import { ODataError, UncertainWrite } from "./errors.js";
 
 const OPERATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TERMINAL_RETENTION_MS = 90 * 24 * 60 * 60 * 1_000;
@@ -926,13 +926,12 @@ export class WriteOperationJournal {
           ? ` (${cause.kind}: ${cause.message})`
           : ` (${cause.kind})`
         : "";
-    return new ODataError({
-      kind: "unknown",
-      message:
-        `Результат записи operationId ${operationId} неизвестен${reason}. Автоматического повтора нет. ` +
+    return new UncertainWrite(
+      operationId,
+      `Результат записи operationId ${operationId} неизвестен${reason}. Автоматического повтора нет. ` +
         "Уточните исход через write.operation.status по указанному operationId.",
       cause,
-    });
+    );
   }
 }
 

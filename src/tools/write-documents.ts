@@ -9,7 +9,7 @@ import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok, organizationField } from "./_shared.js";
-import { confirmField, createOrPreview, patchOrPreview, resolveOrg } from "./write.js";
+import { confirmField, createOrPreview, patchLinesOrPreview, resolveOrg } from "./write.js";
 import { isKazakhstan } from "./write-kz.js";
 import { fillCompositeTypes, fillSubcontoTypes } from "./subconto.js";
 import { fillSettlementRates } from "./settlement-rate.js";
@@ -387,8 +387,7 @@ export interface PrepareDocumentPatchArgs {
   tables?: Record<string, Array<Record<string, Scalar>>>;
 }
 
-/** Колонки прежней строки, которые не переносим: 1С/вызывающий считают их заново, либо это служебная ссылка. */
-const NOT_KEPT_ROW_FIELDS = new Set(["LineNumber", "Сумма", "СуммаНДС", "СуммаСНДС", "Ref_Key"]);
+const ROW_TOTALS = new Set(["Сумма", "СуммаНДС", "СуммаСНДС"]);
 const emptyValue = (v: unknown): boolean =>
   v === null ||
   v === undefined ||
@@ -398,29 +397,50 @@ const emptyValue = (v: unknown): boolean =>
   v === EMPTY_REF ||
   /Undefined$/.test(String(v));
 
-/**
- * Правка табличной части заменяет строки целиком: колонка, которой нет в новой строке, в 1С пропадала. Прод
- * 18.11.2026 (ИП «Business Education», счёт № 497): «измени сумму на 350 000» переписал строку «Услуги» без
- * «Содержания» — в печатной форме счёта строка вышла без наименования. Для строки N переносим из прежней строки N
- * колонки, которых в новой строке нет (та же номенклатура или новая строка её не задаёт); явное null/"" — очистка.
- * Суммы не переносим (NOT_KEPT_ROW_FIELDS). → заметки о сохранённом.
- */
-function keepRowColumns(em: EntityMeta, cur: ODataEntity, patch: Record<string, unknown>): string[] {
+/** PATCH заменяет таблицу целиком. Переносим недостающие поля из строки с тем же
+ * LineNumber. Явные null и пустая строка очищают значение. */
+function keepRowColumns(
+  em: EntityMeta,
+  cur: ODataEntity,
+  patch: Record<string, unknown>,
+  input: PrepareDocumentPatchArgs["tables"],
+): string[] {
   const tables = tableNames(em).filter((t) => Array.isArray(patch[t]));
   const kept: string[] = [];
   for (const t of tables) {
     const old = (Array.isArray(cur[t]) ? cur[t] : []) as ODataEntity[];
+    const byNumber = new Map(old.map((r) => [Number(r.LineNumber), r]));
+    if (byNumber.size !== old.length || [...byNumber.keys()].some((n) => !Number.isSafeInteger(n) || n < 1))
+      throw new InputError(t + ": невозможно однозначно сопоставить прежние строки по LineNumber.");
+    const used = new Set<number>();
     (patch[t] as Array<Record<string, unknown>>).forEach((row, i) => {
-      const prev = old[i];
+      const number = Number(input?.[t]?.[i]?.LineNumber ?? row.LineNumber);
+      if (!Number.isSafeInteger(number) || number < 1 || used.has(number))
+        throw new InputError(t + ": неверный или повторяющийся LineNumber.");
+      used.add(number);
+      const prev = byNumber.get(number);
       if (!prev) return;
       const nom = row["Номенклатура_Key"];
       const was = prev["Номенклатура_Key"];
       if (nom !== undefined && was !== undefined && String(nom).toLowerCase() !== String(was).toLowerCase())
         return;
+      const recalculate = Object.keys(row).some(
+        (k) =>
+          /Цена|Количество|СтавкаНДС|Скидк|Наценк|Коэффициент|^Сумма/.test(k) &&
+          String(row[k]) !== String(prev[k]),
+      );
       const names: string[] = [];
       for (const [k, v] of Object.entries(prev)) {
         const base = k.endsWith("_Type") ? k.slice(0, -5) : k;
-        if (NOT_KEPT_ROW_FIELDS.has(k) || k.includes("@") || k in row || base in row) continue;
+        if (
+          k === "LineNumber" ||
+          k === "Ref_Key" ||
+          (recalculate && ROW_TOTALS.has(k)) ||
+          k.includes("@") ||
+          k in row ||
+          base in row
+        )
+          continue;
         row[k] = v;
         if (!k.endsWith("_Type") && !emptyValue(v)) names.push(k);
       }
@@ -462,7 +482,7 @@ export async function prepareDocumentPatch(
     );
   }
   const notes: string[] = [];
-  notes.push(...keepRowColumns(em, doc, patch));
+  notes.push(...keepRowColumns(em, doc, patch, tables));
   // единица и «К» строк по номенклатуре — после переноса прежних колонок (там могли быть пустая единица и К = 0)
   const units = await fillLineUnits(conn, em, patch);
   Object.assign(patch, units.payload);
@@ -628,10 +648,10 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
         notes.push(...payrollSumNotes(entitySet, patch, true));
         if (!confirm) {
           notes.push(
-            "operationId для update_document не нужен. После сбоя сначала сверьте поля и версию документа.",
+            "Передайте operationId из этого предпросмотра. Если документ изменится, потребуется новый предпросмотр.",
           );
         }
-        return patchOrPreview(conn, entitySet, guid, patch, confirm, notes, snapshot);
+        return patchLinesOrPreview(conn, entitySet, guid, patch, confirm, undefined, snapshot, notes);
       }),
   );
 }

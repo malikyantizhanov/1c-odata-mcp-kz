@@ -11,6 +11,7 @@
     ]
   },
   "dryRun": {
+    "operationId": "00000000-0000-4000-8000-000000000001",
     "dryRun": true,
     "database": "default",
     "willPatch": "Document_ПоступлениеТоваровУслуг(b2cf6e10-cebf-11f1-adb2-bfc4b25892b0)",
@@ -103,6 +104,7 @@
     "note": "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
   },
   "confirm": {
+    "operationId": "00000000-0000-4000-8000-000000000001",
     "outcome": "applied",
     "dataVersionBefore": "AAAAAAAAAAA=",
     "dataVersionAfter": "AAAAAAAAAAE=",

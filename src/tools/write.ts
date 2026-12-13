@@ -38,7 +38,7 @@ import {
   postDocumentResultSchema,
   operationStatusSchema,
 } from "../schemas/output.js";
-import { currentWriteOperationId } from "../odata/write-operation-context.js";
+import { currentWriteOperationId, fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { verifiedWrite, verifyObservation, WriteReview } from "../odata/write-verification.js";
 import { entityTag, receiptFingerprint } from "./import-state.js";
 import { InputError } from "../errors.js";
@@ -1057,6 +1057,15 @@ const lineAnalyticsEdit = z.object({
   ...analyticsFields,
 });
 
+function lineIndex(rows: Record<string, unknown>[], lineNumber: number) {
+  const numbers = rows.map((r) => Number(r.LineNumber));
+  if (new Set(numbers).size !== numbers.length || numbers.some((n) => !Number.isSafeInteger(n) || n < 1))
+    throw new InputError("Нельзя однозначно определить строки по LineNumber. Сверьте табличную часть в 1С.");
+  const index = numbers.indexOf(lineNumber);
+  if (index < 0) throw new InputError("Нет данных для строки " + lineNumber + ". Сверьте LineNumber.");
+  return index;
+}
+
 /** Строка ТЧ для PATCH как есть: без служебных ключей OData и ссылки на сам документ. */
 function rawRowForPatch(r: Record<string, unknown>, i: number): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -1523,7 +1532,9 @@ export async function patchOrPreview(
       ...(view ? { view } : {}),
       ...extra,
       note: conn.cfg.writable
-        ? "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
+        ? currentWriteOperationId()
+          ? "Для записи повторите с confirm=true и operationId этого предпросмотра."
+          : "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
         : `Предпросмотр. ВНИМАНИЕ: ${notWritableMessage(conn.cfg)}`,
     });
   }
@@ -1547,18 +1558,19 @@ export async function patchOrPreview(
  * инструмент заново читает документ, и повтор добавил бы ещё одну строку или удалил соседнюю).
  * В журнале сохраняются версия и хеши ожидаемых полей, в том числе всех строк.
  */
-async function patchLinesOrPreview(
+export async function patchLinesOrPreview(
   conn: Connection,
   entitySet: string,
   ref: string,
   fields: Record<string, unknown>,
   confirm: boolean,
-  check: { section: string; before: number; expected: number },
+  check: { section: string; before: number; expected: number } | undefined,
   snapshot: ODataEntity,
   notes?: string[],
 ) {
   const guid = ref.replace(/[{}']/g, "");
-  const key = { ref: guid, ...(snapshot.DataVersion ? { version: snapshot.DataVersion } : {}) };
+  // Журнал сравнит снимок, включая версию и содержимое строк, до отправки PATCH.
+  const key = { ref: guid, preview: fingerprintWriteInput(entitySet, { snapshot, fields }) };
   const extra = notes?.length ? { notes } : {};
   if (!confirm) {
     await conn.client.prepareCreate(entitySet, key, { withRefKey: false });
@@ -1569,7 +1581,7 @@ async function patchLinesOrPreview(
     fields,
     entitySet,
     key,
-    { kind: "lineCount", ref: guid, ...check },
+    check ? { kind: "lineCount", ref: guid, ...check } : undefined,
     snapshot,
   );
   return ok({
@@ -3087,7 +3099,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const notes: string[] = [];
         if (info.posted)
           notes.push(
-            "Документ ПРОВЕДЁН: это только план. Чтобы применить, сначала отмените проведение (post_document post=false), потом повторите с confirm=true и проведите снова.",
+            "Документ ПРОВЕДЁН: это только план. Чтобы применить, сначала отмените проведение (post_document post=false), затем заново запросите предпросмотр, подтвердите его и проведите снова.",
           );
         let rows: Array<Record<string, unknown>>;
         let total: number | undefined;
@@ -3104,17 +3116,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           total = roundMoney(built.total + info.otherTotal);
         } else {
           if (!info.rawRows.length) return fail(`В документе нет строк табличной части «${info.section}».`);
-          rows = info.rawRows.map(rawRowForPatch);
+          rows = info.rawRows.map((r, i) => ({ ...rawRowForPatch(r, i), LineNumber: Number(r.LineNumber) }));
         }
         const specs: Array<LineAnalytics | undefined> = rows.map(() => undefined);
         for (const e of analytics ?? []) {
-          if (e.lineNumber > rows.length)
-            throw new InputError(
-              `В документе ${rows.length} строк(и), а analytics задана для строки ${e.lineNumber}.`,
-            );
           const { lineNumber, ...rest } = e;
-          const own = specs[lineNumber - 1];
-          specs[lineNumber - 1] = { ...(own ?? {}), ...rest };
+          const index = lineIndex(rows, lineNumber);
+          specs[index] = { ...specs[index], ...rest };
         }
         if (specs.some(Boolean)) {
           const applied = await applyLineAnalytics(conn, {
@@ -3127,14 +3135,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           rows = applied.rows;
           notes.push(...applied.notes);
         }
-        return patchOrPreview(
+        return patchLinesOrPreview(
           conn,
           entitySet,
           ref,
           { [info.section]: rows, ...(total === undefined ? {} : { СуммаДокумента: total }) },
           confirm,
-          notes,
+          undefined,
           info.snapshot,
+          notes,
         );
       }),
   );
@@ -3642,9 +3651,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         ensurePublished(await conn.available(), entitySet);
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
         if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
-        if (lineNumber > info.rawRows.length)
-          return fail(`В документе всего ${info.rawRows.length} строк(и).`);
-        const kept = info.rawRows.filter((_, i) => i + 1 !== lineNumber);
+        const index = lineIndex(info.rawRows, lineNumber);
+        const kept = info.rawRows.filter((_, i) => i !== index);
         if (kept.length === 0)
           return fail("Нельзя удалить последнюю строку — в документе должна остаться хотя бы одна позиция.");
         const built = await buildSectionRows(conn, entitySet, info.orgKey, [], info.section, kept);

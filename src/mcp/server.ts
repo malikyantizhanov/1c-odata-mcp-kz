@@ -76,7 +76,9 @@ const INSTRUCTIONS =
  * Правки документа, которые нельзя слепо повторять: инструмент перечитывает документ, и повтор
  * добавил бы ещё строку или удалил соседнюю. Как и создание, защищены operationId и журналом.
  */
-const LINE_OPERATION_TOOLS = new Set([
+const EDIT_OPERATION_TOOLS = new Set([
+  "write.document.update_document",
+  "write.document.update_document_lines",
   "write.document.add_document_line",
   "write.document.remove_document_line",
   // Правка черновика ЭСФ: перечитывает документ и пишет табличные части целиком — тоже через operationId.
@@ -166,7 +168,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         return asReadable(ctx, title, args, result);
       };
     const isCreateTool = name.startsWith("write.") && config.outputSchema === createResultSchema;
-    if (!isCreateTool && !LINE_OPERATION_TOOLS.has(name))
+    if (!isCreateTool && !EDIT_OPERATION_TOOLS.has(name))
       return original(name, annotatedConfig, readable(normalized(cb)));
 
     const inputSchema = {

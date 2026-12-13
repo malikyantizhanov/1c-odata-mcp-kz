@@ -485,6 +485,47 @@ describe("PATCH заменяет табличную часть целиком", 
     },
   );
 
+  it.each(["changed", "same", "no-token"])(
+    "update_document сверяет версию и сохраняет суммы при правке текста %s",
+    async (mode) => {
+      const doc = initial();
+      const old = doc.Товары.map((r) => ({ ...r, СуммаНДС: 1 }));
+      doc.Товары = old;
+      const f = fake1C({
+        store: { [document]: [doc], ChartOfAccounts_Типовой: [] },
+        entities: {
+          [document]: {
+            properties: [
+              { name: "Товары", type: "Collection(StandardODATA." + document + "_Товары_RowType)" },
+            ],
+          },
+          [document + "_Товары"]: { properties: [{ name: "Содержание", type: "Edm.String" }] },
+        },
+      });
+      const name = "write.document.update_document";
+      const input = {
+        entitySet: document,
+        ref,
+        tables: { Товары: old.map((r) => ({ Содержание: r.LineNumber === 2 ? "new" : r.Содержание })) },
+      };
+      const pre = await f.call(name, input);
+      expect(pre.isError, JSON.stringify(pre.content)).toBeFalsy();
+      if (mode === "changed") doc.DataVersion = version(start + 1n);
+      const res = await f.call(name, {
+        ...input,
+        operationId: mode === "no-token" ? undefined : pre.structuredContent?.operationId,
+        confirm: true,
+      });
+      if (mode === "same") {
+        expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
+        expect(f.patches[0]!.body.Товары).toEqual(old.map((r, i) => ({ ...r, ...input.tables.Товары[i] })));
+      } else {
+        expect(res.isError).toBe(true);
+        expect(f.patches).toHaveLength(0);
+      }
+    },
+  );
+
   it.each(["remove", "add"])("%s сохраняет остальные строки, скидки и счета", async (mode) => {
     const doc = initial();
     const original = structuredClone(doc.Товары);

@@ -8,6 +8,7 @@
     }
   },
   "dryRun": {
+    "operationId": "00000000-0000-4000-8000-000000000001",
     "dryRun": true,
     "database": "default",
     "willPatch": "Document_СчетНаОплатуПокупателю(00000000-0000-4000-8000-000000000100)",
@@ -38,11 +39,12 @@
       ]
     },
     "notes": [
-      "operationId для update_document не нужен: изменение идемпотентно — повтор с confirm=true запишет те же поля."
+      "Передайте operationId из этого предпросмотра. Если документ изменится, потребуется новый предпросмотр."
     ],
     "note": "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
   },
   "confirm": {
+    "operationId": "00000000-0000-4000-8000-000000000001",
     "outcome": "applied",
     "dataVersionBefore": "AAAAAAAAAAA=",
     "dataVersionAfter": "AAAAAAAAAAE=",

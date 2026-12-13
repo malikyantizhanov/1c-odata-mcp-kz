@@ -189,11 +189,44 @@ const plan = (r: Res) =>
     fields: { Услуги: Row[]; СуммаДокумента?: number };
     notes?: string[];
     dryRun?: boolean;
+    operationId?: string;
   };
 const UPD = "write.document.update_document_lines";
 const ES = "Document_ПоступлениеТоваровУслуг";
 
 describe("update_document_lines: analytics (точечная правка существующих строк)", () => {
+  it.each(["version", "reorder", "unchanged"])(
+    "аналитика сверяет показанную строку и её номер %s",
+    async (mode) => {
+      const f = setup();
+      const doc = f.store[ES]![0]!;
+      const row = (doc.Услуги as Row[])[0]!;
+      const shown = { ...row, LineNumber: 2, Содержание: "second", СубконтоЗатратБУ2: CP_IGS };
+      doc.Услуги = [shown, row];
+      const args = { entitySet: ES, ref: DOC, analytics: [{ lineNumber: 2, costArticle: "104" }] };
+      const pre = await f.call(UPD, args);
+      const operationId = pre.structuredContent?.operationId;
+      expect(operationId).toBeTruthy();
+      if (mode === "version") doc.DataVersion = "AAAAAAAAAAE=";
+      if (mode === "reorder")
+        doc.Услуги = [
+          { ...row, LineNumber: 2 },
+          { ...shown, LineNumber: 1 },
+        ];
+      const res = await f.call(UPD, { ...args, operationId, confirm: true });
+      if (mode === "unchanged") {
+        expect(res.isError, text(res)).toBeFalsy();
+        expect(f.patches[0]!.body.Услуги).toMatchObject([
+          { LineNumber: 2, Содержание: "second", СубконтоЗатратБУ1: ART_LOAN, СубконтоЗатратБУ2: CP_IGS },
+          { Содержание: row.Содержание, СубконтоЗатратБУ1: row.СубконтоЗатратБУ1, LineNumber: 1 },
+        ]);
+      } else {
+        expect(res.isError).toBe(true);
+        expect(f.patches).toHaveLength(0);
+      }
+    },
+  );
+
   it("правит одну строку в полном снимке и замечает чужую запись во время подбора аналитики", async () => {
     const f = setup();
     const doc = f.store[ES]![0]!;
@@ -205,7 +238,11 @@ describe("update_document_lines: analytics (точечная правка сущ
       if (args[1] === "PATCH") doc.DataVersion = "AAAAAAAAAAI=";
       return http(...args);
     });
+    const operationId = (
+      await f.call(UPD, { entitySet: ES, ref: DOC, analytics: [{ lineNumber: 1, costArticle: "104" }] })
+    ).structuredContent?.operationId;
     const result = await f.call(UPD, {
+      operationId,
       entitySet: ES,
       ref: DOC,
       analytics: [{ lineNumber: 1, costArticle: "104" }],
@@ -304,7 +341,7 @@ describe("update_document_lines: analytics (точечная правка сущ
     const dry = (await call(UPD, args)) as Res;
     expect(dry.isError, text(dry)).toBeFalsy();
     expect((plan(dry).notes ?? []).join("\n")).toContain("ПРОВЕДЁН");
-    const real = (await call(UPD, { ...args, confirm: true })) as Res;
+    const real = (await call(UPD, { ...args, operationId: plan(dry).operationId, confirm: true })) as Res;
     expect(real.isError).toBe(true);
     expect(text(real)).toContain("проведён");
   });

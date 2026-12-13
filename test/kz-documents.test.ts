@@ -330,7 +330,7 @@ describe("write.document.update_document", () => {
   it("проведённый документ не правится — сначала отмена проведения", async () => {
     const { res, patch } = await call(
       "write.document.update_document",
-      { entitySet: ACCRUALS, ref: DOC, fields: { Комментарий: "x" }, confirm: true },
+      { entitySet: ACCRUALS, ref: DOC, fields: { Комментарий: "x" } },
       { posted: true },
     );
     expect(res.isError).toBe(true);
@@ -338,13 +338,14 @@ describe("write.document.update_document", () => {
     expect(patch).not.toHaveBeenCalled();
   });
 
-  it("предпросмотр поясняет, что operationId для правки не нужен", async () => {
+  it("предпросмотр выдаёт operationId для подтверждения правки", async () => {
     const { sc } = await call("write.document.update_document", {
       entitySet: ACCRUALS,
       ref: DOC,
       fields: { Комментарий: "x" },
     });
-    expect(sc["notes"]).toEqual([expect.stringContaining("operationId для update_document не нужен")]);
+    expect(sc.operationId).toBeTruthy();
+    expect(sc["notes"]).toEqual([expect.stringContaining("Передайте operationId")]);
   });
 
   it("документ, помеченный на удаление, не правится", async () => {

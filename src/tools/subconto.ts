@@ -157,7 +157,11 @@ export function placeAnalytics(
   layout: AccountLayout,
   stage: Stage,
   want: AnalyticsWant,
-  opts: { strict?: boolean; quiet?: ReadonlyArray<keyof AnalyticsWant> } = {},
+  opts: {
+    strict?: boolean;
+    quiet?: ReadonlyArray<keyof AnalyticsWant>;
+    filled?: (field: string) => boolean;
+  } = {},
 ): { fields: Record<string, string>; warnings: string[]; error?: string } {
   const fields: Record<string, string> = {};
   const warnings: string[] = [];
@@ -180,7 +184,9 @@ export function placeAnalytics(
       warnings.push(`${text} Пропущено.`);
       continue;
     }
-    fields[`СубконтоЗатрат${stage}${slot.index}`] = ref;
+    const field = "СубконтоЗатрат" + stage + slot.index;
+    if (opts.quiet?.includes(key) && opts.filled?.(field)) continue;
+    fields[field] = ref;
     fields[`СубконтоЗатрат${stage}${slot.index}_Type`] = typeName(slot.entity);
   }
   return { fields, warnings };

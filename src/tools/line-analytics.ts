@@ -218,7 +218,11 @@ export async function applyLineAnalytics(
           notes.push(`${where}: счёт затрат ${stage} не прочитан в плане счетов — субконто не определены.`);
           continue;
         }
-        const placed = placeAnalytics(layout, stage, want, { strict: stage === "БУ", quiet });
+        const placed = placeAnalytics(layout, stage, want, {
+          strict: stage === "БУ",
+          quiet,
+          filled: (field) => isFilled(row[field]),
+        });
         if (placed.error) throw new InputError(`${where}: ${placed.error}`);
         Object.assign(row, placed.fields);
         notes.push(...placed.warnings.map((w) => `${where}: ${w}`));

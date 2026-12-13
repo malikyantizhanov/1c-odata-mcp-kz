@@ -221,7 +221,11 @@ describe("line operations (add/remove document line) and journal replay", () => 
     expect(preview.isError, JSON.stringify(preview.content)).toBeFalsy();
     const operationId = (preview.structuredContent as { operationId: string }).operationId;
     expect(operationId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(prepareCreate).toHaveBeenCalledWith(DOC, { ref }, { withRefKey: false });
+    expect(prepareCreate).toHaveBeenCalledWith(
+      DOC,
+      { ref, preview: expect.any(String) },
+      { withRefKey: false },
+    );
     const confirmed = await tool.handler({ ...args, confirm: true, operationId }, {});
     expect(confirmed.isError).toBeFalsy();
     expect(patchOnce).toHaveBeenCalledOnce();
@@ -232,7 +236,7 @@ describe("line operations (add/remove document line) and journal replay", () => 
       unknown,
       Record<string, unknown>,
     ];
-    expect(call[3]).toEqual({ ref });
+    expect(call[3]).toEqual(prepareCreate.mock.calls[0]![1]);
     expect(call[4]).toMatchObject({ kind: "lineCount", ref, before: 2, expected: 3 });
   });
 

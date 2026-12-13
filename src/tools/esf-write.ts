@@ -347,31 +347,21 @@ async function applyOrPreview(
   const execute = async () => {
     if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
     await withWriteDetails(info, () =>
-      currentWriteOperationId()
-        ? conn.client.patchOnce(
-            set + "(guid'" + guidOf(ref) + "')?$format=json",
-            fields,
-            set,
-            key,
-            undefined,
-            snapshot,
-          )
-        : conn.client.patch(`${set}(guid'${guidOf(ref)}')?$format=json`, fields, snapshot),
-    );
-    const after = await conn.client.getEntity(
-      `${set}(guid'${guidOf(ref)}')${buildQuery({ select: Object.keys(fields) })}`,
-    );
-    const mismatched = Object.entries(fields).filter(
-      ([k, v]) => !(k.endsWith("_Type") ? sameValue(typeOf(after[k]), typeOf(v)) : sameValue(after[k], v)),
+      conn.client.patchOnce(
+        set + "(guid'" + guidOf(ref) + "')?$format=json",
+        fields,
+        set,
+        key,
+        undefined,
+        snapshot,
+        "final",
+      ),
     );
     return ok({
       updated: true,
       ...info,
-      verified: mismatched.length === 0,
-      ...(mismatched.length ? { notVerified: mismatched.map(([k]) => k) } : {}),
-      note: mismatched.length
-        ? "1С приняла запрос, но после перечитывания часть полей отличается — проверьте документ в 1С."
-        : "Записано и проверено повторным чтением.",
+      verified: true,
+      note: "Записано и проверено повторным чтением.",
     });
   };
   if (!confirm) {
@@ -426,24 +416,18 @@ async function repostAndPatch(
   ];
   const execute = async () => {
     if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
-    const after = await withWriteDetails({ ...info, repost: true, steps }, () =>
+    await withWriteDetails({ ...info, repost: true, steps }, () =>
       conn.client.editOnce(set, key, fields, (command) =>
         patchAndRepost(conn, set + "(guid'" + g + "')", snapshot, command),
       ),
-    );
-    const mismatched = Object.entries(fields).filter(
-      ([k, v]) => !(k.endsWith("_Type") ? sameValue(typeOf(after[k]), typeOf(v)) : sameValue(after[k], v)),
     );
     return ok({
       updated: true,
       ...info,
       repost: true,
       steps,
-      verified: mismatched.length === 0,
-      ...(mismatched.length ? { notVerified: mismatched.map(([k]) => k) } : {}),
-      note: mismatched.length
-        ? "ЭСФ перепроведён, но после перечитывания часть полей отличается — проверьте документ в 1С."
-        : "Проведение отменено, связь записана, ЭСФ проведён заново; проверено повторным чтением.",
+      verified: true,
+      note: "Проведение отменено, связь записана, ЭСФ проведён заново. Проверено повторным чтением.",
     });
   };
   if (!confirm) {

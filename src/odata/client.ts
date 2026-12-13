@@ -53,6 +53,7 @@ import { InputError } from "../errors.js";
 import { uuidV1 } from "./uuid-v1.js";
 import {
   expectedFields,
+  stepFields,
   missingFields,
   normalizeEntity,
   verifyCreated,
@@ -907,9 +908,11 @@ export class ODataClient {
       const state =
         review?.report.outcome === "applied_with_conflict"
           ? "applied_with_conflict"
-          : review
-            ? "outcome_unknown"
-            : "rejected";
+          : review?.report.incomplete && review.report.outcome === "applied"
+            ? "incomplete"
+            : review
+              ? "outcome_unknown"
+              : "rejected";
       const entry = id ? await this.writeJournal.setStep(id, name, state) : undefined;
       if (name === "Unpost" && review?.report.posted === false) savedRef ??= check?.ref;
       if (!review && !savedRef) throw error;
@@ -961,16 +964,18 @@ export class ODataClient {
     key: Record<string, unknown>,
     check?: OperationCheck,
     before?: ODataEntity,
+    verify?: "final",
   ): Promise<T> {
     this.assertWritable("PATCH");
     const snapshot = before ?? (await this.getEntity(path));
-    const send = (command: ODataEntity) => this.patch<T>(path, command, snapshot);
+    const send = (command: ODataEntity) => this.patch<T>(path, command, snapshot, verify);
+    const expected = verify ? stepFields(snapshot, payload) : (payload as ODataEntity);
     const meta = await this.metadata?.().catch(() => undefined);
     const verification: OperationCheck = {
       normalized: !!meta,
       ...(check ?? { kind: "fields", ref: String(key.ref) }),
       ...(typeof snapshot.DataVersion === "string" ? { version: snapshot.DataVersion } : {}),
-      fields: expectedFields(normalizeEntity(entitySet, payload as ODataEntity, meta, { submitted: true })),
+      fields: expectedFields(normalizeEntity(entitySet, expected, meta, { submitted: true })),
       previous: expectedFields(
         Object.fromEntries(
           Object.entries(normalizeEntity(entitySet, snapshot, meta)).filter(
@@ -1124,6 +1129,7 @@ export class ODataClient {
     path: string,
     payload: object,
     before?: ODataEntity | string,
+    verification?: "step" | "final",
   ): Promise<T> {
     this.assertWritable("PATCH");
     const read = () => this.getEntity<T>(path.split("?")[0] + "?$format=json");
@@ -1131,6 +1137,7 @@ export class ODataClient {
       path,
       before: typeof before === "object" ? before : await read(),
       fields: payload,
+      verification,
       metadata: this.metadata,
       read,
       send: (tag) => this.request<T>(path, "PATCH", payload, typeof before === "string" ? before : tag),
@@ -1148,6 +1155,8 @@ export class ODataClient {
     const { actual } = await verifiedWrite({
       path,
       action,
+      metadata: this.metadata,
+      verification: "step",
       before: typeof before === "object" ? before : await read(),
       fields: { Posted: action === "Post" },
       read,

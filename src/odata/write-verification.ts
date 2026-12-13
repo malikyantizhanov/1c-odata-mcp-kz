@@ -101,6 +101,7 @@ export interface WriteReport {
   dataVersionAfter?: string;
   reconciled?: boolean;
   differingFields?: string[];
+  notVerified?: string[];
   comparisonIncomplete?: boolean;
   problem?: string;
   ref?: string;
@@ -336,6 +337,17 @@ export function verifyObservation(
   });
 }
 
+/** После каждого шага сохраняются реквизиты, на которых строилась карточка.
+ * Сервер меняет версию и служебные аннотации. Остальные изменения должны быть согласованы. */
+export function stepFields(before: Row, changes: object): Row {
+  return Object.fromEntries(
+    Object.entries({ ...before, ...changes }).filter(
+      ([name, value]) =>
+        value !== undefined && name !== "DataVersion" && !name.startsWith("odata.") && !name.includes("@"),
+    ),
+  );
+}
+
 /** Одна отправка. PATCH возвращает новую версию, для действий и потерянного ответа нужен GET. */
 export async function verifiedWrite<T>({
   path,
@@ -344,6 +356,7 @@ export async function verifiedWrite<T>({
   send,
   read,
   action,
+  verification,
   metadata,
 }: {
   path: string;
@@ -352,9 +365,11 @@ export async function verifiedWrite<T>({
   send: (ifMatch?: string) => Promise<T>;
   read: () => Promise<Row>;
   action?: "Post" | "Unpost";
+  verification?: "step" | "final";
   metadata?: () => Promise<MetadataMap>;
 }) {
   const snapshot = { ...before };
+  const agreed = verification ? stepFields(snapshot, fields) : (fields as Row);
   const target: WriteReport = {
     entitySet: path.split("(")[0],
     ref: /guid'([^']+)'/.exec(path)?.[1],
@@ -372,16 +387,20 @@ export async function verifiedWrite<T>({
   const v = counter(snapshot.DataVersion);
   const next = counter(returned?.DataVersion);
   let actual = returned;
+  let reread = false;
   if (lost || action || !returned || (v !== undefined && next === undefined))
     actual = await read().catch(() => undefined);
   else if (
     v !== undefined &&
     next !== undefined &&
-    (next > v + 1n || (next === v + 1n && missingFields(fields as Row, returned)))
+    (next > v + 1n || (next === v + 1n && (verification === "final" || missingFields(agreed, returned))))
   ) {
     // Короткий ответ дополняем чтением. При недоступном GET сохраняем версию из PATCH.
     const current = await read().catch(() => undefined);
-    if (current && (counter(current.DataVersion) ?? 0n) >= next) actual = current;
+    if (current && (counter(current.DataVersion) ?? 0n) >= next) {
+      actual = current;
+      reread = true;
+    }
   }
   if (target.ref && actual?.Ref_Key && actual.Ref_Key.toLowerCase() !== target.ref.toLowerCase())
     actual = undefined;
@@ -397,25 +416,37 @@ export async function verifiedWrite<T>({
     target,
     { partial: !!returned && returned === actual },
   );
-  if (!action && !lost && actual) {
-    if (missingFields(shape, actual))
+  if (actual && (verification || (!action && !lost))) {
+    const observed = {
+      ...target,
+      ...report,
+      incomplete: true,
+      ...(typeof actual.Posted === "boolean" ? { posted: actual.Posted } : {}),
+    };
+    const presentFields = (row: Row) =>
+      Object.fromEntries(Object.entries(agreed).filter(([key]) => Object.hasOwn(row, key)));
+    const changed = commandDifferences(set, presentFields(actual), actual, meta);
+    // Даже если пришлось дочитать часть полей, не теряем уже увиденное в самом PATCH расхождение.
+    if (returned && returned !== actual && verification) {
+      const present = Object.fromEntries(
+        Object.entries(agreed).filter(([k, v]) => !missingFields({ [k]: v }, returned)),
+      );
+      for (const field of commandDifferences(set, present, returned, meta))
+        if (!changed.includes(field)) changed.push(field);
+    }
+    const partial =
+      missingFields(agreed, actual) ||
+      (verification === "final" && returned && !reread && next !== undefined);
+    if (changed.length || partial)
       throw new WriteReview({
-        ...target,
-        ...report,
-        incomplete: true,
-        comparisonIncomplete: true,
-        problem:
-          "Изменение записано. Фактические поля не проверены. Сверьте документ в 1С перед продолжением.",
-      });
-    const changed = commandDifferences(set, shape, actual, meta);
-    if (changed.length)
-      throw new WriteReview({
-        ...target,
-        ...report,
-        differingFields: changed,
-        incomplete: true,
-        problem:
-          "Изменение записано, но 1С вернула другие значения полей. Сверьте документ перед продолжением.",
+        ...observed,
+        ...(changed.length
+          ? { differingFields: changed, ...(verification ? { notVerified: changed } : {}) }
+          : {}),
+        ...(partial ? { comparisonIncomplete: true } : {}),
+        problem: partial
+          ? "Изменение записано. Фактические поля не проверены. Сверьте документ в 1С перед продолжением."
+          : "Изменение записано, но 1С вернула другие значения полей. Сверьте документ перед продолжением.",
       });
   }
   noteWrite(report, target);

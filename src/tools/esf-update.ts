@@ -2,6 +2,7 @@ import { stageExecution } from "../odata/write-operation-context.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { writeReportFields } from "../schemas/output.js";
 import {
+  stepFields,
   normalizeEntity,
   expectedFields,
   withWriteDetails,
@@ -324,7 +325,7 @@ export async function patchAndRepost(
     kind: "fields" as const,
     ref,
     version: typeof row.DataVersion === "string" ? row.DataVersion : undefined,
-    fields: expectedFields(normalizeEntity(set, expected, meta, { submitted: true })),
+    fields: expectedFields(normalizeEntity(set, stepFields(row, expected), meta, { submitted: true })),
     previous: expectedFields(normalizeEntity(set, row, meta)),
   });
   const unposted = await conn.client.writeStep(
@@ -342,7 +343,7 @@ export async function patchAndRepost(
     const patched = await conn.client.writeStep(
       "PATCH",
       ref,
-      () => conn.client.patch(path + "?$format=json", fields, unposted),
+      () => conn.client.patch(path + "?$format=json", fields, unposted, "step"),
       check(unposted, { ...fields, Posted: false }),
     );
     return await conn.client.writeStep(
@@ -361,7 +362,7 @@ export async function patchAndRepost(
     throw new WriteReview(
       {
         ...error.report,
-        posted: false,
+        posted: error.report.posted ?? false,
         ref,
         problem: patched
           ? "Изменения записаны, но ЭСФ НЕ проведён заново. Сверьте документ в 1С."
@@ -722,23 +723,18 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
         const execute = async () => {
           if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
           const path = `${set}(guid'${g}')`;
-          const after = await withWriteDetails(info, async () => {
+          await withWriteDetails(info, async () => {
             if (posted)
               return conn.client.editOnce(set, key, changed, (command) =>
                 patchAndRepost(conn, path, esf, command),
               );
-            await conn.client.patchOnce(path + "?$format=json", changed, set, key, undefined, esf);
-            return conn.client.getEntity(path + buildQuery({}));
+            return conn.client.patchOnce(path + "?$format=json", changed, set, key, undefined, esf, "final");
           });
-          const notVerified = diff(after, changed).map((c) => c.field);
           return ok({
             updated: true,
             ...info,
-            verified: notVerified.length === 0,
-            ...(notVerified.length ? { notVerified } : {}),
-            note: notVerified.length
-              ? "1С приняла изменения, но после перечитывания часть полей отличается — проверьте ЭСФ в 1С."
-              : "Записано и проверено повторным чтением. Подписание и отправка в ИС ЭСФ — в 1С.",
+            verified: true,
+            note: "Записано и проверено повторным чтением. Подписание и отправка в ИС ЭСФ — в 1С.",
           });
         };
         if (!confirm) {

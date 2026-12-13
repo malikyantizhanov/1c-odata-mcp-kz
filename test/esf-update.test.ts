@@ -463,6 +463,36 @@ describe("write.esf.update_draft", () => {
     },
   );
 
+  it("изменение связанной СФ при Unpost останавливает правку черновика", async () => {
+    const tool = "write.esf.update_draft";
+    const doc = draft({ Posted: true, DataVersion: "AAAAAAAAAAA=" });
+    const f = make({ esf: [doc] });
+    const input = { esfRef: DRAFT, repost: true, assignNumber: true };
+    const operationId = (await f.call(tool, input)).structuredContent!.operationId;
+    const request = vi.mocked(f.conn.client.request);
+    const send = request.getMockImplementation()!;
+    request.mockImplementation(async (...args) => {
+      const response = await send(...args);
+      if (args[0].includes("/Unpost?")) doc.СчетФактура = "";
+      return response;
+    });
+    const confirm = () => f.call(tool, { ...input, confirm: true, operationId });
+    for (const res of [
+      await confirm(),
+      await f.call("write.operation.status", { operationId }),
+      await confirm(),
+    ]) {
+      expect(res.isError).toBe(true);
+      expect(res.structuredContent).toMatchObject({
+        posted: false,
+        incomplete: true,
+        differingFields: ["СчетФактура"],
+      });
+    }
+    expect(f.actions).toHaveLength(1);
+    expect(f.patches).toHaveLength(0);
+  });
+
   it("между отменой проведения и PATCH статус уже содержит результат Unpost", async () => {
     const f = make({ esf: [draft({ Posted: true, DataVersion: "AAAAAAAAAAA=" })] });
     const tool = "write.esf.update_draft";

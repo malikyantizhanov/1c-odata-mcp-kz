@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор structuredContent в проверках */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { exchangeVerdict } from "../src/tools/esf-write.js";
 import { fake1C, id, ORG, BUYER, type Row } from "./support/fake-1c.js";
 import { ODataError } from "../src/odata/errors.js";
@@ -324,6 +324,63 @@ describe("write.esf.link_invoice", () => {
       expect(f.actions).toHaveLength(enabled ? 2 : 0);
     },
   );
+
+  it.each([
+    ["Unpost", "СуммаДокумента"],
+    ["Unpost", "Контрагент_Key"],
+    ["PATCH", "Контрагент_Key"],
+    ["PATCH", "СуммаДокумента"],
+    ["Post", "СчетФактура"],
+    ["lost Post", "СчетФактура"],
+    ["late Post", "СчетФактура"],
+  ] as const)("сохраняет расхождение на шаге %s в поле %s", async (step, field) => {
+    const doc = esfRow({ Posted: true, DataVersion: "AAAAAAAAAAA=" });
+    const f = make({ Document_ЭСФ: [doc] });
+    f.conn.behavior.legacyEditConfirm = false;
+    const params = { esfRef: ESF, invoiceRef: INV, repost: true };
+    const name = "write.esf.link_invoice";
+    const operationId = (await f.call(name, params)).structuredContent!.operationId;
+    const confirm = () => f.call(name, { ...params, confirm: true, operationId });
+    const request = vi.mocked(f.conn.client.request);
+    const send = request.getMockImplementation()!;
+    let offline = false;
+    request.mockImplementation(async (...args) => {
+      if (offline) throw new ODataError({ kind: "timeout", message: "offline" });
+      const response = await send(...args);
+      const action = step.split(" ").at(-1);
+      if (
+        (args[1] === "POST" && args[0].includes("/" + action + "?")) ||
+        (args[1] === "PATCH" && step === "PATCH")
+      ) {
+        doc[field] = field === "СуммаДокумента" ? 250 : field === "СчетФактура" ? "" : OTHER_CP;
+        if (step !== action) {
+          offline = step === "late Post";
+          throw new ODataError({ kind: "timeout", message: "lost" });
+        }
+        if (action === "PATCH") return { ...doc };
+      }
+      return response;
+    });
+    const result = await confirm();
+    expect(result.isError).toBe(true);
+    offline = false;
+    const status = await f.call("write.operation.status", { operationId });
+    const replay = await confirm();
+    const posted = step.endsWith("Post");
+    for (const response of step === "late Post" ? [status, replay] : [result, status, replay]) {
+      expect(response.isError).toBe(true);
+      expect(response.structuredContent).toMatchObject({
+        posted,
+        incomplete: true,
+        verified: false,
+        unknown: true,
+        savedRef: ESF,
+      });
+      expect(response.structuredContent?.differingFields).toContain(field);
+    }
+    expect(f.patches).toHaveLength(step === "Unpost" ? 0 : 1);
+    expect(f.actions).toHaveLength(posted ? 2 : 1);
+  });
 
   it("repost=true, confirm: отмена проведения → запись связи → проведение, проверено перечитыванием", async () => {
     const f = make();

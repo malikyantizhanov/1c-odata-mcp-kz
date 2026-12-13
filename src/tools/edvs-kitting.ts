@@ -175,6 +175,7 @@ async function completeDraft(conn: Connection, doc: Row, req: Request, plan: Pla
         EDVS + "(" + odataGuid(str(doc.Ref_Key)) + ")",
         { Товары: [{ ...product, ИсточникПроисхождения_Key: source }] },
         doc,
+        "step",
       );
       doc = await getRow(conn, EDVS, str(doc.Ref_Key));
       if (doc.Posted) return existingResult(conn, doc, true);

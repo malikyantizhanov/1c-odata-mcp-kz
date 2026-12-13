@@ -1764,7 +1764,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
             }
             writeVersion = entityTag(current);
             await verifySnt();
-            const patched = await conn.client.patch(path + "?$format=json", fields, current);
+            const patched = await conn.client.patch(path + "?$format=json", fields, current, "step");
             writeVersion = patched && entityTag(patched);
           } catch (error) {
             if (error instanceof WriteReview) {

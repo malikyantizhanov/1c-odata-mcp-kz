@@ -43,6 +43,7 @@ export interface JournalEntry {
   dateFields?: string[]; // только чтение старых отпечатков
   command?: string; // снимок команды, зашифрованный ключом каталога
   copySource?: string;
+  catalogReceipt?: string;
   requestHash: string;
   state: OperationState;
   createdAt: string;
@@ -106,6 +107,16 @@ export class WriteOperationJournal {
     return entry.command
       ? this.snapshots.read<ODataEntity>(entry.operationId + "/" + entry.payloadHash, entry.command)
       : undefined;
+  }
+
+  async forDisplay(operationId: string) {
+    const entry = await this.lookup(operationId);
+    if (entry?.catalogReceipt && entry.review)
+      entry.review.catalogUpdates = await this.snapshots.read<string[]>(
+        operationId + "/catalog",
+        entry.catalogReceipt,
+      );
+    return entry;
   }
 
   /** UUIDv8 из SHA-256, общий для экземпляров одной базы независимо от каталога журнала. */
@@ -611,9 +622,13 @@ export class WriteOperationJournal {
     const entry = await this.read(operationId);
     if (entry.state === "applied_with_conflict" || entry.state === "creation_conflict") return;
     const conflict = reviewConflict(review);
+    const { catalogUpdates, ...summary } = review;
     await this.replace({
       ...entry,
-      review,
+      ...(catalogUpdates
+        ? { catalogReceipt: await this.snapshots.seal(operationId + "/catalog", catalogUpdates) }
+        : {}),
+      review: summary,
       state: conflict ?? (review.outcome === "incomplete" ? "incomplete" : "outcome_unknown"),
       updatedAt: new Date().toISOString(),
     });

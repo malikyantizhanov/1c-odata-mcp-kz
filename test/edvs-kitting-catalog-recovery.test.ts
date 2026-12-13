@@ -64,7 +64,7 @@ it.each(["opaque", "second"])(
         await f.call("write.operation.status", { operationId: button.operationId }),
       ]) {
         expect(replay.isError).toBe(true);
-        expect(replay.structuredContent?.catalogUpdates).toEqual([expect.stringContaining("КодТНВЭД")]);
+        expect(replay.structuredContent?.catalogUpdates).toEqual(r.structuredContent?.catalogUpdates);
       }
     }
   },

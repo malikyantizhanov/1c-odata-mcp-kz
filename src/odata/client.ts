@@ -743,7 +743,7 @@ export class ODataClient {
 
   /** Запись журнала операции записи (для write.operation.status). */
   operationEntry(operationId: string) {
-    return this.writeJournal.lookup(operationId);
+    return this.writeJournal.forDisplay(operationId);
   }
 
   recordReview(operationId: string, report: WriteReport) {

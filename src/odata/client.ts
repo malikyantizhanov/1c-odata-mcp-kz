@@ -1,5 +1,6 @@
 import { sameRef } from "./guid.js";
 import { notePreviewRead } from "./preview-reads.js";
+import { noteWriteAttempt } from "./write-dispatch.js";
 import { noteReconciliation } from "./call-scope.js";
 import type { Behavior, ConnectionConfig } from "../config/env.js";
 import { logger } from "../logger.js";
@@ -118,6 +119,7 @@ export class ODataClient {
 
   /** Запрос к 1С. В общем HTTP-режиме (safeNetwork) — с проверкой адреса и без перенаправлений (safe-fetch.ts). */
   private send(url: string, init: RequestInit): Promise<Response> {
+    if (!READ_METHODS.has(init.method ?? "GET")) noteWriteAttempt();
     return this.behavior.safeNetwork ? safeFetch(url, init) : fetch(url, init);
   }
 

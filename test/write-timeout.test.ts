@@ -78,3 +78,58 @@ describe("таймаут записи длиннее таймаута чтени
     ).resolves.toEqual({ Ref_Key: "x" });
   });
 });
+
+import { trackWrite } from "../src/odata/write-dispatch.js";
+import { fail, guard, ok } from "../src/tools/_shared.js";
+
+describe("граница отправки записи в 1С", () => {
+  it("различает параллельные вызовы и учитывает запись даже при потере ответа", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("disconnected");
+    });
+    const client = new ODataClient(conn, behavior());
+    const calls = ["POST", "PATCH", "DELETE", "action", "GET", "none"];
+    const results = await Promise.all(
+      calls.map((op) =>
+        trackWrite(() =>
+          guard("write.test", async () => {
+            await Promise.resolve();
+            if (op === "none") return fail("no input");
+            if (op === "action") await client.actionRaw("Document_Test/Post");
+            else await client.request("Document_Test", op);
+            return ok({});
+          }),
+        ),
+      ),
+    );
+    expect(results.map((r) => r.structuredContent?.writeAttempted)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
+  });
+  it("проверка до отправки и ошибка следующего шага дают разные исходы", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}"));
+    const client = new ODataClient(conn, behavior());
+    const rejected = await trackWrite(() =>
+      guard("write.test", async () => {
+        await new ODataClient(conn, behavior({ readOnly: true })).request("Document_Test", "POST");
+        return ok({});
+      }),
+    );
+    expect(rejected.structuredContent?.writeAttempted).toBe(false);
+    const partial = await trackWrite(async () => {
+      await guard("write.test", async () => ok(await client.request("Document_Test", "PATCH", {})));
+      return guard("write.test", async () => fail("next step"));
+    });
+    expect(partial.structuredContent?.writeAttempted).toBe(true);
+    const uncertain = await trackWrite(async () => ({
+      ...fail("retry"),
+      structuredContent: { unknown: true },
+    }));
+    expect(uncertain.structuredContent).toEqual({ unknown: true, writeAttempted: false });
+  });
+});

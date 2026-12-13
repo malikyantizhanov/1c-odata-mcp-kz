@@ -117,6 +117,7 @@ describe("договор по умолчанию — как форма 1С пр�
     const r = await withDefaultContract(conn, ACT, payload);
     expect(r.payload["ДоговорКонтрагента_Key"]).toBeUndefined();
     expect(r.notes[0]).toContain("нет договора с покупателем");
+    expect(r.missingContractKind).toBe("СПокупателем");
   });
 
   it("договор указан, документ закупки → вид СПоставщиком; денежные документы не трогаем", async () => {
@@ -172,7 +173,8 @@ describe("post_document: без договора — понятная ошибк
     )._registeredTools["write.document.post_document"]!;
     return {
       action,
-      run: () => t.handler({ database: "default", entitySet: ACT, ref, post: true, confirm: true }, {}),
+      run: (confirm = true) =>
+        t.handler({ database: "default", entitySet: ACT, ref, post: true, confirm }, {}),
     };
   };
 
@@ -181,6 +183,11 @@ describe("post_document: без договора — понятная ошибк
     const res = await run();
     expect(res.isError).toBe(true);
     expect(JSON.stringify(res.content)).toContain("не заполнен договор");
+    expect(res.structuredContent).toMatchObject({ writeAttempted: false });
+    expect((await run(false)).structuredContent).toMatchObject({
+      ready: false,
+      postingBlocked: "missing_contract",
+    });
     expect(action).not.toHaveBeenCalled();
   });
 

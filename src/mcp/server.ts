@@ -1,3 +1,4 @@
+import { trackWrite } from "../odata/write-dispatch.js";
 import { InputError } from "../errors.js";
 import { confirmedCreation } from "../odata/write-verification.js";
 import { canRetryUnsent, importFactFields } from "../odata/write-journal.js";
@@ -135,6 +136,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     config: Record<string, unknown>,
     cb: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
   ) => unknown;
+  const invalidWrite = new WeakMap<object, string>();
   const registerTool = (
     name: string,
     config: Record<string, unknown>,
@@ -176,7 +178,12 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     const readable =
       (handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>) =>
       async (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
-        const result = await handler(args, extra);
+        const invalid = args && invalidWrite.get(args);
+        if (invalid) return { ...fail(invalid), structuredContent: { writeAttempted: false } };
+        const result =
+          name.startsWith("write.") && args?.confirm === true
+            ? await trackWrite(() => handler(args, extra))
+            : await handler(args, extra);
         const issue = result?.structuredContent?.problem;
         if (!result.isError && name in importEntities && args.confirm === true && typeof issue === "string")
           return {
@@ -370,9 +377,19 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     args: unknown,
     toolName: string,
   ) => Promise<unknown>;
-  Reflect.set(server, "validateToolInput", (tool: unknown, args: unknown, toolName: string) =>
-    validate.call(server, tool, unwrapRefs(toolName, args), toolName),
-  );
+  Reflect.set(server, "validateToolInput", async (tool: unknown, args: unknown, toolName: string) => {
+    try {
+      return await validate.call(server, tool, unwrapRefs(toolName, args), toolName);
+    } catch (error) {
+      if (!toolName.startsWith("write.") || (args as { confirm?: unknown } | null)?.confirm !== true)
+        throw error;
+      // SDK иначе сворачивает ошибку схемы в один текст. Закрытый маркер
+      // обрабатывается до нормализации, тело инструмента не вызывается.
+      const rejected = {};
+      invalidWrite.set(rejected, (error instanceof Error && error.message) || "Неверные параметры записи.");
+      return rejected;
+    }
+  });
   Reflect.set(server, "registerTool", (name: string, config: unknown, cb: unknown) =>
     registerTool(
       name,

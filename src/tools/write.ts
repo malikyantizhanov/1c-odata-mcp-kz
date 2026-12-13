@@ -1172,6 +1172,7 @@ export async function withDefaultContract(
   payload: Record<string, unknown>;
   notes: string[];
   contractAutoSelected?: ContractAutoSelected | undefined;
+  missingContractKind?: string;
 }> {
   const kind = CONTRACT_KIND_BY_DOC.get(entitySet);
   const counterparty = payload["Контрагент_Key"];
@@ -1237,6 +1238,7 @@ export async function withDefaultContract(
   if (explicitEmpty)
     return {
       payload,
+      missingContractKind: kind,
       notes: [
         `Договор пуст — укажите нужный в contractRef (ДоговорКонтрагента_Key), иначе 1С документ не проведёт.` +
           (suitable.length ? ` Варианты: ${contractOptions(suitable)}.` : ""),
@@ -1282,6 +1284,7 @@ export async function withDefaultContract(
     return pick(suitable, `Договор не указан, у контрагента ${suitable.length} договоров ${kindText}. `);
   return {
     payload,
+    missingContractKind: kind,
     notes: [
       `У контрагента нет договора ${kindText} — документ создастся, но 1С его не проведёт. ` +
         "Создайте договор (write.catalog.create_contract; вид уточните у пользователя) и передайте contractRef.",
@@ -1521,6 +1524,9 @@ export async function createOrPreview(
   const allNotes = [...(notes ?? []), ...contract.notes];
   const extra = {
     ...(allNotes.length ? { notes: allNotes } : {}),
+    ...(contract.missingContractKind
+      ? { postingBlocked: "missing_contract", contractKind: contract.missingContractKind }
+      : {}),
     ...(contract.contractAutoSelected ? { contractAutoSelected: contract.contractAutoSelected } : {}),
   };
   const execute = async () => {
@@ -2625,14 +2631,21 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               /* подсказка необязательна */
             }
           }
-          if (post) {
-            const missing = await missingContract(conn, entitySet, guid);
-            if (missing) notes.push(missing);
-            const refusal = await payrollRefusal(conn, entitySet, guid);
-            if (refusal) notes.push(refusal);
-          }
+          const missing = post && (await missingContract(conn, entitySet, guid));
+          const refusal = post && (await payrollRefusal(conn, entitySet, guid));
+          if (missing) notes.push(missing);
+          if (refusal) notes.push(refusal);
           return ok({
             dryRun: true,
+            ...(missing
+              ? {
+                  ready: false,
+                  postingBlocked: "missing_contract",
+                  contractKind: CONTRACT_KIND_BY_DOC.get(entitySet),
+                }
+              : refusal
+                ? { ready: false, postingBlocked: "payroll" }
+                : {}),
             database: conn.cfg.name,
             willCall: `${entitySet}(${guid})/${action}`,
             ...(target.found ? { ref: guid, foundByNumber: target.found } : {}),

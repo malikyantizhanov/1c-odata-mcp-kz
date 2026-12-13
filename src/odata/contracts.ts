@@ -4,8 +4,8 @@ import { CATALOGS } from "../config/mapping.js";
 import type { ODataEntity } from "../types/odata.js";
 import { nameScore, normalizeName } from "./fuzzy.js";
 import { ownerFilter, sameOwner } from "./owner.js";
-import { fetchMatches } from "./pagination.js";
-import { and, cmp, exactNameFilter, odataGuid, or } from "./query.js";
+import { fetchCatalogMatches, fetchMatches } from "./pagination.js";
+import { and, cmp, exactNameTerms, odataGuid } from "./query.js";
 
 /**
  * Договоры контрагента: чтение по владельцу (Owner_Key или составной Owner) и сопоставление того, что написал
@@ -115,25 +115,16 @@ export async function counterpartyContracts(
   );
   const owner = await ownerFilter(conn, contracts, counterparty, "Catalog_Контрагенты");
   const select = CONTRACT_SELECT.filter((f) => props.size === 0 || props.has(f));
+  if (owner?.clientField) select.push(owner.clientField);
   const scope = and(
     owner?.filter,
     org && props.has("Организация_Key") ? cmp("Организация_Key", "eq", odataGuid(org)) : undefined,
     props.has("DeletionMark") ? cmp("DeletionMark", "eq", "false") : undefined,
   );
-  const load = (filter?: string) =>
-    fetchMatches(
-      conn.client,
-      contracts,
-      {
-        filter: and(scope, filter),
-        select: [...select, ...(owner?.clientField ? [owner.clientField] : [])],
-      },
-      50,
-      (r) =>
-        r["IsFolder"] !== true &&
-        (!owner?.clientField || sameOwner(r[owner.clientField], counterparty)) &&
-        !sameRef(r.Ref_Key, EMPTY),
-    );
+  const eligible = (r: ODataEntity) =>
+    r["IsFolder"] !== true &&
+    (!owner?.clientField || sameOwner(r[owner.clientField], counterparty)) &&
+    !sameRef(r.Ref_Key, EMPTY);
   const text = query?.trim();
   if (text) {
     const { number, date } = contractQuery(text);
@@ -144,16 +135,20 @@ export async function counterpartyContracts(
             cmp("ДатаДоговора", "le", "datetime'" + date + "T23:59:59'"),
           )
         : undefined;
-    const byNumber =
-      number && props.has("НомерДоговора") ? exactNameFilter(["НомерДоговора"], number) : undefined;
-    const filter = isGuid(text)
-      ? cmp("Ref_Key", "eq", odataGuid(text))
-      : or(exactNameFilter(["Description"], text), and(byNumber, byDate));
-    const hits = matchContracts(await load(filter), text);
+    const terms = isGuid(text)
+      ? [cmp("Ref_Key", "eq", odataGuid(text))]
+      : exactNameTerms("Description", text);
+    if (!isGuid(text)) {
+      if (number && props.has("НомерДоговора"))
+        terms.push(...exactNameTerms("НомерДоговора", number).map((term) => and(term, byDate)));
+      else if (byDate) terms.push(byDate);
+    }
+    const exact = await fetchCatalogMatches(conn.client, contracts, { filter: scope, terms, select }, 50);
+    const hits = matchContracts(exact.filter(eligible), text);
     if (hits.length) return hits;
   }
   // Для выбора основного, последнего или похожего договора нужны варианты всего владельца.
-  return load();
+  return fetchMatches(conn.client, contracts, { filter: scope, select }, 50, eligible);
 }
 
 /** Договор выбран сам из нескольких подходящих — структурное поле плана: карточка показывает «можно сменить». */

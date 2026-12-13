@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { BUYER, UNIT, baseStore, fake1C, id, type Row } from "./support/fake-1c.js";
+import { withDefaultContract } from "../src/tools/write.js";
+import { BUYER, ORG, UNIT, baseStore, fake1C, id, type Row } from "./support/fake-1c.js";
 
 const catalog = "Catalog_Номенклатура";
 const security = "Catalog_ЦенныеБумаги";
@@ -43,6 +44,28 @@ describe("Номенклатура за первой тысячей подска
     expect(f.posts.map((p) => p.set)).toEqual(["Document_СчетНаОплатуПокупателю"]);
   });
 
+  it("не выбирает позицию автоматически из неполных подсказок", async () => {
+    const f = setup([item(1500, { Description: " Кабель " }), ...many()]);
+    const preview = await f.quick(invoice);
+    expect(preview.structuredContent, text(preview)).toMatchObject({ ready: false });
+    expect(text(preview)).toContain(id(1500));
+    expect(f.posts).toHaveLength(0);
+  });
+
+  it("применяет правила normName к точному запросу по полному названию", async () => {
+    const name = "Кабель «Ёлка»";
+    const f = setup([...many(), item(8000, { НаименованиеПолное: 'Кабель "елка"' })]);
+    const r = await f.quick({ ...invoice, lines: [{ ...invoice.lines[0], name }] });
+    expect(r.structuredContent, text(r)).toMatchObject({ ready: true, lines: [{ ref: key }] });
+  });
+
+  it("длинное точное наименование не превышает предел адреса 1С при проверке двух полей", async () => {
+    const name = "Кабель " + "а".repeat(493);
+    const f = setup([item(8000, { Description: name, НаименованиеПолное: name })]);
+    const r = await f.quick({ ...invoice, lines: [{ ...invoice.lines[0], name }] });
+    expect(r.structuredContent, text(r)).toMatchObject({ ready: true, lines: [{ ref: key }] });
+  });
+
   it("сворачивает повторные пробелы для запроса и сравнения", async () => {
     const f = setup([...many(), item(8000, { Description: "Кабель питания" })]);
     const r = await f.quick({ ...invoice, lines: [{ ...invoice.lines[0], name: "  КАБЕЛЬ    питания  " }] });
@@ -62,6 +85,23 @@ describe("Номенклатура за первой тысячей подска
     const result = await f.quick({ ...args, confirm: true, operationId: pre.structuredContent!.operationId });
     expect(result.isError, text(result)).toBeFalsy();
     expect(f.posts.map((p) => p.set)).toEqual([catalog, "Document_СчетНаОплатуПокупателю"]);
+  });
+
+  it("быстрая реализация показывает неполноту подсказок и при явном создании услуги", async () => {
+    const sale = "Document_РеализацияТоваровУслуг";
+    const tool = "write.sales.quick_sale";
+    const f = fake1C({ store: { ...baseStore(), [catalog]: many(), [sale]: [] }, printOnCreate: false });
+    const args = { ...invoice, lines: [{ ...invoice.lines[0], kind: "service", createNew: true }] };
+    const preview = await f.call(tool, args);
+    expect(preview.structuredContent, text(preview)).toMatchObject({ ready: true });
+    expect(text(preview)).toContain("Список похожих позиций неполный");
+    const saved = await f.call(tool, {
+      ...args,
+      confirm: true,
+      operationId: preview.structuredContent!.operationId,
+    });
+    expect(saved.isError, text(saved)).toBeFalsy();
+    expect(f.posts.map((p) => p.set)).toEqual([catalog, sale]);
   });
 
   it("на границе лимита подсказки полны, новое предупреждение требует новой карточки", async () => {
@@ -167,6 +207,20 @@ describe("Договоры контрагента за прежним преде
     expect(queries[0]).toContain(condition);
     expect(queries[0]).toContain("Организация_Key eq");
   });
+  it("обычный документ подбирает договор по номеру за первой сотней", async () => {
+    const f = setupContracts();
+    const result = await withDefaultContract(f.conn, "Document_РеализацияТоваровУслуг", {
+      Контрагент_Key: BUYER,
+      Организация_Key: ORG,
+      ДоговорКонтрагента_Key: "№ 201",
+      Date: "2026-10-08T10:00:00",
+    });
+    expect(result.payload.ДоговорКонтрагента_Key).toBe(key);
+    const queries = f.gets.filter((p) => p.startsWith(contracts + "?"));
+    expect(queries).toHaveLength(1);
+    expect(decodeURIComponent(queries[0]!)).toContain("НомерДоговора eq");
+  });
+
   it("для автоматического выбора видит последний договор, подтверждение не создаёт нового", async () => {
     const f = setupContracts();
     const preview = await f.quick(args);

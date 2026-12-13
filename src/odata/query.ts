@@ -44,7 +44,7 @@ export function or(...parts: Array<string | undefined>): string {
 }
 
 /** Точное наименование в публикациях с разными правилами сравнения регистра. */
-export function exactNameFilter(fields: string[], name: string): string {
+export function exactNameTerms(field: string, name: string): string[] {
   const collapsed = name.trim().replace(/\s+/g, " ");
   const lower = collapsed.toLowerCase();
   const variants = new Set([
@@ -54,7 +54,7 @@ export function exactNameFilter(fields: string[], name: string): string {
     collapsed.toUpperCase(),
     lower.charAt(0).toUpperCase() + lower.slice(1),
   ]);
-  return or(...fields.flatMap((field) => [...variants].map((v) => cmp(field, "eq", odataString(v)))));
+  return [...variants].map((v) => cmp(field, "eq", odataString(v)));
 }
 
 /** Опции OData-запроса. */

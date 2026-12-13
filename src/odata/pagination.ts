@@ -118,15 +118,14 @@ export async function fetchAll<T extends ODataEntity = ODataEntity>(
 }
 
 /**
- * Полная проверка по ключу или периоду. В отличие от списка подсказок,
- * здесь последняя страница так же важна, как первая. Отбор по строкам
+ * Полная проверка по ключу или периоду. Отбор по строкам
  * табличной части делаем на каждой странице, сохраняя только совпадения.
  */
 export async function fetchMatches(
   client: ODataClient,
   set: string,
   opts: { filter: string; select?: string[]; orderby?: string },
-  pageSize: number,
+  pageSize = 100,
   matches?: (row: ODataEntity) => boolean,
 ): Promise<ODataEntity[]> {
   const rows: ODataEntity[] = [];
@@ -134,8 +133,37 @@ export async function fetchMatches(
     const query = buildQuery({ orderby: "Ref_Key", ...opts, top: pageSize, skip });
     const { value = [] } = await client.getCollection(set + query);
     for (const row of value) if (!matches || matches(row)) rows.push(row);
-    if (value.length < pageSize) return rows;
+    if (!value.length || value.length < pageSize) return rows;
   }
+}
+
+/** Раскладываем длинное условие «или» по размеру закодированного запроса.
+ * Один элемент может совпасть и по краткому, и по полному названию. */
+export async function fetchCatalogMatches(
+  client: ODataClient,
+  set: string,
+  opts: { terms: string[]; select: string[]; filter?: string },
+  pageSize: number,
+) {
+  const { terms, select, filter } = opts;
+  const matches = new Map<string, ODataEntity>();
+  let chunk: string[] = [];
+  const query = () => ({ filter: and(filter, or(...chunk)), select });
+  const read = async () => {
+    for (const row of await fetchMatches(client, set, query(), pageSize))
+      matches.set(guidOf(String(row.Ref_Key)), row);
+  };
+  for (const term of terms) {
+    chunk.push(term);
+    // Оставляем место для имени набора, порядка и параметров страницы.
+    if (chunk.length > 1 && buildQuery(query()).length > 7400) {
+      chunk.pop();
+      await read();
+      chunk = [term];
+    }
+  }
+  if (chunk.length) await read();
+  return [...matches.values()];
 }
 
 /** Похожие названия показываем в пределах лимита. Дополнительная строка отличает точное попадание в лимит. */

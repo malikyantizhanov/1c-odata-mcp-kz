@@ -4,9 +4,9 @@ import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { CHART_CANDIDATES } from "../odata/accounting.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll, fetchMatches, fetchSuggestions } from "../odata/pagination.js";
+import { fetchAll, fetchCatalogMatches, fetchSuggestions } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { buildQuery, cmp, contains, exactNameFilter, odataGuid, odataString, or } from "../odata/query.js";
+import { buildQuery, cmp, contains, exactNameTerms, odataGuid, odataString } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok } from "./_shared.js";
@@ -370,11 +370,9 @@ export function registerChartTools(server: McpServer, ctx: ServerContext): void 
         const conn = ctx.db(database);
         const set = await requireEntity(conn, ["Catalog_ЦенныеБумаги"], "Справочник «Ценные бумаги»");
         const select = ["Ref_Key", "Code", "Description", "DeletionMark"];
-        const filter = or(
-          exactNameFilter(["Description"], name),
-          code ? cmp("Code", "eq", odataString(code)) : undefined,
-        );
-        const exact = await fetchMatches(conn.client, set, { filter, select }, 50);
+        const terms = exactNameTerms("Description", name);
+        if (code) terms.push(cmp("Code", "eq", odataString(code)));
+        const exact = await fetchCatalogMatches(conn.client, set, { terms, select }, 50);
         const norm = (v: unknown) =>
           String(v ?? "")
             .trim()
@@ -402,7 +400,7 @@ export function registerChartTools(server: McpServer, ctx: ServerContext): void 
           );
         const notes = truncated
           ? [
-              "Больше 200 похожих наименований ценных бумаг. Точное наименование и указанный код проверены. Список подсказок неполный.",
+              "Больше 200 похожих наименований ценных бумаг. Точные совпадения проверены. Список подсказок неполный.",
             ]
           : rows.length
             ? [

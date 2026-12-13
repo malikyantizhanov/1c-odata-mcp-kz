@@ -10,9 +10,14 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { CATALOGS, DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
-import { IncompleteDuplicateCheck, fetchMatches, fetchSuggestions, fetchAll } from "../odata/pagination.js";
+import {
+  IncompleteDuplicateCheck,
+  fetchCatalogMatches,
+  fetchSuggestions,
+  fetchAll,
+} from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { and, buildQuery, cmp, contains, exactNameFilter, odataString, or } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, exactNameTerms, odataString } from "../odata/query.js";
 import {
   contractOption,
   counterpartyContracts,
@@ -650,16 +655,20 @@ async function resolveLine(
   const normalized = normName(name);
   const matches = (r: ODataEntity) =>
     r["IsFolder"] !== true && fields.some((k) => normName(str(r[k])) === normalized);
-  const exact = await fetchMatches(
-    conn.client,
-    nomSet,
-    {
-      filter: and(live, exactNameFilter(fields, name)),
-      select,
-    },
-    conn.behavior.pageSize,
-    matches,
-  );
+  const exact = (
+    await fetchCatalogMatches(
+      conn.client,
+      nomSet,
+      {
+        filter: live,
+        terms: fields.flatMap((k) => [
+          ...new Set([...exactNameTerms(k, name), ...exactNameTerms(k, normalized)]),
+        ]),
+        select,
+      },
+      conn.behavior.pageSize,
+    )
+  ).filter(matches);
   const limit = conn.behavior.maxRows;
   const proposed = () => ({
     name,
@@ -680,16 +689,27 @@ async function resolveLine(
       conn.client,
       nomSet,
       {
-        filter: and(live, or(...fields.map((k) => contains(k, part)))),
+        filter: and(live, contains("Description", part)),
         select,
       },
       conn.behavior.pageSize,
       limit,
     );
     items = suggestions.rows.filter((r) => r["IsFolder"] !== true);
-    // Публикация может различать пробелы и варианты кавычек при eq.
-    exact.push(...items.filter(matches));
-    if (suggestions.truncated && !exact.length) return proposed();
+    // Среди подсказок может встретиться ещё один вариант написания. Автовыбор по части справочника опасен.
+    const variants = items.filter((r) => matches(r) && (r["Услуга"] === true) === wantService);
+    if (variants.length)
+      return {
+        name,
+        notes: [],
+        choice: {
+          field,
+          reason: "В подсказках есть позиции с тем же наименованием. Уточните ссылку.",
+          options: variants.slice(0, OPTIONS_LIMIT).map(option),
+          howTo: "Передайте " + field + ".ref нужной позиции.",
+        },
+      };
+    if (suggestions.truncated) return proposed();
   }
   if (!items.length && !l.createNew) {
     // Вхождения нет — похожие по написанию (ё/е, кавычки, латиница ↔ кириллица, опечатки), чтобы не завести дубль.

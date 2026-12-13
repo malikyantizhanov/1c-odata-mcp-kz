@@ -224,7 +224,7 @@ describe("line operations (add/remove document line) and journal replay", () => 
     expect(prepareCreate).toHaveBeenCalledWith(
       DOC,
       { ref, preview: expect.any(String) },
-      { withRefKey: false },
+      { withRefKey: false, fields: (preview.structuredContent as Record<string, unknown>).fields },
     );
     const confirmed = await tool.handler({ ...args, confirm: true, operationId }, {});
     expect(confirmed.isError).toBeFalsy();

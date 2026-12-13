@@ -713,6 +713,7 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
         if (!confirm) {
           await conn.client.prepareCreate(set, key, {
             withRefKey: false,
+            fields: changed,
             steps: posted ? repostSteps : undefined,
           });
           return ok({
@@ -737,7 +738,10 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
         if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
         const path = `${set}(guid'${g}')`;
         const after = await withWriteDetails(info, async () => {
-          if (posted) return conn.client.editOnce(set, key, () => patchAndRepost(conn, path, esf, changed));
+          if (posted)
+            return conn.client.editOnce(set, key, changed, (command) =>
+              patchAndRepost(conn, path, esf, command),
+            );
           await conn.client.patchOnce(path + "?$format=json", changed, set, key, undefined, esf);
           return conn.client.getEntity(path + buildQuery({}));
         });

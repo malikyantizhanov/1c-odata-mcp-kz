@@ -89,7 +89,6 @@ export class ODataClient {
       basis: ODataEntity,
       actual: ODataEntity,
     ) => Promise<ImportBasisState>,
-    private readonly dateTimeFields?: (entitySet: string) => Promise<string[]>,
   ) {
     const token = Buffer.from(`${conn.username}:${conn.password}`).toString("base64");
     this.authHeader = `Basic ${token}`;
@@ -258,7 +257,7 @@ export class ODataClient {
   ): Promise<T> {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
-    const send = async (refKey: string): Promise<ODataEntity> => {
+    const send = async (refKey: string, command: ODataEntity): Promise<ODataEntity> => {
       const guard = currentCreateGuard();
       if (guard) {
         try {
@@ -276,7 +275,7 @@ export class ODataClient {
       try {
         // Назначенная ссылка важнее служебных полей скопированной карточки.
         const created = await this.request<T>(`${entitySet}?$format=json`, "POST", {
-          ...payload,
+          ...command,
           Ref_Key: refKey,
         });
         if (!created?.Ref_Key)
@@ -327,7 +326,7 @@ export class ODataClient {
           entitySet,
           payload,
           requestHash,
-          async (entry) => {
+          async (entry, command) => {
             const refKey = entry.refKey;
             if (!refKey)
               throw new WriteNotSent("Нет ключа создания", {
@@ -352,7 +351,7 @@ export class ODataClient {
                 throw new WriteNotSent("Предзаписная сверка не пройдена", { cause });
               }
             }
-            const created = found ?? (await send(refKey));
+            const created = found ?? (await send(refKey, command));
             if (!entry.importKey) return created;
             const reconciled = created._create_reconciled === true;
             const existing = !!found || reconciled;
@@ -396,10 +395,24 @@ export class ODataClient {
         }) as Promise<T>;
     }
     // Прямой вызов клиента вне MCP. Между вызовами ключ может сохранить только вызывающая сторона.
-    return send(payload.Ref_Key || uuidV1()) as Promise<T>;
+    return send(payload.Ref_Key || uuidV1(), payload) as Promise<T>;
   }
 
-  /** Только совпавший ключ доказывает создание. Ошибка чтения не означает отказ в записи. */
+  async copyCommand(source: string): Promise<ODataEntity> {
+    const id = currentWriteOperationId();
+    const entry = id && (await this.operationEntry(id));
+    if (
+      !entry ||
+      !entry.command ||
+      entry.copySource !== source ||
+      entry.requestHash !== currentWriteRequestHash()
+    )
+      throw new InputError(
+        "Источник копии или параметры изменились после согласования. Выполните новый предпросмотр.",
+      );
+    return (await this.writeJournal.command(entry))!;
+  }
+
   async readAssigned(entitySet: string, refKey: string): Promise<ODataEntity | undefined> {
     try {
       const row = await this.getEntity(entitySet + "(guid'" + refKey + "')?$format=json");
@@ -424,8 +437,12 @@ export class ODataClient {
       refKey,
       edvsCatalog,
       steps,
+      fields,
+      copySource,
     }: {
       steps?: string[];
+      fields?: ODataEntity;
+      copySource?: string;
       withRefKey?: boolean;
       refKey?: string;
       edvsCatalog?: JournalEntry["edvsCatalog"];
@@ -438,10 +455,6 @@ export class ODataClient {
     const requestHash = currentWriteRequestHash();
     if (!operationId || !requestHash)
       throw new Error("Для предпросмотра записи отсутствуют operationId и отпечаток запроса.");
-    const dateFields =
-      withRefKey && this.dateTimeFields
-        ? (await this.dateTimeFields(entitySet)).filter((name) => Object.hasOwn(payload, name))
-        : undefined;
     await this.writeJournal.prepare(
       operationId,
       entitySet,
@@ -449,8 +462,9 @@ export class ODataClient {
       requestHash,
       withRefKey ? (refKey ?? this.writeJournal.creationRef(operationId, entitySet)) : undefined,
       edvsCatalog,
-      dateFields,
+      [],
       steps?.map((name) => ({ name, state: "prepared" })),
+      { command: fields ?? payload, copySource },
     );
   }
 
@@ -797,7 +811,7 @@ export class ODataClient {
   ): Promise<T> {
     this.assertWritable("PATCH");
     const snapshot = before ?? (await this.getEntity(path));
-    const send = () => this.patch<T>(path, payload, snapshot);
+    const send = (command: ODataEntity) => this.patch<T>(path, command, snapshot);
     const verification: OperationCheck = {
       ...(check ?? { kind: "fields", ref: String(key.ref) }),
       ...(typeof snapshot.DataVersion === "string" ? { version: snapshot.DataVersion } : {}),
@@ -806,22 +820,30 @@ export class ODataClient {
         Object.fromEntries(Object.entries(snapshot).filter(([k]) => !Object.hasOwn(payload, k))),
       ),
     };
-    return this.editOnce(entitySet, key, send, verification);
+    return this.editOnce(entitySet, key, payload, send, verification);
   }
 
   /** У составной правки журнал охватывает весь цикл, включая отмену проведения и повторное проведение. */
   async editOnce<T extends ODataEntity>(
     entitySet: string,
     key: Record<string, unknown>,
-    send: () => Promise<T>,
+    fields: object,
+    send: (command: ODataEntity) => Promise<T>,
     check?: OperationCheck,
   ): Promise<T> {
     this.assertWritable("PATCH");
     const operationId = currentWriteOperationId();
-    if (!operationId) return send();
+    if (!operationId) return send(fields as ODataEntity);
     const requestHash = currentWriteRequestHash();
     if (!requestHash) throw new Error("Для подтверждённой записи отсутствует отпечаток предпросмотра.");
-    return this.writeJournal.execute(operationId, entitySet, key, requestHash, send, check);
+    return this.writeJournal.execute(
+      operationId,
+      entitySet,
+      key,
+      requestHash,
+      (entry, command) => send(entry.command ? command : (fields as ODataEntity)),
+      check,
+    );
   }
 
   /** Итог уже подтверждённой операции (для повтора до повторного чтения 1С); undefined — не подтверждалась. */

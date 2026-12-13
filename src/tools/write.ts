@@ -1452,6 +1452,7 @@ export async function createOrPreview(
   notes?: string[],
   options: {
     steps?: string[];
+    copySource?: string;
     verifiedContract?: boolean;
     findExisting?: () => Promise<ODataEntity | undefined>;
   } = {},
@@ -1469,7 +1470,11 @@ export async function createOrPreview(
     await conn.client.prepareCreate(
       entitySet,
       payload,
-      options.steps?.length ? { steps: options.steps } : undefined,
+      options.copySource
+        ? { copySource: options.copySource }
+        : options.steps?.length
+          ? { steps: options.steps }
+          : undefined,
     );
     const view = await buildPreviewView(conn, entitySet, payload).catch(() => undefined);
     return ok({
@@ -1585,7 +1590,7 @@ export async function patchLinesOrPreview(
   const key = { ref: guid, preview: fingerprintWriteInput(entitySet, { snapshot, fields }) };
   const extra = notes?.length ? { notes } : {};
   if (!confirm) {
-    await conn.client.prepareCreate(entitySet, key, { withRefKey: false });
+    await conn.client.prepareCreate(entitySet, key, { withRefKey: false, fields });
     return patchOrPreview(conn, entitySet, ref, fields, false, notes, snapshot);
   }
   const updated = await conn.client.patchOnce<ODataEntity>(
@@ -2230,9 +2235,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           const payload = clean({
             Description: name ?? `Договор ${num}`,
             НомерДоговора: num,
-            ДатаДоговора: odataDate(
-              date ? new Date(`${date}T00:00:00`) : new Date(new Date().setHours(0, 0, 0, 0)),
-            ),
+            ДатаДоговора: (date ?? kzNow().date) + "T00:00:00",
             Owner_Key: counterpartyRef,
             ВидДоговора: kind,
             Организация_Key: org.key,
@@ -3636,6 +3639,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         ensurePublished(await conn.available(), entitySet);
         const guid = ref.replace(/[{}']/g, "");
         const source = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
+        const copySource = fingerprintWriteInput(entitySet, { source });
+        if (confirm) {
+          const command = await conn.client.copyCommand(copySource);
+          return createOrPreview(conn, entitySet, command, true, undefined, { verifiedContract: true });
+        }
         const payload = { ...source };
         // changes — правки одним объектом (так их пишут модели): Date → дата копии, остальное — в реквизиты шапки.
         // Раньше ключ был неизвестен и молча отбрасывался: копии вставали «сегодня» с суммами образца (прод 17.11.2026).
@@ -3666,7 +3674,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
         const copy = stripForCopy({ ...payload, ...changedFields, ...fields });
-        return createOrPreview(conn, entitySet, { ...copy, Posted: false }, confirm);
+        return createOrPreview(conn, entitySet, { ...copy, Posted: false }, false, undefined, { copySource });
       }),
   );
 

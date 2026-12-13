@@ -763,11 +763,11 @@ it("продолжение по UUID переносит согласованну
 it("утраченный UUID нельзя подтвердить даже после нового предпросмотра тех же аргументов", async () => {
   const w = await receipt();
   const start = Date.now();
-  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
   try {
     const old = await w.call(w.args);
     const operationId = old.structuredContent!.operationId;
-    now.mockReturnValue(start + 31 * 60_000);
+    vi.setSystemTime(start + 31 * 60_000);
     w.line.ВидУчетаНУ_Key = id(706);
     const other = await w.openClient();
     const fresh = await other(w.args);
@@ -777,9 +777,12 @@ it("утраченный UUID нельзя подтвердить даже по�
     expect(
       (await other({ ...w.args, operationId: fresh.structuredContent!.operationId, confirm: true })).isError,
     ).not.toBe(true);
-    expect(w.posts.at(-1)?.body).toMatchObject({ Услуги: [{ ВидУчетаНУ_Key: id(706) }] });
+    expect(w.posts.at(-1)?.body).toMatchObject({
+      Date: (fresh.structuredContent!.payload as Record<string, unknown>).Date,
+      Услуги: [{ ВидУчетаНУ_Key: id(706) }],
+    });
   } finally {
-    now.mockRestore();
+    vi.useRealTimers();
     await w.close();
   }
 });

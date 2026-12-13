@@ -96,6 +96,7 @@ type Row = Record<string, unknown>;
 
 // Подключение может обслуживать несколько MCP-сессий. Ключ снимка — UUID операции.
 type ReceiptAccounting = {
+  documentDate: unknown;
   request: string;
   rows: Row[];
   header: Row;
@@ -369,7 +370,13 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
               // На подтверждение старой карточки отвечаем новым предпросмотром. Журнал
               // проверяет, что заново прочитанные поля совпадают именно с новым UUID.
               const shown = await withWriteOperation(last.operation, request, () =>
-                createOrPreview(conn, RECEIPT, prepared.payload, false, notes),
+                createOrPreview(
+                  conn,
+                  RECEIPT,
+                  { ...prepared.payload, Date: fresh.documentDate },
+                  false,
+                  notes,
+                ),
               );
               if (!shown.isError) {
                 fresh.previewedById = true;
@@ -392,6 +399,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         }
         const agreed = previous ?? {
           request,
+          documentDate: prepared.payload.Date,
           header: accountingFields(prepared.payload, headerFields),
           rows: services.map((row) => accountingFields(row, lineFields)),
           expires: now + 30 * 60_000,
@@ -447,6 +455,7 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
               : agreed.firstPayload;
           remember(operation, {
             ...agreed,
+            documentDate: prepared.payload.Date,
             needsPreview: false,
             firstPayload,
             previewedById: explicit || agreed.previewedById,

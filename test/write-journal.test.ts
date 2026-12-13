@@ -110,7 +110,7 @@ describe("WriteOperationJournal", () => {
     expect(created.Ref_Key).toBe("ref-1");
   });
 
-  it("accepts a seconds-only timestamp change while rejecting changed tool arguments", async () => {
+  it("requires the exact timestamp even when the tool arguments have the same fingerprint", async () => {
     const journal = await createJournal();
     const operationId = randomUUID();
     const args = { database, amount: 125, confirm: false };
@@ -127,15 +127,15 @@ describe("WriteOperationJournal", () => {
       ["Date"],
     );
 
-    const created = await journal.execute(
-      operationId,
-      entitySet,
-      { ...payload, Date: "2026-09-29T11:30:58" },
-      confirmationFingerprint,
-      async () => ({ Ref_Key: "ref-1" }),
-    );
-
-    expect(created.Ref_Key).toBe("ref-1");
+    await expect(
+      journal.execute(
+        operationId,
+        entitySet,
+        { ...payload, Date: "2026-09-29T11:30:58" },
+        confirmationFingerprint,
+        async () => ({ Ref_Key: "ref-1" }),
+      ),
+    ).rejects.toThrow(/не совпадают/);
     expect(
       fingerprintWriteInput("write.money.create_payment", { ...sameOperationArgs, amount: 250 }),
     ).not.toBe(fingerprint);
@@ -224,7 +224,7 @@ describe("ODataClient write guard vs journal", () => {
 });
 
 describe("journal payload hash", () => {
-  it("ignores time drift only for date fields declared by metadata", async () => {
+  it("preserves time in a typed business field", async () => {
     const dir = await mkdtemp(join(tmpdir(), "journal-date-"));
     const j = new WriteOperationJournal(dir, "db", "http://x/");
     const id = randomUUID();
@@ -237,12 +237,12 @@ describe("journal payload hash", () => {
       undefined,
       ["Дата"],
     );
-    // тот же день, другое время — не должно считаться расхождением
+    // Время — часть согласованной команды, даже если дата осталась прежней.
     await expect(
       j.execute(id, "Catalog_Договоры", { Дата: "2026-10-01T10:05:09", Номер: "1" }, "h", async () => ({
         Ref_Key: "r",
       })),
-    ).resolves.toMatchObject({ Ref_Key: "r" });
+    ).rejects.toThrow(/не совпадают/);
     // другой день — расхождение
     const id2 = randomUUID();
     await j.prepare(id2, "Catalog_Договоры", { Дата: "2026-10-01T10:00:00" }, "h");

@@ -344,7 +344,7 @@ async function applyOrPreview(
   if (info.changes.length === 0) return fail("Менять нечего: перечисленные поля уже имеют нужные значения.");
   const key = esfEditKey(guidOf(ref), snapshot, fields);
   if (!confirm) {
-    if (currentWriteOperationId()) await conn.client.prepareCreate(set, key, { withRefKey: false });
+    if (currentWriteOperationId()) await conn.client.prepareCreate(set, key, { withRefKey: false, fields });
     const base = await buildPreviewView(conn, set, fields).catch(() => undefined);
     const view = base
       ? {
@@ -413,7 +413,7 @@ async function repostAndPatch(
 ) {
   const g = guidOf(ref);
   const key = esfEditKey(g, snapshot, fields);
-  if (!confirm) await conn.client.prepareCreate(set, key, { withRefKey: false, steps: repostSteps });
+  if (!confirm) await conn.client.prepareCreate(set, key, { withRefKey: false, fields, steps: repostSteps });
   const steps = [
     `1) отменить проведение: ${set}(${g})/Unpost`,
     `2) записать поля: ${Object.keys(fields).join(", ")}`,
@@ -446,7 +446,9 @@ async function repostAndPatch(
   }
   if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
   const after = await withWriteDetails({ ...info, repost: true, steps }, () =>
-    conn.client.editOnce(set, key, () => patchAndRepost(conn, set + "(guid'" + g + "')", snapshot, fields)),
+    conn.client.editOnce(set, key, fields, (command) =>
+      patchAndRepost(conn, set + "(guid'" + g + "')", snapshot, command),
+    ),
   );
   const mismatched = Object.entries(fields).filter(
     ([k, v]) => !(k.endsWith("_Type") ? sameValue(typeOf(after[k]), typeOf(v)) : sameValue(after[k], v)),

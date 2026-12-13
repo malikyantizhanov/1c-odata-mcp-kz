@@ -4,6 +4,8 @@ import {
   type ExpectedFields,
   type OperationStep,
 } from "./write-verification.js";
+import { kzNow } from "./kz-time.js";
+import { WriteSnapshots } from "./write-snapshot.js";
 import { numericSntNumber } from "./snt-series.js";
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
@@ -38,7 +40,9 @@ export interface JournalEntry {
   database: string;
   entitySet: string;
   payloadHash: string;
-  dateFields?: string[];
+  dateFields?: string[]; // только чтение старых отпечатков
+  command?: string; // снимок команды, зашифрованный ключом каталога
+  copySource?: string;
   requestHash: string;
   state: OperationState;
   createdAt: string;
@@ -66,7 +70,7 @@ export interface JournalEntry {
 
 /**
  * Durable, local idempotency journal for confirmed OData creates and non-idempotent document edits.
- * Only a payload hash and a small result reference are persisted, never the payload itself.
+ * Stores exact commands and detailed catalog receipts encrypted separately from the public summary.
  */
 export class WriteOperationJournal {
   private readonly directory: string;
@@ -92,9 +96,17 @@ export class WriteOperationJournal {
     this.namespace = createHash("sha256").update(baseUrl.replace(/\/+$/, "")).digest("hex");
     this.directory = join(rootDirectory, namespace);
     this.database = database;
+    this.snapshots = new WriteSnapshots(this.directory);
   }
 
   private readonly database: string;
+  private readonly snapshots: WriteSnapshots;
+
+  async command(entry: JournalEntry): Promise<ODataEntity | undefined> {
+    return entry.command
+      ? this.snapshots.read<ODataEntity>(entry.operationId + "/" + entry.payloadHash, entry.command)
+      : undefined;
+  }
 
   /** UUIDv8 из SHA-256, общий для экземпляров одной базы независимо от каталога журнала. */
   creationRef(operationId: string, entitySet: string) {
@@ -237,7 +249,7 @@ export class WriteOperationJournal {
         e.sourceHash === sourceHash ||
         e.refKey === ref ||
         e.requestHash === requestHash ||
-        (payload && e.payloadHash === this.payloadHash(e.entitySet, payload, e.dateFields));
+        (payload && this.matchesImportPayload(e, payload));
       if (!match) continue;
       const checkedBefore = this.checkedMissing.has(e.operationId);
       const found = await reconcile(e);
@@ -291,6 +303,7 @@ export class WriteOperationJournal {
     edvsCatalog?: JournalEntry["edvsCatalog"],
     dateFields: string[] = [],
     operationSteps?: OperationStep[],
+    snapshot?: { command: ODataEntity; copySource?: string },
   ): Promise<void> {
     this.validateOperationId(operationId);
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
@@ -298,12 +311,19 @@ export class WriteOperationJournal {
 
     const now = new Date().toISOString();
     const scope = this.scope.getStore();
+    const payloadHash = this.payloadHash(entitySet, payload);
     const entry: JournalEntry = {
       version: 1,
       operationId,
       database: this.database,
       entitySet,
-      payloadHash: this.payloadHash(entitySet, payload, dateFields),
+      payloadHash,
+      ...(snapshot
+        ? {
+            command: await this.snapshots.seal(operationId + "/" + payloadHash, snapshot.command),
+            copySource: snapshot.copySource,
+          }
+        : {}),
       ...(dateFields.length ? { dateFields } : {}),
       ...(operationSteps?.length ? { operationSteps } : {}),
       requestHash,
@@ -334,6 +354,8 @@ export class WriteOperationJournal {
       if (!isNodeError(error, "EEXIST")) throw error;
       const existing = await this.read(operationId);
       this.assertMatches(existing, entitySet, payload, requestHash);
+      if (existing.copySource !== snapshot?.copySource)
+        throw new InputError("Источник копии изменился. Выполните новый предпросмотр.");
     }
   }
 
@@ -365,7 +387,7 @@ export class WriteOperationJournal {
     entitySet: string,
     payload: Record<string, unknown>,
     requestHash: string,
-    send: (prepared: JournalEntry) => Promise<T>,
+    send: (prepared: JournalEntry, command: ODataEntity) => Promise<T>,
     check?: OperationCheck,
     retryRefKey?: string,
   ): Promise<T> {
@@ -405,6 +427,7 @@ export class WriteOperationJournal {
       if (racedResult !== undefined) return racedResult;
       if (entry.state !== "prepared" && !retry(entry)) throw this.unknownResult(operationId);
 
+      const command = (await this.command(entry)) ?? payload;
       entry = {
         ...entry,
         state: "executing",
@@ -427,7 +450,7 @@ export class WriteOperationJournal {
         } catch (cause) {
           throw new WriteNotSent("Номер СНТ не зарезервирован", { cause });
         }
-        result = await send(entry);
+        result = await send(entry, command);
         if (entry.operationSteps) entry = await this.read(operationId);
       } catch (cause) {
         if (entry.operationSteps) entry = await this.read(operationId);
@@ -721,7 +744,7 @@ export class WriteOperationJournal {
     }
     if (
       entry.entitySet !== entitySet ||
-      entry.payloadHash !== this.payloadHash(entitySet, payload, entry.dateFields) ||
+      entry.payloadHash !== this.payloadHash(entitySet, payload) ||
       entry.requestHash !== requestHash
     ) {
       throw new InputError(
@@ -895,22 +918,43 @@ export class WriteOperationJournal {
     return join(this.directory, `${operationId}.lock`);
   }
 
-  private payloadHash(
-    entitySet: string,
-    payload: Record<string, unknown>,
-    dateFields: string[] = [],
-  ): string {
-    // Автоматическое время шапки меняется между показом и отправкой. Произвольный текст,
-    // строки таблиц и аргументы пользователя всегда сравниваем целиком.
+  private payloadHash(entitySet: string, payload: Record<string, unknown>): string {
+    return createHash("sha256")
+      .update(JSON.stringify([entitySet, canonicalize(payload)]))
+      .digest("hex");
+  }
+
+  // Два прежних формата обрезали время. Применять их можно только для поиска
+  // незавершённого импорта и восстановления его ссылки, никогда для допуска к записи.
+  private matchesImportPayload(entry: JournalEntry, payload: ODataEntity) {
+    const matches = (row: ODataEntity) => entry.payloadHash === this.payloadHash(entry.entitySet, row);
+    if (matches(payload)) return true;
+    if (entry.importKey || entry.importClaim || entry.standardReceipt) return false;
     const normalized = { ...payload };
-    for (const field of dateFields) {
+    for (const field of entry.dateFields ?? []) {
       const value = normalized[field];
-      if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value))
+      if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value))
         normalized[field] = value.slice(0, 10);
     }
-    return createHash("sha256")
-      .update(JSON.stringify([entitySet, canonicalize(normalized)]))
-      .digest("hex");
+    if (entry.dateFields?.length && matches(normalized)) return true;
+    // Для ранней записи с точным хешем и без метаданных восстановим время Date
+    // по времени подготовки записи журнала, если оно совпало с вычислением Date.
+    if (typeof payload.Date === "string") {
+      const when = new Date(entry.createdAt);
+      if (
+        Number.isFinite(when.getTime()) &&
+        matches({ ...payload, Date: payload.Date.slice(0, 11) + kzNow(when).time })
+      )
+        return true;
+    }
+    const legacy = JSON.parse(
+      JSON.stringify(payload, (_key, value) =>
+        typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)
+          ? value.slice(0, 10)
+          : value,
+      ),
+    );
+    return matches(legacy);
   }
 
   private validateOperationId(operationId: string): void {

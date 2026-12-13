@@ -36,20 +36,10 @@ export class Connection {
   constructor(cfg: ConnectionConfig, behavior: Behavior) {
     this.cfg = cfg;
     this.behavior = behavior;
-    this.client = new ODataClient(
-      cfg,
-      behavior,
-      async (basis, actual) => {
-        const { verifyImportSource } = await import("./tools/snt-import.js");
-        return verifyImportSource(this, basis, actual);
-      },
-      (entitySet) => this.dateTimeFields(entitySet),
-    );
-  }
-
-  async dateTimeFields(entitySet: string): Promise<string[]> {
-    const entity = (await this.getMetadata()).entities.get(entitySet);
-    return entity?.properties.filter((p) => p.type === "Edm.DateTime").map((p) => p.name) ?? [];
+    this.client = new ODataClient(cfg, behavior, async (basis, actual) => {
+      const { verifyImportSource } = await import("./tools/snt-import.js");
+      return verifyImportSource(this, basis, actual);
+    });
   }
 
   getMetadata(): Promise<MetadataMap> {

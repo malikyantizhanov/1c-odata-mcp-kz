@@ -1276,7 +1276,7 @@ it("requests review when an Unpost times out and the published version has advan
   const args = await linkArgs(f);
   const perform = f.conn.client.action.bind(f.conn.client);
   vi.spyOn(f.conn.client, "action").mockImplementationOnce(async (path, tag) => {
-    expect(tag).toBe('W/"agreed"');
+    expect(tag).toMatchObject({ DataVersion: "agreed" });
     await perform(path, tag);
     receipt.DataVersion = "unknown-change";
     throw new Error("Ответ об отмене проведения потерян");

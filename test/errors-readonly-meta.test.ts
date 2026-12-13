@@ -181,11 +181,14 @@ describe("(9) распознавание недоступности 1cfresh", ()
   });
 
   it("действия (Post) без тела тоже не повторяются; actionRaw — понятный текст", async () => {
-    const calls = stubFetch(() => new Response("", { status: 504 }));
+    const calls = stubFetch(
+      () => new Response("", { status: 504 }),
+      () => jsonRes({ Posted: false }),
+    );
     const c = new ODataClient(conn(), behavior({ retries: 3 }));
-    const e = await errOf(c.action("Document_X(guid'1')/Post"));
-    expect(e.message).toMatch(/исход записи неизвестен/);
-    expect(calls).toHaveLength(1);
+    const e = await errOf(c.action("Document_X(guid'1')/Post", { Posted: false }));
+    expect(e.message).toMatch(/исход записи неизвестен/i);
+    expect(calls.map((c) => c.method)).toEqual(["POST", "GET"]);
     vi.unstubAllGlobals();
     stubFetch(() => html(UNAVAILABLE_PAGE));
     const raw = await errOf(c.actionRaw("Document_X(guid'1')/Post"));

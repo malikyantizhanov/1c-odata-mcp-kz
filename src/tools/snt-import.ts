@@ -1,3 +1,4 @@
+import { WriteReview } from "../odata/write-verification.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SntForm, sntAnswers, catalogField, seriesExample, seriesOptions } from "./snt-questions.js";
 import { z } from "zod";
@@ -1721,7 +1722,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
           )
             throw new InputError("Версия или входящие реквизиты поступления изменились после согласования.");
           await verifySnt();
-          if (!r.Posted) await conn.client.action(path + "/Post?$format=json", entityTag(r));
+          if (!r.Posted) await conn.client.action(path + "/Post?$format=json", r);
         };
         const statusLine = (r?: Row, draft?: Row) =>
           "Поступление № " +
@@ -1744,10 +1745,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
           try {
             let current = doc;
             if (doc.Posted) {
-              const unposted = await conn.client.action<Row | undefined>(
-                path + "/Unpost?$format=json",
-                writeVersion,
-              );
+              const unposted = await conn.client.action<Row | undefined>(path + "/Unpost?$format=json", doc);
               const unpostedVersion = unposted && entityTag(unposted);
               current = await read();
               if (unpostedVersion && entityTag(current) !== unpostedVersion)
@@ -1759,9 +1757,10 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
             }
             writeVersion = entityTag(current);
             await verifySnt();
-            const patched = await conn.client.patch(path + "?$format=json", fields, writeVersion);
+            const patched = await conn.client.patch(path + "?$format=json", fields, current);
             writeVersion = patched && entityTag(patched);
           } catch (error) {
+            if (error instanceof WriteReview) throw error;
             let state = await read().catch(() => undefined);
             let reason = (error as Error).message;
             let restored = false;
@@ -1770,6 +1769,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
                 await postVerified(state, true, writeVersion);
                 restored = true;
               } catch (e) {
+                if (e instanceof WriteReview) throw e;
                 reason += ". " + (e as Error).message;
               }
               state = await read().catch(() => undefined);
@@ -1801,6 +1801,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
           try {
             await postVerified(await read(), false, writeVersion);
           } catch (e) {
+            if (e instanceof WriteReview) throw e;
             postError = (e as Error).message;
             changed = e instanceof InputError || (e instanceof ODataError && e.status === 412);
           }

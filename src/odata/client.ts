@@ -40,6 +40,7 @@ import {
 } from "../tools/import-state.js";
 import { InputError } from "../errors.js";
 import { uuidV1 } from "./uuid-v1.js";
+import { expectedFields, verifiedWrite, type WriteReport } from "./write-verification.js";
 import { safeFetch } from "./safe-fetch.js";
 
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
@@ -605,6 +606,10 @@ export class ODataClient {
     return this.writeJournal.lookup(operationId);
   }
 
+  recordReview(operationId: string, report: WriteReport) {
+    return this.writeJournal.recordReview(operationId, report);
+  }
+
   /** Фиксирует найденный сверкой результат неизвестной операции. */
   reconcileOperation(operationId: string, result: ODataEntity, edvsCatalogComplete = false): Promise<void> {
     return this.writeJournal.reconcile(operationId, result, edvsCatalogComplete);
@@ -621,14 +626,21 @@ export class ODataClient {
     entitySet: string,
     key: Record<string, unknown>,
     check?: OperationCheck,
+    before?: ODataEntity,
   ): Promise<T> {
     this.assertWritable("PATCH");
-    const send = () => this.request<T>(path, "PATCH", payload);
+    const snapshot = before ?? (await this.getEntity(path));
+    const send = () => this.patch<T>(path, payload, snapshot);
     const operationId = currentWriteOperationId();
     if (!operationId) return send();
     const requestHash = currentWriteRequestHash();
     if (!requestHash) throw new Error("Для подтверждённой записи отсутствует отпечаток предпросмотра.");
-    return this.writeJournal.execute(operationId, entitySet, key, requestHash, send, check);
+    const verification: OperationCheck = {
+      ...(check ?? { kind: "fields", ref: String(key.ref) }),
+      ...(typeof snapshot.DataVersion === "string" ? { version: snapshot.DataVersion } : {}),
+      fields: expectedFields(payload),
+    };
+    return this.writeJournal.execute(operationId, entitySet, key, requestHash, send, verification);
   }
 
   /** Итог уже подтверждённой операции (для повтора до повторного чтения 1С); undefined — не подтверждалась. */
@@ -714,20 +726,40 @@ export class ODataClient {
     return this.request<T>(path, "PATCH", payload);
   }
 
-  /** Изменяет объект (PATCH) по полному пути с ключом. */
+  /** Передаём снимок, из которого собран PATCH. Для простой правки читаем его здесь. */
   async patch<T extends ODataEntity = ODataEntity>(
     path: string,
     payload: object,
-    ifMatch?: string,
+    before?: ODataEntity | string,
   ): Promise<T> {
-    return ifMatch
-      ? this.request<T>(path, "PATCH", payload, ifMatch)
-      : this.request<T>(path, "PATCH", payload);
+    this.assertWritable("PATCH");
+    const read = () => this.getEntity<T>(path.split("?")[0] + "?$format=json");
+    const { actual } = await verifiedWrite({
+      path,
+      before: typeof before === "object" ? before : await read(),
+      fields: payload,
+      read,
+      send: (tag) => this.request<T>(path, "PATCH", payload, typeof before === "string" ? before : tag),
+    });
+    return actual as T;
   }
 
-  /** Вызывает bound-действие (напр. .../Post). POST без тела. */
-  async action<T = unknown>(path: string, ifMatch?: string): Promise<T> {
-    return ifMatch ? this.request<T>(path, "POST", undefined, ifMatch) : this.request<T>(path, "POST");
+  /** Проведение и отмена проведения. Ответ может быть пустым, состояние сверяем по документу. */
+  async action<T = unknown>(path: string, before?: ODataEntity | string): Promise<T> {
+    this.assertWritable("POST");
+    const match = /\/(Post|Unpost)(?:\(\))?(?:\?|$)/.exec(path);
+    if (!match) return this.request<T>(path, "POST");
+    const action = match[1] === "Post" ? "Post" : "Unpost";
+    const read = () => this.getEntity(path.slice(0, match.index) + "?$format=json");
+    const { actual } = await verifiedWrite({
+      path,
+      action,
+      before: typeof before === "object" ? before : await read(),
+      fields: { Posted: action === "Post" },
+      read,
+      send: (tag) => this.request(path, "POST", undefined, typeof before === "string" ? before : tag),
+    });
+    return actual as T;
   }
 
   /**
@@ -750,7 +782,7 @@ export class ODataClient {
         },
         signal: controller.signal,
       });
-      const body = await res.text().catch(() => "");
+      const body = await res.text();
       if (!res.ok) {
         const err = fromHttpStatus(res.status, url, body);
         throw err.kind === "unavailable" ? writeOutcomeUnknown(err) : err;

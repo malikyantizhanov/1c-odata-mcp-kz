@@ -104,6 +104,8 @@ export function fromHttpStatus(status: number, url: string, body?: string): ODat
       "not_found",
     );
   }
+  if (status === 412)
+    return base("1С отклонила запись (412). Возможна блокировка объекта, перечитайте его", "bad_request");
   if (status === 400) return base("Некорректный запрос к OData (400)", "bad_request");
   if ([429, 502, 503, 504].includes(status)) {
     const page = body && looksLikeHtml(body) ? htmlText(body, 300) : "";

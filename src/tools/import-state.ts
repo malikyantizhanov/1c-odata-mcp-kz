@@ -1,3 +1,4 @@
+import { entityTag } from "../odata/write-verification.js";
 import { createHash } from "node:crypto";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -122,12 +123,7 @@ const numericFields = new Set([
   "ВесБрутто",
 ]);
 
-export function entityTag(row: ODataEntity): string | undefined {
-  const tag = row["odata.etag"] ?? row["@odata.etag"];
-  if (typeof tag === "string" && tag) return tag;
-  const version = row.DataVersion;
-  return typeof version === "string" && version ? 'W/"' + version + '"' : undefined;
-}
+export { entityTag };
 
 // 1С дополняет сохранённые строки пустыми полями и отдаёт некоторые числа строками.
 function values(row: ODataEntity, keys: string[]) {

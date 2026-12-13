@@ -11,7 +11,7 @@ const document = "Document_СчетНаОплатуПокупателю";
 
 // Оставляем настоящими клиент, разбор HTTP и журнал. Подменяем только транспорт.
 function transport(handler: (path: string, init: RequestInit) => Response | Promise<Response>) {
-  const f = fake1C({ store: { [catalog]: [], [document]: [] } });
+  const f = fake1C({ store: { [catalog]: [], [document]: [], ChartOfAccounts_Хозрасчетный: [] } });
   const client = f.conn.client;
   vi.mocked(client.request).mockRestore();
   vi.mocked(Reflect.get(client, "send")).mockRestore();
@@ -108,5 +108,133 @@ describe("создание по ключу предпросмотра", () => {
       expect(keys).toEqual(visible ? [key] : [key, key]);
       expect(rows.size).toBe(1);
     });
+  });
+});
+
+const version = (value: bigint) => {
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64BE(value);
+  return bytes.toString("base64");
+};
+
+const start = 2n ** 60n;
+const ref = randomUUID();
+const change = { entitySet: catalog, ref, fields: { Description: "After" }, confirm: true, raw: true };
+const edit = "write.entity.update_entity";
+
+describe("проверка версии после записи", () => {
+  it("игнорирование If-Match и два изменения → конфликт, даже если наши поля совпали", async () => {
+    const row = { Ref_Key: ref, DataVersion: version(start), Code: "A", Description: "Before" };
+    let tag: string | null = null;
+    const { call } = transport((_path, init) => {
+      if (init.method === "PATCH") {
+        tag = new Headers(init.headers).get("If-Match");
+        Object.assign(row, change.fields, { DataVersion: version(start + 2n), Code: "B" });
+      }
+      return Response.json(row);
+    });
+    const result = await call(edit, change);
+    expect(tag).toBe('W/"' + version(start) + '"');
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      outcome: "applied_with_conflict",
+      done: false,
+      verified: false,
+      dataVersionBefore: version(start),
+      dataVersionAfter: version(start + 2n),
+      differingFields: ["Code"],
+    });
+  });
+
+  it.each(["normal", "empty", "lost"])("PATCH %s, +1 ровно один раз", async (mode) => {
+    const row = { Ref_Key: ref, DataVersion: version(start), Description: "Before" };
+    const requests: string[] = [];
+    const { call } = transport((_path, init) => {
+      requests.push(String(init.method));
+      if (init.method === "PATCH") {
+        Object.assign(row, JSON.parse(String(init.body)), { DataVersion: version(start + 1n) });
+        if (mode === "lost") throw new TypeError("socket closed");
+        if (mode === "empty") return new Response(null, { status: 204 });
+      }
+      return Response.json(row);
+    });
+    const r = await call(edit, change);
+    expect(r.structuredContent).toMatchObject({
+      outcome: "applied",
+      updated: true,
+      dataVersionBefore: version(start),
+      dataVersionAfter: version(start + 1n),
+      ...(mode === "lost" ? { reconciled: true } : {}),
+    });
+    expect(requests).toEqual(mode === "normal" ? ["GET", "PATCH"] : ["GET", "PATCH", "GET"]);
+  });
+
+  it.each(["unchanged", "different", "opaque", "unavailable"])(
+    "после обрыва результат неизвестен (%s)",
+    async (mode) => {
+      let sent = 0;
+      const { call } = transport((_path, init) => {
+        if (init.method === "PATCH") {
+          sent++;
+          throw new TypeError("socket closed");
+        }
+        if (mode === "unavailable" && sent) throw new TypeError("offline");
+        return Response.json({
+          Ref_Key: ref,
+          DataVersion: mode === "opaque" ? "bad" : version(start + BigInt(mode === "unchanged" ? 0 : sent)),
+          Description: mode === "different" ? "Other" : "After",
+        });
+      });
+      const r = await call(edit, change);
+      expect(r.isError).toBeFalsy();
+      expect(r.structuredContent).toMatchObject({ outcome: "outcome_unknown", done: false });
+      expect(sent).toBe(1);
+    },
+  );
+
+  it.each([true, false])("потеря ответа на действие, Posted = %s", async (post) => {
+    let sent = 0;
+    const { call } = transport((path, init) => {
+      if (init.method === "POST") {
+        expect(path).toContain(post ? "/Post?" : "/Unpost?");
+        sent++;
+        throw new TypeError("socket closed");
+      }
+      return Response.json({
+        Ref_Key: ref,
+        Posted: sent ? post : !post,
+        DataVersion: version(start + BigInt(sent)),
+      });
+    });
+    const r = await call("write.document.post_document", {
+      entitySet: document,
+      ref,
+      post,
+      confirm: true,
+      raw: true,
+    });
+    expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({
+      outcome: "applied",
+      reconciled: true,
+      done: true,
+      posted: post,
+    });
+    expect(r.structuredContent?.http).toBeUndefined();
+    expect(sent).toBe(1);
+  });
+
+  it("412 без тела — отказ, без утверждения о версии и без повтора", async () => {
+    const methods: string[] = [];
+    const { call } = transport((_path, init) => {
+      methods.push(String(init.method));
+      return init.method === "PATCH"
+        ? new Response(null, { status: 412 })
+        : Response.json({ DataVersion: version(start) });
+    });
+    const result = await call(edit, change);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("412");
+    expect(methods).toEqual(["GET", "PATCH"]);
   });
 });

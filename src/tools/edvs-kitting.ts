@@ -30,7 +30,7 @@ import {
 } from "./edvs-source.js";
 export { productSource } from "./edvs-source.js";
 import { catalogForDocument } from "./edvs-edit.js";
-import { entityTag } from "./import-state.js";
+import { WriteReview } from "../odata/write-verification.js";
 import { subOperationId } from "./quick-invoice.js";
 import { confirmField } from "./write.js";
 
@@ -175,7 +175,7 @@ async function completeDraft(conn: Connection, doc: Row, req: Request, plan: Pla
       await conn.client.patch(
         EDVS + "(" + odataGuid(str(doc.Ref_Key)) + ")",
         { Товары: [{ ...product, ИсточникПроисхождения_Key: source }] },
-        entityTag(doc),
+        doc,
       );
       doc = await getRow(conn, EDVS, str(doc.Ref_Key));
       if (doc.Posted) return existingResult(conn, doc, true);
@@ -285,12 +285,13 @@ async function fillCatalog(conn: Connection, changes: NonNullable<Plan["catalogC
         update[change.field] = change.value;
       }
       if (!Object.keys(update).length) continue;
-      const tag = entityTag(master);
-      if (!tag) throw new ChangedEdvs("1С не вернула версию карточки номенклатуры для согласованной записи.");
+      if (!master.DataVersion)
+        throw new ChangedEdvs("1С не вернула версию карточки номенклатуры для согласованной записи.");
       let failure: unknown;
       try {
-        await conn.client.patch(ITEMS + "(" + odataGuid(item) + ")", update, tag);
+        await conn.client.patch(ITEMS + "(" + odataGuid(item) + ")", update, master);
       } catch (error) {
+        if (error instanceof WriteReview) throw error;
         failure = error;
       }
       const attempted = Object.entries(update).map(([field, value]) => ({
@@ -315,6 +316,7 @@ async function fillCatalog(conn: Connection, changes: NonNullable<Plan["catalogC
         throw failure ?? new InputError("1С не подтвердила согласованное изменение.");
     }
   } catch (error) {
+    if (error instanceof WriteReview) throw error;
     // Отказ одного элемента прерывает очередь. Перечитываем и позиции, до которых PATCH не дошёл.
     const observed = await inspectCatalog(
       conn,
@@ -529,6 +531,12 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     await conn.client.reconcileOperation(op, doc);
     return result;
   } catch (error) {
+    if (error instanceof WriteReview)
+      throw new WriteReview(error.report, {
+        savedRef: doc.Ref_Key,
+        incomplete: true,
+        catalogUpdates: written,
+      });
     if (error instanceof DuplicateEdvs) throw new DuplicateEdvs(error.message + receipt());
     // Параллельная ручная запись возможна и пока 1С заполняет источник изделия.
     try {

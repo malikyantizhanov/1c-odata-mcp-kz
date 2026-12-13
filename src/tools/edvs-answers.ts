@@ -417,7 +417,7 @@ export function resolveEdvsFields(
       master &&
       Object.hasOwn(master, field) &&
       (!ref(master[field]) || master[field] === value) &&
-      (master.DataVersion || master["odata.etag"] || master["@odata.etag"])
+      master.DataVersion
     );
   };
   const directory = (sku: string, name: string, field: string, value: string | boolean) => {

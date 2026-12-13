@@ -1,3 +1,4 @@
+import { WriteReview, type WriteReport, type ExpectedFields } from "./write-verification.js";
 import { numericSntNumber } from "./snt-series.js";
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
@@ -15,19 +16,15 @@ const STALE_FILE_MS = 24 * 60 * 60 * 1_000;
 const IMPORT_PENDING_MS = 120_000;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
 
-export type OperationState = "prepared" | "executing" | "succeeded" | "rejected" | "outcome_unknown";
+export type OperationState =
+  "prepared" | "executing" | "succeeded" | "rejected" | "outcome_unknown" | "applied_with_conflict";
 
-/**
- * Как сверить операцию, у которой нет «следа» в 1С (правка строк документа): число строк
- * табличной части до записи и ожидаемое после. Пишется в журнал перед отправкой PATCH.
- */
-export interface OperationCheck {
-  kind: "lineCount";
+/** До отправки PATCH сохраняем версию и хеши ожидаемых полей. Старые записи содержат только счётчик строк. */
+export type OperationCheck = {
   ref: string;
-  section: string;
-  before: number;
-  expected: number;
-}
+  version?: string;
+  fields?: ExpectedFields;
+} & ({ kind: "lineCount"; section: string; before: number; expected: number } | { kind: "fields" });
 
 export interface JournalEntry {
   version: 1;
@@ -42,6 +39,7 @@ export interface JournalEntry {
   result?: Record<string, string>;
   errorKind?: string;
   check?: OperationCheck;
+  review?: WriteReport;
   /** Ref_Key, который MCP задаёт создаваемому объекту: по нему сверка — простым GET. */
   refKey?: string;
   /** Ключ прежнего формата журнала, только для чтения. */
@@ -418,9 +416,12 @@ export class WriteOperationJournal {
           throw cause.cause;
         }
         const rejected = !retryRefKey && isDefinitiveRejection(cause);
+        const review = cause instanceof WriteReview ? cause.report : undefined;
+        const conflict = review?.outcome === "applied_with_conflict";
         const failed: JournalEntry = {
           ...entry,
-          state: rejected ? "rejected" : "outcome_unknown",
+          ...(review ? { review } : {}),
+          state: conflict ? "applied_with_conflict" : rejected ? "rejected" : "outcome_unknown",
           updatedAt: new Date().toISOString(),
           ...(cause instanceof ODataError
             ? { errorKind: cause.notForwarded ? "request_not_forwarded" : cause.kind }
@@ -432,12 +433,13 @@ export class WriteOperationJournal {
           throw this.unknownResult(operationId, journalError);
         }
         await rm(lockPath, { force: true }).catch(() => undefined);
-        if (rejected) {
+        if (rejected || conflict) {
           if (reservation?.own) await rm(reservation.path, { force: true });
           WriteOperationJournal.sent.delete(pendingKey);
           throw cause;
         }
         WriteOperationJournal.sent.set(pendingKey, failed);
+        if (review) throw cause;
         throw this.unknownResult(operationId, cause);
       }
 
@@ -536,6 +538,19 @@ export class WriteOperationJournal {
     return (await this.lookup(operationId))?.refKey;
   }
 
+  async recordReview(operationId: string, review: WriteReport) {
+    const entry = await this.read(operationId);
+    if (entry.state === "applied_with_conflict") return;
+    const conflict = review.outcome === "applied_with_conflict";
+    await this.replace({
+      ...entry,
+      review,
+      state: conflict ? "applied_with_conflict" : "outcome_unknown",
+      updatedAt: new Date().toISOString(),
+    });
+    if (conflict) WriteOperationJournal.sent.delete(this.namespace + "/" + operationId);
+  }
+
   /** Запись журнала по id (undefined — такой операции нет); для инструмента статуса. */
   async lookup(operationId: string): Promise<JournalEntry | undefined> {
     this.validateOperationId(operationId);
@@ -554,9 +569,14 @@ export class WriteOperationJournal {
    */
   async reconcile(operationId: string, result: ODataEntity, edvsCatalogComplete = false): Promise<void> {
     const entry = await this.read(operationId);
-    if (entry.state === "succeeded" && !(edvsCatalogComplete && entry.edvsCatalog)) return;
+    if (
+      entry.state === "applied_with_conflict" ||
+      (entry.state === "succeeded" && !(edvsCatalogComplete && entry.edvsCatalog))
+    )
+      return;
     await this.replace({
       ...entry,
+      review: undefined,
       ...(edvsCatalogComplete ? { edvsCatalog: undefined } : {}),
       state: "succeeded",
       updatedAt: new Date().toISOString(),
@@ -609,6 +629,7 @@ export class WriteOperationJournal {
   }
 
   private resultForExisting<T extends ODataEntity>(entry: JournalEntry): T | undefined {
+    if (entry.review) throw new WriteReview(entry.review, { operationId: entry.operationId, replayed: true });
     if (entry.state === "succeeded") {
       return { ...(entry.result ?? {}), _operation_replayed: true } as unknown as T;
     }

@@ -39,6 +39,7 @@ import {
   operationStatusSchema,
 } from "../schemas/output.js";
 import { currentWriteOperationId } from "../odata/write-operation-context.js";
+import { verifiedWrite, verifyObservation, WriteReview } from "../odata/write-verification.js";
 import { entityTag, receiptFingerprint } from "./import-state.js";
 import { InputError } from "../errors.js";
 import { kzContactApply, kzContactPlan, kzContactPreview, type KzContactInput } from "./contact-info-kz.js";
@@ -1716,7 +1717,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Состояние операции записи по operationId из предпросмотра (создание, добавление/удаление строки " +
         "документа). Если результат неизвестен (таймаут, сбой сети, 5xx), сверяет с 1С: созданный объект " +
         "ищет по назначенному Ref_Key (операции 0.5.0 — по метке «[op:…]» в комментарии), правку строк — " +
-        "по числу строк документа. Нашёл — фиксирует " +
+        "по версии и ожидаемым полям (для старых записей по числу строк). При совпадении фиксирует " +
         "успех, и повторное подтверждение вернёт результат без второго запроса; правка не дошла — закрывает " +
         "операцию, нужен новый предпросмотр. " +
         "Ничего не создаёт в 1С. Если объект пока не найден, повторите сверку по этому id. Новый предпросмотр ввоза сверяет накладную, основание или артикул в самой 1С. Предпросмотр без отправки и явный отказ шлюза допускают повтор сразу.",
@@ -1739,6 +1740,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           });
         }
         const common = { ...base, entitySet: entry.entitySet };
+        if (entry.state === "applied_with_conflict" || (entry.review && !entry.check?.fields))
+          return ok({ ...common, ...entry.review, status: entry.state, note: entry.review?.problem });
         if (
           entry.entitySet === EDVS &&
           entry.refKey &&
@@ -1804,7 +1807,24 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           });
         }
         const ageSec = Math.round((Date.now() - Date.parse(entry.updatedAt)) / 1000);
-        // Правка строк документа — сверяем по числу строк до/после записи.
+        if (entry.check?.fields) {
+          const { ref, version, fields } = entry.check;
+          const actual = await conn.client.readAssigned(entry.entitySet, ref).catch(() => undefined);
+          try {
+            const report = verifyObservation({ DataVersion: version }, fields, actual, true, {
+              entitySet: entry.entitySet,
+              ref,
+            });
+            await conn.client.reconcileOperation(operationId, { Ref_Key: ref });
+            return ok({ ...common, ...report, ref, status: "found_reconciled" });
+          } catch (error) {
+            if (!(error instanceof WriteReview)) throw error;
+            if (error.report.outcome === "applied_with_conflict")
+              await conn.client.recordReview(operationId, error.report);
+            return ok({ ...common, ...error.report, status: error.report.outcome, note: error.message });
+          }
+        }
+        // Совместимость со старыми записями без версии и хешей полей.
         if (entry.check?.kind === "lineCount") {
           const { ref, before, expected } = entry.check;
           const count = (await getDocInfo(conn, entry.entitySet, ref)).lines.length;
@@ -2385,8 +2405,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const docPath = `${entitySet}(guid'${guid}')?$format=json&$select=Posted,DataVersion`;
         const before = await conn.client.getEntity(guardedImport ? importPath : docPath);
         if (guardedImport) verifyImport(before);
-        const raw = await conn.client.actionRaw(path, guardedImport ? entityTag(before) : undefined);
-        const after = await conn.client.getEntity(guardedImport ? importPath : docPath);
+        const { response: raw, actual: after } = await verifiedWrite({
+          path,
+          before,
+          action,
+          fields: { Posted: post },
+          send: (tag) => conn.client.actionRaw(path, tag),
+          read: () => conn.client.getEntity(guardedImport ? importPath : docPath),
+        });
         if (expectedImport && receiptFingerprint(after) !== expectedImport)
           throw new InputError(
             "Расхождение после проведения: изменились реквизиты или строки поступления № " +
@@ -2395,17 +2421,19 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               (after.Posted ? "проведено." : "не проведено."),
           );
         const postedAfter = after["Posted"] === true;
-        const http = {
-          status: raw.status,
-          body: raw.body.length > 2000 ? `${raw.body.slice(0, 2000)}…` : raw.body,
-        };
+        const http = raw
+          ? {
+              status: raw.status,
+              body: raw.body.length > 2000 ? `${raw.body.slice(0, 2000)}…` : raw.body,
+            }
+          : undefined;
         const versions = {
           postedBefore: before["Posted"] === true,
           postedAfter,
           dataVersionBefore: before["DataVersion"],
           dataVersionAfter: after["DataVersion"],
         };
-        if (postedAfter !== post) {
+        if (postedAfter !== post && raw) {
           let hint = "";
           if (post && PAYMENT_ORDER_SETS.has(entitySet)) {
             try {

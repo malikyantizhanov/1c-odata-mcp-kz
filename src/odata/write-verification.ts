@@ -1,0 +1,168 @@
+import { createHash } from "node:crypto";
+import type { ODataEntity as Row } from "../types/odata.js";
+import { isLostWriteResponse } from "./errors.js";
+import { noteWrite } from "./call-scope.js";
+
+/** Токен карточки для прежних клиентов. Условия HTTP сервер может игнорировать. */
+export function entityTag(row: Row): string | undefined {
+  const v = row.DataVersion;
+  return typeof v === "string" && v ? 'W/"' + v + '"' : httpTag(row);
+}
+
+function httpTag(row: Row): string | undefined {
+  const tag = row["odata.etag"] ?? row["@odata.etag"];
+  return typeof tag === "string" && tag ? tag : undefined;
+}
+
+function counter(value: unknown): bigint | undefined {
+  if (typeof value !== "string" || value.length !== 12) return undefined;
+  const bytes = Buffer.from(value, "base64");
+  return bytes.length === 8 && bytes.toString("base64") === value ? bytes.readBigUInt64BE() : undefined;
+}
+
+// Сверка должна переживать перезапуск, но значения полей и строки документов в журнал не пишем.
+export interface ExpectedFields {
+  [name: string]: string | ExpectedFields[];
+}
+
+function digest(value: unknown) {
+  const text = String(value);
+  const normalized = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(text) ? text.toLowerCase() : text;
+  return createHash("sha256")
+    .update(JSON.stringify(value == null ? null : normalized))
+    .digest("hex");
+}
+
+export function expectedFields(fields: object): ExpectedFields {
+  return Object.fromEntries(
+    Object.entries(fields)
+      .filter(
+        ([k, v]) => v !== undefined && k !== "DataVersion" && !k.startsWith("odata.") && !k.includes("@"),
+      )
+      .map(([k, v]) => [k, Array.isArray(v) ? v.map(expectedFields) : digest(v)]),
+  );
+}
+
+function differences(expected: ExpectedFields, actual: Row, prefix = ""): string[] {
+  const changed: string[] = [];
+  for (const [name, value] of Object.entries(expected)) {
+    const key = prefix + name;
+    const got = actual[name];
+    if (Array.isArray(value)) {
+      if (!Array.isArray(got) || value.length !== got.length) changed.push(key);
+      if (Array.isArray(got))
+        value.forEach((row, i) => {
+          if (got[i]) changed.push(...differences(row, got[i], key + "[" + (i + 1) + "]."));
+        });
+    } else if (!Object.hasOwn(actual, name) || digest(got) !== value) changed.push(key);
+  }
+  return changed;
+}
+
+export interface WriteReport {
+  outcome?: "applied" | "applied_with_conflict" | "outcome_unknown";
+  versionCheck?: "unavailable";
+  dataVersionBefore?: string;
+  dataVersionAfter?: string;
+  reconciled?: boolean;
+  differingFields?: string[];
+  problem?: string;
+  ref?: string;
+  entitySet?: string;
+  action?: string;
+  posted?: boolean;
+}
+
+/** Останавливает следующие шаги составной записи. На границе MCP это результат для сверки. */
+export class WriteReview extends Error {
+  constructor(
+    readonly report: WriteReport,
+    readonly details: Row = {},
+  ) {
+    super(report.problem);
+  }
+}
+
+export function verifyObservation(
+  before: Row,
+  expected: ExpectedFields,
+  actual: Row | undefined,
+  lost: boolean,
+  target: WriteReport,
+): WriteReport {
+  const v = counter(before.DataVersion);
+  const next = counter(actual?.DataVersion);
+  const versions = {
+    ...(typeof before.DataVersion === "string" ? { dataVersionBefore: before.DataVersion } : {}),
+    ...(typeof actual?.DataVersion === "string" ? { dataVersionAfter: actual.DataVersion } : {}),
+  };
+  if (actual && !lost && v === undefined) return { versionCheck: "unavailable" };
+  const changed = actual && lost ? differences(expected, actual) : undefined;
+  // После обрыва одного прироста счётчика недостаточно. Могла пройти только чужая запись.
+  const confirmed = !lost || (changed !== undefined && !changed.length);
+  if (confirmed && v !== undefined && next === v + 1n)
+    return { ...versions, outcome: "applied", ...(lost ? { reconciled: true } : {}) };
+
+  const conflict = confirmed && v !== undefined && next !== undefined && next > v + 1n;
+  const fields =
+    conflict && actual ? differences({ ...expectedFields(before), ...expected }, actual) : changed;
+  throw new WriteReview({
+    ...target,
+    ...versions,
+    ...(typeof actual?.Posted === "boolean" ? { posted: actual.Posted } : {}),
+    ...(fields ? { differingFields: fields } : {}),
+    outcome: conflict ? "applied_with_conflict" : "outcome_unknown",
+    problem: conflict
+      ? "Запись применена с конфликтом. Между чтением и проверкой объект менялся. Сверьте изменения в 1С."
+      : "Исход записи неизвестен. Не удалось подтвердить версию и ожидаемые поля. Сверьте объект в 1С перед повтором.",
+  });
+}
+
+/** Одна отправка. PATCH возвращает новую версию, для действий и потерянного ответа нужен GET. */
+export async function verifiedWrite<T>({
+  path,
+  before,
+  fields,
+  send,
+  read,
+  action,
+}: {
+  path: string;
+  before: Row;
+  fields: object;
+  send: (ifMatch?: string) => Promise<T>;
+  read: () => Promise<Row>;
+  action?: "Post" | "Unpost";
+}) {
+  const snapshot = { ...before };
+  const expected = expectedFields(fields);
+  const target: WriteReport = {
+    entitySet: path.split("(")[0],
+    ref: /guid'([^']+)'/.exec(path)?.[1],
+    ...(action ? { action } : {}),
+  };
+  let response: T | undefined;
+  let lost = false;
+  try {
+    response = await send(httpTag(before) ?? entityTag(before));
+  } catch (e) {
+    if (!isLostWriteResponse(e)) throw e;
+    lost = true;
+  }
+  const returned = !action && response && typeof response === "object" ? (response as Row) : undefined;
+  const v = counter(snapshot.DataVersion);
+  const next = counter(returned?.DataVersion);
+  let actual = returned;
+  if (lost || action || !returned || (v !== undefined && next === undefined))
+    actual = await read().catch(() => undefined);
+  else if (v !== undefined && next !== undefined && next > v + 1n) {
+    // Даже при недоступном GET скачок уже доказан ответом PATCH.
+    const current = await read().catch(() => undefined);
+    if (current && (counter(current.DataVersion) ?? 0n) >= next) actual = current;
+  }
+  if (target.ref && actual?.Ref_Key && actual.Ref_Key.toLowerCase() !== target.ref.toLowerCase())
+    actual = undefined;
+  const report = verifyObservation(snapshot, expected, actual, lost, target);
+  if (report.outcome || entityTag(before)) noteWrite(report);
+  return { actual: actual!, response, report };
+}

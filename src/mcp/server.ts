@@ -247,7 +247,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
           }
           return ok({});
         });
-        if (checked.isError) return checked;
+        if (checked.isError || checked.structuredContent?.outcome) return checked;
         if (replay) return replay;
       }
       return withWriteOperation(token, requestHash, async () => {

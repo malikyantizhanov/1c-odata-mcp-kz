@@ -635,6 +635,8 @@ export const operationStatusSchema = z
       "succeeded",
       "rejected",
       "found_reconciled",
+      "outcome_unknown",
+      "applied_with_conflict",
       "not_found",
       "not_applied",
       "unverifiable",

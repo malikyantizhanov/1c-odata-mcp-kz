@@ -5,7 +5,8 @@ import { NotPublishedError, publicationHelp } from "../odata/publication.js";
 import { AggregateOverflowError } from "../odata/aggregate.js";
 import { InputError } from "../errors.js";
 import { logger } from "../logger.js";
-import { scopeConnections, withCallScope } from "../odata/call-scope.js";
+import { WriteReview } from "../odata/write-verification.js";
+import { scopeConnections, withCallScope, writeReport } from "../odata/call-scope.js";
 
 /** Общее поле выбора базы — добавляется во все инструменты. */
 export const databaseField = z
@@ -72,7 +73,16 @@ export function fail(message: string): CallToolResult {
 export async function guard(toolName: string, fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
   return withCallScope(async () => {
     try {
-      return await fn();
+      const result = await fn();
+      const report = writeReport();
+      if (!report || result.isError || !result.structuredContent) return result;
+      const structuredContent = { ...result.structuredContent, ...report };
+      const content = result.content.map((item) =>
+        item.type === "text" && item.text === JSON.stringify(result.structuredContent)
+          ? { ...item, text: JSON.stringify(structuredContent) }
+          : item,
+      );
+      return { ...result, content, structuredContent };
     } catch (e) {
       if (e instanceof NotPublishedError && (await publishedAfterAll(toolName, e))) {
         // чтение — повторить по свежей карте; запись — не повторять сами (могла начаться), попросить повторить
@@ -105,6 +115,17 @@ async function publishedAfterAll(toolName: string, e: NotPublishedError): Promis
 }
 
 function failure(toolName: string, e: unknown): CallToolResult {
+  if (e instanceof WriteReview) {
+    const [conn] = scopeConnections();
+    return ok({
+      ...(conn ? { database: conn.cfg.name } : {}),
+      ...e.details,
+      ...e.report,
+      done: false,
+      verified: false,
+      note: e.message,
+    });
+  }
   if (e instanceof NotPublishedError) {
     logger.warn({ tool: toolName, missing: e.missing.map((m) => m.label) }, "not published");
     return fail(publicationHelp(e.missing));

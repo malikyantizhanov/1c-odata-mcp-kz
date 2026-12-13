@@ -209,10 +209,14 @@ describe.each(["quick_sale", "quick_invoice"])("Повтор новой услу
     const pre = await f.call(tool, args);
     expect(pre.structuredContent, text(pre)).toMatchObject({ ready: true });
     expect(pre.structuredContent!.willCreate).toHaveLength(2);
+    const checks = () =>
+      f.gets.filter((q) => q.startsWith(catalog + "?") && decodeURIComponent(q).includes("Description eq"));
+    expect(checks()).toHaveLength(1);
     const button = { ...args, confirm: true, operationId: pre.structuredContent!.operationId };
     const saved = await f.call(tool, button);
     expect(saved.structuredContent, text(saved)).toMatchObject({ created: true });
     expect((await f.call(tool, button)).isError).toBeFalsy();
+    expect(checks()).toHaveLength(2);
     expect(f.posts).toHaveLength(2);
     const ref = f.posts[0]!.body.Ref_Key;
     expect(f.posts[0]!.set).toBe(catalog);

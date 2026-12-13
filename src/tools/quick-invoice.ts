@@ -591,6 +591,7 @@ async function resolveLine(
   nomSet: string,
   l: LineInput,
   index: number,
+  searches: Map<string, ReturnType<typeof checkCatalogNames>>,
 ): Promise<{
   ref?: string;
   name: string;
@@ -639,12 +640,18 @@ async function resolveLine(
   }
   const name = l.name!.trim();
   const live = cmp("DeletionMark", "eq", "false");
-  const { matches: exact, similar } = await checkCatalogNames(conn, nomSet, [name], {
-    fullName: true,
-    filter: live,
-    select,
-    accept: (r) => r.IsFolder !== true,
-  });
+  const key = catalogNameKey(name);
+  let search = searches.get(key);
+  if (!search) {
+    search = checkCatalogNames(conn, nomSet, [name], {
+      fullName: true,
+      filter: live,
+      select,
+      accept: (r) => r.IsFolder !== true,
+    });
+    searches.set(key, search);
+  }
+  const { matches: exact, similar } = await search;
   const items = exact.length ? exact : similar;
   const exactKind = exact.filter((r) => (r["Услуга"] === true) === wantService);
   // Если совпадение получилось только после исправления написания в базе, показываем вариант.
@@ -731,6 +738,8 @@ export async function planQuickInvoice(
   ]);
   const contractSet = CATALOGS.contracts.find((c) => available.has(c));
 
+  // Повторные строки делят одно чтение только внутри текущей сборки карточки.
+  const searches = new Map<string, ReturnType<typeof checkCatalogNames>>();
   // Волна 1: организация, покупатель, позиции, валюта — независимы.
   const [orgCard, buyerRes, lineRes, currencyRef] = await Promise.all([
     resolveOrgOrDefault(conn, input.organization).then((o) =>
@@ -748,7 +757,7 @@ export async function planQuickInvoice(
       ),
     ),
     resolveBuyer(conn, cpSet, input.buyer, input.buyerName),
-    Promise.all(input.lines.map((l, i) => resolveLine(conn, nomSet, l, i))),
+    Promise.all(input.lines.map((l, i) => resolveLine(conn, nomSet, l, i, searches))),
     tengeRef(conn),
   ]);
 

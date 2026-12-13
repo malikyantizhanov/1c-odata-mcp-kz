@@ -16,6 +16,7 @@ import { and, buildQuery, cmp, contains } from "../odata/query.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
 import { WriteReview } from "../odata/write-verification.js";
 import type { ODataEntity } from "../types/odata.js";
+import { ownerFieldOf } from "../odata/owner.js";
 import type { ContractAutoSelected } from "../odata/contracts.js";
 import type { CounterpartyMatch } from "../odata/fuzzy.js";
 import { databaseField, dateField, guard, ok, organizationField } from "./_shared.js";
@@ -194,9 +195,7 @@ export interface SalePlan {
   basis?: { ref: string; number: string; date: string; total: number; posted: boolean } | undefined;
   org: { ref: string; name: string };
   buyer?: { ref: string; name: string; bin?: string | undefined } | undefined;
-  contract?:
-    | { ref?: string | undefined; name: string; action: "use" | "create"; auto?: boolean | undefined }
-    | undefined;
+  contract?: QuickPlan["contract"];
   counterpartyMatch?: CounterpartyMatch | undefined;
   contractAutoSelected?: ContractAutoSelected | undefined;
   date: string;
@@ -375,6 +374,57 @@ async function readOpt(conn: Connection, set: string, key: string | undefined, s
     .catch(() => ({}) as ODataEntity);
 }
 
+/** Проверяем выбранную карточку тем же чтением, из которого берём способ выписки актов. */
+async function saleContract(
+  conn: Connection,
+  set: string,
+  ref: string | undefined,
+  buyer: string,
+  org: string,
+) {
+  if (!ref) return;
+  const props = (await conn.getMetadata()).entities.get(set)?.properties ?? [];
+  const owner = ownerFieldOf(props);
+  const select = [
+    "Description",
+    "Организация_Key",
+    "ВалютаВзаиморасчетов_Key",
+    "СпособВыпискиАктовВыполненныхРабот",
+    "DeletionMark",
+    "НомерДоговора",
+    "ДатаДоговора",
+  ];
+  if (owner) {
+    select.push(owner.field);
+    if (owner.kind === "composite") select.push(owner.field + "_Type");
+  }
+  const card = await readOpt(
+    conn,
+    set,
+    ref,
+    select.filter((k) => !props.length || props.some((p) => p.name === k)),
+  );
+  if (
+    !sameRef(card.Организация_Key, org) ||
+    card.DeletionMark === true ||
+    (owner && !sameRef(card[owner.field], buyer)) ||
+    (owner &&
+      card[owner.field + "_Type"] &&
+      str(card[owner.field + "_Type"]).replace(/^StandardODATA\./, "") !== "Catalog_Контрагенты")
+  )
+    return;
+  return {
+    card,
+    contract: {
+      ref,
+      action: "use" as const,
+      name: str(card.Description),
+      number: str(card.НомерДоговора) || undefined,
+      date: str(card.ДатаДоговора).slice(0, 10) || undefined,
+    },
+  };
+}
+
 /** Склад для товаров: явный (ref/наименование) → из основания → единственный → склад образца → выбор. */
 async function resolveWarehouse(
   conn: Connection,
@@ -506,21 +556,16 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       // Не даём «висящим» отказам стать unhandled rejection, если ниже будет InputError.
       dupP.catch(() => undefined);
     }
-    const [orgCard, buyerCard, contractCard] = await Promise.all([
+    const [orgCard, buyerCard, checkedContract] = await Promise.all([
       readOpt(conn, "Catalog_Организации", orgRef, ["Description"]),
       readOpt(conn, "Catalog_Контрагенты", buyerRef, [
         "Description",
         "ИдентификационныйКодЛичности",
         "ГосударственноеУчреждение",
       ]),
-      readOpt(conn, "Catalog_ДоговорыКонтрагентов", contractRef, [
-        "Description",
-        "Организация_Key",
-        "ВалютаВзаиморасчетов_Key",
-        "СпособВыпискиАктовВыполненныхРабот",
-        "DeletionMark",
-      ]),
+      saleContract(conn, "Catalog_ДоговорыКонтрагентов", contractRef, buyerRef, orgRef),
     ]);
+    const contractCard: ODataEntity = checkedContract?.card ?? {};
     basisInfo = {
       ref: basisRef,
       number: docNumber(str(basis["Number"])),
@@ -534,19 +579,16 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       name: str(buyerCard["Description"]),
       bin: str(buyerCard["ИдентификационныйКодЛичности"]) || undefined,
     };
-    // Договор — только если он той же организации (как ЗаполнитьШапкуДокументаПоОснованию).
-    const contractOk = contractRef && sameRef(contractCard["Организация_Key"], orgRef);
+    const contractOk = !!checkedContract;
     if (contractRef && !contractOk)
       choices.push({
         field: "contract",
         reason:
-          "Договор счёта принадлежит другой организации — 1С при вводе на основании оставит договор пустым.",
+          "Проверьте договор счёта, его владельца и организацию. Не удалось подтвердить договор покупателя.",
         options: [],
         howTo: "Исправьте договор в счёте или создайте реализацию без основания (buyer + lines + contract).",
       });
-    contract = contractOk
-      ? { ref: contractRef, name: str(contractCard["Description"]), action: "use" }
-      : undefined;
+    contract = checkedContract?.contract;
     const currency = refOf(contractCard["ВалютаВзаиморасчетов_Key"]) ?? refOf(basis["ВалютаДокумента_Key"]);
     // Валюта и курс: валюта — договора (как 1С), курс — из регистра «Курсы валют» на дату реализации.
     const basisCurrencyRef = refOf(basis["ВалютаДокумента_Key"]);
@@ -654,14 +696,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
     notes.push(...invoicePlan.notes);
     org = { ref: invoicePlan.org.ref, name: invoicePlan.org.name };
     buyer = invoicePlan.buyer;
-    contract = invoicePlan.contract
-      ? {
-          ref: invoicePlan.contract.ref,
-          name: invoicePlan.contract.name,
-          action: invoicePlan.contract.action,
-          ...(invoicePlan.contract.auto ? { auto: true } : {}),
-        }
-      : undefined;
+    contract = invoicePlan.contract;
     const p = invoicePlan;
     services = [];
     goods = [];
@@ -685,11 +720,19 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
     let actsWay = "ВБумажномВиде";
     if (contract?.ref || buyer?.ref) {
       const [c, b] = await Promise.all([
-        readOpt(conn, "Catalog_ДоговорыКонтрагентов", contract?.ref, ["СпособВыпискиАктовВыполненныхРабот"]),
+        saleContract(conn, p.contractSet!, contract?.ref, buyer?.ref ?? "", org.ref),
         readOpt(conn, "Catalog_Контрагенты", buyer?.ref, ["ГосударственноеУчреждение"]),
       ]);
+      if (
+        contract?.ref &&
+        (!c ||
+          c.contract.name !== contract.name ||
+          c.contract.number !== contract.number ||
+          c.contract.date !== contract.date)
+      )
+        throw new InputError("Реквизиты договора изменились или недоступны. Выполните новый предпросмотр.");
       actsWay =
-        str(c["СпособВыпискиАктовВыполненныхРабот"]) ||
+        str(c?.card["СпособВыпискиАктовВыполненныхРабот"]) ||
         (b["ГосударственноеУчреждение"] === true ? "НаПорталеГосЗакупа" : "ВБумажномВиде");
     }
     header = {
@@ -941,6 +984,8 @@ function planView(plan: SalePlan) {
                   action: plan.contract.auto ? "подставлен автоматически" : "найден",
                   ref: plan.contract.ref,
                   name: plan.contract.name,
+                  number: plan.contract.number,
+                  date: plan.contract.date,
                 },
         }
       : {}),

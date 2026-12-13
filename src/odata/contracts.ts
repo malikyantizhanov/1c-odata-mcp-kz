@@ -70,13 +70,15 @@ export function matchContracts(items: ODataEntity[], q: string): ODataEntity[] {
   if (isGuid(text)) return items.filter((r) => sameRef(r.Ref_Key, text));
   const n = (s: string) => normalizeName(s);
   const { number, date } = contractQuery(text);
-  const exact = items.filter(
+  // У названия может остаться старый номер. Сначала проверяем сами реквизиты.
+  const byFields = items.filter(
     (r) =>
-      n(str(r["Description"])) === n(text) ||
-      ((!date || str(r["ДатаДоговора"]).slice(0, 10) === date) &&
-        (number ? !!str(r["НомерДоговора"]) && n(str(r["НомерДоговора"])) === n(number) : !!date)),
+      (!date || str(r["ДатаДоговора"]).slice(0, 10) === date) &&
+      (number ? !!str(r["НомерДоговора"]) && n(str(r["НомерДоговора"])) === n(number) : !!date),
   );
-  if (exact.length) return exact;
+  if (byFields.length) return byFields;
+  const byName = items.filter((r) => n(str(r["Description"])) === n(text));
+  if (byName.length) return byName;
   if (isNoNumberQuery(text)) return items.filter(isNoNumberContract);
   const inside = items.filter((r) => n(str(r["Description"])).includes(n(text)));
   if (inside.length) return inside;

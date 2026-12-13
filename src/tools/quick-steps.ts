@@ -13,7 +13,7 @@ import {
 } from "../odata/write-operation-context.js";
 import { UncertainWrite } from "../odata/errors.js";
 import { completePreview } from "./readable-result.js";
-import { ok } from "./_shared.js";
+import { fail, ok } from "./_shared.js";
 import { InputError } from "../errors.js";
 
 /** Id шага составной операции: детерминированный UUID (вариант RFC 4122, версия 8) из operationId и имени шага. */
@@ -246,6 +246,15 @@ export async function withGroupStatus<
     });
   } catch (e) {
     const state = await groupStatus(conn, group, false);
+    if (
+      state.status === "prepared" &&
+      e instanceof InputError &&
+      (name === "write.sales.quick_sale" || name === "write.sales.quick_invoice")
+    )
+      return {
+        ...fail(e.message),
+        structuredContent: { database: conn.cfg.name, operationId, needsNewCard: true },
+      };
     if (!state.incomplete) throw e;
     throw new WriteReview(state, {
       operationId,

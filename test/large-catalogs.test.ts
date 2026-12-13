@@ -184,6 +184,7 @@ describe("Договоры контрагента за прежним преде
       НомерДоговора: "201",
       ДатаДоговора: "2026-04-20T09:00:00",
     };
+    store.Document_РеализацияТоваровУслуг = [];
     const f = fake1C({ store, printOnCreate: false });
     f.conn.behavior.maxRows = 100;
     return f;
@@ -207,6 +208,28 @@ describe("Договоры контрагента за прежним преде
     expect(queries[0]).toContain(condition);
     expect(queries[0]).toContain("Организация_Key eq");
   });
+  it.each(["quick_sale", "quick_invoice"])(
+    "%s выбирает реквизиты договора, даже если у основного совпало название",
+    async (suffix) => {
+      const f = setupContracts();
+      const stale = f.store[contracts]![0]!;
+      const contract = "№ 201 от 20.04.2026";
+      stale.Description = contract;
+      f.store.Catalog_Контрагенты![0]!.ОсновнойДоговорКонтрагента_Key = stale.Ref_Key;
+      const tool = "write.sales." + suffix;
+      const pre = await f.call(tool, { ...args, contract });
+      expect(pre.structuredContent, text(pre)).toMatchObject({ ready: true, contract: { ref: key } });
+      const saved = await f.call(tool, {
+        ...args,
+        contract,
+        confirm: true,
+        operationId: pre.structuredContent!.operationId,
+      });
+      expect(saved.isError, text(saved)).toBeFalsy();
+      expect(f.posts[0]!.body.ДоговорКонтрагента_Key).toBe(key);
+    },
+  );
+
   it("обычный документ подбирает договор по номеру за первой сотней", async () => {
     const f = setupContracts();
     const result = await withDefaultContract(f.conn, "Document_РеализацияТоваровУслуг", {

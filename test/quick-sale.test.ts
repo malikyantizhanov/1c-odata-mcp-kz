@@ -214,6 +214,35 @@ describe("quick_sale: помощники", () => {
   });
 });
 
+describe.each(["по счёту", "напрямую"])("quick_sale %s — согласованные реквизиты договора", (mode) => {
+  it.each([
+    ["НомерДоговора", "90"],
+    ["ДатаДоговора", "2026-02-04T00:00:00"],
+    ["Owner_Key", id(870)],
+    ["Организация_Key", id(871)],
+  ])("изменился %s при прежнем названии — новая карточка до записи", async (field, value) => {
+    const store = saleStore();
+    const chosen = store.Catalog_ДоговорыКонтрагентов![0]!;
+    const title = "№ 15 от 03.02.2026";
+    Object.assign(chosen, { Description: title, НомерДоговора: "15", ДатаДоговора: "2026-02-03T00:00:00" });
+    const f = await make({ store });
+    const args =
+      mode === "по счёту"
+        ? ON_BASIS
+        : { buyer: BUYER, contract: title, date: ON_BASIS.date, lines: [{ ref: SERVICE, price: 100 }] };
+    const preview = await quick(f, args);
+    expect(preview.structuredContent, errText(preview)).toMatchObject({
+      ready: true,
+      contract: { ref: CONTRACT, number: "15", date: "2026-02-03" },
+    });
+    chosen[field!] = value;
+    const saved = await quick(f, { ...args, operationId: sc(preview).operationId, confirm: true });
+    expect(saved.isError, errText(saved)).toBe(true);
+    expect(saved.structuredContent).toMatchObject({ needsNewCard: true });
+    expect(f.posts).toEqual([]);
+  });
+});
+
 describe("quick_sale: план на основании счёта (confirm=false)", () => {
   it("заполняет как 1С: шапка и строки из счёта, валюта из договора, банк — структурная единица, ДокументОснование", async () => {
     const store = saleStore();

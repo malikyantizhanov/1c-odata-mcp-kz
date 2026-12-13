@@ -1,5 +1,5 @@
 import { stageExecution } from "../odata/write-operation-context.js";
-import { withGroupStatus } from "./quick-steps.js";
+import { orderedCandidates, withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -309,7 +309,7 @@ export async function findDuplicateSales(
   q: { buyerRef: string; orgRef: string; date: string; total: number; basisRef?: string | undefined },
 ): Promise<{ duplicates: DuplicateSale[]; notes: string[] }> {
   try {
-    const { rows } = await fetchAll(
+    const { rows: candidates } = await fetchAll(
       conn.client,
       saleSet,
       {
@@ -332,6 +332,7 @@ export async function findDuplicateSales(
       100,
       500,
     );
+    const rows = orderedCandidates(candidates);
     const sameBasis = (r: ODataEntity) =>
       !!q.basisRef && r["ДокументОснование"] === q.basisRef && r["ДокументОснование_Type"] === BASIS_TYPE;
     const sameDay = (r: ODataEntity) => str(r["Date"]).slice(0, 10) === q.date;

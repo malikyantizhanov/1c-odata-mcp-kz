@@ -42,6 +42,7 @@ import {
 } from "../schemas/output.js";
 import { currentWriteOperationId, fingerprintWriteInput } from "../odata/write-operation-context.js";
 import {
+  byLineNumber,
   normalizeEntity,
   verifiedWrite,
   verifyObservation,
@@ -1472,6 +1473,7 @@ export async function createOrPreview(
     ? { payload, notes: [], contractAutoSelected: undefined }
     : await withDefaultContract(conn, entitySet, payload);
   payload = await withOperationMarker(conn, entitySet, contract.payload);
+  if (!confirm && conn.client.previewCommand) payload = await conn.client.previewCommand(entitySet, payload);
   const allNotes = [...(notes ?? []), ...contract.notes];
   const extra = {
     ...(allNotes.length ? { notes: allNotes } : {}),
@@ -1603,7 +1605,15 @@ export async function patchLinesOrPreview(
 ) {
   const guid = ref.replace(/[{}']/g, "");
   // Журнал сравнит снимок, включая версию и содержимое строк, до отправки PATCH.
-  const key = { ref: guid, preview: fingerprintWriteInput(entitySet, { snapshot, fields }) };
+  const metadata = await conn.getMetadata();
+  if (!confirm) fields = await conn.client.previewCommand(entitySet, fields);
+  const key = {
+    ref: guid,
+    preview: fingerprintWriteInput(entitySet, {
+      snapshot: normalizeEntity(entitySet, snapshot, metadata),
+      fields: normalizeEntity(entitySet, fields, metadata),
+    }),
+  };
   const extra = notes?.length ? { notes } : {};
   const execute = async () => {
     const updated = await conn.client.patchOnce<ODataEntity>(
@@ -3700,7 +3710,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         ensurePublished(await conn.available(), entitySet);
         const guid = ref.replace(/[{}']/g, "");
         const source = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
-        const copySource = fingerprintWriteInput(entitySet, { source });
+        const copySource = fingerprintWriteInput(entitySet, {
+          source: normalizeEntity(entitySet, source, await conn.getMetadata()),
+        });
         if (confirm) {
           const command = await conn.client.copyCommand(copySource);
           return createOrPreview(conn, entitySet, command, true, undefined, { verifiedContract: true });
@@ -3724,7 +3736,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
           const rows = sectionRows(payload, section);
           if (rows.length === 0) return fail(`В документе нет строк табличной части «${section}».`);
-          const patched = applyLineOverrides(rows, lines);
+          const patched = applyLineOverrides(byLineNumber(rows), lines);
           payload[section] = patched;
           const total = totalFromRows(patched);
           // Вторая ТЧ копируется как есть, но в сумму документа входит.

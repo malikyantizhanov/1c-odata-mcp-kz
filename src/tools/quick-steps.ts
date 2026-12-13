@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { ODataEntity } from "../types/odata.js";
 import type { Connection } from "../context.js";
 import type { JournalEntry } from "../odata/write-journal.js";
 import { WriteReview, type OperationStep, type WriteReport } from "../odata/write-verification.js";
@@ -22,6 +23,16 @@ export function subOperationId(operationId: string, step: string): string {
 }
 export const subRequestHash = (requestHash: string, step: string): string =>
   createHash("sha256").update(`${requestHash}\n${step}`).digest("hex");
+
+/** Дата без дополнительных ключей не задаёт порядок нескольких документов за день. */
+export function orderedCandidates(rows: ODataEntity[]) {
+  return [...rows].sort(
+    (a, b) =>
+      String(a.Date).localeCompare(String(b.Date)) ||
+      String(a.Number).localeCompare(String(b.Number)) ||
+      String(a.Ref_Key).localeCompare(String(b.Ref_Key)),
+  );
+}
 
 const legacySteps = new Map([
   ["invoice", "write.sales.quick_invoice"],

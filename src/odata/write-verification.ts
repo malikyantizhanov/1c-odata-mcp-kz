@@ -143,6 +143,11 @@ function decimal(value: unknown, scale?: number): unknown {
 }
 
 /** Общее представление значений для сравнения команды, карточки и факта в 1С. */
+export function byLineNumber<T extends Row>(rows: T[]): T[] {
+  if (!rows.every((r) => r?.LineNumber != null && Number.isSafeInteger(Number(r.LineNumber)))) return rows;
+  return [...rows].sort((a, b) => Number(a.LineNumber) - Number(b.LineNumber));
+}
+
 export function normalizeEntity(
   entitySet: string,
   data: Row,
@@ -171,17 +176,20 @@ export function normalizeEntity(
           const byNumber = new Map(sample.map((row) => [String(row?.LineNumber), row]));
           return [
             name,
-            value.map((item, i) =>
-              normalize(
-                item ?? {},
-                section,
-                fields?.properties ?? [],
-                submitted,
-                (item?.LineNumber == null ? sample[i] : byNumber.get(String(item.LineNumber))) ?? {},
-              ),
+            byLineNumber(value).map((item, i) =>
+              item && typeof item === "object"
+                ? normalize(
+                    item ?? {},
+                    section,
+                    fields?.properties ?? [],
+                    submitted,
+                    (item?.LineNumber == null ? sample[i] : byNumber.get(String(item.LineNumber))) ?? {},
+                  )
+                : item,
             ),
           ];
         }
+        if (name === "LineNumber" && value != null) return [name, String(value)];
         if (
           property?.type === "Edm.Decimal" ||
           (!property?.type && typeof shape[name] === "number" && name !== "LineNumber")

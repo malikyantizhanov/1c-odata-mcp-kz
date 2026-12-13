@@ -24,6 +24,7 @@ import {
   bindEditPreview,
   currentWriteOperationId,
   currentWriteRequestHash,
+  fingerprintWriteInput,
 } from "./write-operation-context.js";
 import {
   WriteNotSent,
@@ -467,6 +468,20 @@ export class ODataClient {
       await this.recordReview(entry.operationId, error.report);
       throw new WriteReview(error.report, { operationId: entry.operationId, status: error.report.outcome });
     }
+  }
+
+  /** У 1С могут меняться порядок JSON, порядок строк и представление Decimal.
+   * Если эквивалентны ВСЕ поля, строим карточку из исходной команды, включая исходный порядок.
+   * Версия, ссылки и отпечаток запроса независимо проверяются журналом. */
+  async previewCommand(set: string, fresh: ODataEntity): Promise<ODataEntity> {
+    const id = currentWriteOperationId();
+    if (!id || this.behavior.readOnly || !this.conn.writable) return fresh;
+    const entry = await this.operationEntry(id);
+    if (!entry || entry.version !== 2 || entry.entitySet !== set) return fresh;
+    const saved = await this.preparedCommand(entry);
+    const meta = await this.metadata?.().catch(() => undefined);
+    const hash = (row: ODataEntity) => fingerprintWriteInput(set, { row: normalizeEntity(set, row, meta) });
+    return hash(saved) === hash(fresh) ? saved : fresh;
   }
 
   async copyCommand(source: string): Promise<ODataEntity> {

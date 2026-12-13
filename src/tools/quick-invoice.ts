@@ -1,5 +1,5 @@
 import { stageExecution } from "../odata/write-operation-context.js";
-import { subOperationId, subRequestHash, withGroupStatus } from "./quick-steps.js";
+import { subOperationId, subRequestHash, orderedCandidates, withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -299,7 +299,7 @@ export async function findDuplicateInvoices(
   q: { buyerRef: string; orgRef: string; date: string; total: number; lineKeys: string[] },
 ): Promise<{ duplicates: DuplicateInvoice[]; notes: string[] }> {
   try {
-    const { rows } = await fetchAll(
+    const { rows: candidates } = await fetchAll(
       conn.client,
       invoiceSet,
       {
@@ -315,6 +315,7 @@ export async function findDuplicateInvoices(
       50,
       50,
     );
+    const rows = orderedCandidates(candidates);
     const sameTotal = rows.filter((r) => Math.abs(Number(r["СуммаДокумента"] ?? 0) - q.total) < 0.005);
     const live = sameTotal.filter((r) => r["DeletionMark"] !== true);
     const marked = sameTotal.length - live.length;

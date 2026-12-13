@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import { checkingPreview } from "../src/odata/write-operation-context.js";
-import { baseStore, BUYER, ORG, SERVICE_NAME, fake1C, id } from "./support/fake-1c.js";
+import { baseStore, BUYER, ORG, SERVICE_NAME, fake1C, id, type Row } from "./support/fake-1c.js";
 
 const invoice = "Document_СчетНаОплатуПокупателю";
 const esfRef = id(604),
@@ -128,3 +128,86 @@ it.each(["quick_invoice", "quick_sale"])(
     expect(f.posts).toHaveLength(1);
   },
 );
+it.each(["same", "keys", "lines", "format", "date-time"])(
+  "copy source semantically unchanged %s",
+  async (mode) => {
+    const store = baseStore();
+    const set = "Document_СчетНаОплатуПокупателю";
+    const ref = id(893);
+    const rows = [
+      { LineNumber: 1, Сумма: 10 },
+      { LineNumber: 2, Сумма: 5 },
+    ];
+    const source: Row = {
+      Ref_Key: ref,
+      Number: "0006",
+      Date: "2026-10-08T10:11:00",
+      Организация_Key: ORG,
+      Контрагент_Key: BUYER,
+      СуммаДокумента: 15,
+      Услуги: rows,
+      Posted: false,
+      DataVersion: "AAAAAAAAAAA=",
+    };
+    store[set] = [source];
+    const db = fake1C({
+      store,
+      entities: {
+        [set]: {
+          class: "document",
+          properties: [{ name: "СуммаДокумента", type: "Edm.Decimal" }],
+          navigations: [],
+        },
+      },
+    });
+    const tool = "write.document.copy_document";
+    const vals = { entitySet: set, ref };
+    const pre = await db.call(tool, vals);
+    expect(pre.isError, JSON.stringify(pre.content)).toBeFalsy();
+    if (mode === "keys") store[set] = [Object.fromEntries(Object.entries(source).reverse())];
+    if (mode === "lines") rows.reverse();
+    if (mode === "format") source.СуммаДокумента = "15.00";
+    if (mode === "date-time") source.Date = "2026-10-08T10:31:00";
+    const res = await db.call(tool, {
+      ...vals,
+      operationId: pre.structuredContent!.operationId,
+      confirm: true,
+    });
+    if (mode === "date-time") {
+      expect(res.isError).toBe(true);
+      expect(db.posts).toHaveLength(0);
+    } else expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
+  },
+);
+it.each(["quick_invoice", "quick_sale"])("same duplicates in reverse tie order %s", async (part) => {
+  const store = baseStore();
+  const set =
+    part === "quick_invoice" ? "Document_СчетНаОплатуПокупателю" : "Document_РеализацияТоваровУслуг";
+  store[set] = [1, 2].map((n) => ({
+    Ref_Key: id(895 + n),
+    Number: String(n),
+    Posted: false,
+    DeletionMark: false,
+    Date: "2026-10-08T10:10:10",
+    Контрагент_Key: BUYER,
+    Организация_Key: ORG,
+    СуммаДокумента: 47,
+    Услуги: [],
+  }));
+  const db = fake1C({ store, printOnCreate: false });
+  const tool = "write.sales." + part;
+  const vals = {
+    buyer: BUYER,
+    date: "2026-10-08",
+    lines: [{ name: SERVICE_NAME, quantity: 1, price: 47, kind: "service" }],
+  };
+  const pre = await db.call(tool, vals);
+  expect(pre.structuredContent?.possibleDuplicates, JSON.stringify(pre.content)).toHaveLength(2);
+  store[set]!.reverse();
+  const result = await db.call(tool, {
+    ...vals,
+    operationId: pre.structuredContent!.operationId,
+    confirm: true,
+  });
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+});

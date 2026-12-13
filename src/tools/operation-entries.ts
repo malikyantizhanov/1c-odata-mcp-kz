@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import { writeReportFields } from "../schemas/output.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -45,9 +46,9 @@ import { writeBlockedMessage, notWritableMessage } from "../write-status.js";
 const DOC = "Document_ОперацияБух";
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const GUID_RE = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
-const guidOf = (s: string) => s.replace(/[{}']/g, "").toLowerCase();
-const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
-const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
+const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && !sameRef(v, EMPTY_GUID);
+const same = (a: unknown, b: unknown) =>
+  sameRef(a, b) || String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 const typeOf = (t: unknown) => String(t ?? "").replace(/^StandardODATA\./, "");
 const money = (v: unknown) => Math.round(Number(v ?? 0) * 100) / 100;
 const fmt = (n: number) => n.toLocaleString("ru-RU", { minimumFractionDigits: 2 }).replace(/\u00a0/g, " ");
@@ -126,7 +127,7 @@ async function currencies(conn: Connection): Promise<Currency[]> {
 
 const findCurrency = (list: Currency[], q: string) => {
   const s = q.trim().replace(/[{}']/g, "").toLowerCase();
-  return list.find((c) => c.ref.toLowerCase() === s || c.code === s || c.name.toLowerCase() === s);
+  return list.find((c) => sameRef(c.ref, q) || c.code === s || c.name.toLowerCase() === s);
 };
 
 /** Ключ набора записей регистра бухгалтерии по регистратору. */
@@ -218,7 +219,7 @@ async function recordsWithSubconto(
     `${reg}/RecordsWithExtDimensions(StartPeriod=datetime'${day}T00:00:00',EndPeriod=datetime'${toDay}T23:59:59',` +
     `Condition=${odataString(cond)})`;
   const { rows } = await fetchAll(conn.client, path, {}, 500, 5000);
-  return rows.filter((r) => same(r["Recorder"], ref));
+  return rows.filter((r) => sameRef(r["Recorder"], ref));
 }
 
 interface PlannedSide {
@@ -731,7 +732,7 @@ export function registerOperationEntriesTools(server: McpServer, ctx: ServerCont
               ? typeOf(got) === typeOf(v)
               : typeof v === "number"
                 ? Math.abs(Number(got ?? 0) - v) < 0.005
-                : same(got, v) || (v === EMPTY_GUID && !isRef(got));
+                : same(got, v) || (sameRef(v, EMPTY_GUID) && !isRef(got));
             if (!okv) problems.push(`строка ${i + 1}: ${k}`);
           }
         });

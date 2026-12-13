@@ -309,7 +309,7 @@ export async function prepareDocument(
   if (codes.resolved.length)
     notes.push(`Счета по кодам Типового плана заменены на ссылки: ${codes.resolved.join(", ")}.`);
   if (sampleRef) {
-    const sguid = sampleRef.replace(/[{}']/g, "");
+    const sguid = guidOf(sampleRef);
     const sampleSet = sampleEntitySet ?? entitySet;
     if (!/^Document_[\p{L}\p{N}_]+$/u.test(sampleSet))
       throw new InputError(`sampleEntitySet должен быть документом (Document_…), получено: ${sampleSet}.`);
@@ -320,14 +320,14 @@ export async function prepareDocument(
       );
     }
     const selectedRows: Array<ODataEntity | undefined> = [];
-    const samples = new Map([[sguid.toLowerCase(), sample]]);
+    const samples = new Map([[sguid, sample]]);
     for (const choice of serviceSamples ?? []) {
       if (!choice) {
         selectedRows.push(undefined);
         continue;
       }
       const guid = odataGuid(choice.ref);
-      const key = choice.ref.replace(/[{}]/g, "").trim().toLowerCase();
+      const key = guidOf(choice.ref);
       let source = samples.get(key);
       if (!source) {
         source = await conn.client.getEntity(`${entitySet}(${guid})`);
@@ -425,8 +425,7 @@ function keepRowColumns(
       if (!prev) return;
       const nom = row["Номенклатура_Key"];
       const was = prev["Номенклатура_Key"];
-      if (nom !== undefined && was !== undefined && String(nom).toLowerCase() !== String(was).toLowerCase())
-        return;
+      if (nom !== undefined && was !== undefined && !sameRef(nom, was)) return;
       const recalculate = Object.keys(row).some(
         (k) =>
           /Цена|Количество|СтавкаНДС|Скидк|Наценк|Коэффициент|^Сумма/.test(k) &&

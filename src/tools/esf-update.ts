@@ -1,4 +1,4 @@
-import { guidOf } from "../odata/guid.js";
+import { guidOf, sameRef } from "../odata/guid.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { writeReportFields } from "../schemas/output.js";
@@ -229,7 +229,11 @@ export function diff(current: ODataEntity, fields: Record<string, unknown>): Cha
         for (const [rk, rv] of Object.entries(row)) {
           if (rk === "LineNumber") continue;
           const was = before[i]?.[rk];
-          if (String(was ?? "") !== String(rv ?? "") && !(rk.endsWith("_Type") && typeOf(was) === typeOf(rv)))
+          if (
+            !sameRef(was, rv) &&
+            String(was ?? "") !== String(rv ?? "") &&
+            !(rk.endsWith("_Type") && typeOf(was) === typeOf(rv))
+          )
             changes.push({ field: `${k}[${i + 1}].${rk}`, was: was ?? null, will: rv });
         }
       });
@@ -239,7 +243,7 @@ export function diff(current: ODataEntity, fields: Record<string, unknown>): Cha
     if (
       k.endsWith("_Type")
         ? typeOf(was) === typeOf(v)
-        : String(was ?? "").toLowerCase() === String(v ?? "").toLowerCase()
+        : sameRef(was, v) || String(was ?? "").toLowerCase() === String(v ?? "").toLowerCase()
     )
       continue;
     changes.push({ field: k, was: was ?? null, will: v });

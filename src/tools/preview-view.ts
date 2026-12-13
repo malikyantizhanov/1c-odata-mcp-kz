@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import type { Connection } from "../context.js";
 import { readPreviewReferences } from "./preview-references.js";
 import { buildQuery } from "../odata/query.js";
@@ -119,7 +120,7 @@ function rowEntitySet(type: unknown): string | undefined {
 }
 
 const sameValue = (a: unknown, b: unknown): boolean =>
-  String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
+  sameRef(a, b) || String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 
 /**
  * Строит читаемый вид полезной нагрузки записи. Обычные ссылки и составные ссылки строк с полем `*_Type`

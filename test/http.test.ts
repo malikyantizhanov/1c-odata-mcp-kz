@@ -272,3 +272,29 @@ describe("сеть общего режима", () => {
     expect(err?.code).toBe("EBLOCKED");
   });
 });
+
+it("ограничивает параллельную работу по всем базам и отдаёт место только один раз", async () => {
+  const limited = new ConnectionPool(behavior, { max: 2, idleMs: 60000, perConnection: 2, concurrent: 2 });
+  const get = (n: number) => limited.acquire(parseConnectionHeader(header({ ...ALICE, id: "base-" + n })));
+  const a = await get(1);
+  const b = await get(2);
+  const ready: number[] = [];
+  const queue = Array.from({ length: 8 }, (_, n) =>
+    get(n + 3).then((lease) => {
+      ready.push(n);
+      return lease;
+    }),
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(ready).toEqual([]);
+  a.release();
+  a.release();
+  for (const [n, promise] of queue.entries()) {
+    const lease = await promise;
+    expect(ready).toHaveLength(n + 1);
+    expect(lease.conn.cfg.name).toBe("c_base-" + (n + 3));
+    expect(limited.size).toBe(2);
+    lease.release();
+  }
+  b.release();
+});

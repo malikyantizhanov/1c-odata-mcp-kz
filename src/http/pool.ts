@@ -1,3 +1,4 @@
+import { getHeapStatistics } from "node:v8";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Behavior, ConnectionConfig } from "../config/env.js";
@@ -65,15 +66,20 @@ interface Entry {
  * одновременных запросов (1С не любит параллель), остальные ждут в очереди.
  */
 export class ConnectionPool {
+  private busy = 0;
+  private readonly queue: Array<() => void> = [];
   private readonly entries = new Map<string, Entry>();
 
   constructor(
     private readonly behavior: Behavior,
-    private readonly opts: { max: number; idleMs: number; perConnection: number } = {
-      max: 12,
-      idleMs: 30 * 60_000,
-      perConnection: 4,
-    },
+    private readonly opts: {
+      max: number;
+      idleMs: number;
+      perConnection: number;
+      concurrent?: number;
+    } = getHeapStatistics().heap_size_limit <= 320 * 1024 * 1024
+      ? { max: 4, idleMs: 5 * 60_000, perConnection: 4, concurrent: 4 }
+      : { max: 12, idleMs: 30 * 60_000, perConnection: 4 },
   ) {}
 
   get size(): number {
@@ -84,7 +90,27 @@ export class ConnectionPool {
     const key = createHash("sha256")
       .update([cfg.name, cfg.baseUrl, cfg.username, cfg.password, String(cfg.writable)].join("\u0000"))
       .digest("hex");
-    this.evict();
+    // Общий предел нужен до создания контекста MCP и загрузки метаданных.
+    // При освобождении место передаётся ожидающему без гонки с новым запросом.
+    if (this.busy >= (this.opts.concurrent ?? Infinity))
+      await new Promise<void>((resolve) => this.queue.push(resolve));
+    else this.busy++;
+    try {
+      return await this.lease(cfg, key);
+    } catch (e) {
+      this.releaseSlot();
+      throw e;
+    }
+  }
+
+  private releaseSlot(): void {
+    const next = this.queue.shift();
+    if (next) next();
+    else this.busy--;
+  }
+
+  private async lease(cfg: ConnectionConfig, key: string) {
+    this.evict(key);
     let entry = this.entries.get(key);
     if (!entry) {
       entry = { conn: new Connection(cfg, this.behavior), lastUsed: Date.now(), active: 0, waiting: [] };
@@ -92,7 +118,7 @@ export class ConnectionPool {
     }
     const e = entry;
     if (e.active >= this.opts.perConnection) await new Promise<void>((resume) => e.waiting.push(resume));
-    e.active += 1;
+    else e.active += 1;
     e.lastUsed = Date.now();
     let released = false;
     return {
@@ -100,20 +126,22 @@ export class ConnectionPool {
       release: () => {
         if (released) return;
         released = true;
-        e.active -= 1;
+        const next = e.waiting.shift();
+        if (next) next();
+        else e.active -= 1;
         e.lastUsed = Date.now();
-        e.waiting.shift()?.();
+        this.releaseSlot();
       },
     };
   }
 
   /** Убрать простаивающие подключения: дольше idleMs без запросов, а сверх max — самые давние. */
-  private evict(): void {
+  private evict(requested: string): void {
     const now = Date.now();
     for (const [key, e] of this.entries)
       if (e.active === 0 && !e.waiting.length && now - e.lastUsed > this.opts.idleMs)
         this.entries.delete(key);
-    if (this.entries.size < this.opts.max) return;
+    if (this.entries.has(requested) || this.entries.size < this.opts.max) return;
     const idle = [...this.entries].filter(([, e]) => e.active === 0 && !e.waiting.length);
     idle.sort((a, b) => a[1].lastUsed - b[1].lastUsed);
     for (const [key] of idle.slice(0, this.entries.size - this.opts.max + 1)) this.entries.delete(key);

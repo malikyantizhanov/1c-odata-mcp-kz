@@ -9,6 +9,7 @@ import { WriteSnapshots } from "./write-snapshot.js";
 import { numericSntNumber } from "./snt-series.js";
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, join } from "node:path";
 import { InputError } from "../errors.js";
@@ -99,6 +100,7 @@ export class WriteOperationJournal {
     else this.checkedMissing.add(id);
   }
   // У двух подключений к одной публикации могут быть разные каталоги и ключи снимков.
+  private static readonly inspections = new Map<string, Set<Promise<void>>>();
   private static readonly sent = new Map<string, { entry: JournalEntry; journal: WriteOperationJournal }>();
 
   constructor(rootDirectory: string, database: string, baseUrl: string) {
@@ -182,9 +184,8 @@ export class WriteOperationJournal {
   }
 
   async saveCatalogUpdates(operationId: string, updates: string[]) {
-    const entry = await this.read(operationId);
     const catalogReceipt = await this.snapshots.seal(operationId + "/catalog", updates);
-    await this.replace({ ...entry, catalogReceipt, updatedAt: new Date().toISOString() });
+    await this.transition(operationId, (entry) => ({ ...entry, catalogReceipt }));
   }
 
   /** UUIDv8 из SHA-256, общий для экземпляров одной базы независимо от каталога журнала. */
@@ -389,7 +390,10 @@ export class WriteOperationJournal {
           "Запись по естественному ключу изменилась после согласования. Нужен новый предпросмотр.",
         );
       if (e && canRetryUnsent(e))
-        await this.replace({ ...e, state: "prepared", importKey: key, sourceHash, refKey: e.refKey ?? ref });
+        await this.transition(e.operationId, (current) => {
+          if (!canRetryUnsent(current)) throw this.unknownResult(e.operationId);
+          return { ...current, state: "prepared", importKey: key, sourceHash, refKey: current.refKey ?? ref };
+        });
     }
     return this.scope.run({ key, ref, sourceHash, basisFingerprint }, work);
   }
@@ -635,15 +639,18 @@ export class WriteOperationJournal {
 
       const command = await this.command(entry);
       if (!command) throw this.unknownResult(operationId);
-      entry = {
-        ...entry,
-        state: "executing",
-        ...(this.scope.getStore() ? { importKey: this.scope.getStore()!.key } : {}),
-        ...agreedSeries(entitySet, payload),
-        updatedAt: new Date().toISOString(),
-        ...(check ? { check } : {}),
-      };
-      await this.replace(entry);
+      entry = await this.transition(operationId, (current) => {
+        this.assertMatches(current, entitySet, payload, requestHash);
+        if (current.command !== entry.command || (current.state !== "prepared" && !retry(current)))
+          throw this.unknownResult(operationId);
+        return {
+          ...current,
+          state: "executing",
+          ...(this.scope.getStore() ? { importKey: this.scope.getStore()!.key } : {}),
+          ...agreedSeries(entitySet, payload),
+          ...(check ? { check } : {}),
+        };
+      });
       const pendingKey = this.namespace + "/" + operationId;
       WriteOperationJournal.sent.set(pendingKey, { entry, journal: this });
       this.checkedMissing.delete(operationId);
@@ -658,60 +665,65 @@ export class WriteOperationJournal {
           throw new WriteNotSent("Номер СНТ не зарезервирован", { cause });
         }
         result = await send(entry, command);
-        if (entry.operationSteps) entry = await this.read(operationId);
       } catch (cause) {
-        if (entry.operationSteps) entry = await this.read(operationId);
-        if (cause instanceof WriteNotSent) {
-          await this.replace({ ...entry, state: "prepared" });
-          if (reservation?.own) await rm(reservation.path, { force: true });
-          WriteOperationJournal.sent.delete(pendingKey);
-          await rm(lockPath, { force: true });
-          throw cause.cause;
-        }
+        await this.waitForInspections(operationId);
         const rejected = !retryRefKey && isDefinitiveRejection(cause);
         const review = cause instanceof WriteReview ? cause.report : undefined;
         const conflict = reviewConflict(review);
-        const failed: JournalEntry = {
-          ...entry,
-          ...(review ? { review } : {}),
-          state:
-            conflict ??
-            ((review?.outcome === "applied" && review.incomplete) || review?.outcome === "incomplete"
-              ? "incomplete"
-              : rejected
-                ? "rejected"
-                : "outcome_unknown"),
-          updatedAt: new Date().toISOString(),
-          ...(cause instanceof ODataError
-            ? { errorKind: cause.notForwarded ? "request_not_forwarded" : cause.kind }
-            : {}),
-        };
+        let failed: JournalEntry;
         try {
-          await this.replace(failed);
+          failed = await this.transition(
+            operationId,
+            (current) => {
+              if (current.state === "succeeded" && !hasMismatch(review)) return current;
+              if (cause instanceof WriteNotSent) return { ...current, state: "prepared" };
+              return {
+                ...current,
+                ...(review ? { review } : {}),
+                state:
+                  conflict ??
+                  ((review?.incomplete && review.outcome === "applied") || review?.outcome === "incomplete"
+                    ? "incomplete"
+                    : rejected
+                      ? "rejected"
+                      : "outcome_unknown"),
+                ...(cause instanceof ODataError
+                  ? { errorKind: cause.notForwarded ? "request_not_forwarded" : cause.kind }
+                  : {}),
+              };
+            },
+            review,
+          );
         } catch (journalError) {
+          if (journalError instanceof WriteReview) throw journalError;
           throw this.unknownResult(operationId, journalError);
         }
         await rm(lockPath, { force: true }).catch(() => undefined);
-        if (rejected || conflict || failed.state === "incomplete") {
+        if (failed.state !== "outcome_unknown") {
           if (reservation?.own) await rm(reservation.path, { force: true });
           WriteOperationJournal.sent.delete(pendingKey);
-          throw cause;
+          if (failed.state === "succeeded") return this.resultForExisting<T>(failed)!;
+          throw cause instanceof WriteNotSent ? cause.cause : cause;
         }
         WriteOperationJournal.sent.set(pendingKey, { entry: failed, journal: this });
         if (review) throw cause;
         throw this.unknownResult(operationId, cause);
       }
 
-      const completed: JournalEntry = {
-        ...entry,
-        state: "succeeded",
-        updatedAt: new Date().toISOString(),
-        ...recordedResult(entry, result),
-      };
+      await this.waitForInspections(operationId);
       try {
-        await this.replace(completed);
+        await this.transition(operationId, (current) => ({
+          ...current,
+          review: undefined,
+          state: "succeeded",
+          ...recordedResult(current, result),
+        }));
       } catch (journalError) {
-        // The remote write may have succeeded. Keep the lock and fail closed on future retries.
+        // A write on the server may have succeeded. Keep the send lock on a storage error.
+        if (journalError instanceof WriteReview) {
+          if (reservation?.own) await rm(reservation.path, { force: true });
+          throw journalError;
+        }
         throw this.unknownResult(operationId, journalError);
       }
       await rm(lockPath, { force: true }).catch(() => undefined);
@@ -719,7 +731,8 @@ export class WriteOperationJournal {
       WriteOperationJournal.sent.delete(pendingKey);
       return result;
     } catch (error) {
-      if (!requestStarted) await rm(lockPath, { force: true }).catch(() => undefined);
+      if (!requestStarted || error instanceof WriteReview)
+        await rm(lockPath, { force: true }).catch(() => undefined);
       throw error;
     } finally {
       await lock?.close().catch(() => undefined);
@@ -832,32 +845,36 @@ export class WriteOperationJournal {
 
   /** Сохраняем шаг до сетевого запроса, включая хеши для отложенной проверки. */
   async setStep(id: string, name: string, state: OperationState, check?: OperationCheck) {
-    const entry = await this.read(id);
-    const step = entry.operationSteps?.find((s) => s.name === name);
-    if (!step) throw new InputError("Шаг не был согласован в предпросмотре. Сверьте операцию в 1С.");
-    step.state = state;
-    if (state === "executing") entry.check = check;
-    if (state === "succeeded") step.savedRef = entry.check?.ref ?? entry.result?.Ref_Key;
-    if (state === "succeeded" || state === "rejected") entry.check = undefined;
-    entry.updatedAt = new Date().toISOString();
-    await this.replace(entry);
-    return entry;
+    return this.transition(id, (entry) => {
+      const step = entry.operationSteps?.find((s) => s.name === name);
+      if (!step) throw new InputError("Шаг не был согласован в предпросмотре. Сверьте операцию в 1С.");
+      step.state = state;
+      if (state === "executing") entry.check = check;
+      if (state === "succeeded") step.savedRef = entry.check?.ref ?? entry.result?.Ref_Key;
+      if (state === "succeeded" || state === "rejected") entry.check = undefined;
+      return entry;
+    });
   }
 
   async recordReview(operationId: string, review: WriteReport) {
-    const entry = await this.read(operationId);
-    if (entry.state === "applied_with_conflict" || entry.state === "creation_conflict") return;
     const conflict = reviewConflict(review);
     const { catalogUpdates, ...summary } = review;
-    await this.replace({
-      ...entry,
-      ...(catalogUpdates
-        ? { catalogReceipt: await this.snapshots.seal(operationId + "/catalog", catalogUpdates) }
-        : {}),
-      review: summary,
-      state: conflict ?? (review.outcome === "incomplete" ? "incomplete" : "outcome_unknown"),
-      updatedAt: new Date().toISOString(),
-    });
+    const catalogReceipt =
+      catalogUpdates && (await this.snapshots.seal(operationId + "/catalog", catalogUpdates));
+    await this.transition(
+      operationId,
+      (entry) => ({
+        ...entry,
+        ...(catalogReceipt ? { catalogReceipt } : {}),
+        review: summary,
+        state:
+          conflict ??
+          (review.outcome === "incomplete" || (review.outcome === "applied" && review.incomplete)
+            ? "incomplete"
+            : "outcome_unknown"),
+      }),
+      review,
+    );
     if (conflict) WriteOperationJournal.sent.delete(this.namespace + "/" + operationId);
   }
 
@@ -878,25 +895,14 @@ export class WriteOperationJournal {
    * фиксируем успех, чтобы повторное подтверждение вернуло ссылку, а не блокировалось.
    */
   async reconcile(operationId: string, result: ODataEntity, edvsCatalogComplete = false): Promise<void> {
-    const entry = await this.read(operationId);
-    if (
-      entry.state === "applied_with_conflict" ||
-      entry.state === "creation_conflict" ||
-      (entry.state === "succeeded" && !(edvsCatalogComplete && entry.edvsCatalog))
-    )
-      return;
-    if (edvsCatalogComplete && entry.edvsCatalog) {
-      // Команда и перечень согласованных шагов проверяются вместе, даже при закрытии последнего шага.
-      const command = await this.command(entry);
-      delete entry.edvsCatalog;
-      if (command) entry.command = await this.snapshots.seal(this.label(entry), command);
-    }
-    await this.replace({
-      ...entry,
-      review: undefined,
-      state: "succeeded",
-      updatedAt: new Date().toISOString(),
-      ...recordedResult(entry, result),
+    await this.transition(operationId, async (entry) => {
+      if (entry.state === "succeeded" && !(edvsCatalogComplete && entry.edvsCatalog)) return entry;
+      if (edvsCatalogComplete && entry.edvsCatalog) {
+        const command = await this.command(entry);
+        delete entry.edvsCatalog;
+        if (command) entry.command = await this.snapshots.seal(this.label(entry), command);
+      }
+      return { ...entry, review: undefined, state: "succeeded", ...recordedResult(entry, result) };
     });
     WriteOperationJournal.sent.delete(this.namespace + "/" + operationId);
     await rm(this.lockPath(operationId), { force: true }).catch(() => undefined);
@@ -907,13 +913,9 @@ export class WriteOperationJournal {
    * операция закрывается как неприменённая, повтор по этому id запрещён — нужен новый предпросмотр.
    */
   async markNotApplied(operationId: string): Promise<void> {
-    const entry = await this.read(operationId);
-    if (entry.state === "succeeded" || entry.state === "rejected") return;
-    await this.replace({
-      ...entry,
-      state: "rejected",
-      errorKind: "not_applied",
-      updatedAt: new Date().toISOString(),
+    await this.transition(operationId, (entry) => {
+      if (entry.state === "succeeded" || entry.state === "rejected") return entry;
+      return { ...entry, state: "rejected", errorKind: "not_applied" };
     });
     WriteOperationJournal.sent.delete(this.namespace + "/" + operationId);
     await rm(this.lockPath(operationId), { force: true }).catch(() => undefined);
@@ -1037,6 +1039,70 @@ export class WriteOperationJournal {
       throw error;
     } finally {
       await handle.close();
+    }
+  }
+
+  // Если GET статуса уже начался в этом сервисе, учитываем его результат и в ответе
+  // исполнителя. Ожидание идёт вне файловой блокировки, иначе сверка не сможет завершиться.
+  async inspect<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const key = this.recordPath(id);
+    const active = WriteOperationJournal.inspections;
+    const checks = active.get(key) ?? new Set<Promise<void>>();
+    active.set(key, checks);
+    let finish!: () => void;
+    const check = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    checks.add(check);
+    try {
+      return await work();
+    } finally {
+      finish();
+      checks.delete(check);
+      if (!checks.size) active.delete(key);
+    }
+  }
+
+  async waitForInspections(id: string) {
+    const checks = WriteOperationJournal.inspections.get(this.recordPath(id));
+    if (checks) await Promise.all(checks);
+  }
+
+  // Блокировка отправки живёт весь HTTP-запрос. Для изменения записи нужна
+  // отдельная короткая блокировка, общая для исполнителя и сверки на одном томе.
+  private async transition(
+    id: string,
+    update: (current: JournalEntry) => JournalEntry | Promise<JournalEntry>,
+    incoming?: WriteReport,
+  ): Promise<JournalEntry> {
+    this.validateOperationId(id);
+    const path = this.recordPath(id) + ".update.tmp";
+    let lock;
+    for (let attempt = 0; !lock; attempt++) {
+      try {
+        lock = await open(path, "wx", 0o600);
+      } catch (error) {
+        if (!isNodeError(error, "EEXIST") || attempt >= 200) throw this.unknownResult(id, error);
+        await delay(10);
+      }
+    }
+    try {
+      const current = await this.read(id);
+      if (hasMismatch(current.review) && (reviewConflict(current.review) || !reviewConflict(incoming))) {
+        throw new WriteReview(current.review!, {
+          operationId: id,
+          status: current.state,
+          operationSteps: current.operationSteps,
+          ...(current.result?.Ref_Key ? { savedRef: current.result.Ref_Key, incomplete: true } : {}),
+        });
+      }
+      const next = await update(current);
+      next.updatedAt = new Date().toISOString();
+      await this.replace(next);
+      return next;
+    } finally {
+      await lock.close();
+      await rm(path, { force: true });
     }
   }
 
@@ -1207,6 +1273,20 @@ export function pendingSteps(
     operationSteps: entry.operationSteps,
     problem: "Объект сохранён. Выполнены не все согласованные шаги. Сверьте их в 1С.",
   };
+}
+
+export function hasMismatch(report?: WriteReport) {
+  return !!(
+    reviewConflict(report) ||
+    // Сразу после обрыва чтение может вернуть ещё прежнюю версию до записи.
+    (report?.differingFields?.length &&
+      !(
+        report.outcome === "outcome_unknown" &&
+        report.dataVersionBefore &&
+        report.dataVersionBefore === report.dataVersionAfter
+      )) ||
+    (report?.outcome === "applied" && report.incomplete)
+  );
 }
 
 function reviewConflict(report?: WriteReport) {

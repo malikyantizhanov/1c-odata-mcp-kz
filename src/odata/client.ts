@@ -840,6 +840,10 @@ export class ODataClient {
     return this.writeJournal.matchesFirstReceiptPreview(id, receiptRequest);
   }
 
+  inspectOperation<T>(id: string, work: () => Promise<T>) {
+    return this.writeJournal.inspect(id, work);
+  }
+
   /** Запись журнала операции записи (для write.operation.status). */
   operationEntry(operationId: string) {
     return this.writeJournal.forDisplay(operationId);
@@ -890,7 +894,10 @@ export class ODataClient {
     check?: OperationCheck,
   ): Promise<T> {
     const id = currentWriteOperationId();
-    if (id) await this.writeJournal.setStep(id, name, "executing", check);
+    if (id) {
+      await this.writeJournal.waitForInspections(id);
+      await this.writeJournal.setStep(id, name, "executing", check);
+    }
     try {
       const result = await work();
       if (id) await this.writeJournal.setStep(id, name, "succeeded");
@@ -999,7 +1006,13 @@ export class ODataClient {
   }
 
   /** Итог уже подтверждённой операции (для повтора до повторного чтения 1С); undefined — не подтверждалась. */
-  async operationSettled(
+  operationSettled(operationId: string, requestHash: string, reconcileImport = false) {
+    return this.inspectOperation(operationId, () =>
+      this.readSettlement(operationId, requestHash, reconcileImport),
+    );
+  }
+
+  private async readSettlement(
     operationId: string,
     requestHash: string,
     reconcileImport = false,

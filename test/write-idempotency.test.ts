@@ -53,9 +53,14 @@ describe("create tool operationId flow", () => {
 type Tool = {
   handler: (args: Record<string, unknown>, extra: Record<string, unknown>) => Promise<CallToolResult>;
 };
-const toolsOf = (connection: unknown): Record<string, Tool> =>
-  (createServer({ db: () => connection } as never) as unknown as { _registeredTools: Record<string, Tool> })
-    ._registeredTools;
+const toolsOf = (connection: { client: object }): Record<string, Tool> => {
+  Object.assign(connection.client, {
+    inspectOperation: (_id: string, work: () => Promise<CallToolResult>) => work(),
+  });
+  return (
+    createServer({ db: () => connection } as never) as unknown as { _registeredTools: Record<string, Tool> }
+  )._registeredTools;
+};
 
 describe("operation marker and write.operation.status", () => {
   const meta = (withComment: boolean) => ({

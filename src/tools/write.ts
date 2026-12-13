@@ -3,7 +3,13 @@ import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
 import { importEntities } from "./import-state.js";
 import { groupStatus, legacyGroup } from "./quick-steps.js";
-import { pendingSteps, canRetryUnsent, importDifference, importFactFields } from "../odata/write-journal.js";
+import {
+  hasMismatch,
+  pendingSteps,
+  canRetryUnsent,
+  importDifference,
+  importFactFields,
+} from "../odata/write-journal.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { analyticsFields, applyLineAnalytics, type LineAnalytics } from "./line-analytics.js";
@@ -1805,6 +1811,18 @@ async function postTarget(
   return { guid: m.ref, found: { number: m.number, date: m.date, posted: m.posted } };
 }
 
+function inspectStatus(
+  ctx: ServerContext,
+  database: string | undefined,
+  id: string,
+  read: (conn: Connection) => Promise<CallToolResult>,
+) {
+  return guard("write.operation.status", () => {
+    const conn = ctx.db(database);
+    return conn.client.inspectOperation(id, () => read(conn));
+  });
+}
+
 export function registerWriteTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "write.operation.status",
@@ -1822,8 +1840,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       outputSchema: operationStatusSchema,
     },
     ({ database, operationId }) =>
-      guard("write.operation.status", async () => {
-        const conn = ctx.db(database);
+      inspectStatus(ctx, database, operationId, async (conn) => {
         const base = { operationId, database: conn.cfg.name };
         const entry = await conn.client.operationEntry(operationId);
         if (!entry) {
@@ -1864,7 +1881,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           entry.state === "applied_with_conflict" ||
           entry.state === "creation_conflict" ||
           entry.state === "incomplete" ||
-          (entry.review && !entry.check?.fields)
+          (entry.review && (!entry.check?.fields || hasMismatch(entry.review)))
         )
           return ok({
             ...common,
@@ -1977,7 +1994,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           } catch (error) {
             if (!(error instanceof WriteReview)) throw error;
             const report = { ...entry.review, ...error.report };
-            if (report.outcome === "applied_with_conflict")
+            if (
+              report.outcome === "applied_with_conflict" ||
+              (report.differingFields?.length &&
+                report.dataVersionAfter &&
+                report.dataVersionAfter !== version)
+            )
               await conn.client.recordReview(operationId, report);
             return ok({ ...common, ...report, status: report.outcome, note: error.message });
           }

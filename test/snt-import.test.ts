@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ITEM, RECEIPT } from "../src/tools/import-goods.js";
+import { catalogField, SntForm } from "../src/tools/snt-questions.js";
 import { SNT } from "../src/tools/snt-create.js";
 import { fake1C, id, ORG, VAT16, type Row } from "./support/fake-1c.js";
 import {
@@ -460,6 +461,82 @@ describe("СНТ на ввоз", () => {
 });
 
 describe("ТОРГ-12 и входящий документ", () => {
+  it("копия товара проверяет полное название, совпадение части артикула или названия не мешает", async () => {
+    const f = importBase();
+    const items = f.store[ITEM]!;
+    items.push({
+      ...items[0]!,
+      Ref_Key: id(470),
+      Артикул: "3000",
+      Description: "Другой товар",
+      НаименованиеПолное: copyArgs.name + " набор",
+    });
+    const pre = data(await f.call(COPY, copyArgs));
+    expect(pre.operationId).toBeTruthy();
+    expect(pre.existing).not.toBe(true);
+    const filters = f.gets.filter((q) => q.startsWith(ITEM + "?")).join(" ");
+    expect(filters).toContain("substringof('300', Артикул)");
+    expect(filters).not.toContain("Артикул eq");
+    expect(filters).toContain("substringof('" + copyArgs.name + "', НаименованиеПолное)");
+    items.push({
+      ...items[0]!,
+      Ref_Key: id(471),
+      Артикул: "400",
+      Description: "Позиция",
+      НаименованиеПолное: "  ДЕТАЛЬ  малая (300) ",
+    });
+    expect(data(await f.call(COPY, copyArgs))).toMatchObject({ existing: true, ref: id(471) });
+    expect(f.posts).toHaveLength(0);
+  });
+
+  it.each([
+    [ITEM, "Артикул", "100"],
+    ["Catalog_ДоговорыКонтрагентов", "НомерДоговора", "T-1"],
+  ] as const)(
+    "выбор по полю %s.%s находит полный ключ за первой страницей частичных совпадений",
+    async (set, field, value) => {
+      const f = importBase();
+      const rows = f.store[set]!;
+      const original = rows[0]!;
+      rows.unshift(
+        ...Array.from({ length: 52 }, (_, i) => ({
+          ...original,
+          Ref_Key: id(1000 + i),
+          [field]: value + "-" + i,
+        })),
+      );
+      const selected = await catalogField(
+        f.conn,
+        new SntForm({ "snt.pick": value }),
+        set,
+        "pick",
+        "Выберите карточку",
+      );
+      expect(selected?.Ref_Key).toBe(original.Ref_Key);
+      const queries = f.gets.filter((q) => q.startsWith(set + "?"));
+      expect(queries[0]).toContain("substringof('" + value + "', " + field + ")");
+      expect(queries[0]).not.toContain(field + " eq");
+      expect(queries[1]).toContain("$skip=51");
+    },
+  );
+
+  it("при поступлении отбрасывает соседние артикулы до проверки уникальности", async () => {
+    const f = importBase();
+    const items = f.store[ITEM]!;
+    items.unshift(
+      ...["1000", "1001"].map((article, i) => ({
+        ...items[0]!,
+        Ref_Key: id(480 + i),
+        Артикул: article,
+        Услуга: true,
+      })),
+    );
+    f.conn.behavior.pageSize = 2;
+    const pre = data(await f.call(PURCHASE, receiptArgs));
+    expect(rows(pre.payload as Row, "Товары")[0]!.Номенклатура_Key).toBe(vsRef);
+    expect(f.gets.some((q) => q.includes("substringof('T-2', НомерВходящегоДокумента)"))).toBe(true);
+  });
+
   it("проверяет дубли до создания номенклатуры и сохраняет источник после замены входящего номера", async () => {
     const f = importBase(),
       args = { ...receiptArgs, lines: [{ ...receiptArgs.lines[0], name: "Деталь малая (300)" }] };

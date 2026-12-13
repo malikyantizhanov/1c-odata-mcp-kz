@@ -46,7 +46,8 @@ interface CatalogNameOptions {
   fullName: boolean;
   code?: string | undefined;
   filter?: string;
-  select?: string[];
+  article?: string;
+  select?: string[] | "*";
   accept?: (row: ODataEntity) => boolean;
 }
 
@@ -77,7 +78,9 @@ async function scanCatalogNames(
   const terms = fields.flatMap((field) => [
     ...new Set([...names, ...keys].flatMap((s) => exactNameTerms(field, s, term))),
   ]);
+  const article = opts.article ? contains("Артикул", opts.article) : undefined;
   if (code) terms.push(code);
+  if (article) terms.push(article);
   const page = conn.behavior.pageSize ?? 100;
   const overflow = (error: unknown): never => {
     if (error instanceof IncompleteDuplicateCheck)
@@ -102,14 +105,29 @@ async function scanCatalogNames(
     page,
   ).catch(overflow);
   const pending = new Set(first.map((r) => guidOf(String(r.Ref_Key))));
-  const candidates = or(...fields.flatMap((field) => keys.map((n) => candidateFilter(field, n))), code);
-  const select = [...new Set(["Ref_Key", ...fields, ...(opts.select ?? []), ...(code ? ["Code"] : [])])];
+  const candidates = or(
+    ...fields.flatMap((field) => keys.map((n) => candidateFilter(field, n))),
+    code,
+    article,
+  );
+  const select =
+    opts.select === "*"
+      ? undefined
+      : [
+          ...new Set([
+            "Ref_Key",
+            ...fields,
+            ...(opts.select ?? []),
+            ...(code ? ["Code"] : []),
+            ...(article ? ["Артикул"] : []),
+          ]),
+        ];
   const { rows } = await fetchDuplicateCandidates(
     conn.client,
     set,
     {
       filter: and(opts.filter, candidates),
-      select,
+      ...(select ? { select } : {}),
       orderby: "Ref_Key",
     },
     page,
@@ -123,7 +141,11 @@ async function scanCatalogNames(
     const values = fields.map((f) => catalogNameKey(String(row[f] ?? "")));
     if (
       values.some((v) => comparable.includes(v)) ||
-      (opts.code && String(row.Code ?? "").trim() === opts.code)
+      (opts.code && String(row.Code ?? "").trim() === opts.code) ||
+      (opts.article &&
+        String(row.Артикул ?? "")
+          .trim()
+          .toLowerCase() === opts.article.toLowerCase())
     )
       matches.push(row);
     else if (values.some((v) => comparable.some((n) => v.includes(n)))) similar.push(row);

@@ -99,7 +99,7 @@ async function linkedSnts(
   // При замене через F9 номер первички иногда появляется только в копии.
   const primary = invoice
     ? or(
-        cmp("НомерВходящегоДокумента", "eq", odataString(invoice.number)),
+        contains("НомерВходящегоДокумента", invoice.number),
         contains("Комментарий", "ТОРГ-12 № " + invoice.number + " от " + invoice.date),
       )
     : undefined;

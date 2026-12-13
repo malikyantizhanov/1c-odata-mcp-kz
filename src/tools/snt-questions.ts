@@ -2,7 +2,8 @@ import { sameRef } from "../odata/guid.js";
 import { z } from "zod";
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
-import { and, buildQuery, cmp, odataGuid, odataString, or } from "../odata/query.js";
+import { fetchMatches } from "../odata/pagination.js";
+import { and, buildQuery, cmp, odataGuid, or, withTextFilter } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 
 export const sntAnswers = z
@@ -103,14 +104,6 @@ export async function catalogField(
         ? ["НомерДоговора"]
         : []),
   ];
-  const filter = and(
-    scope,
-    text
-      ? /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(text)
-        ? cmp("Ref_Key", "eq", odataGuid(text))
-        : or(...searchFields.map((field) => cmp(field, "eq", odataString(text))))
-      : undefined,
-  );
   const published = (await conn.available()).has(set);
   if (!published)
     throw new InputError(
@@ -119,12 +112,45 @@ export async function catalogField(
         " не опубликован. Для выбора значения нужна карточка из 1С.",
     );
   const selectable = (r: ODataEntity) => !r.DeletionMark && !r.IsFolder && eligible(r);
-  const page = (await conn.client.getCollection(set + buildQuery({ filter, top: 51 }))).value;
-  let rows = page.filter(selectable);
-  if (text && !rows.length)
-    rows = (await conn.client.getCollection(set + buildQuery({ filter: scope, top: 51 }))).value.filter(
-      selectable,
-    );
+  const byRef = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(text);
+  const lower = text.toLowerCase();
+  const matches = (r: ODataEntity) =>
+    byRef
+      ? sameRef(r.Ref_Key, text)
+      : searchFields.some(
+          (field) =>
+            String(r[field] ?? "")
+              .trim()
+              .toLowerCase() === lower,
+        );
+  // Подстрока в артикуле или номере может дать много соседних значений.
+  // Ограничиваем варианты для формы только после точного отбора.
+  const suggestions = async () =>
+    (await conn.client.getCollection(set + buildQuery({ filter: scope, top: 51 }))).value;
+  let rows: ODataEntity[];
+  if (text) {
+    const exact = await withTextFilter((term) => {
+      const keyFilter = byRef
+        ? cmp("Ref_Key", "eq", odataGuid(text))
+        : or(...searchFields.map((field) => term(field, text)));
+      return fetchMatches(
+        conn.client,
+        set,
+        { filter: and(scope, keyFilter) },
+        51,
+        (r) => selectable(r) && matches(r),
+      );
+    });
+    if (exact.length === 1) return exact[0];
+    rows = exact.length ? exact.slice(0, 51) : (await suggestions()).filter(selectable);
+  } else if (autoSingle && scope) {
+    rows = (await fetchMatches(conn.client, set, { filter: scope }, 51, selectable)).slice(0, 51);
+    if (rows.length === 1) return rows[0];
+  } else {
+    const page = await suggestions();
+    rows = page.filter(selectable);
+    if (autoSingle && rows.length === 1 && page.length < 51) return rows[0];
+  }
   if (!rows.length && whenEmpty) {
     whenEmpty();
     return undefined;
@@ -146,15 +172,6 @@ export async function catalogField(
         ? " · " + (r.Code || r.Ref_Key)
         : ""),
   }));
-  if (
-    rows.length === 1 &&
-    page.length < 51 &&
-    ((!text && autoSingle) ||
-      ["Ref_Key", ...searchFields]
-        .map((field) => rows[0]![field])
-        .some((v) => String(v).toLowerCase() === text.toLowerCase()))
-  )
-    return rows[0];
   const selected = form.field(key, label, options, (value) => options.some((o) => o.id === value));
   return rows.find((r) => sameRef(r.Ref_Key, selected));
 }

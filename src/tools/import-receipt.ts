@@ -6,7 +6,8 @@ import { receiptContractKey } from "../odata/write-journal.js";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { docDate, kzNow } from "../odata/kz-time.js";
-import { fetchAll, KEY_FILTER_BATCH } from "../odata/pagination.js";
+import { checkCatalogNames } from "../odata/catalog-names.js";
+import { fetchAll, fetchMatches, KEY_FILTER_BATCH } from "../odata/pagination.js";
 import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 import { createResultSchema } from "../schemas/output.js";
@@ -99,20 +100,19 @@ async function itemsByArticle(conn: Connection, articles: string[]) {
     byArticle = new Map<string, Row>();
   for (let i = 0; i < unique.length; i += KEY_FILTER_BATCH) {
     const keys = unique.slice(i, i + KEY_FILTER_BATCH);
-    const { rows, truncated } = await fetchAll(
+    const rows = await fetchMatches(
       conn.client,
       ITEM,
       {
         filter: and(
           "DeletionMark eq false",
           "IsFolder eq false",
-          or(...keys.map((a) => cmp("Артикул", "eq", odataString(a)))),
+          or(...keys.map((a) => contains("Артикул", a))),
         ),
       },
-      keys.length + 1,
-      keys.length + 1,
+      conn.behavior.pageSize,
+      (row) => keys.includes(stringOf(row.Артикул)),
     );
-    if (truncated) throw new InputError(`Артикулы в справочнике не уникальны. Сверьте: ${keys.join(", ")}.`);
     for (const item of rows) {
       const key = stringOf(item.Артикул);
       if (item.Услуга || item.IsFolder || item.DeletionMark)
@@ -243,14 +243,14 @@ function receiptScope(a: ReceiptInput) {
 const receiptMarker = (a: ReceiptInput) => "ТОРГ-12 № " + a.invoiceNumber + " от " + a.invoiceDate;
 
 async function receiptCandidates(conn: Connection, a: ReceiptInput) {
-  const { rows: matches, truncated } = await fetchAll(
+  const matches = await fetchMatches(
     conn.client,
     RECEIPT,
     {
       filter: and(
         receiptScope(a),
         or(
-          cmp("НомерВходящегоДокумента", "eq", odataString(a.invoiceNumber)),
+          contains("НомерВходящегоДокумента", a.invoiceNumber),
           cmp("СуммаДокумента", "eq", String(a.total)),
           contains("Комментарий", receiptMarker(a)),
         ),
@@ -271,9 +271,12 @@ async function receiptCandidates(conn: Connection, a: ReceiptInput) {
       ],
     },
     50,
-    conn.behavior.maxRows,
+    (r) =>
+      stringOf(r.НомерВходящегоДокумента) === a.invoiceNumber ||
+      Number(r.СуммаДокумента) === a.total ||
+      stringOf(r.Комментарий).toLowerCase().includes(receiptMarker(a).toLowerCase()),
   );
-  if (truncated)
+  if (matches.length >= conn.behavior.maxRows)
     throw new InputError("Не удалось полностью проверить дубли поступления. Уточните накладную.");
   return matches;
 }
@@ -515,14 +518,9 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
       CONTRACT,
       "receiptContract",
       "Какой договор поставщика соответствует номеру " + a.contractNumber + "?",
-      (r) =>
-        (!refOf(r.Организация_Key) || refOf(r.Организация_Key) === refOf(a.organizationRef)) &&
-        (!r.ВидДоговора || r.ВидДоговора === "СПоставщиком"),
+      (r) => contractMatches(r, a),
       true,
-      and(
-        cmp("Owner_Key", "eq", odataGuid(a.supplierRef)),
-        cmp("НомерДоговора", "eq", odataString(a.contractNumber)),
-      ),
+      and(cmp("Owner_Key", "eq", odataGuid(a.supplierRef)), contains("НомерДоговора", a.contractNumber)),
     );
     const warehouse = await catalogField(
       conn,
@@ -591,10 +589,7 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
       "Какой договор поставщика соответствует номеру " + a.contractNumber + " в ТОРГ-12?",
       (r) => contractMatches(r, a),
       true,
-      and(
-        cmp("Owner_Key", "eq", odataGuid(a.supplierRef)),
-        cmp("НомерДоговора", "eq", odataString(a.contractNumber)),
-      ),
+      and(cmp("Owner_Key", "eq", odataGuid(a.supplierRef)), contains("НомерДоговора", a.contractNumber)),
     );
     form.check();
     contract = match!;
@@ -719,27 +714,17 @@ async function prepareReceipt(conn: Connection, a: ReceiptInput) {
 }
 
 async function articleCandidates(conn: Connection, a: { article: string; name: string }) {
-  const found = await fetchAll(
-    conn.client,
-    ITEM,
-    {
-      filter: and(
-        "IsFolder eq false",
-        or(
-          cmp("Артикул", "eq", odataString(a.article)),
-          cmp("Code", "eq", odataString(a.article)),
-          cmp("Description", "eq", odataString(a.name)),
-          cmp("НаименованиеПолное", "eq", odataString(a.name)),
-        ),
-      ),
-    },
-    conn.behavior.pageSize,
-    conn.behavior.maxRows,
-  );
-  const candidates = found.rows.filter((r) => !r.DeletionMark);
-  if (found.truncated || candidates.length > 1)
+  const { matches: rows } = await checkCatalogNames(conn, ITEM, [a.name], {
+    fullName: true,
+    filter: "IsFolder eq false",
+    code: a.article,
+    article: a.article,
+    // Сверка копии после потери ответа требует всех согласованных реквизитов.
+    select: "*",
+  });
+  if (rows.filter((r) => !r.DeletionMark).length > 1)
     throw new InputError("Уточните карточку товара: по коду или наименованию найдено несколько позиций.");
-  return found;
+  return { rows };
 }
 
 export function registerImportReceiptTools(server: McpServer, ctx: ServerContext) {

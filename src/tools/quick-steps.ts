@@ -1,0 +1,86 @@
+import type { Connection } from "../context.js";
+import type { JournalEntry } from "../odata/write-journal.js";
+import { WriteReview, type OperationStep, type WriteReport } from "../odata/write-verification.js";
+import { fingerprintWriteInput } from "../odata/write-operation-context.js";
+import { InputError } from "../errors.js";
+
+type GroupResult = WriteReport & { status: string; operationSteps: OperationStep[] };
+
+/** У общего плана нет своего POST. После перезапуска проверяем все согласованные дочерние записи. */
+export async function groupStatus(
+  conn: Connection,
+  group: JournalEntry,
+  reconcile = true,
+): Promise<GroupResult> {
+  const operationSteps: OperationStep[] = [];
+  let found = false;
+  for (const step of group.operationSteps ?? []) {
+    const child = step.operationId && (await conn.client.operationEntry(step.operationId));
+    if (!child) {
+      operationSteps.push({ ...step, state: "outcome_unknown" });
+      continue;
+    }
+    const current: OperationStep = { ...step, state: child.state };
+    if (child.state === "succeeded") current.savedRef = child.result?.Ref_Key;
+    if (reconcile && child.refKey && (child.state === "outcome_unknown" || child.state === "executing")) {
+      const actual = await conn.client.readAssigned(child.entitySet, child.refKey).catch(() => undefined);
+      if (actual) {
+        await conn.client.reconcileOperation(child.operationId, actual);
+        found = true;
+        current.state = "succeeded";
+        current.savedRef = actual.Ref_Key;
+      }
+    }
+    operationSteps.push(current);
+  }
+  if (operationSteps.every((s) => s.state === "prepared")) return { status: "prepared", operationSteps };
+  const savedRef = [...operationSteps].reverse().find((s) => s.savedRef)?.savedRef;
+  if (operationSteps.every((s) => s.state === "succeeded" && s.savedRef))
+    return {
+      status: found ? "found_reconciled" : "succeeded",
+      ref: savedRef,
+      operationSteps,
+      ...(found ? { reconciled: true } : {}),
+    };
+  const unknown = operationSteps.find((s) => s.state === "executing" || s.state === "outcome_unknown");
+  if (!savedRef && !unknown && operationSteps.some((s) => s.state === "rejected"))
+    return { status: "rejected", operationSteps };
+  const outcome = unknown ? "outcome_unknown" : "incomplete";
+  return {
+    status: outcome,
+    outcome,
+    incomplete: true,
+    ...(savedRef ? { savedRef } : {}),
+    operationSteps,
+    problem: unknown
+      ? "Исход шага неизвестен. Проверьте write.operation.status с operationId " + unknown.operationId + "."
+      : "Выполнена часть плана. Сверьте сохранённые объекты в 1С.",
+  };
+}
+
+/** Итоговый документ не может скрыть незавершённый договор или номенклатуру. */
+export async function withGroupStatus<T>(
+  conn: Connection,
+  name: string,
+  input: { operationId?: string; confirm: boolean },
+  work: () => Promise<T>,
+): Promise<T> {
+  const { operationId } = input;
+  if (!input.confirm || !operationId) return work();
+  const group = await conn.client.operationEntry(operationId);
+  if (!group?.operationSteps?.[0]?.operationId) return work();
+  if (group.requestHash !== fingerprintWriteInput(name, input))
+    throw new InputError("Параметры отличаются от предпросмотра. Сверьте операцию перед повтором.");
+  const prior = await groupStatus(conn, group);
+  if (prior.incomplete) throw new WriteReview(prior, { operationId, replayed: true });
+  try {
+    return await work();
+  } catch (e) {
+    const state = await groupStatus(conn, group, false);
+    if (!state.incomplete) throw e;
+    throw new WriteReview(state, {
+      operationId,
+      ...(e instanceof WriteReview ? {} : { reason: (e as Error).message }),
+    });
+  }
+}

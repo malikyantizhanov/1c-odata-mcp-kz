@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ODataError, fromHttpStatus, isUniqueViolation } from "../src/odata/errors.js";
 import { withWriteOperation } from "../src/odata/write-operation-context.js";
-import { baseStore, BUYER, fake1C, type Row } from "./support/fake-1c.js";
+import { baseStore, BIN, BUYER, fake1C, type Row } from "./support/fake-1c.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -197,6 +197,67 @@ describe("создание по ключу предпросмотра", () => {
       expect(f.patches).toHaveLength(mode === "lost-main" ? 1 : 0);
     },
   );
+
+  it.each(["invoice", "sale"])("quick_%s сверяет договор по общему operationId", async (kind) => {
+    const setup = () => {
+      const store = baseStore();
+      store.Catalog_ДоговорыКонтрагентов = [];
+      store.Document_РеализацияТоваровУслуг = [];
+      return fake1C({ store, printOnCreate: false });
+    };
+    const f = setup();
+    const tool = "write.sales.quick_" + kind;
+    const args = {
+      buyer: BIN,
+      date: "2026-10-08",
+      lines: [{ name: "New service", kind: "service", quantity: 1, price: 47 }],
+    };
+    const preview = await f.call(tool, args);
+    const operationId = String(preview.structuredContent?.operationId);
+    const keys = async (db: ReturnType<typeof setup>) => {
+      const plan = await db.conn.client.operationEntry(operationId);
+      return Promise.all(
+        plan!.operationSteps!.map(async (s) => (await db.conn.client.operationEntry(s.operationId!))?.refKey),
+      );
+    };
+    const other = fake1C({ store: f.store, printOnCreate: false });
+    await other.call(tool, { ...args, operationId });
+    const assigned = await keys(f);
+    expect(new Set(assigned).size).toBe(3);
+    expect(await keys(other)).toEqual(assigned);
+    const http = vi.mocked(f.conn.client.request);
+    const perform = http.getMockImplementation()!;
+    let offline = false;
+    http.mockImplementation(async (...params) => {
+      if (!offline) {
+        const result = await perform(...params);
+        if (params[1] !== "POST") return result;
+        offline = true;
+      }
+      throw new ODataError({ kind: "timeout", message: "offline" });
+    });
+    const confirm = () => f.call(tool, { ...args, operationId, confirm: true });
+    const r = await confirm();
+    expect(r.isError).toBe(true);
+    expect(r.structuredContent).toMatchObject({ outcome: "outcome_unknown", incomplete: true, operationId });
+    expect(JSON.stringify(r.content)).not.toMatch(/ничего не создано/i);
+    offline = false;
+    for (const res of [await f.call("write.operation.status", { operationId }), await confirm()]) {
+      expect(res.isError).toBe(true);
+      expect(res.structuredContent).toMatchObject({
+        outcome: "incomplete",
+        incomplete: true,
+        savedRef: assigned[0],
+        operationSteps: [
+          { name: "contract", state: "succeeded" },
+          { state: "prepared" },
+          { state: "prepared" },
+        ],
+      });
+      expect(res.structuredContent).not.toHaveProperty("ref");
+    }
+    expect(f.posts.map((s) => s.set)).toEqual(["Catalog_ДоговорыКонтрагентов"]);
+  });
 
   it("копирование не обрезает время и продолжение комментария", async () => {
     const source = { Ref_Key: randomUUID(), Posted: false, Комментарий: "2026-11-10T11:00 первая партия" };

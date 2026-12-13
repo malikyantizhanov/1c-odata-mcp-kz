@@ -1,3 +1,5 @@
+import { withGroupStatus } from "./quick-steps.js";
+import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -682,6 +684,9 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
     await withWriteOperation(subOperationId(operationId, "act"), subRequestHash(requestHash, "act"), () =>
       conn.client.prepareCreate(set, payload),
     );
+    await conn.client.prepareGroup(operationId, requestHash, set, [
+      { name: "act", operationId: subOperationId(operationId, "act") },
+    ]);
   }
   const willCreate =
     conn.behavior.printOnCreate === false
@@ -729,6 +734,7 @@ export function registerQuickReconciliationTool(server: McpServer, ctx: ServerCo
           dryRun: z.boolean().optional(),
           ready: z.boolean().optional(),
           created: z.boolean().optional(),
+          ...writeReportFields,
           operationId: z.string().optional(),
         })
         .passthrough(),
@@ -736,7 +742,10 @@ export function registerQuickReconciliationTool(server: McpServer, ctx: ServerCo
     (args) =>
       guard(QUICK_RECONCILIATION_TOOL, async () => {
         const input = z.object(quickReconciliationInput).parse(args) as QuickInput;
-        return quickReconciliation(ctx.db(input.database), input);
+        const conn = ctx.db(input.database);
+        return withGroupStatus(conn, QUICK_RECONCILIATION_TOOL, input, () =>
+          quickReconciliation(conn, input),
+        );
       }),
   );
 }

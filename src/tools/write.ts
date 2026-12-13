@@ -1,6 +1,7 @@
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
 import { importEntities } from "./import-state.js";
+import { groupStatus } from "./quick-steps.js";
 import { pendingSteps, canRetryUnsent, importDifference, importFactFields } from "../odata/write-journal.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -1780,6 +1781,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           });
         }
         const common = { ...base, entitySet: entry.entitySet };
+        if (entry.operationSteps?.[0]?.operationId)
+          return ok({ ...common, ...(await groupStatus(conn, entry)) });
         const partial = pendingSteps(entry);
         if (entry.state === "succeeded" && partial)
           return ok({ ...common, ...partial, status: "incomplete" });

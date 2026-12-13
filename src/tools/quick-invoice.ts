@@ -1,3 +1,5 @@
+import { withGroupStatus } from "./quick-steps.js";
+import { writeReportFields } from "../schemas/output.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -24,7 +26,7 @@ import {
   type CounterpartyMatch,
 } from "../odata/fuzzy.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
-import { ODataError } from "../odata/errors.js";
+import { WriteReview } from "../odata/write-verification.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, dateField, guard, ok, organizationField } from "./_shared.js";
@@ -88,7 +90,7 @@ export function almatyNow(now = new Date()): { date: string; dateTime: string } 
 
 /** Id шага составной операции: детерминированный UUID (вариант RFC 4122, версия 8) из operationId и имени шага. */
 export function subOperationId(operationId: string, step: string): string {
-  const h = createHash("sha256").update(`${operationId}\n${step}`).digest("hex");
+  const h = createHash("sha256").update(`${operationId.toLowerCase()}\n${step}`).digest("hex");
   const variant = ((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
@@ -1264,16 +1266,20 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
           conn.client.create<ODataEntity>(s.entitySet, s.payload),
         );
       } catch (e) {
+        if (e instanceof WriteReview) throw e;
         const done = created.length
-          ? `Уже создано: ${created.map((c) => `${String(c["type"])} (ref ${String(c["ref"])})`).join("; ")}.`
-          : "Этим вызовом ничего не создано.";
-        const unknown = e instanceof ODataError && e.kind === "unknown";
+          ? "Уже создано: " +
+            created.map((c) => String(c.type) + " (ref " + String(c.ref) + ")").join(", ") +
+            "."
+          : "";
         throw new InputError(
-          `Шаг «${s.label}» не выполнен: ${(e as Error).message} ${done} ` +
-            (unknown
-              ? `Исход шага неизвестен: сверьте его write.operation.status с operationId ${id} — если объект в 1С есть, ` +
-                `повтор с operationId ${opId} продолжит с места сбоя без дубликатов.`
-              : `Исправьте причину и сделайте новый план (confirm=false): уже созданное он найдёт в базе и не создаст повторно.`),
+          "Шаг «" +
+            s.label +
+            "» не выполнен. " +
+            (e as Error).message +
+            " " +
+            done +
+            " Сверьте операцию, прежде чем составлять новый план.",
         );
       }
       const ref = str(entity["Ref_Key"]);
@@ -1338,7 +1344,16 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
       if (s.step !== "invoice") assigned.set(s.step, await prepare(s));
   }
   const steps = createSteps(plan, assigned, input);
-  if (!blocked) await prepare(steps[steps.length - 1]!);
+  if (!blocked) {
+    const last = steps[steps.length - 1]!;
+    await prepare(last);
+    await conn.client.prepareGroup(
+      opId,
+      requestHash,
+      last.entitySet,
+      steps.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
+    );
+  }
   const pdf = conn.behavior.printOnCreate === false ? "" : " + PDF";
   const willCreate = steps.map((s) =>
     s.step === "invoice" ? `Счёт на оплату покупателю (без проведения)${pdf}` : s.label,
@@ -1395,6 +1410,7 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext):
           dryRun: z.boolean().optional(),
           ready: z.boolean().optional(),
           created: z.boolean().optional(),
+          ...writeReportFields,
           operationId: z.string().optional(),
         })
         .passthrough(),
@@ -1403,7 +1419,8 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext):
       guard(QUICK_INVOICE_TOOL, async () => {
         // Значения по умолчанию (quantity, kind, sumIncludesVat…) — и при вызове в обход валидации SDK.
         const input = z.object(quickInvoiceInput).parse(args) as QuickInput;
-        return quickInvoice(ctx.db(input.database), input);
+        const conn = ctx.db(input.database);
+        return withGroupStatus(conn, QUICK_INVOICE_TOOL, input, () => quickInvoice(conn, input));
       }),
   );
 }

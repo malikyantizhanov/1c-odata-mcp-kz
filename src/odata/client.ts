@@ -13,7 +13,7 @@ import {
   writeOutcomeUnknown,
 } from "./errors.js";
 import { notWritableMessage, readOnlyMessage } from "../write-status.js";
-import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.js";
+import type { ODataCollection, ODataEntity } from "../types/odata.js";
 import {
   currentCreateGuard,
   currentWriteOperationId,
@@ -87,7 +87,7 @@ export class ODataClient {
       basis: ODataEntity,
       actual: ODataEntity,
     ) => Promise<ImportBasisState>,
-    private readonly metadata?: () => Promise<MetadataMap>,
+    private readonly dateTimeFields?: (entitySet: string) => Promise<string[]>,
   ) {
     const token = Buffer.from(`${conn.username}:${conn.password}`).toString("base64");
     this.authHeader = `Basic ${token}`;
@@ -426,10 +426,10 @@ export class ODataClient {
     const requestHash = currentWriteRequestHash();
     if (!operationId || !requestHash)
       throw new Error("Для предпросмотра записи отсутствуют operationId и отпечаток запроса.");
-    const meta = withRefKey && this.metadata ? (await this.metadata()).entities.get(entitySet) : undefined;
-    const dateFields = meta?.properties
-      .filter((p) => p.type === "Edm.DateTime" && Object.hasOwn(payload, p.name))
-      .map((p) => p.name);
+    const dateFields =
+      withRefKey && this.dateTimeFields
+        ? (await this.dateTimeFields(entitySet)).filter((name) => Object.hasOwn(payload, name))
+        : undefined;
     await this.writeJournal.prepare(
       operationId,
       entitySet,
@@ -439,6 +439,26 @@ export class ODataClient {
       edvsCatalog,
       dateFields,
       steps?.map((name) => ({ name, state: "prepared" })),
+    );
+  }
+
+  /** План с дочерними operationId. Статус вычисляется по их журналам без повторной отправки. */
+  async prepareGroup(
+    operationId: string,
+    requestHash: string,
+    entitySet: string,
+    steps: { name: string; operationId: string }[],
+  ) {
+    if (this.behavior.readOnly || !this.conn.writable) return;
+    await this.writeJournal.prepare(
+      operationId,
+      entitySet,
+      { steps },
+      requestHash,
+      undefined,
+      undefined,
+      [],
+      steps.map((step) => ({ ...step, state: "prepared" })),
     );
   }
 

@@ -1,3 +1,5 @@
+import { withGroupStatus } from "./quick-steps.js";
+import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -5,7 +7,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
-import { ODataError } from "../odata/errors.js";
+
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
@@ -639,21 +641,10 @@ export async function taxInvoiceFromSale(
             "только-чтение). Ничего не создано — выполните новый план.",
         );
       const fitted = await fitToMetadata(conn, INVOICE_OUT, plan.payload, plan.notes);
-      try {
-        const created = await withWriteOperation(id, hash, () =>
-          conn.client.create<ODataEntity>(INVOICE_OUT, fitted),
-        );
-        ref = str(created["Ref_Key"]);
-      } catch (e) {
-        const unknown = e instanceof ODataError && e.kind === "unknown";
-        throw new InputError(
-          `Счёт-фактура не создан: ${(e as Error).message} ` +
-            (unknown
-              ? `Исход неизвестен: сверьте write.operation.status с operationId ${id} — повтор с тем же operationId ` +
-                "дубликата не создаст."
-              : "Исправьте причину и сделайте новый план."),
-        );
-      }
+      const created = await withWriteOperation(id, hash, () =>
+        conn.client.create<ODataEntity>(INVOICE_OUT, fitted),
+      );
+      ref = str(created["Ref_Key"]);
       replayed = false;
     }
     const doc = await conn.client
@@ -701,6 +692,9 @@ export async function taxInvoiceFromSale(
       subRequestHash(requestHash, "taxInvoice"),
       () => conn.client.prepareCreate(INVOICE_OUT, fitted),
     );
+  await conn.client.prepareGroup(opId, requestHash, INVOICE_OUT, [
+    { name: "taxInvoice", operationId: subOperationId(opId, "taxInvoice") },
+  ]);
   return ok({
     dryRun: true,
     ready: true,
@@ -740,6 +734,7 @@ export function registerTaxInvoiceFromSaleTool(server: McpServer, ctx: ServerCon
           dryRun: z.boolean().optional(),
           ready: z.boolean().optional(),
           created: z.boolean().optional(),
+          ...writeReportFields,
           operationId: z.string().optional(),
         })
         .passthrough(),
@@ -747,7 +742,10 @@ export function registerTaxInvoiceFromSaleTool(server: McpServer, ctx: ServerCon
     (args) =>
       guard(TAX_INVOICE_FROM_SALE_TOOL, async () => {
         const input = z.object(taxInvoiceFromSaleInput).parse(args) as TaxInvoiceFromSaleInput;
-        return taxInvoiceFromSale(ctx.db(input.database), input);
+        const conn = ctx.db(input.database);
+        return withGroupStatus(conn, TAX_INVOICE_FROM_SALE_TOOL, input, () =>
+          taxInvoiceFromSale(conn, input),
+        );
       }),
   );
 }

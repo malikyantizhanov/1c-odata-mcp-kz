@@ -43,8 +43,13 @@ export class Connection {
         const { verifyImportSource } = await import("./tools/snt-import.js");
         return verifyImportSource(this, basis, actual);
       },
-      () => this.getMetadata(),
+      (entitySet) => this.dateTimeFields(entitySet),
     );
+  }
+
+  async dateTimeFields(entitySet: string): Promise<string[]> {
+    const entity = (await this.getMetadata()).entities.get(entitySet);
+    return entity?.properties.filter((p) => p.type === "Edm.DateTime").map((p) => p.name) ?? [];
   }
 
   getMetadata(): Promise<MetadataMap> {

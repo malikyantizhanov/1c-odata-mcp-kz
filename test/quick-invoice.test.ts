@@ -333,7 +333,7 @@ describe("quick_invoice: создание (confirm=true)", () => {
     expect(failed.isError).toBe(true);
     const text = errText(failed);
     expect(text).toMatch(/Счёт на оплату покупателю/);
-    expect(text).toMatch(/Уже создано: Договор «Договор б\/н» \(ref [0-9a-f-]{36}\); Услуга «Аудит»/);
+    expect(text).toMatch(/Уже создано: Договор «Договор б\/н» \(ref [0-9a-f-]{36}\), Услуга «Аудит»/);
     expect(text).toMatch(/новый план/);
     expect(f.posts.map((p) => p.set)).toEqual(["Catalog_ДоговорыКонтрагентов", "Catalog_Номенклатура"]);
 
@@ -364,7 +364,11 @@ describe("quick_invoice: создание (confirm=true)", () => {
     );
     const failed = await f.quick({ ...TRADESPACE, confirm: true, operationId: plan["operationId"] });
     expect(errText(failed)).toContain(subOperationId(plan["operationId"], "contract"));
-    expect(errText(failed)).toMatch(/Этим вызовом ничего не создано/);
+    expect(errText(failed)).not.toMatch(/ничего не создано/i);
+    expect(failed.structuredContent).toMatchObject({
+      outcome: "outcome_unknown",
+      operationId: plan.operationId,
+    });
   });
 
   it("запись выключена для базы — confirm отклоняется до обращения к 1С", async () => {

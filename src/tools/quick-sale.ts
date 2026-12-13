@@ -1,3 +1,5 @@
+import { withGroupStatus } from "./quick-steps.js";
+import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -9,7 +11,7 @@ import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, contains, odataGuid } from "../odata/query.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
-import { ODataError } from "../odata/errors.js";
+import { WriteReview } from "../odata/write-verification.js";
 import type { ODataEntity } from "../types/odata.js";
 import type { ContractAutoSelected } from "../odata/contracts.js";
 import type { CounterpartyMatch } from "../odata/fuzzy.js";
@@ -1054,8 +1056,6 @@ async function finish(
 
 export async function quickSale(conn: Connection, input: QuickSaleInput): Promise<CallToolResult> {
   const started = Date.now();
-  // printOnCreate=false: PDF при создании не печатается (см. Behavior.printOnCreate)
-  if (conn.behavior.printOnCreate === false) input = { ...input, print: "none" };
   if (!(await isKazakhstan(conn)))
     throw new InputError("write.sales.quick_sale работает с казахстанской базой (БИН/ИИН, тенге, НДС РК).");
   // outputDir проверяется до записи.
@@ -1115,16 +1115,20 @@ export async function quickSale(conn: Connection, input: QuickSaleInput): Promis
           conn.client.create<ODataEntity>(s.entitySet, s.payload),
         );
       } catch (e) {
+        if (e instanceof WriteReview) throw e;
         const done = created.length
-          ? `Уже создано: ${created.map((c) => `${String(c["type"])} (ref ${String(c["ref"])})`).join("; ")}.`
-          : "Этим вызовом ничего не создано.";
-        const unknown = e instanceof ODataError && e.kind === "unknown";
+          ? "Уже создано: " +
+            created.map((c) => String(c.type) + " (ref " + String(c.ref) + ")").join(", ") +
+            "."
+          : "";
         throw new InputError(
-          `Шаг «${s.label}» не выполнен: ${(e as Error).message} ${done} ` +
-            (unknown
-              ? `Исход шага неизвестен: сверьте его write.operation.status с operationId ${id} — если объект в 1С есть, ` +
-                `повтор с operationId ${opId} продолжит с места сбоя без дубликатов.`
-              : "Исправьте причину и сделайте новый план (confirm=false): уже созданное он найдёт в базе и не создаст повторно."),
+          "Шаг «" +
+            s.label +
+            "» не выполнен. " +
+            (e as Error).message +
+            " " +
+            done +
+            " Сверьте операцию, прежде чем составлять новый план.",
         );
       }
       const ref = str(entity["Ref_Key"]);
@@ -1184,7 +1188,16 @@ export async function quickSale(conn: Connection, input: QuickSaleInput): Promis
   if (!blocked)
     for (const s of steps(plan, assigned)) if (s.step !== "sale") assigned.set(s.step, await prepare(s));
   const all = steps(plan, assigned);
-  if (!blocked) await prepare(all[all.length - 1]!);
+  if (!blocked) {
+    const last = all[all.length - 1]!;
+    await prepare(last);
+    await conn.client.prepareGroup(
+      opId,
+      requestHash,
+      last.entitySet,
+      all.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
+    );
+  }
   const forms =
     input.print === "none"
       ? ""
@@ -1246,6 +1259,7 @@ export function registerQuickSaleTool(server: McpServer, ctx: ServerContext): vo
           dryRun: z.boolean().optional(),
           ready: z.boolean().optional(),
           created: z.boolean().optional(),
+          ...writeReportFields,
           operationId: z.string().optional(),
         })
         .passthrough(),
@@ -1253,7 +1267,9 @@ export function registerQuickSaleTool(server: McpServer, ctx: ServerContext): vo
     (args) =>
       guard(QUICK_SALE_TOOL, async () => {
         const input = z.object(quickSaleInput).parse(args) as QuickSaleInput;
-        return quickSale(ctx.db(input.database), input);
+        const conn = ctx.db(input.database);
+        if (conn.behavior.printOnCreate === false) input.print = "none";
+        return withGroupStatus(conn, QUICK_SALE_TOOL, input, () => quickSale(conn, input));
       }),
   );
 }

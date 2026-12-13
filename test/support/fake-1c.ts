@@ -570,15 +570,7 @@ export function fake1C(
   const props = (set: string) => ({
     entitySet: set.split("/")[0]!,
     class: docClass(set.split("/")[0]!),
-    properties: [
-      ...new Set([
-        ...(set.startsWith("Document_") &&
-        (store.ChartOfAccounts_Хозрасчетный || set === "Document_АктСверкиВзаиморасчетов")
-          ? ["Date"]
-          : []),
-        ...(store[set] ?? []).flatMap((r) => Object.keys(r)),
-      ]),
-    ].map((name) => ({
+    properties: [...new Set((store[set] ?? []).flatMap((r) => Object.keys(r)))].map((name) => ({
       name,
       ...(name === "Date" || name.startsWith("Дата") ? { type: "Edm.DateTime" } : {}),
     })),
@@ -628,6 +620,18 @@ export function fake1C(
     ...Object.entries(opts.entities ?? {}),
   ]);
   vi.spyOn(conn, "getMetadata").mockResolvedValue({ entities } as never);
+  // Пустая тестовая коллекция не даёт образца для props(). Стандартная Date документа
+  // известна и в таком случае. Явный тип поля в метаданных всегда приоритетнее.
+  const dates = conn.dateTimeFields.bind(conn);
+  vi.spyOn(conn, "dateTimeFields").mockImplementation(async (set) => {
+    const fields = await dates(set);
+    if (
+      set.startsWith("Document_") &&
+      !entities.get(set)?.properties.some((p) => p.name === "Date" && p.type)
+    )
+      fields.push("Date");
+    return fields;
+  });
   // Bound-действия Post/Unpost идут сырым fetch (client.actionRaw → send), мимо мока request — эмулируем здесь:
   // переворачиваем Posted у строки и отвечаем 200, как провела бы 1С.
   const initialVersion = Buffer.alloc(8).toString("base64");

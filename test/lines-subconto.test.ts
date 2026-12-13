@@ -157,7 +157,7 @@ function setup() {
       ChartOfAccounts_Налоговый: { properties: [{ name: "Ref_Key" }, { name: "Code" }] },
       Document_ПоступлениеТоваровУслуг: {
         properties: [
-          ...docProps.map((name) => ({ name, type: "Edm.String" })),
+          ...docProps.map((name) => ({ name, type: name === "Date" ? "Edm.DateTime" : "Edm.String" })),
           { name: "Услуги", type: `Collection(${TYPE(ROW)}_RowType)` },
           { name: "Товары", type: `Collection(${TYPE("Document_ПоступлениеТоваровУслуг_Товары")}_RowType)` },
         ],
@@ -226,6 +226,57 @@ describe("update_document_lines: analytics (точечная правка сущ
       }
     },
   );
+
+  it.each([true, false])(
+    "другой журнал проверяет содержимое показанной строки, изменена = %s",
+    async (changed) => {
+      const a = setup();
+      const doc = a.store[ES]![0]!;
+      const row = (doc.Услуги as Row[])[0]!;
+      doc.Услуги = [
+        { ...row, LineNumber: 1, Содержание: "A" },
+        { ...row, LineNumber: 2, Содержание: "B" },
+      ];
+      const input = { entitySet: ES, ref: DOC, analytics: [{ lineNumber: 1, costArticle: "104" }] };
+      const operationId = (await a.call(UPD, input)).structuredContent!.operationId;
+      if (changed) {
+        doc.Услуги = (doc.Услуги as Row[]).reverse().map((r, i) => ({ ...r, LineNumber: i + 1 }));
+        doc.DataVersion = "AAAAAAAAAAE=";
+      }
+      const b = fake1C({
+        store: a.store,
+        entities: Object.fromEntries((await a.conn.getMetadata()).entities),
+      });
+      const again = await b.call(UPD, { ...input, operationId });
+      const result = await b.call(UPD, { ...input, operationId, confirm: true });
+      if (changed) {
+        expect(again.isError).toBe(true);
+        expect(result.isError).toBe(true);
+        expect(b.patches).toHaveLength(0);
+      } else {
+        expect(again.structuredContent?.operationId).toBe(operationId);
+        expect(result.isError, text(result)).toBeFalsy();
+        expect(b.patches[0]!.body.Услуги).toMatchObject([
+          { Содержание: "A", СубконтоЗатратБУ1: ART_LOAN },
+          { Содержание: "B" },
+        ]);
+      }
+    },
+  );
+
+  it.each([true, false])("старый протокол аналитики разрешён = %s", async (enabled) => {
+    const f = setup();
+    f.conn.behavior.legacyEditConfirm = enabled;
+    const result = await f.call(UPD, {
+      entitySet: ES,
+      ref: DOC,
+      analytics: [{ lineNumber: 1, costArticle: "104" }],
+      confirm: true,
+    });
+    expect(f.patches).toHaveLength(enabled ? 1 : 0);
+    if (enabled) expect(result.structuredContent?.outcome).toBe("applied");
+    else expect(result.isError).toBe(true);
+  });
 
   it("правит одну строку в полном снимке и замечает чужую запись во время подбора аналитики", async () => {
     const f = setup();

@@ -1,12 +1,57 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
+import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
 
 interface WriteOperationContext {
   beforeCreate?: () => Promise<ODataEntity | undefined>;
   operationId: string;
   requestHash: string;
+}
+
+// У нового ID создания первые 32 бита — время предпросмотра с точностью OData до секунды.
+// Остальные 90 случайных бит отличают две команды даже для одинаковых аргументов.
+export function newCreateId() {
+  const seconds = Math.floor(new Date().getTime() / 1000)
+    .toString(16)
+    .padStart(8, "0");
+  const uuid = randomUUID();
+  return seconds + uuid.slice(8, 14) + "8" + uuid.slice(15);
+}
+
+const clock = new AsyncLocalStorage<number>();
+
+export function withPreviewClock<T>(operationId: string, work: () => Promise<T>) {
+  if (operationId[14] !== "8") return work();
+  return clock.run(parseInt(operationId.slice(0, 8), 16) * 1000, work);
+}
+
+export function previewDate(): Date {
+  const value = clock.getStore();
+  return value === undefined ? new Date() : new Date(value);
+}
+
+const editPreview = new AsyncLocalStorage<{ supplied: boolean }>();
+
+export function withEditPreview<T>(supplied: boolean, work: () => Promise<T>) {
+  return editPreview.run({ supplied }, work);
+}
+
+/** В UUID правки — 48 случайных бит и 74 бита отпечатка. Это привязка к снимку, не авторизация. */
+export function bindEditPreview(baseUrl: string, entitySet: string, key: object) {
+  const edit = editPreview.getStore();
+  const context = operationContext.getStore();
+  if (!edit || !context) return;
+  const nonce = context.operationId.slice(0, 13).toLowerCase();
+  const hash = createHash("sha256")
+    .update(JSON.stringify([nonce, baseUrl.replace(/\/+$/, ""), entitySet, context.requestHash, key]))
+    .digest("hex");
+  const variant = (8 | (parseInt(hash[3]!, 16) & 3)).toString(16);
+  const id = nonce + "-8" + hash.slice(0, 3) + "-" + variant + hash.slice(4, 7) + "-" + hash.slice(7, 19);
+  if (edit.supplied && context.operationId.toLowerCase() !== id)
+    throw new InputError("Снимок правки не совпадает с operationId. Выполните новый предпросмотр.");
+  context.operationId = id;
 }
 
 const operationContext = new AsyncLocalStorage<WriteOperationContext>();

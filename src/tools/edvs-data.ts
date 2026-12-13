@@ -310,7 +310,8 @@ async function availableBalances(
   ids: string[],
   date: string,
 ): Promise<Row[]> {
-  const now = kzNow().dateTime;
+  // Дата документа взята из плана, а остатки должны учитывать расход после предпросмотра.
+  const now = kzNow(new Date()).dateTime;
   const atDate = readBalances(conn, org, wh, ids, date);
   const [dated, current] = await Promise.all([
     atDate,

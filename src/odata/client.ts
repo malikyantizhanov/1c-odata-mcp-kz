@@ -17,6 +17,7 @@ import { notWritableMessage, readOnlyMessage } from "../write-status.js";
 import type { ODataCollection, ODataEntity } from "../types/odata.js";
 import {
   currentCreateGuard,
+  bindEditPreview,
   currentWriteOperationId,
   currentWriteRequestHash,
 } from "./write-operation-context.js";
@@ -432,6 +433,7 @@ export class ODataClient {
   ): Promise<void> {
     // Предпросмотр при выключенной записи ничего не пишет на диск (READ_ONLY=true или база без writable).
     if (this.behavior.readOnly || !this.conn.writable) return;
+    if (!withRefKey) bindEditPreview(this.conn.baseUrl, entitySet, payload);
     const operationId = currentWriteOperationId();
     const requestHash = currentWriteRequestHash();
     if (!operationId || !requestHash)

@@ -7,7 +7,14 @@ import { preflightTool } from "../tools/capabilities.js";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
 import { createResultSchema } from "../schemas/output.js";
-import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
+import {
+  currentWriteOperationId,
+  fingerprintWriteInput,
+  newCreateId,
+  withPreviewClock,
+  withEditPreview,
+  withWriteOperation,
+} from "../odata/write-operation-context.js";
 import { ANY_ENTITY_PARAMS, DOCUMENT_ENTITY_PARAMS, normalizeToolArgs } from "../odata/entity-name.js";
 import { registerMetaTools } from "../tools/meta.js";
 import { readDocumentCard } from "../tools/preview-view.js";
@@ -65,7 +72,7 @@ const INSTRUCTIONS =
   "сначала показывайте пользователю, что будет создано/изменено, и выполняйте запись " +
   "только после явного согласия (confirm=true). У инструментов есть параметр database " +
   "(см. read.system.list_databases) и organization (см. read.system.list_organizations). " +
-  "Если предпросмотр вернул operationId, передайте его при подтверждении с прежними аргументами. " +
+  "Сохраните operationId предпросмотра и передайте его без изменений при подтверждении с прежними аргументами. " +
   "При конфликте, неполной записи или неизвестном исходе остановитесь и проверьте write.operation.status " +
   "с прежним operationId. Не создавайте новую операцию вслепую. " +
   "Ответы — в читаемом виде (TOON, первой строкой «# <что это>»): понятные английские поля, у каждой ссылки " +
@@ -202,7 +209,21 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         }
         return fail("Сначала выполните dry-run. При confirm=true передайте operationId из его результата.");
       }
-      const token = operationId ?? randomUUID();
+      const token = operationId ?? (isCreateTool ? newCreateId() : randomUUID());
+      if (isCreateTool && operationId && !args.confirm && operationId[14] !== "8") {
+        const known = await guard(name, async () => {
+          const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
+          return (await conn.client.operationEntry(operationId))
+            ? ok({})
+            : ok({
+                operationId,
+                outcome: "outcome_unknown",
+                problem:
+                  "Для старого operationId нужен исходный журнал. Сверьте ранее назначенную ссылку до новой записи.",
+              });
+        });
+        if (known.isError) return known;
+      }
       const requestHash = fingerprintWriteInput(name, args as Record<string, unknown>);
       // Повтор уже подтверждённой операции: ответ из журнала — до того, как инструмент заново
       // прочитает 1С (иначе правка строк применилась бы к уже изменённому документу).
@@ -271,11 +292,19 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         if (replay) return replay;
       }
       return withWriteOperation(token, requestHash, async () => {
-        const result = await cb(args, extra);
+        const invoke = () => cb(args, extra);
+        const result = await (isCreateTool
+          ? withPreviewClock(token, invoke)
+          : args.confirm
+            ? invoke()
+            : withEditPreview(!!operationId, invoke));
         if (!result?.structuredContent || typeof result.structuredContent !== "object") return result;
         if (result.structuredContent.ready === false && Array.isArray(result.structuredContent.questions))
           return result;
-        const structuredContent = { ...result.structuredContent, operationId: token };
+        const structuredContent = {
+          ...result.structuredContent,
+          operationId: currentWriteOperationId() ?? token,
+        };
         if (result.isError) return { ...result, structuredContent };
         const content = result.content.map((item) =>
           item.type === "text" ? { ...item, text: JSON.stringify(structuredContent) } : item,

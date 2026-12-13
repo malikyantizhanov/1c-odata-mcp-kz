@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -92,7 +93,6 @@ export const TRANSFER_BASIS: Readonly<Record<string, { entitySet: string; table:
   ep: { entitySet: EP, table: "ИсчисленныйЕП", field: "СуммаПлатежа" },
 };
 
-const guidOf = (v: string) => v.trim().replace(/[{}']/g, "");
 const fmt = (c: number) => fromCents(c).toLocaleString("ru-RU", { minimumFractionDigits: 2 });
 
 async function personNames(conn: Connection, refs: Iterable<string>): Promise<Map<string, string>> {
@@ -378,7 +378,7 @@ export function registerPayrollWriteTools(server: McpServer, ctx: ServerContext)
             throw new InputError(
               "Основание должно быть проведённым и не помеченным на удаление (суммы — результат 1С).",
             );
-          if (realRef(basis["Организация_Key"]) && basis["Организация_Key"] !== org.ref)
+          if (realRef(basis["Организация_Key"]) && !sameRef(basis["Организация_Key"], org.ref))
             throw new InputError("Основание другой организации.");
           month ??= monthStart(String(basis["ПериодРегистрации"] ?? ""));
           const only = a.personRefs?.length ? new Set(a.personRefs.map(guidOf)) : undefined;

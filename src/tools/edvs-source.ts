@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
@@ -29,7 +30,7 @@ export class InvalidEdvsSource extends InputError {}
 export function requireSource(source: Row, wanted: Row) {
   if (
     source.DeletionMark ||
-    Object.keys(wanted).some((k) => k !== "Description" && str(source[k]) !== str(wanted[k]))
+    Object.keys(wanted).some((k) => k !== "Description" && !sameRef(str(source[k]), str(wanted[k])))
   )
     throw new InvalidEdvsSource(
       "Источник изделия в 1С расходится с реквизитами ЭДВС. Проверьте партию изделия.",
@@ -44,7 +45,7 @@ export function describe(doc: Row) {
 
 export function unique(docs: Row[], ownRef?: string) {
   if (docs.length > 1) {
-    const own = docs.find((doc) => ownRef && doc.Ref_Key === ownRef && doc.Posted === false);
+    const own = docs.find((doc) => ownRef && sameRef(doc.Ref_Key, ownRef) && doc.Posted === false);
     const instruction = own
       ? " Пометьте на удаление созданный агентом черновик " + describe(own) + " (ссылка " + ownRef + ")."
       : " Сверьте документы в 1С перед выбором дубля.";
@@ -153,10 +154,10 @@ export async function draftStatus(conn: Connection, entry: JournalEntry) {
       await existingEdvs(conn, str(doc.Организация_Key), str(doc.ДокументОснование)),
       entry.refKey,
     );
-    if (visible?.Ref_Key !== key || doc.DeletionMark)
+    if (!sameRef(visible?.Ref_Key, key) || doc.DeletionMark)
       throw new InputError("ЭДВС больше не найден среди действующих документов основания.");
     await linkedSource(conn, doc);
-    if (entry.edvsCatalog && doc.Ref_Key === entry.refKey) {
+    if (entry.edvsCatalog && sameRef(doc.Ref_Key, entry.refKey)) {
       const warning = catalogWarning(
         await inspectCatalog(conn, entry.edvsCatalog),
         entry.operationId,

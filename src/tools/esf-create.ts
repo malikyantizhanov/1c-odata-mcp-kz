@@ -1,3 +1,4 @@
+import { guidOf, sameRef as same } from "../odata/guid.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -42,9 +43,7 @@ const INVOICE_OUT = "Document_СчетФактураВыданный";
 const SALE = "Document_РеализацияТоваровУслуг";
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
-const guidOf = (s: string) => s.replace(/[{}']/g, "").toLowerCase();
 const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
-const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 const typeOf = (t: unknown) => String(t ?? "").replace(/^StandardODATA\./, "");
 const money = (v: unknown) => Math.round(Number(v ?? 0) * 100) / 100;
 const str = (v: unknown) => (v === undefined || v === null ? "" : String(v).trim());

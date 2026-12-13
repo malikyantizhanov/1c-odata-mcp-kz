@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import { wrapExecution } from "../odata/write-operation-context.js";
 import type { CallToolResult as ReceiptResult } from "@modelcontextprotocol/sdk/types.js";
 import { WriteReview } from "../odata/write-verification.js";
@@ -150,7 +151,7 @@ async function linkedSnts(
       const shared = [...previousItems].filter((key) => currentItems.has(key)).length;
       const sameItems = shared === previousItems.size && shared === currentItems.size;
       const sameDayContract =
-        r.ДоговорКонтрагента_Key === doc.ДоговорКонтрагента_Key &&
+        sameRef(r.ДоговорКонтрагента_Key, doc.ДоговорКонтрагента_Key) &&
         stringOf(r.Date).slice(0, 10) === stringOf(doc.Date).slice(0, 10);
       if (!shared || !(sameItems || sameDayContract || pending.has(refOf(r.Ref_Key)))) continue;
       uncertain.set(refOf(r.Ref_Key), r);
@@ -284,7 +285,7 @@ async function recipientOf(
       r.ВидВвоза === "Импорт" &&
       r.Направление === "Исходящий" &&
       SAMPLE_STATUSES.has(stringOf(r.Статус)) &&
-      r.Ref_Key !== snt.Ref_Key;
+      !sameRef(r.Ref_Key, snt.Ref_Key);
     let count = 0;
     const { rows } = await fetchAll(
       conn.client,
@@ -750,7 +751,7 @@ export async function prepareImportSnt(
   );
   const terms =
     sameTerms &&
-    (sameTerms.Ref_Key === sample.Ref_Key
+    (sameRef(sameTerms.Ref_Key, sample.Ref_Key)
       ? sample
       : await getDoc(conn, SNT, String(sameTerms.Ref_Key), "СНТ по договору"));
   const physical = requiredRef(receipt.Склад_Key, "склад поступления");
@@ -764,7 +765,7 @@ export async function prepareImportSnt(
   const deliveryNotes: string[] = [];
   if (!options.warehouseSampleRef && locations.size === 1) {
     const latest = recentLocations[0]!;
-    if (latest.Ref_Key !== sample.Ref_Key)
+    if (!sameRef(latest.Ref_Key, sample.Ref_Key))
       delivery = await getDoc(conn, SNT, String(latest.Ref_Key), "СНТ по адресу получателя");
     deliveryNotes.push(
       "В последних СНТ организации один адрес получателя. Виртуальный склад и адрес доставки взяты из этих СНТ — проверьте получателя перед отправкой.",
@@ -811,10 +812,9 @@ export async function prepareImportSnt(
             .map((r) => label(r) + " " + r.АдресДоставки + " (" + r.Ref_Key + ")")
             .join(", "),
       );
-    delivery =
-      selected.Ref_Key === sample.Ref_Key
-        ? sample
-        : await getDoc(conn, SNT, String(selected.Ref_Key), "СНТ по складу поступления");
+    delivery = sameRef(selected.Ref_Key, sample.Ref_Key)
+      ? sample
+      : await getDoc(conn, SNT, String(selected.Ref_Key), "СНТ по складу поступления");
   }
   const addressAnswer = form?.answers["snt.deliveryAddress"];
   const changedAddress =
@@ -1029,8 +1029,8 @@ function verifyContents(doc: Row, snt: Row) {
   if (
     goodsSignature(rowsOf(doc, "Товары"), "Номенклатура_Key") !== goodsSignature(goods, "Товар") ||
     rowsOf(snt, "Товары").length ||
-    snt.ДоговорПоставки_Key !== doc.ДоговорКонтрагента_Key ||
-    snt.Валюта_Key !== doc.ВалютаДокумента_Key ||
+    !sameRef(snt.ДоговорПоставки_Key, doc.ДоговорКонтрагента_Key) ||
+    !sameRef(snt.Валюта_Key, doc.ВалютаДокумента_Key) ||
     snt.ВалютаКод !== "RUB" ||
     Number(snt.КурсВалюты) !== Number(doc.КурсВзаиморасчетов) ||
     Number(doc.КратностьВзаиморасчетов) !== 1
@@ -1298,8 +1298,8 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
                 refOf(r.Ref_Key) === refOf(a.comparisonRef) &&
                 refOf(r.ДокументОснование) === refOf(doc.Ref_Key) &&
                 r.ВидОперации === "Ввоз" &&
-                r.Организация_Key === doc.Организация_Key &&
-                r.Контрагент_Key === doc.Контрагент_Key,
+                sameRef(r.Организация_Key, doc.Организация_Key) &&
+                sameRef(r.Контрагент_Key, doc.Контрагент_Key),
             )
           : undefined;
         if (a.comparisonRef && !reference)
@@ -1363,8 +1363,8 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
                 existing.ВидОперации !== "Ввоз" ||
                 existing.ВидВвоза !== "Импорт" ||
                 existing.ДокументОснование_Type !== "StandardODATA." + RECEIPT ||
-                existing.Организация_Key !== doc.Организация_Key ||
-                existing.Контрагент_Key !== doc.Контрагент_Key
+                !sameRef(existing.Организация_Key, doc.Организация_Key) ||
+                !sameRef(existing.Контрагент_Key, doc.Контрагент_Key)
               )
                 throw new InputError(
                   "Найденная СНТ по поступлению имеет другой статус, вид операции или стороны. Сверьте её в 1С.",
@@ -1631,8 +1631,8 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
           snt.Направление !== "Исходящий" ||
           snt.ДокументОснование_Type !== `StandardODATA.${RECEIPT}` ||
           refOf(snt.ДокументОснование) !== refOf(a.basisRef) ||
-          snt.Организация_Key !== doc.Организация_Key ||
-          snt.Контрагент_Key !== doc.Контрагент_Key
+          !sameRef(snt.Организация_Key, doc.Организация_Key) ||
+          !sameRef(snt.Контрагент_Key, doc.Контрагент_Key)
         )
           throw new InputError("Выберите действующую СНТ на ввоз по этому поступлению.");
         if (

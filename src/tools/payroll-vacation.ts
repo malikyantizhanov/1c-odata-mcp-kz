@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -41,7 +42,6 @@ export const VACATION_KINDS = {
 export type VacationKind = keyof typeof VACATION_KINDS;
 
 const GUID = /^[{']?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[}']?$/i;
-const guidOf = (v: string) => v.trim().replace(/[{}']/g, "");
 const day = (v: unknown): string | undefined =>
   typeof v === "string" && v && v !== EMPTY_DATE ? v.slice(0, 10) : undefined;
 const ruDate = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
@@ -102,7 +102,7 @@ async function pickKind(conn: Connection, kind: VacationKind, calculationTypeRef
   const kinds = await vacationKinds(conn);
   if (calculationTypeRef) {
     const ref = guidOf(calculationTypeRef);
-    const k = kinds.find((x) => x.ref === ref);
+    const k = kinds.find((x) => sameRef(x.ref, ref));
     if (!k)
       throw new InputError(
         `calculationTypeRef=${ref}: это не вид расчёта отпуска (способ «${VACATION_METHOD}») или он помечен на удаление. ` +
@@ -164,7 +164,7 @@ async function resolveEmployee(conn: Connection, orgRef: string, employee: strin
       throw new InputError(`Сотрудник ${ref} не найден в справочнике «Сотрудники организаций».`);
     }
     if (r["DeletionMark"] === true) throw new InputError(`Сотрудник ${ref} помечен на удаление.`);
-    if (realRef(r["Организация_Key"]) && r["Организация_Key"] !== orgRef)
+    if (realRef(r["Организация_Key"]) && !sameRef(r["Организация_Key"], orgRef))
       throw new InputError(`Сотрудник ${String(r["Description"] ?? ref)} — другой организации.`);
     return toEmployee(r);
   }
@@ -375,7 +375,9 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
             );
           if (emp.hired && e.startDate < emp.hired)
             notes.push(`Внимание: отпуск ${emp.name} начинается раньше даты приёма (${ruDate(emp.hired)}).`);
-          if (lines.some((l) => l.emp.ref === emp.ref && overlaps(e.startDate, e.endDate, l.start, l.end)))
+          if (
+            lines.some((l) => sameRef(l.emp.ref, emp.ref) && overlaps(e.startDate, e.endDate, l.start, l.end))
+          )
             throw new InputError(`${emp.name}: периоды отпуска в запросе пересекаются.`);
           lines.push({ emp, start: e.startDate, end: e.endDate });
         }
@@ -393,7 +395,9 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
           kinds: new Map((await vacationKinds(conn)).map((k) => [k.ref, k.name])),
         });
         const clashes = existing.filter((x) =>
-          lines.some((l) => x.employeeRef === l.emp.ref && overlaps(l.start, l.end, x.startDate, x.endDate)),
+          lines.some(
+            (l) => sameRef(x.employeeRef, l.emp.ref) && overlaps(l.start, l.end, x.startDate, x.endDate),
+          ),
         );
         if (clashes.length) {
           const list = [...new Map(clashes.map((c) => [c.ref, c])).values()]
@@ -525,7 +529,11 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
           .map((v) => ({ ...v, employee: names.get(v.employeeRef) ?? v.employeeRef }))
           .filter((v) => !v.startDate || !v.endDate || overlaps(from, to, v.startDate, v.endDate))
           .filter((v) =>
-            !q ? true : byRef ? v.employeeRef === byRef : v.employee.toLowerCase().includes(q.toLowerCase()),
+            !q
+              ? true
+              : byRef
+                ? sameRef(v.employeeRef, byRef)
+                : v.employee.toLowerCase().includes(q.toLowerCase()),
           )
           .sort(
             (x, y) =>

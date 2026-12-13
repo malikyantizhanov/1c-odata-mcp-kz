@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -33,7 +34,6 @@ export const REG_BY_ESF = "AccumulationRegister_ОбязательстваПоИ
 export const REG_BY_RECEIPT = "AccumulationRegister_ОбязательстваПоЗачетуИСЭСФ";
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
-const guidOf = (s: string) => s.replace(/[{}]/g, "").toLowerCase();
 const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
 const str = (v: unknown): string | undefined => {
   const s = String(v ?? "").trim();
@@ -541,7 +541,7 @@ export async function reconcileIncomingEsf(
     const key = guidOf(String(r["Ref_Key"]));
     const reg = str(r["РегистрационныйНомер"]);
     const uses = [...(byKey.get(key) ?? []), ...(reg ? (byReg.get(reg) ?? []) : [])].filter(
-      (u, i, all) => all.findIndex((x) => x.noticeRef === u.noticeRef) === i,
+      (u, i, all) => all.findIndex((x) => sameRef(x.noticeRef, u.noticeRef)) === i,
     );
     const esf: EsfForCheck = {
       ref: String(r["Ref_Key"]),

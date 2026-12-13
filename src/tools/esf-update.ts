@@ -1,3 +1,4 @@
+import { guidOf } from "../odata/guid.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { writeReportFields } from "../schemas/output.js";
@@ -53,7 +54,6 @@ const REG_HISTORY = "InformationRegister_ИсторияЭСФ";
 const REG_QUEUE = "InformationRegister_ОчередьОтправкиЭСФ";
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
-const guidOf = (s: string) => s.replace(/[{}']/g, "").toLowerCase();
 const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
 const str = (v: unknown) => (v === undefined || v === null ? "" : String(v).trim());
 const money = (v: unknown) => {

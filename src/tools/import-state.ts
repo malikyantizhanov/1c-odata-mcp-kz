@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import { entityTag } from "../odata/write-verification.js";
 import { createHash } from "node:crypto";
 import { InputError } from "../errors.js";
@@ -65,7 +66,7 @@ export function verifySupplier(
     (source.supplierInn && source.supplierInn !== inn) ||
     ["Поставщик", "Грузоотправитель"].some(
       (role) =>
-        stringOf(snt[role]).toLowerCase() !== cp ||
+        !sameRef(snt[role], cp) ||
         !names.includes(partyText(snt[role + "Наименование"])) ||
         stringOf(snt[role + "Идентификатор"]) !== inn ||
         (snt[role + "_Type"] && snt[role + "_Type"] !== "StandardODATA.Catalog_Контрагенты"),
@@ -213,7 +214,7 @@ export function saleBasisFingerprint(doc: ODataEntity) {
 }
 
 const normalizedRef = (v: unknown) =>
-  stringOf(v)
+  guidOf(stringOf(v))
     .replace(/^00000000-0000-0000-0000-000000000000$/, "")
     .toLowerCase();
 
@@ -294,7 +295,7 @@ export function importBasisFingerprint(receipt: ODataEntity, items: ODataEntity[
   return digest([
     basisFingerprint(receipt),
     items
-      .map((item) => [stringOf(item.Ref_Key).toLowerCase(), stringOf(item.КодТНВЭД)])
+      .map((item) => [guidOf(stringOf(item.Ref_Key)), stringOf(item.КодТНВЭД)])
       .sort(([a], [b]) => a!.localeCompare(b!)),
   ]);
 }

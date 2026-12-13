@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -106,7 +107,7 @@ async function ensureSource(conn: Connection, doc: Row, row: Row) {
     find,
   );
   const saved = await find();
-  if (!saved?.Ref_Key || saved.Ref_Key !== created.Ref_Key)
+  if (!saved?.Ref_Key || !sameRef(saved.Ref_Key, created.Ref_Key))
     throw new InputError("1С не подтвердила ссылку источника изделия.");
   return saved.Ref_Key;
 }
@@ -164,7 +165,7 @@ async function completeDraft(conn: Connection, doc: Row, req: Request, plan: Pla
       return existingResult(
         conn,
         await getRow(conn, EDVS, str(existing.Ref_Key)),
-        existing.Ref_Key === doc.Ref_Key,
+        sameRef(existing.Ref_Key, doc.Ref_Key),
       );
     doc = await getRow(conn, EDVS, str(doc.Ref_Key));
     if (doc.Posted) return existingResult(conn, doc, true);
@@ -371,8 +372,8 @@ async function writeEdvs(
 ): Promise<CallToolResult> {
   const payload = plan.document;
   if (
-    payload.ДокументОснование !== req.basisRef ||
-    payload.Организация_Key !== req.organizationRef ||
+    !sameRef(payload.ДокументОснование, req.basisRef) ||
+    !sameRef(payload.Организация_Key, req.organizationRef) ||
     payload.Date !== req.date ||
     payload.ДокументОснование_Type !== typeOf(KIT) ||
     payload.Ref_Key !== undefined ||
@@ -380,7 +381,7 @@ async function writeEdvs(
     rows(payload.Товары).length !== 1 ||
     !rows(payload.ИсходныеТовары).length ||
     rows(payload.ИсходныеТовары).length !== plan.batches.length ||
-    rows(payload.Товары)[0]!.ИсточникПроисхождения_Key !== ZERO
+    !sameRef(rows(payload.Товары)[0]!.ИсточникПроисхождения_Key, ZERO)
   )
     throw new InputError("Требуется подготовленная карточка ЭДВС по указанной комплектации.");
   const draft = { ...payload, Posted: false };
@@ -482,12 +483,12 @@ async function executeEdvs(conn: Connection, req: Request, plan: Plan, draft: Ro
   if (found) {
     const doc = await getRow(conn, EDVS, str(found.Ref_Key));
     if (
-      doc.Ref_Key !== key ||
+      !sameRef(doc.Ref_Key, key) ||
       entry.state === "prepared" ||
       (doc.Posted && !entry.edvsCatalog?.length) ||
       (ref(rows(doc.Товары)[0]?.ИсточникПроисхождения_Key) && !entry.edvsCatalog?.length)
     ) {
-      const result = await existingResult(conn, doc, doc.Ref_Key === key && entry.state !== "prepared");
+      const result = await existingResult(conn, doc, sameRef(doc.Ref_Key, key) && entry.state !== "prepared");
       await conn.client.reconcileOperation(op, doc, true);
       return withReceipt(result);
     }
@@ -535,7 +536,7 @@ async function executeEdvs(conn: Connection, req: Request, plan: Plan, draft: Ro
           );
         throw error;
       }
-      if (visible.Ref_Key !== key) {
+      if (!sameRef(visible.Ref_Key, key)) {
         await conn.client.reconcileOperation(op, visible, true);
         return existingResult(conn, await getRow(conn, EDVS, str(visible.Ref_Key)));
       }
@@ -546,10 +547,14 @@ async function executeEdvs(conn: Connection, req: Request, plan: Plan, draft: Ro
       );
     }
     found = await lookup(created.edvsExisting ? undefined : key);
-    if (!found || found.Ref_Key !== created.Ref_Key)
+    if (!found || !sameRef(found.Ref_Key, created.Ref_Key))
       throw new InputError("1С не подтвердила записанный ЭДВС по основанию.");
-    await conn.client.reconcileOperation(op, found, Boolean(created.edvsExisting || found.Ref_Key !== key));
-    if (created.edvsExisting || found.Ref_Key !== key)
+    await conn.client.reconcileOperation(
+      op,
+      found,
+      Boolean(created.edvsExisting || !sameRef(found.Ref_Key, key)),
+    );
+    if (created.edvsExisting || !sameRef(found.Ref_Key, key))
       return existingResult(conn, await getRow(conn, EDVS, str(found.Ref_Key)));
   }
   const doc = await getRow(conn, EDVS, key);
@@ -559,7 +564,7 @@ async function executeEdvs(conn: Connection, req: Request, plan: Plan, draft: Ro
   try {
     const result = await completeDraft(conn, doc, req, plan);
     const live = await lookup(key);
-    if (live?.Ref_Key !== key) throw new InputError("Черновик больше не найден по основанию.");
+    if (!live || !sameRef(live.Ref_Key, key)) throw new InputError("Черновик больше не найден по основанию.");
     if (live.Posted) return manuallyPosted(await getRow(conn, EDVS, key));
     if (entry.edvsCatalog?.length && plan.catalogChanges?.length) {
       const saved = await getRow(conn, EDVS, key);
@@ -567,7 +572,7 @@ async function executeEdvs(conn: Connection, req: Request, plan: Plan, draft: Ro
       await linkedSource(conn, saved);
       await fillCatalog(conn, plan.catalogChanges, written, op);
       const final = await lookup(key);
-      if (final?.Ref_Key !== key) throw new InputError("ЭДВС больше не найден по основанию.");
+      if (!final || !sameRef(final.Ref_Key, key)) throw new InputError("ЭДВС больше не найден по основанию.");
       await conn.client.reconcileOperation(op, final, true);
       const outcome = final.Posted ? await existingResult(conn, await getRow(conn, EDVS, key), true) : result;
       return ok({

@@ -1,3 +1,4 @@
+import { guidOf, sameRef as same } from "../odata/guid.js";
 import {
   SntForm,
   sntAnswers,
@@ -35,9 +36,7 @@ export const SNT = "Document_СНТ";
 const SALE = "Document_РеализацияТоваровУслуг";
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
-const guidOf = (s: string) => s.replace(/[{}']/g, "").toLowerCase();
 const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
-const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 const money = (v: unknown) => Math.round(Number(v ?? 0) * 100) / 100;
 const str = (v: unknown) => (v === undefined || v === null ? "" : String(v).trim());
 const day = (v: unknown) => str(v).slice(0, 10);

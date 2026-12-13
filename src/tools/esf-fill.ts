@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import { z } from "zod";
 import type { Connection } from "../context.js";
 import { ODataError } from "../odata/errors.js";
@@ -16,7 +17,6 @@ import type { ODataEntity } from "../types/odata.js";
 
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
-const guidOf = (s: string) => s.replace(/[{}']/g, "").toLowerCase();
 const str = (v: unknown) => (v === undefined || v === null ? "" : String(v).trim());
 const realDate = (v: unknown) => (str(v).slice(0, 10) && !str(v).startsWith("0001") ? str(v) : undefined);
 const typeOf = (t: unknown) => String(t ?? "").replace(/^StandardODATA\./, "");
@@ -187,7 +187,7 @@ export async function checkEsfNumber(
     50,
     200,
   );
-  const others = rows.filter((r) => !selfRef || guidOf(str(r["Ref_Key"])) !== guidOf(selfRef));
+  const others = rows.filter((r) => !selfRef || !sameRef(r.Ref_Key, selfRef));
   const sameYear = others.filter((r) => str(r["Date"]).slice(0, 4) === date.slice(0, 4));
   if (sameYear.length)
     return {
@@ -519,13 +519,13 @@ export async function consignment(
   else if (
     isRef(inv["Грузоотправитель"]) &&
     shipperType === "Catalog_Организации" &&
-    guidOf(String(inv["Грузоотправитель"])) !== supplier.ref
+    !sameRef(inv["Грузоотправитель"], supplier.ref)
   )
     shipper = await supplierParty(conn, String(inv["Грузоотправитель"]), ctx);
   const consigneeRef = isRef(inv["Грузополучатель_Key"])
     ? guidOf(String(inv["Грузополучатель_Key"]))
     : buyer.ref;
-  const consignee = consigneeRef === buyer.ref ? buyer : await buyerParty(conn, consigneeRef, ctx);
+  const consignee = sameRef(consigneeRef, buyer.ref) ? buyer : await buyerParty(conn, consigneeRef, ctx);
   const shipFrom = shipper.type.endsWith("Catalog_Организации")
     ? ((
         await addressOf(

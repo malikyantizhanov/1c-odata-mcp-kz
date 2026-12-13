@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import { checkingPreview } from "../odata/write-operation-context.js";
 import { fromReadable, type Loose } from "./readable-write.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -151,7 +152,8 @@ async function sameMonthAccruals(conn: Connection, payload: Record<string, unkno
   const people = new Set(
     (lines as Array<Record<string, unknown>>)
       .flatMap((r) => [r["Сотрудник_Key"], r["Физлицо_Key"]])
-      .filter((v): v is string => typeof v === "string" && v !== EMPTY_REF),
+      .filter((v): v is string => typeof v === "string" && !sameRef(v, EMPTY_REF))
+      .map(guidOf),
   );
   if (!people.size) return [];
   const org = payload["Организация_Key"];
@@ -172,7 +174,7 @@ async function sameMonthAccruals(conn: Connection, payload: Record<string, unkno
   const found = rows
     .filter((d) =>
       ((d["Начисления"] as ODataEntity[] | undefined) ?? []).some(
-        (r) => people.has(String(r["Сотрудник_Key"])) || people.has(String(r["Физлицо_Key"])),
+        (r) => people.has(guidOf(String(r["Сотрудник_Key"]))) || people.has(guidOf(String(r["Физлицо_Key"]))),
       ),
     )
     .map(
@@ -202,7 +204,8 @@ async function singlePaymentForMonth(conn: Connection, payload: Record<string, u
   const people = new Set(
     (lines as Array<Record<string, unknown>>)
       .map((r) => r["ФизическоеЛицо_Key"])
-      .filter((v): v is string => typeof v === "string" && v !== EMPTY_REF),
+      .filter((v): v is string => typeof v === "string" && !sameRef(v, EMPTY_REF))
+      .map(guidOf),
   );
   if (!people.size || !(await conn.available()).has(SINGLE_PAYMENT_DOC)) return [];
   const org = payload["Организация_Key"];
@@ -224,7 +227,7 @@ async function singlePaymentForMonth(conn: Connection, payload: Record<string, u
   const found = rows
     .filter((d) =>
       ((d["ИсчисленныйЕП"] as ODataEntity[] | undefined) ?? []).some(
-        (r) => people.has(String(r["ФизЛицо_Key"])) && Number(r["СуммаПлатежа"] ?? 0) !== 0,
+        (r) => people.has(guidOf(String(r["ФизЛицо_Key"]))) && Number(r["СуммаПлатежа"] ?? 0) !== 0,
       ),
     )
     .map((d) => `№ ${String(d["Number"])} от ${String(d["Date"]).slice(0, 10)}`);
@@ -333,8 +336,7 @@ export async function prepareDocument(
       if (
         source["Posted"] !== true ||
         source["DeletionMark"] !== false ||
-        String(source["Организация_Key"] ?? "").toLowerCase() !==
-          String(payload["Организация_Key"] ?? "").toLowerCase()
+        !sameRef(source.Организация_Key, payload.Организация_Key)
       ) {
         throw new InputError("Для затрат нужен проведённый образец той же организации.");
       }

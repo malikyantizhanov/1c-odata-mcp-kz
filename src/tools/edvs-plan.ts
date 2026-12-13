@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity as Row } from "../types/odata.js";
 
@@ -10,7 +11,7 @@ export const VS = "AccumulationRegister_ТоварыНаВиртуальныхС
 export const ZERO = "00000000-0000-0000-0000-000000000000";
 export const typeOf = (set: string) => "StandardODATA." + set;
 export const str = (v: unknown) => String(v ?? "").trim();
-export const ref = (v: unknown) => (str(v) === ZERO ? "" : str(v).toLowerCase());
+export const ref = (v: unknown) => (sameRef(str(v), ZERO) ? "" : guidOf(str(v)).toLowerCase());
 export const rows = (v: unknown): Row[] => (Array.isArray(v) ? v : []);
 export const componentKey = (item: unknown, unit: unknown) => str(item) + "/" + str(unit);
 
@@ -85,7 +86,8 @@ function proportion(sum: number, part: number, whole: number) {
 }
 
 export function validateKit(kit: Row, org: string) {
-  if (kit.Организация_Key !== org) throw new InputError("Комплектация относится к другой организации.");
+  if (!sameRef(kit.Организация_Key, org))
+    throw new InputError("Комплектация относится к другой организации.");
   if (kit.DeletionMark || kit.Posted !== true)
     throw new InputError("Комплектация помечена на удаление или не проведена.");
   if (kit.ВидОперации !== "Комплектация") throw new InputError("Для ЭДВС требуется операция «Комплектация».");
@@ -133,7 +135,7 @@ function compareInvoice(a: InvoiceLine, b: InvoiceLine) {
 
 function priority(line: InvoiceLine, last?: InvoiceLine) {
   if (!last) return 0;
-  if (line.batch.ref === last.batch.ref) return line.lastLine >= last.lastLine ? 0 : 2;
+  if (sameRef(line.batch.ref, last.batch.ref)) return line.lastLine >= last.lastLine ? 0 : 2;
   return 1;
 }
 
@@ -205,14 +207,14 @@ function physicalLots(
 ) {
   const eligible = itemBalances.filter(
     (b) =>
-      b.ЕдиницаИзмерения_Key === unit &&
+      sameRef(b.ЕдиницаИзмерения_Key, unit) &&
       Number.isFinite(Number(b.КоличествоBalance)) &&
       Number(b.КоличествоBalance) > 0,
   );
 
   const lots: Lot[] = [];
   let incomplete = itemBalances.some(
-    (b) => b.ЕдиницаИзмерения_Key === unit && !Number.isFinite(Number(b.КоличествоBalance)),
+    (b) => sameRef(b.ЕдиницаИзмерения_Key, unit) && !Number.isFinite(Number(b.КоличествоBalance)),
   );
   for (const b of eligible) {
     const key = ref(b.ИсточникПроисхождения_Key);
@@ -235,7 +237,7 @@ function physicalLots(
       !invoice ||
       source.ДокументПартии_Type !== typeOf(ESF) ||
       b.ДокументПартии_Type !== typeOf(ESF) ||
-      b.ДокументПартии !== invoice.batch.ref ||
+      !sameRef(b.ДокументПартии, invoice.batch.ref) ||
       !invoice.lastLine ||
       !invoice.batch.number ||
       !invoice.turn ||
@@ -253,7 +255,9 @@ function physicalLots(
 export function stockByUnit(d: Snapshot) {
   const lines = invoiceLines(d);
   const inventory = d.balances.filter(
-    (b) => b.Организация_Key === d.kit.Организация_Key && b.Склад_Key === d.sender.СкладОтправитель_Key,
+    (b) =>
+      sameRef(b.Организация_Key, d.kit.Организация_Key) &&
+      sameRef(b.Склад_Key, d.sender.СкладОтправитель_Key),
   );
   return (item: string) => {
     const balances = inventory.filter((b) => b.Номенклатура === item);
@@ -418,7 +422,8 @@ export function buildEdvs(d: Snapshot) {
     .filter((h) => str(h.Date) < d.at)
     .sort((a, b) => str(b.Date).localeCompare(str(a.Date)) || str(b.Ref_Key).localeCompare(str(a.Ref_Key)));
   const productRef = str(k.Номенклатура_Key);
-  const previousProduct = history.flatMap((h) => rows(h.Товары)).find((r) => r.Товар === productRef) ?? {};
+  const previousProduct =
+    history.flatMap((h) => rows(h.Товары)).find((r) => sameRef(r.Товар, productRef)) ?? {};
   const previous = new Map<string, Row>();
   const lastBatchRow = new Map<string, Row>();
   for (const h of history) {
@@ -476,8 +481,8 @@ export function buildEdvs(d: Snapshot) {
     }
     const itemBalances = d.balances.filter(
       (b) =>
-        b.Организация_Key === k.Организация_Key &&
-        b.Склад_Key === d.sender.СкладОтправитель_Key &&
+        sameRef(b.Организация_Key, k.Организация_Key) &&
+        sameRef(b.Склад_Key, d.sender.СкладОтправитель_Key) &&
         b.Номенклатура === item,
     );
     const priorBatch = lastBatchRow.get(item);
@@ -597,7 +602,7 @@ export function buildEdvs(d: Snapshot) {
     ЕдиницаИзмерения_Key: unit,
     ЕдиницаИзмеренияКод:
       d.unitCodes[unit] ||
-      (previousProduct.ЕдиницаИзмерения_Key === unit ? str(previousProduct.ЕдиницаИзмеренияКод) : ""),
+      (sameRef(previousProduct.ЕдиницаИзмерения_Key, unit) ? str(previousProduct.ЕдиницаИзмеренияКод) : ""),
     ГСВС_Key: gs || ZERO,
     СоставнойКодГСВС:
       d.goodsCodes[gs] ??

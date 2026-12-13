@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import { z } from "zod";
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
@@ -155,5 +156,5 @@ export async function catalogField(
   )
     return rows[0];
   const selected = form.field(key, label, options, (value) => options.some((o) => o.id === value));
-  return rows.find((r) => r.Ref_Key === selected);
+  return rows.find((r) => sameRef(r.Ref_Key, selected));
 }

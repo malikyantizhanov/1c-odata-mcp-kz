@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import { buyerContract } from "./import-state.js";
 import { z } from "zod";
 import type { Connection } from "../context.js";
@@ -74,7 +75,10 @@ export async function editSaleDraft(conn: Connection, source: Row, changes: Chan
       changes.consignee,
     );
     if (card) {
-      if (source.Грузополучатель_Key !== card.Ref_Key && source.Грузополучатель !== card.Ref_Key) {
+      if (
+        !sameRef(source.Грузополучатель_Key, card.Ref_Key) &&
+        !sameRef(source.Грузополучатель, card.Ref_Key)
+      ) {
         delete view.ГрузополучательНаименование;
         delete view.ГрузополучательИдентификатор;
       }
@@ -82,7 +86,8 @@ export async function editSaleDraft(conn: Connection, source: Row, changes: Chan
         Грузополучатель_Key: card.Ref_Key,
         Грузополучатель_Type: "StandardODATA.Catalog_Контрагенты",
         АдресДоставки:
-          header.АдресДоставки ?? (source.Грузополучатель_Key === card.Ref_Key ? source.АдресДоставки : ""),
+          header.АдресДоставки ??
+          (sameRef(source.Грузополучатель_Key, card.Ref_Key) ? source.АдресДоставки : ""),
       });
     }
   }
@@ -126,7 +131,7 @@ export async function editSaleDraft(conn: Connection, source: Row, changes: Chan
       if (!product) continue;
       if (change.line && base?.Номенклатура_Key !== product.Ref_Key) base = undefined;
       if (!change.line) {
-        const matches = original.filter((r) => r.Номенклатура_Key === product.Ref_Key);
+        const matches = original.filter((r) => sameRef(r.Номенклатура_Key, product.Ref_Key));
         if (matches.length > 1) {
           const picked = form.field(
             key + "source",
@@ -164,8 +169,8 @@ export async function editSaleDraft(conn: Connection, source: Row, changes: Chan
         );
         return value ? Number(value.replace(",", ".")) : undefined;
       };
-      const sameUnit = unitRef === baseUnit;
-      if (change.factor && change.factor !== 1 && unitRef === product.БазоваяЕдиницаИзмерения_Key)
+      const sameUnit = sameRef(unitRef, baseUnit);
+      if (change.factor && change.factor !== 1 && sameRef(unitRef, product.БазоваяЕдиницаИзмерения_Key))
         throw new InputError(
           title + "Для базовой единицы коэффициент равен 1. Укажите упаковку или исправьте коэффициент.",
         );
@@ -173,7 +178,7 @@ export async function editSaleDraft(conn: Connection, source: Row, changes: Chan
         change.factor ??
         (sameUnit
           ? Number(base?.Коэффициент ?? 1)
-          : unitRef === product.БазоваяЕдиницаИзмерения_Key
+          : sameRef(unitRef, product.БазоваяЕдиницаИзмерения_Key)
             ? 1
             : askNumber("factor", "Сколько базовых единиц в выбранной единице?", true));
       const qty =

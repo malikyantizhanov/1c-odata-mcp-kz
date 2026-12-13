@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import { fetchAll } from "../odata/pagination.js";
@@ -15,7 +16,7 @@ export const PERSONS = "Catalog_ФизическиеЛица";
 export const SALARY_REGISTER = "AccumulationRegister_ВзаиморасчетыСРаботникамиОрганизаций";
 
 export const realRef = (v: unknown): string | undefined =>
-  typeof v === "string" && v && v !== EMPTY_REF ? v : undefined;
+  typeof v === "string" && v && !sameRef(v, EMPTY_REF) ? guidOf(v) : undefined;
 export const toCents = (v: unknown): number => {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : 0;
   return Number.isFinite(n) ? Math.round(n * 100) : 0;

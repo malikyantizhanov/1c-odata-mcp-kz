@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import {
   buildEdvs,
   componentKey,
@@ -43,7 +44,9 @@ type UpdateDirectory = (sku: string, name: string, field: string, value: string 
 
 function ratioToBase(d: Snapshot, sourceParts: ReturnType<typeof rows>, sku: string, unit: string) {
   const base = unit === ref(d.items[sku]?.БазоваяЕдиницаИзмерения_Key);
-  const units = sourceParts.filter((r) => r.Номенклатура_Key === sku && r.ЕдиницаИзмерения_Key === unit);
+  const units = sourceParts.filter(
+    (r) => sameRef(r.Номенклатура_Key, sku) && sameRef(r.ЕдиницаИзмерения_Key, unit),
+  );
   const factors = new Set(
     [
       base ? 1 : undefined,
@@ -72,7 +75,7 @@ function resolveStock(d: Snapshot, answers: Answers, ask: Ask, directory: Update
     if (replacements.has(group)) continue;
     replacements.add(group);
     const parts = rows(d.kit.Комплектующие).filter(
-      (r) => r.Номенклатура_Key === sku && r.ЕдиницаИзмерения_Key === unit,
+      (r) => sameRef(r.Номенклатура_Key, sku) && sameRef(r.ЕдиницаИзмерения_Key, unit),
     );
     const needed = parts.reduce((n, r) => n + Number(r.Количество), 0);
     const inventory = stock(sku);
@@ -296,7 +299,7 @@ function resolveStock(d: Snapshot, answers: Answers, ask: Ask, directory: Update
       if (posting.edvsUnit || posting.Active === false) continue;
       const originalUnits = new Set(
         rows(d.kit.Комплектующие)
-          .filter((r) => r.Номенклатура_Key === posting.ExtDimensionCr1)
+          .filter((r) => sameRef(r.Номенклатура_Key, posting.ExtDimensionCr1))
           .map((r) => r.ЕдиницаИзмерения_Key),
       );
       if (originalUnits.size === 1) posting.edvsUnit = [...originalUnits][0];
@@ -477,7 +480,7 @@ export function resolveEdvsFields(
           [
             ...new Set(
               prior
-                .filter((r) => r.ЕдиницаИзмерения_Key === unit)
+                .filter((r) => sameRef(r.ЕдиницаИзмерения_Key, unit))
                 .map((r) => str(r.ЕдиницаИзмеренияКод))
                 .filter(Boolean),
             ),
@@ -496,7 +499,7 @@ export function resolveEdvsFields(
           [
             ...new Set(
               prior
-                .filter((r) => r.СтранаПроисхожденияТовара_Key === country)
+                .filter((r) => sameRef(r.СтранаПроисхожденияТовара_Key, country))
                 .map((r) => str(r.СтранаПроисхожденияТовараКод))
                 .filter(Boolean),
             ),

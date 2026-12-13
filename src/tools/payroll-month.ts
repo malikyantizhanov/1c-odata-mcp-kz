@@ -146,7 +146,7 @@ function duplicateKeys(entitySet: string, d: Doc): Set<string> {
   if (entitySet === ACCRUAL)
     return new Set(
       rowsOf(d, "Начисления").map(
-        (r) => `${realRef(r["Сотрудник_Key"]) ?? personOf(r) ?? "?"}:${String(r["ВидРасчета_Key"] ?? "")}`,
+        (r) => `${realRef(r["Сотрудник_Key"]) ?? personOf(r) ?? "?"}:${realRef(r["ВидРасчета_Key"]) ?? ""}`,
       ),
     );
   const op = String(d["ВидОперации"] ?? "");

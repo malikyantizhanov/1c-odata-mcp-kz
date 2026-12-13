@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -26,7 +27,6 @@ const AVR = "Document_ЭлектронныйАктВыполненныхРабо
 const ESF = "Document_ЭСФ";
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
-const guidOf = (s: string) => s.replace(/[{}]/g, "");
 const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
 const dayNum = (s: unknown): number | undefined => {
   const t = Date.parse(String(s ?? ""));
@@ -98,9 +98,9 @@ export function rankCandidates(
   }
   const out: Candidate[] = [];
   for (const d of docs) {
-    if (d.deleted || opts.taken.has(d.ref)) continue;
-    if (subject.org && d.org && subject.org !== d.org) continue;
-    if (subject.counterparty && d.counterparty !== subject.counterparty) continue;
+    if (d.deleted || opts.taken.has(guidOf(d.ref))) continue;
+    if (subject.org && d.org && !sameRef(subject.org, d.org)) continue;
+    if (subject.counterparty && !sameRef(d.counterparty, subject.counterparty)) continue;
     const amountOk = subject.amounts.some((a) => Math.abs(a - d.amount) <= opts.tolerance);
     if (!amountOk) continue;
     const diffs = subject.dates.flatMap((s) => d.dates.map((x) => Math.abs(x - s)));
@@ -248,8 +248,8 @@ async function takenBases(conn: Connection, set: string, except?: string): Promi
   );
   return new Set(
     rows
-      .filter((r) => r["Ref_Key"] !== except && avrHasBasis(r))
-      .map((r) => String(r["ДокументОснование"]).toLowerCase()),
+      .filter((r) => !sameRef(r.Ref_Key, except) && avrHasBasis(r))
+      .map((r) => guidOf(String(r["ДокументОснование"]))),
   );
 }
 
@@ -723,7 +723,7 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
         for (const r of all.filter(linked)) {
           const t = typeOf(r["СчетФактура_Type"]);
           if (!takenByType.has(t)) takenByType.set(t, new Set());
-          if (r["Ref_Key"] !== esfRef) takenByType.get(t)!.add(String(r["СчетФактура"]).toLowerCase());
+          if (!sameRef(r.Ref_Key, esfRef)) takenByType.get(t)!.add(guidOf(String(r["СчетФактура"])));
         }
         const todo = (esfRef ? rows : rows.filter((r) => !linked(r))).slice(0, limit);
         if (esfRef && todo[0] && linked(todo[0]))

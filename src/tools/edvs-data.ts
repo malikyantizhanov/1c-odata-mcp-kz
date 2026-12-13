@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import { recorderFilter } from "../odata/accounting.js";
@@ -61,7 +62,7 @@ export async function existingEdvs(conn: Connection, org: string, basis: string,
     ],
   });
   const live = result.filter((d) => !d.DeletionMark);
-  if (live.length === 1 && live[0]!.Организация_Key !== org)
+  if (live.length === 1 && !sameRef(live[0]!.Организация_Key, org))
     throw new InputError(
       "По этому основанию в 1С есть ЭДВС другой организации. Проверьте документы: " +
         live.map((d) => "№ " + str(d.Number) + " от " + str(d.Date)).join(", ") +
@@ -190,11 +191,11 @@ async function similarProducts(
         const key = ref(row.Ref_Key);
         if (
           !key ||
-          key === product.Ref_Key ||
+          sameRef(key, product.Ref_Key) ||
           visited.has(key) ||
           row.DeletionMark ||
           row.IsFolder ||
-          row.Parent_Key !== parent
+          !sameRef(row.Parent_Key, parent)
         )
           continue;
         visited.add(key);
@@ -266,7 +267,7 @@ async function historyOf(conn: Connection, filter: string, kit: Row) {
           ? header
           : await getRow(conn, EDVS, str(header.Ref_Key));
       history.push(h);
-      product ||= rows(h.Товары).some((r) => r.Товар === kit.Номенклатура_Key);
+      product ||= rows(h.Товары).some((r) => sameRef(r.Товар, kit.Номенклатура_Key));
       for (const r of rows(h.ИсходныеТовары)) {
         if (ref(r.ИсточникПроисхождения_Key)) sources.add(str(r.Товар));
         units.add(str(r.Товар) + "/" + str(r.ЕдиницаИзмерения_Key));
@@ -297,7 +298,7 @@ async function readBalances(conn: Connection, org: string, wh: string, itemKeys:
     balances.push(...(await collection(conn, path, {})));
   }
   return balances.filter(
-    (b) => b.Организация_Key === org && b.Склад_Key === wh && ids.includes(str(b.Номенклатура)),
+    (b) => sameRef(b.Организация_Key, org) && sameRef(b.Склад_Key, wh) && ids.includes(str(b.Номенклатура)),
   );
 }
 
@@ -371,7 +372,7 @@ export async function prepareKitting(
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(date) || !Number.isFinite(Date.parse(date + "Z")))
     throw new InputError("Укажите дату и время ЭДВС.");
   const [kit, existing] = await Promise.all([getRow(conn, KIT, basisRef), existingEdvs(conn, org, basisRef)]);
-  if (existing.some((doc) => doc.Ref_Key !== check?.ownDraft || doc.Posted)) {
+  if (existing.some((doc) => !sameRef(doc.Ref_Key, check?.ownDraft) || doc.Posted)) {
     if (check) return { status: "existing", documents: existing };
     const documents = await Promise.all(
       existing.map(async (header) => {
@@ -499,7 +500,7 @@ export async function prepareKitting(
     for (const f of senderFields) sender[f] = history[0][f];
   }
   if (senderFields.some((f) => !str(sender[f])) || !Number(sender.СкладОтправительИдентификатор)) {
-    const warehouse = (await warehouseOptions(conn, org)).find((r) => r.Ref_Key === wh);
+    const warehouse = (await warehouseOptions(conn, org)).find((r) => sameRef(r.Ref_Key, wh));
     if (!warehouse) throw new InputError("Выбранный виртуальный склад организации не найден.");
     const party = await supplierParty(conn, org, { warnings: [], checks: [] });
     Object.assign(sender, {
@@ -561,7 +562,7 @@ export async function prepareKitting(
             ...Object.values(sources),
             ...proposedRows,
             ...rows(proposed?.document.Товары),
-            ...history.flatMap((h) => rows(h.Товары)).filter((r) => r.Товар === kit.Номенклатура_Key),
+            ...history.flatMap((h) => rows(h.Товары)).filter((r) => sameRef(r.Товар, kit.Номенклатура_Key)),
           ].map((s) => s.ГСВС_Key),
           ...requestedGoods.filter(isGuid),
         ]),
@@ -702,7 +703,7 @@ export async function prepareKitting(
       for (const [field] of Object.entries(req.lotChoices!)) {
         const [, item, unit] = field.split("_");
         const sample = rows(again.result.plan.document.ИсходныеТовары).find(
-          (r) => r.Товар === item && r.ЕдиницаИзмерения_Key === unit,
+          (r) => sameRef(r.Товар, item) && sameRef(r.ЕдиницаИзмерения_Key, unit),
         );
         if (!sample) continue;
         const key = ref(sample.ИсточникПроисхождения_Key);

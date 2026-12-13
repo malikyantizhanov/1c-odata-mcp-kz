@@ -1,3 +1,4 @@
+import { guidOf } from "../odata/guid.js";
 import { wrapExecution } from "../odata/write-operation-context.js";
 import { lineOrigin, lineTariff, SntQuestions, type SntForm } from "./snt-questions.js";
 import { createHash } from "node:crypto";
@@ -126,7 +127,7 @@ export const guid = z
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "Нужна ссылка 1С (GUID)");
 export const stringOf = (v: unknown) => String(v ?? "").trim();
 export const refOf = (v: unknown) => {
-  const s = stringOf(v).toLowerCase();
+  const s = guidOf(stringOf(v)).toLowerCase();
   return s === "00000000-0000-0000-0000-000000000000" ? "" : s;
 };
 export const rowsOf = (doc: ODataEntity, section: string): ODataEntity[] =>

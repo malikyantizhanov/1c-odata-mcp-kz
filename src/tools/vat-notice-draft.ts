@@ -1,3 +1,4 @@
+import { guidOf } from "../odata/guid.js";
 import { wrapExecution } from "../odata/write-operation-context.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -48,7 +49,6 @@ const LINKS = "InformationRegister_АктуальныеЭСФПоПервичн�
 const ORG_SET = "Catalog_Организации";
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
-const guidOf = (s: string) => s.replace(/[{}']/g, "").toLowerCase();
 const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
 const str = (v: unknown): string | undefined => {
   const s = String(v ?? "").trim();

@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import { InputError } from "../errors.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import type { EntityMeta, MetadataMap, ODataEntity as Row } from "../types/odata.js";
@@ -83,7 +84,7 @@ function validateCodes(row: Row, sample: Row, d: Snapshot, label: string) {
     const v = str(row.GTIN);
     if (!validGtin(v)) throw new InputError(label + " — проверьте длину и контрольную цифру GTIN.");
   }
-  if (row.ГСВС_Key !== sample.ГСВС_Key || row.СоставнойКодГСВС !== sample.СоставнойКодГСВС) {
+  if (!sameRef(row.ГСВС_Key, sample.ГСВС_Key) || row.СоставнойКодГСВС !== sample.СоставнойКодГСВС) {
     if (
       !ref(row.ГСВС_Key) ||
       !row.СоставнойКодГСВС ||

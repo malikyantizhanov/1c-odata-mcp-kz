@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "../odata/guid.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { writeReportFields } from "../schemas/output.js";
 import { withWriteDetails } from "../odata/write-verification.js";
@@ -35,7 +36,6 @@ const REG_ESF_BY_PRIMARY = "InformationRegister_АктуальныеЭСФПоП
 const REG_AVR_ACTUAL = "InformationRegister_АктуальныеЭАВР";
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
-const guidOf = (s: string) => s.replace(/[{}]/g, "").toLowerCase();
 const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
 const typeOf = (t: unknown): string => String(t ?? "").replace(/^StandardODATA\./, "");
 const money = (v: unknown): number => {
@@ -200,7 +200,8 @@ interface Change {
   willText?: string | undefined;
 }
 
-const sameValue = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
+const sameValue = (a: unknown, b: unknown) =>
+  sameRef(a, b) || String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 
 function buildChanges(
   current: Row,

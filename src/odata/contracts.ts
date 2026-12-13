@@ -4,8 +4,8 @@ import { CATALOGS } from "../config/mapping.js";
 import type { ODataEntity } from "../types/odata.js";
 import { nameScore, normalizeName } from "./fuzzy.js";
 import { ownerFilter, sameOwner } from "./owner.js";
-import { fetchDuplicateCandidates } from "./pagination.js";
-import { and, cmp, odataGuid } from "./query.js";
+import { fetchMatches } from "./pagination.js";
+import { and, cmp, exactNameFilter, odataGuid, or } from "./query.js";
 
 /**
  * Договоры контрагента: чтение по владельцу (Owner_Key или составной Owner) и сопоставление того, что написал
@@ -48,8 +48,20 @@ export function isNoNumberContract(r: ODataEntity): boolean {
   return /(^|\s)(б\/н|без номера|без договора)(\s|$)/i.test(str(r["Description"]));
 }
 
+/** Дата договора может быть самостоятельным запросом или уточнять номер. */
+function contractQuery(text: string) {
+  const bare = text.replace(/^(договор\s*)?№\s*/i, "");
+  const match = /^(?:(.*?)\s+от\s+)?(\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})$/i.exec(bare);
+  if (!match) return { number: bare };
+  const date = match[2]!.split(".").reverse().join("-");
+  const parsed = new Date(date);
+  if (!Number.isFinite(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== date)
+    return { number: bare };
+  return { number: match[1] ?? "", date };
+}
+
 /**
- * Договоры из items, подходящие под запрос q: Ref_Key, точное наименование или номер («№ 12» = «12»), вхождение,
+ * Договоры из items, подходящие под запрос q: Ref_Key, дата, точное наименование или номер («№ 12» = «12»), вхождение,
  * «без договора»/«б/н» — договоры без номера, затем похожее написание (score ≥ 0.85).
  */
 export function matchContracts(items: ODataEntity[], q: string): ODataEntity[] {
@@ -57,11 +69,12 @@ export function matchContracts(items: ODataEntity[], q: string): ODataEntity[] {
   if (!text) return [];
   if (isGuid(text)) return items.filter((r) => sameRef(r.Ref_Key, text));
   const n = (s: string) => normalizeName(s);
-  const bare = text.replace(/^(договор\s*)?№\s*/i, "");
+  const { number, date } = contractQuery(text);
   const exact = items.filter(
     (r) =>
       n(str(r["Description"])) === n(text) ||
-      (!!str(r["НомерДоговора"]) && n(str(r["НомерДоговора"])) === n(bare)),
+      ((!date || str(r["ДатаДоговора"]).slice(0, 10) === date) &&
+        (number ? !!str(r["НомерДоговора"]) && n(str(r["НомерДоговора"])) === n(number) : !!date)),
   );
   if (exact.length) return exact;
   if (isNoNumberQuery(text)) return items.filter(isNoNumberContract);
@@ -92,6 +105,7 @@ export async function counterpartyContracts(
   counterparty: string,
   org?: string | undefined,
   set?: string | undefined,
+  query?: string | undefined,
 ): Promise<ODataEntity[]> {
   const available = await conn.available();
   const contracts = set ?? CATALOGS.contracts.find((c) => available.has(c));
@@ -101,27 +115,45 @@ export async function counterpartyContracts(
   );
   const owner = await ownerFilter(conn, contracts, counterparty, "Catalog_Контрагенты");
   const select = CONTRACT_SELECT.filter((f) => props.size === 0 || props.has(f));
-  const { rows } = await fetchDuplicateCandidates(
-    conn.client,
-    contracts,
-    {
-      filter:
-        and(
-          owner?.filter,
-          org && props.has("Организация_Key") ? cmp("Организация_Key", "eq", odataGuid(org)) : undefined,
-          props.has("DeletionMark") ? cmp("DeletionMark", "eq", "false") : undefined,
-        ) || undefined,
-      select: [...select, ...(owner?.clientField ? [owner.clientField] : [])],
-    },
-    50,
-    owner?.clientField ? conn.behavior.maxRows : 100,
+  const scope = and(
+    owner?.filter,
+    org && props.has("Организация_Key") ? cmp("Организация_Key", "eq", odataGuid(org)) : undefined,
+    props.has("DeletionMark") ? cmp("DeletionMark", "eq", "false") : undefined,
   );
-  return rows.filter(
-    (r) =>
-      r["IsFolder"] !== true &&
-      (!owner?.clientField || sameOwner(r[owner.clientField], counterparty)) &&
-      !sameRef(r.Ref_Key, EMPTY),
-  );
+  const load = (filter?: string) =>
+    fetchMatches(
+      conn.client,
+      contracts,
+      {
+        filter: and(scope, filter),
+        select: [...select, ...(owner?.clientField ? [owner.clientField] : [])],
+      },
+      50,
+      (r) =>
+        r["IsFolder"] !== true &&
+        (!owner?.clientField || sameOwner(r[owner.clientField], counterparty)) &&
+        !sameRef(r.Ref_Key, EMPTY),
+    );
+  const text = query?.trim();
+  if (text) {
+    const { number, date } = contractQuery(text);
+    const byDate =
+      date && props.has("ДатаДоговора")
+        ? and(
+            cmp("ДатаДоговора", "ge", "datetime'" + date + "T00:00:00'"),
+            cmp("ДатаДоговора", "le", "datetime'" + date + "T23:59:59'"),
+          )
+        : undefined;
+    const byNumber =
+      number && props.has("НомерДоговора") ? exactNameFilter(["НомерДоговора"], number) : undefined;
+    const filter = isGuid(text)
+      ? cmp("Ref_Key", "eq", odataGuid(text))
+      : or(exactNameFilter(["Description"], text), and(byNumber, byDate));
+    const hits = matchContracts(await load(filter), text);
+    if (hits.length) return hits;
+  }
+  // Для выбора основного, последнего или похожего договора нужны варианты всего владельца.
+  return load();
 }
 
 /** Договор выбран сам из нескольких подходящих — структурное поле плана: карточка показывает «можно сменить». */

@@ -8,7 +8,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
-import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
+import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
@@ -363,7 +363,7 @@ async function resolveContract(
   cp: string,
   org: string,
 ): Promise<{ ref?: string; name?: string; choice?: Choice }> {
-  const items = await counterpartyContracts(conn, cp, org, "Catalog_ДоговорыКонтрагентов");
+  const items = await counterpartyContracts(conn, cp, org, "Catalog_ДоговорыКонтрагентов", q);
   const hits = matchContracts(items, q);
   if (hits.length === 1) return { ref: str(hits[0]!["Ref_Key"]), name: str(hits[0]!["Description"]) };
   if (hits.length > 1)
@@ -476,11 +476,12 @@ async function planReconciliation(conn: Connection, input: QuickInput): Promise<
   if (!rows.length && !reg.opening)
     notes.push("За период нет движений по расчётам с контрагентом и нет сальдо на начало.");
   // Дубли: акт с тем же контрагентом, договором и концом периода (не помеченный на удаление).
-  const { rows: existing } = await fetchDuplicateCandidates(
+  const existing = await fetchMatches(
     conn.client,
     RECONCILIATION_SET,
     {
       filter: and(
+        cmp("Организация_Key", "eq", odataGuid(org.ref)),
         cmp("Контрагент_Key", "eq", odataGuid(counterparty.ref)),
         contract ? cmp("ДоговорКонтрагента_Key", "eq", odataGuid(contract.ref)) : undefined,
         cmp("ДатаОкончания", "eq", `datetime'${to}T00:00:00'`),
@@ -488,16 +489,14 @@ async function planReconciliation(conn: Connection, input: QuickInput): Promise<
       ),
       select: ["Ref_Key", "Number", "Date", "ДоговорКонтрагента_Key"],
     },
-    20,
-    20,
+    conn.behavior.pageSize,
+    (a) => sameRef(str(a["ДоговорКонтрагента_Key"]) || EMPTY, contract?.ref ?? EMPTY),
   );
-  const duplicates = existing
-    .filter((a) => sameRef(str(a["ДоговорКонтрагента_Key"]) || EMPTY, contract?.ref ?? EMPTY))
-    .map((a) => ({
-      ref: str(a["Ref_Key"]),
-      number: trimNumber(str(a["Number"])),
-      date: str(a["Date"]).slice(0, 10),
-    }));
+  const duplicates = existing.map((a) => ({
+    ref: str(a["Ref_Key"]),
+    number: trimNumber(str(a["Number"])),
+    date: str(a["Date"]).slice(0, 10),
+  }));
   return {
     ready: true,
     choices: [],

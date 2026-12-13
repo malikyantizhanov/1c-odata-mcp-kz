@@ -1195,9 +1195,13 @@ export async function withDefaultContract(
       });
     if (exists) return { payload, notes: [] };
   }
-  const items = await counterpartyContracts(conn, counterparty, org, set);
   const date = typeof payload["Date"] === "string" ? payload["Date"].slice(0, 10) : undefined;
-  const ofKind = items.filter((r) => !r["ВидДоговора"] || r["ВидДоговора"] === kind);
+  const requested = given && !GUID_RE.test(given) ? given : undefined;
+  const matchesKind = (r: ODataEntity) => !r["ВидДоговора"] || r["ВидДоговора"] === kind;
+  let items = await counterpartyContracts(conn, counterparty, org, set, requested);
+  if (requested && !items.some((r) => matchesKind(r) && contractActiveOn(r, date)))
+    items = await counterpartyContracts(conn, counterparty, org, set);
+  const ofKind = items.filter(matchesKind);
   const active = ofKind.filter((r) => contractActiveOn(r, date));
   // Действующих на дату нет — берём из всех договоров нужного вида (1С проведёт, срок проверит бухгалтер).
   const suitable = active.length ? active : ofKind;

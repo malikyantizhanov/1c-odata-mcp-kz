@@ -522,7 +522,7 @@ async function resolveContract(
   notes: string[];
 }> {
   if (!set) throw new InputError("Справочник «Договоры контрагентов» не опубликован в OData.");
-  const rows = await counterpartyContracts(conn, buyerRef, orgRef, set);
+  const rows = await counterpartyContracts(conn, buyerRef, orgRef, set, input);
   const items = rows.filter((r) => r["IsFolder"] !== true);
   const view = (r: ODataEntity) => ({
     action: "use" as const,

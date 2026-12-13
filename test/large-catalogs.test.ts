@@ -124,3 +124,60 @@ describe("Ценные бумаги при большом числе похож�
     },
   );
 });
+
+describe("Договоры контрагента за прежним пределом в 100 записей", () => {
+  const contracts = "Catalog_ДоговорыКонтрагентов";
+  function setupContracts() {
+    const store = baseStore();
+    const base = store[contracts]![0]!;
+    store[contracts] = Array.from({ length: 101 }, (_, i) => ({
+      ...base,
+      Ref_Key: id(5000 + i),
+      Description: "Условия " + i,
+      НомерДоговора: String(i),
+      ДатаДоговора: "2026-01-01T00:00:00",
+    }));
+    store[contracts]![100] = {
+      ...base,
+      Ref_Key: key,
+      Description: "Особые условия",
+      НомерДоговора: "201",
+      ДатаДоговора: "2026-04-20T09:00:00",
+    };
+    const f = fake1C({ store, printOnCreate: false });
+    f.conn.behavior.maxRows = 100;
+    return f;
+  }
+  const args = { ...invoice, lines: [{ ref: id(11), kind: "service", price: 100, quantity: 1 }] };
+  it.each([
+    [key, "Ref_Key eq"],
+    ["№ 201", "НомерДоговора eq"],
+    ["Особые условия", "Description eq"],
+    ["20.04.2026", "ДатаДоговора ge"],
+    ["№ 201 от 2026-04-20", "ДатаДоговора le"],
+  ])("ищет %s одним отбором владельца по ключу", async (contract, condition) => {
+    const f = setupContracts();
+    const preview = await f.quick({ ...args, contract });
+    expect(preview.structuredContent, text(preview)).toMatchObject({ ready: true, contract: { ref: key } });
+    const queries = f.gets
+      .filter((p) => p.startsWith(contracts + "?"))
+      .map((p) => decodeURIComponent(p))
+      .filter((p) => p.includes("Owner_Key eq"));
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain(condition);
+    expect(queries[0]).toContain("Организация_Key eq");
+  });
+  it("для автоматического выбора видит последний договор, подтверждение не создаёт нового", async () => {
+    const f = setupContracts();
+    const preview = await f.quick(args);
+    expect(preview.structuredContent, text(preview)).toMatchObject({ ready: true, contract: { ref: key } });
+    const saved = await f.quick({
+      ...args,
+      confirm: true,
+      operationId: preview.structuredContent!.operationId,
+    });
+    expect(saved.isError, text(saved)).toBeFalsy();
+    expect(f.posts.map((p) => p.set)).toEqual(["Document_СчетНаОплатуПокупателю"]);
+    expect(f.posts[0]!.body.ДоговорКонтрагента_Key).toBe(key);
+  });
+});

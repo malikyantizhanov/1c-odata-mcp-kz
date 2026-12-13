@@ -299,6 +299,37 @@ describe("write.counterparty.quick_reconciliation", () => {
     expect((next["possibleDuplicates"] as Row[]).length).toBe(1);
   });
 
+  it("проверяет тот же договор, организацию и конец периода после первых 20 актов", async () => {
+    const f = fake1C({ store: store() });
+    f.conn.behavior.pageSize = 7;
+    const args = { counterparty: BUYER, contract: CONTRACT, to: "2026-10-09" };
+    const acts = f.store.Document_АктСверкиВзаиморасчетов!;
+    const act = {
+      Контрагент_Key: BUYER,
+      Организация_Key: ORG,
+      ДоговорКонтрагента_Key: CONTRACT,
+      ДатаОкончания: "2026-10-09T00:00:00",
+      Date: "2026-10-09T00:00:00",
+      DeletionMark: false,
+    };
+    acts.push(
+      { ...act, Ref_Key: id(8050), Организация_Key: OTHER },
+      { ...act, Ref_Key: id(8051), ДоговорКонтрагента_Key: OTHER },
+    );
+    for (let i = 0; i < 21; i++) acts.push({ ...act, Ref_Key: id(8100 + i), Number: String(i + 1) });
+    const pre = await f.call(TOOL, args);
+    const duplicates = pre.structuredContent?.possibleDuplicates as Row[];
+    expect(duplicates).toHaveLength(21);
+    expect(duplicates).toContainEqual(expect.objectContaining({ ref: id(8120) }));
+    const saved = await f.call(TOOL, {
+      ...args,
+      confirm: true,
+      operationId: pre.structuredContent!.operationId,
+    });
+    expect(saved.isError, JSON.stringify(saved.content)).toBeFalsy();
+    expect(f.posts).toHaveLength(1);
+  });
+
   it("то же название без ОПФ — точное совпадение; «ТрейдСпейс» — ближайший с counterpartyMatch; нет — ошибка", async () => {
     const f = fake1C({ store: store() });
     const plan = (await f.call(TOOL, { counterparty: "TRADESPACE", to: "2026-10-09" })).structuredContent!;

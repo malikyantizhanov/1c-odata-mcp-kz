@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ODataEntity as Row } from "../types/odata.js";
+import type { MetadataMap, MetaProperty, ODataEntity as Row } from "../types/odata.js";
 import { isLostWriteResponse, isUniqueViolation } from "./errors.js";
 import { noteReconciliation, noteWrite } from "./call-scope.js";
 
@@ -50,12 +50,26 @@ function differences(expected: ExpectedFields, actual: Row, prefix = ""): string
     const got = actual[name];
     if (Array.isArray(value)) {
       if (!Array.isArray(got) || value.length !== got.length) changed.push(key);
-      if (Array.isArray(got))
+      if (Array.isArray(got)) {
+        const numbered = value.length && value.every((row) => row.LineNumber);
+        const positions = new Map<string, Row>();
+        if (numbered) {
+          for (const row of got) {
+            if (row?.LineNumber != null) positions.set(digest(row.LineNumber), row);
+          }
+          if (
+            positions.size !== got.length ||
+            new Set(value.map((row) => row.LineNumber)).size !== value.length
+          )
+            changed.push(key);
+        }
         value.forEach((row, i) => {
+          const item = numbered ? positions.get(String(row.LineNumber)) : got[i];
           const path = key + "[" + (i + 1) + "]";
-          if (!got[i] || typeof got[i] !== "object") changed.push(path);
-          else changed.push(...differences(row, got[i], path + "."));
+          if (!item || typeof item !== "object") changed.push(path);
+          else changed.push(...differences(row, item, path + "."));
         });
+      }
     } else if (!Object.hasOwn(actual, name) || digest(got) !== value) changed.push(key);
   }
   return changed;
@@ -105,10 +119,76 @@ export class WriteReview extends Error {
   }
 }
 
+// Сравниваем десятичные значения без преобразования строк через Number.
+// Округление применяется только к отправленной величине, с явным Scale из EDM.
+function decimal(value: unknown, scale?: number): unknown {
+  const parts = /^([+-]?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(value));
+  if (!parts) return value;
+  const exponent = Number(parts[4] ?? 0);
+  if (Math.abs(exponent) > 1000) return value;
+  const fraction = parts[3] ?? "";
+  let places = fraction.length - exponent;
+  let digits = BigInt(parts[2]! + fraction);
+  if (scale !== undefined && scale >= 0 && places > scale) {
+    const unit = 10n ** BigInt(places - scale);
+    digits = (digits + unit / 2n) / unit;
+    places = scale;
+  }
+  if (!digits) return "0";
+  while (digits % 10n === 0n) {
+    digits /= 10n;
+    places--;
+  }
+  return (parts[1] === "-" ? "-" : "") + digits + "e" + -places;
+}
+
+export function commandDifferences(entitySet: string, command: Row, actual: Row, metadata?: MetadataMap) {
+  const normalize = (
+    row: Row,
+    set: string,
+    properties: MetaProperty[],
+    submitted: boolean,
+    shape: Row,
+  ): Row =>
+    Object.fromEntries(
+      Object.entries(row).map(([name, value]) => {
+        const property = properties.find((p) => p.name === name);
+        if (Array.isArray(value)) {
+          const section = set + "_" + name;
+          const rowType = property?.type?.match(/Collection\((?:[^.]+\.)?([^)]+)\)/)?.[1];
+          const fields =
+            metadata?.entities.get(section) ?? (rowType ? metadata?.entities.get(rowType) : undefined);
+          const sample = shape[name] as Row[] | undefined;
+          return [
+            name,
+            value.map((item, i) =>
+              normalize(item ?? {}, section, fields?.properties ?? [], submitted, sample?.[i] ?? {}),
+            ),
+          ];
+        }
+        if (
+          property?.type === "Edm.Decimal" ||
+          (!property?.type && typeof shape[name] === "number" && name !== "LineNumber")
+        )
+          return [name, decimal(value, submitted ? property?.scale : undefined)];
+        return [name, value];
+      }),
+    );
+  const properties = metadata?.entities.get(entitySet)?.properties ?? [];
+  const sent = normalize(command, entitySet, properties, true, command);
+  const read = normalize(actual, entitySet, properties, false, command);
+  return differences(expectedFields(sent), read);
+}
+
 /** В ответе GET допустимы вычисленные поля 1С, но должны совпадать все переданные значения. */
-export function verifyCreated(entitySet: string, ref: string, command: Row, actual: Row) {
-  const expected = expectedFields({ ...command, Ref_Key: ref });
-  const changed = differences(expected, actual);
+export function verifyCreated(
+  entitySet: string,
+  ref: string,
+  command: Row,
+  actual: Row,
+  metadata?: MetadataMap,
+) {
+  const changed = commandDifferences(entitySet, { ...command, Ref_Key: ref }, actual, metadata);
   if (actual.DeletionMark === true && !changed.includes("DeletionMark")) changed.push("DeletionMark");
   if (changed.length)
     throw new WriteReview({
@@ -220,6 +300,7 @@ export async function verifiedWrite<T>({
   send,
   read,
   action,
+  metadata,
 }: {
   path: string;
   before: Row;
@@ -227,6 +308,7 @@ export async function verifiedWrite<T>({
   send: (ifMatch?: string) => Promise<T>;
   read: () => Promise<Row>;
   action?: "Post" | "Unpost";
+  metadata?: () => Promise<MetadataMap>;
 }) {
   const snapshot = { ...before };
   const expected = expectedFields(fields);
@@ -259,6 +341,26 @@ export async function verifiedWrite<T>({
   const report = verifyObservation(snapshot, expected, actual, lost, target, {
     partial: !!returned && returned === actual,
   });
+  if (!action && !lost && actual) {
+    const observed = Object.fromEntries(
+      Object.entries(fields).filter(([name]) => Object.hasOwn(actual, name)),
+    );
+    const changed = commandDifferences(
+      target.entitySet!,
+      observed,
+      actual,
+      await metadata?.().catch(() => undefined),
+    );
+    if (changed.length)
+      throw new WriteReview({
+        ...target,
+        ...report,
+        differingFields: changed,
+        incomplete: true,
+        problem:
+          "Изменение записано, но 1С вернула другие значения полей. Сверьте документ перед продолжением.",
+      });
+  }
   noteWrite(report, target);
   return { actual: actual!, response, report };
 }

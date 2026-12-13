@@ -15,12 +15,14 @@ export async function groupStatus(
 ): Promise<GroupResult> {
   const operationSteps: OperationStep[] = [];
   let found = false;
+  let details: WriteReport | undefined;
   for (const step of group.operationSteps ?? []) {
     const child = step.operationId && (await conn.client.operationEntry(step.operationId));
     if (!child) {
       operationSteps.push({ ...step, state: "outcome_unknown" });
       continue;
     }
+    if (child.state === "creation_conflict") details ??= child.review;
     const current: OperationStep = { ...step, state: child.state };
     if (child.state === "succeeded") current.savedRef = child.result?.Ref_Key;
     if (reconcile && child.refKey && (child.state === "outcome_unknown" || child.state === "executing")) {
@@ -30,6 +32,7 @@ export async function groupStatus(
           await conn.client.checkAssigned(child, actual);
         } catch (error) {
           if (!(error instanceof WriteReview || error instanceof UncertainWrite)) throw error;
+          if (error instanceof WriteReview) details ??= error.report;
           current.state =
             error instanceof WriteReview && error.report.outcome === "creation_conflict"
               ? "creation_conflict"
@@ -57,12 +60,15 @@ export async function groupStatus(
   const conflict = operationSteps.find((s) => s.state === "creation_conflict");
   if (conflict)
     return {
+      ...details,
       operationSteps,
       status: "creation_conflict",
       outcome: "creation_conflict",
       incomplete: true,
       savedRef,
-      problem: "Один из объектов плана не совпадает с согласованной командой. Проверьте записи в 1С.",
+      problem:
+        details?.problem ??
+        "Один из объектов плана не совпадает с согласованной командой. Проверьте записи в 1С.",
     };
   const unknown = operationSteps.find((s) => s.state === "executing" || s.state === "outcome_unknown");
   if (!savedRef && !unknown && operationSteps.some((s) => s.state === "rejected"))

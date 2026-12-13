@@ -482,7 +482,11 @@ export class WriteOperationJournal {
           ...(review ? { review } : {}),
           state:
             conflict ??
-            (review?.outcome === "incomplete" ? "incomplete" : rejected ? "rejected" : "outcome_unknown"),
+            (review?.incomplete || review?.outcome === "incomplete"
+              ? "incomplete"
+              : rejected
+                ? "rejected"
+                : "outcome_unknown"),
           updatedAt: new Date().toISOString(),
           ...(cause instanceof ODataError
             ? { errorKind: cause.notForwarded ? "request_not_forwarded" : cause.kind }

@@ -5,6 +5,8 @@ import { createServer } from "../src/mcp/server.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ODataError, fromHttpStatus, isUniqueViolation } from "../src/odata/errors.js";
+import { commandDifferences } from "../src/odata/write-verification.js";
+import { loadMetadata } from "../src/odata/metadata.js";
 import { withWriteOperation } from "../src/odata/write-operation-context.js";
 import { baseStore, BIN, BUYER, fake1C, type Row } from "./support/fake-1c.js";
 
@@ -307,6 +309,7 @@ describe("создание по ключу предпросмотра", () => {
       expect(result.isError).toBe(true);
       expect(result.structuredContent).toMatchObject({
         outcome: "creation_conflict",
+        unknown: true,
         targetRef: key,
         differingFields: ["Description"],
       });
@@ -629,7 +632,7 @@ describe("PATCH заменяет табличную часть целиком", 
           expect(r.isError).toBe(true);
           expect(r.content[0]).toMatchObject({ text: expect.stringMatching(/Не продолжайте/) });
           expect(r.structuredContent).not.toHaveProperty("ref");
-          expect(r.structuredContent?.unknown).toBe(mode === "conflict" ? undefined : true);
+          expect(r.structuredContent?.unknown).toBe(true);
           expect(r.structuredContent).toMatchObject({
             operationId,
             done: false,
@@ -826,4 +829,77 @@ describe("PATCH заменяет табличную часть целиком", 
     expect(r.isError).toBe(true);
     expect(requests).not.toContain("PATCH");
   });
+});
+
+it("сверяет строки по LineNumber и округляет только по Scale из EDM", async () => {
+  const metadata = await loadMetadata({
+    getText: async () =>
+      '<Edmx><DataServices><Schema Namespace="StandardODATA">' +
+      '<EntityType Name="Head"><Property Name="Number" Type="Edm.String"/><Property Name="Total" Type="Edm.Decimal" Precision="12"/></EntityType>' +
+      '<EntityType Name="Line"><Property Name="Price" Type="Edm.Decimal" Scale="2"/></EntityType>' +
+      '<EntityContainer><EntitySet Name="Document_Test" EntityType="StandardODATA.Head"/>' +
+      '<EntitySet Name="Document_Test_Items" EntityType="StandardODATA.Line"/></EntityContainer></Schema></DataServices></Edmx>',
+  } as never);
+  const expected = {
+    Number: "001",
+    Total: "200",
+    Items: [
+      { LineNumber: 1, Price: 2.005 },
+      { LineNumber: 2, Price: "-2.005" },
+    ],
+  };
+  const read = {
+    Number: "001",
+    Total: "200.00",
+    Items: [
+      { LineNumber: "2", Price: -2.01 },
+      { LineNumber: 1, Price: "2.01" },
+    ],
+  };
+  const diff = (values: Row) =>
+    commandDifferences("Document_Test", expected, { ...read, ...values }, metadata);
+  expect(diff({})).toEqual([]);
+  expect(diff({ Number: "1", Total: "200.001" })).toEqual(["Number", "Total"]);
+  expect(diff({ Items: read.Items.map((r, i) => ({ ...r, LineNumber: i + 1 })) })).toContain(
+    "Items[1].Price",
+  );
+  expect(diff({ Items: [read.Items[0], read.Items[0]] })).toContain("Items");
+  expect(commandDifferences("Document_Test", expected, read)).toContain("Items[1].Price");
+});
+
+it("общая квитанция быстрого счёта сохраняет поля конфликта после обрыва POST", async () => {
+  const f = fake1C({ printOnCreate: false });
+  const tool = "write.sales.quick_invoice";
+  const input = {
+    buyer: BUYER,
+    date: "2026-10-08",
+    lines: [{ name: "New service", kind: "service", quantity: 1, price: 47 }],
+  };
+  const operationId = (await f.call(tool, input)).structuredContent!.operationId;
+  const request = vi.mocked(f.conn.client.request);
+  const send = request.getMockImplementation()!;
+  request.mockImplementation(async (...p) => {
+    const out = await send(...p);
+    if (p[1] === "POST" && p[0].startsWith(document)) {
+      f.store[document]!.at(-1)!.СуммаДокумента = 999;
+      throw new ODataError({ kind: "timeout", message: "lost" });
+    }
+    return out;
+  });
+  const confirm = () => f.call(tool, { ...input, operationId, confirm: true });
+  for (const r of [
+    await confirm(),
+    await confirm(),
+    await f.call("write.operation.status", { operationId }),
+  ]) {
+    expect(r.isError).toBe(true);
+    expect(r.structuredContent).toMatchObject({
+      unknown: true,
+      operationId,
+      outcome: "creation_conflict",
+      targetRef: f.posts.at(-1)!.body.Ref_Key,
+      differingFields: ["СуммаДокумента"],
+    });
+  }
+  expect(f.posts.filter((p) => p.set === document)).toHaveLength(1);
 });

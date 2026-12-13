@@ -42,6 +42,8 @@ export interface MetaProperty {
   /** EDM-тип, напр. Edm.String, Edm.Decimal, Edm.DateTime, Edm.Guid, Edm.Boolean. */
   type: string;
   nullable: boolean;
+  /** Число знаков после запятой, если его явно задаёт EDM. */
+  scale?: number;
 }
 
 /** Навигационное свойство (связь) из $metadata. */

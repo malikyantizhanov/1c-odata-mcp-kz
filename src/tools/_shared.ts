@@ -144,7 +144,7 @@ function reviewResult(data: Record<string, unknown>): CallToolResult {
     structuredContent: {
       ...rest,
       // Старые обработчики пачек сохраняют operationId только при unknown=true.
-      ...(data.outcome === "outcome_unknown" ? { unknown: true } : {}),
+      unknown: true,
       ...(ref ? { targetRef: ref } : {}),
       done: false,
       verified: false,

@@ -14,7 +14,7 @@ import {
   writeOutcomeUnknown,
 } from "./errors.js";
 import { notWritableMessage, readOnlyMessage } from "../write-status.js";
-import type { ODataCollection, ODataEntity } from "../types/odata.js";
+import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.js";
 import {
   currentCreateGuard,
   bindEditPreview,
@@ -95,6 +95,7 @@ export class ODataClient {
       basis: ODataEntity,
       actual: ODataEntity,
     ) => Promise<ImportBasisState>,
+    private readonly metadata?: () => Promise<MetadataMap>,
   ) {
     const token = Buffer.from(`${conn.username}:${conn.password}`).toString("base64");
     this.authHeader = `Basic ${token}`;
@@ -263,7 +264,7 @@ export class ODataClient {
   ): Promise<T> {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
-    const send = async (refKey: string, command: ODataEntity): Promise<ODataEntity> => {
+    const send = async (refKey: string, command: ODataEntity, dependent = false): Promise<ODataEntity> => {
       const guard = currentCreateGuard();
       if (guard) {
         try {
@@ -289,6 +290,14 @@ export class ODataClient {
             kind: "unknown",
             message: "1С ответила на создание без ссылки. Результат записи нужно сверить.",
           });
+        if (dependent) {
+          // Укороченный ответ не разрешает менять владельца без чтения всех реквизитов.
+          const actual = Object.keys(command).some((key) => !Object.hasOwn(created, key))
+            ? await this.readAssigned(entitySet, refKey)
+            : created;
+          if (!actual) throw new UnconfirmedCreate(entitySet, refKey, undefined);
+          verifyCreated(entitySet, refKey, command, actual, await this.metadata?.());
+        }
         return created;
       } catch (error) {
         const lost = isLostWriteResponse(error);
@@ -302,7 +311,7 @@ export class ODataClient {
             throw new UnconfirmedCreate(entitySet, refKey, error);
           throw error;
         }
-        verifyCreated(entitySet, refKey, command, saved);
+        verifyCreated(entitySet, refKey, command, saved, await this.metadata?.().catch(() => undefined));
         noteReconciliation();
         return { ...saved, _create_reconciled: true };
       }
@@ -343,7 +352,13 @@ export class ODataClient {
             if (retryRefKey) {
               const actual = await this.readAssigned(entitySet, refKey);
               if (actual) {
-                verifyCreated(entitySet, refKey, command, actual);
+                verifyCreated(
+                  entitySet,
+                  refKey,
+                  command,
+                  actual,
+                  await this.metadata?.().catch(() => undefined),
+                );
                 noteReconciliation();
                 return { ...actual, _create_reconciled: true, _operation_replayed: true };
               }
@@ -359,7 +374,8 @@ export class ODataClient {
                 throw new WriteNotSent("Предзаписная сверка не пройдена", { cause });
               }
             }
-            const created = found ?? (await send(refKey, command));
+            const created =
+              found ?? (await send(refKey, command, !!entry.operationSteps?.length || !!entry.edvsCatalog));
             if (!entry.importKey) return created;
             const reconciled = created._create_reconciled === true;
             const existing = !!found || reconciled;
@@ -422,7 +438,13 @@ export class ODataClient {
           problem: "В старом журнале нет снимка для проверки найденного объекта. Сверьте его реквизиты в 1С.",
         });
       }
-      verifyCreated(entry.entitySet, entry.refKey, command, actual);
+      verifyCreated(
+        entry.entitySet,
+        entry.refKey,
+        command,
+        actual,
+        await this.metadata?.().catch(() => undefined),
+      );
     } catch (error) {
       if (error instanceof InputError) throw new UncertainWrite(entry.operationId, error.message, error);
       if (!(error instanceof WriteReview)) throw error;
@@ -994,6 +1016,7 @@ export class ODataClient {
       path,
       before: typeof before === "object" ? before : await read(),
       fields: payload,
+      metadata: this.metadata,
       read,
       send: (tag) => this.request<T>(path, "PATCH", payload, typeof before === "string" ? before : tag),
     });

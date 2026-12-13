@@ -2530,6 +2530,68 @@ for (const mode of ["lost", "copied-with-inspect", "copied-exact"] as const)
     }
   });
 
+it.each(["exact", "day", "typed", "inspect"])(
+  "узнаёт старый импорт по отпечатку %s после смены минуты",
+  async (mode) => {
+    const start = Date.parse("2026-11-30T06:01:01.950Z");
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    try {
+      const first = importBase();
+      const old = await legacyReceipt(first);
+      const second = await freshWorker(first, false);
+      const root = second.conn.behavior.writeJournalDir;
+      await cp(first.conn.behavior.writeJournalDir, root, { recursive: true });
+      const file = join(root, (await readdir(root))[0]!, old.oldId + ".json");
+      const entry = JSON.parse(await readFile(file, "utf8"));
+      if (mode === "inspect") {
+        // Формирование документа и сохранение журнала могли попасть на разные секунды.
+        entry.createdAt = new Date(start + 15000).toISOString();
+      } else {
+        // Восстановление через payloadHash даже при смене схемы входных параметров.
+        entry.requestHash = "obsolete";
+      }
+      // Исторические форматы воспроизводим независимо от текущего алгоритма журнала.
+      function canonical(value: unknown): unknown {
+        if (Array.isArray(value)) return value.map(canonical);
+        if (value && typeof value === "object")
+          return Object.fromEntries(
+            Object.entries(value)
+              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+              .map(([key, v]) => [key, canonical(v)]),
+          );
+        if (mode === "day" && typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value))
+          return value.slice(0, 10);
+        return value;
+      }
+      const payload = { ...old.payload };
+      if (mode === "typed") {
+        entry.dateFields = ["Date"];
+        payload.Date = String(payload.Date).slice(0, 10);
+      }
+      entry.payloadHash = createHash("sha256")
+        .update(JSON.stringify([RECEIPT, canonical(payload)]))
+        .digest("hex");
+      await writeFile(file, JSON.stringify(entry));
+      vi.setSystemTime(start + 180_000);
+      const input = { ...receiptArgs, inspectExisting: true };
+      const preview = await second.call(PURCHASE, input);
+      if (!preview.isError) {
+        const operationId = String(data(preview).operationId);
+        expect((await second.conn.client.operationEntry(operationId))?.refKey).toBe(old.ref);
+        await second.call(PURCHASE, { ...input, operationId, confirm: true });
+      }
+      await old.arrive().catch((error: Error) => expect(error.message).toMatch(/Ref_Key/));
+      expect(
+        first.store[RECEIPT]!.filter((row) => row.НомерВходящегоДокумента === receiptArgs.invoiceNumber).map(
+          (row) => row.Ref_Key,
+        ),
+      ).toEqual([old.ref]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("legacy recovery never acknowledges an invoice with an intervening business-key edit as the agreed one", async () => {
   const f = importBase(),
     old = await legacyReceipt(f);

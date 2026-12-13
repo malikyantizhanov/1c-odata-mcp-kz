@@ -526,6 +526,7 @@ export class ODataClient {
     retired: string[] = [],
     payload?: ODataEntity,
     agreedBasis?: string,
+    legacyRequests?: string[],
   ): Promise<T> {
     const id = currentWriteOperationId();
     const hash = currentWriteRequestHash();
@@ -541,6 +542,7 @@ export class ODataClient {
       retired,
       payload,
       agreedBasis,
+      legacyRequests,
     );
   }
 

@@ -234,6 +234,7 @@ export class WriteOperationJournal {
     retired: string[] = [],
     payload?: ODataEntity,
     basisFingerprint?: string,
+    legacyRequests: string[] = [],
   ): Promise<T> {
     const key = keyHash(identity),
       sourceHash = keyHash(source);
@@ -249,6 +250,7 @@ export class WriteOperationJournal {
         e.sourceHash === sourceHash ||
         e.refKey === ref ||
         e.requestHash === requestHash ||
+        (!knownKey && !e.standardReceipt && legacyRequests.includes(e.requestHash)) ||
         (payload && this.matchesImportPayload(e, payload));
       if (!match) continue;
       const checkedBefore = this.checkedMissing.has(e.operationId);
@@ -289,7 +291,7 @@ export class WriteOperationJournal {
           "Запись по естественному ключу изменилась после согласования. Нужен новый предпросмотр.",
         );
       if (e && (canRetryUnsent(e) || !e.importKey))
-        await this.replace({ ...e, state: "prepared", importKey: key, sourceHash, refKey: ref });
+        await this.replace({ ...e, state: "prepared", importKey: key, sourceHash, refKey: e.refKey ?? ref });
     }
     return this.scope.run({ key, ref, sourceHash, basisFingerprint }, work);
   }

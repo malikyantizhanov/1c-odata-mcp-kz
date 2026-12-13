@@ -20,7 +20,32 @@
     "note": "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
   },
   "confirm": {
-    "versionCheck": "unavailable",
+    "outcome": "applied",
+    "writeChecks": [
+      {
+        "outcome": "applied",
+        "entitySet": "Document_ПоступлениеТоваровУслуг",
+        "ref": "00000000-0000-4000-8000-000000000410",
+        "action": "Unpost",
+        "dataVersionBefore": "AAAAAAAAAAA=",
+        "dataVersionAfter": "AAAAAAAAAAE="
+      },
+      {
+        "outcome": "applied",
+        "entitySet": "Document_ПоступлениеТоваровУслуг",
+        "ref": "00000000-0000-4000-8000-000000000410",
+        "dataVersionBefore": "AAAAAAAAAAE=",
+        "dataVersionAfter": "AAAAAAAAAAI="
+      },
+      {
+        "outcome": "applied",
+        "entitySet": "Document_ПоступлениеТоваровУслуг",
+        "ref": "00000000-0000-4000-8000-000000000410",
+        "action": "Post",
+        "dataVersionBefore": "AAAAAAAAAAI=",
+        "dataVersionAfter": "AAAAAAAAAAM="
+      }
+    ],
     "updated": true,
     "ref": "00000000-0000-4000-8000-000000000410",
     "entitySet": "Document_ПоступлениеТоваровУслуг",

@@ -1,3 +1,7 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { createServer } from "../src/mcp/server.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ODataError, fromHttpStatus, isUniqueViolation } from "../src/odata/errors.js";
@@ -223,7 +227,8 @@ describe("проверка версии после записи", () => {
     });
     const result = await call(edit, change);
     expect(tag).toBe('W/"' + version(start) + '"');
-    expect(result.isError).toBeFalsy();
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).not.toHaveProperty("ref");
     expect(result.structuredContent).toMatchObject({
       outcome: "applied_with_conflict",
       done: false,
@@ -239,8 +244,9 @@ describe("проверка версии после записи", () => {
       Response.json({ Ref_Key: ref }, { headers: { ETag: init.method === "PATCH" ? '"b"' : '"a"' } }),
     );
     const r = await call(edit, change);
-    expect(r.structuredContent).toMatchObject({ updated: true, versionCheck: "unavailable" });
-    expect(r.structuredContent?.outcome).toBeUndefined();
+    expect(r.isError).toBe(true);
+    expect(r.structuredContent).toMatchObject({ outcome: "outcome_unknown", versionCheck: "unavailable" });
+    expect(r.structuredContent?.updated).not.toBe(true);
   });
 
   it("не перечисляет отсутствующие поля короткого ответа PATCH как изменённые", async () => {
@@ -300,7 +306,8 @@ describe("проверка версии после записи", () => {
         });
       });
       const r = await call(edit, change);
-      expect(r.isError).toBeFalsy();
+      expect(r.isError).toBe(true);
+      expect(r.structuredContent).not.toHaveProperty("ref");
       expect(r.structuredContent).toMatchObject({ outcome: "outcome_unknown", done: false });
       expect(sent).toBe(1);
     },
@@ -338,6 +345,30 @@ describe("проверка версии после записи", () => {
     expect(sent).toBe(1);
   });
 
+  it("при конфликте проведения сверяет также реквизиты документа", async () => {
+    let sent = false;
+    const { call } = transport((path, init) => {
+      if (init.method === "POST") {
+        sent = true;
+        return new Response(null, { status: 204 });
+      }
+      const doc: Row = { Ref_Key: ref, Posted: sent, DataVersion: version(start + (sent ? 2n : 0n)) };
+      if (!path.includes("$select")) doc.Комментарий = sent ? "other" : "original";
+      return Response.json(doc);
+    });
+    const result = await call("write.document.post_document", {
+      entitySet: document,
+      ref,
+      post: true,
+      confirm: true,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      outcome: "applied_with_conflict",
+      differingFields: ["Комментарий"],
+    });
+  });
+
   it.each(["conflict", "lost"])("не объявляет проведение завершённым при %s", async (mode) => {
     let sent = 0;
     const { call } = transport((_path, init) => {
@@ -359,7 +390,8 @@ describe("проверка версии после записи", () => {
       confirm: true,
       raw: true,
     });
-    expect(result.isError).toBeFalsy();
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).not.toHaveProperty("ref");
     expect(result.structuredContent).toMatchObject({
       outcome: mode === "lost" ? "outcome_unknown" : "applied_with_conflict",
       done: false,
@@ -401,6 +433,57 @@ describe("PATCH заменяет табличную часть целиком", 
   });
   const remove = "write.document.remove_document_line";
   const args = { entitySet: document, ref, lineNumber: 2, raw: true };
+
+  it.each(["opaque", "missing", "conflict", "offline"])(
+    "MCP останавливает клиента и сохраняет исход %s",
+    async (mode) => {
+      const doc: Row = initial();
+      if (mode === "opaque") doc.DataVersion = "opaque";
+      if (mode === "missing") delete doc.DataVersion;
+      let count = 0;
+      const { conn } = transport((_path, init) => {
+        if (init.method === "PATCH") {
+          count++;
+          Object.assign(doc, JSON.parse(String(init.body)));
+          if (mode === "conflict") doc.DataVersion = version(start + 2n);
+        }
+        if (mode === "offline" && count) throw new TypeError("offline");
+        return Response.json(doc);
+      });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const server = createServer({ db: () => conn, defaultName: "default", databases: () => [] } as never);
+      const client = new Client({ name: "test", version: "1" });
+      await server.connect(b);
+      await client.connect(a);
+      const invoke = async (name: string, input: Row) =>
+        (await client.callTool({ name, arguments: input })) as CallToolResult;
+      try {
+        const operationId = (await invoke(remove, args)).structuredContent?.operationId;
+        const commit = () => invoke(remove, { ...args, operationId, confirm: true });
+        for (const r of [
+          await commit(),
+          await commit(),
+          await invoke("write.operation.status", { operationId }),
+        ]) {
+          expect(r.isError).toBe(true);
+          expect(r.content[0]).toMatchObject({ text: expect.stringMatching(/Не продолжайте/) });
+          expect(r.structuredContent).not.toHaveProperty("ref");
+          expect(r.structuredContent).toMatchObject({
+            operationId,
+            done: false,
+            verified: false,
+            targetRef: ref,
+            outcome: mode === "conflict" ? "applied_with_conflict" : "outcome_unknown",
+            ...(["missing", "opaque"].includes(mode) ? { versionCheck: "unavailable" } : {}),
+          });
+        }
+        expect(count).toBe(1);
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    },
+  );
 
   it.each(["remove", "add"])("%s сохраняет остальные строки, скидки и счета", async (mode) => {
     const doc = initial();
@@ -461,7 +544,8 @@ describe("PATCH заменяет табличную часть целиком", 
       await call(remove, confirmed),
       await call("write.operation.status", { operationId }),
     ]) {
-      expect(r.isError).toBeFalsy();
+      expect(r.isError).toBe(true);
+      expect(r.structuredContent).not.toHaveProperty("ref");
       expect(r.structuredContent).toMatchObject({
         outcome: "applied_with_conflict",
         operationId,
@@ -507,7 +591,8 @@ describe("PATCH заменяет табличную часть целиком", 
     });
     const operationId = String((await call(remove, args)).structuredContent?.operationId);
     const result = await call(remove, { ...args, operationId, confirm: true });
-    expect(result.isError).toBeFalsy();
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).not.toHaveProperty("ref");
     expect(result.structuredContent?.outcome).toBe("outcome_unknown");
     expect((await call("write.operation.status", { operationId })).structuredContent?.status).toBe(
       "outcome_unknown",

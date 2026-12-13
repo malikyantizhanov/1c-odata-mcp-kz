@@ -138,7 +138,6 @@ export function verifyObservation(
     ...(typeof before.DataVersion === "string" ? { dataVersionBefore: before.DataVersion } : {}),
     ...(typeof actual?.DataVersion === "string" ? { dataVersionAfter: actual.DataVersion } : {}),
   };
-  if (actual && !lost && v === undefined) return { versionCheck: "unavailable" };
   const changed = actual && lost ? differences(expected, actual) : undefined;
   // После обрыва одного прироста счётчика недостаточно. Могла пройти только чужая запись.
   const confirmed = !lost || (changed !== undefined && !changed.length);
@@ -164,12 +163,15 @@ export function verifyObservation(
     ...target,
     ...versions,
     ...(typeof actual?.Posted === "boolean" ? { posted: actual.Posted } : {}),
+    ...(v === undefined || (actual && next === undefined) ? { versionCheck: "unavailable" } : {}),
     ...(fields ? { differingFields: fields } : {}),
     ...(comparisonIncomplete ? { comparisonIncomplete } : {}),
     outcome: conflict ? "applied_with_conflict" : "outcome_unknown",
     problem: conflict
       ? "Запись применена с конфликтом. Между чтением и проверкой объект менялся. Сверьте изменения в 1С."
-      : "Исход записи неизвестен. Не удалось подтвердить версию и ожидаемые поля. Сверьте объект в 1С перед повтором.",
+      : v === undefined || (actual && next === undefined)
+        ? "Исход записи неизвестен. 1С не предоставила проверяемую DataVersion. Эффект записи не сверен. Проверьте объект в 1С."
+        : "Исход записи неизвестен. Не удалось подтвердить версию и ожидаемые поля. Сверьте объект в 1С перед повтором.",
   });
 }
 

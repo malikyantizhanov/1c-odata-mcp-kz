@@ -252,11 +252,11 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
       }
       return withWriteOperation(token, requestHash, async () => {
         const result = await cb(args, extra);
-        if (result?.isError || !result?.structuredContent || typeof result.structuredContent !== "object")
-          return result;
+        if (!result?.structuredContent || typeof result.structuredContent !== "object") return result;
         if (result.structuredContent.ready === false && Array.isArray(result.structuredContent.questions))
           return result;
         const structuredContent = { ...result.structuredContent, operationId: token };
+        if (result.isError) return { ...result, structuredContent };
         const content = result.content.map((item) =>
           item.type === "text" ? { ...item, text: JSON.stringify(structuredContent) } : item,
         );

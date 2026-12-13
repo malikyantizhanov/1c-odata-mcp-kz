@@ -445,7 +445,7 @@ describe("write.accounting.set_operation_entries", () => {
         confirm: true,
         replaceExisting: true,
       });
-      expect(res.isError, text(res)).toBeFalsy();
+      expect(!!res.isError, text(res)).toBe(mode === "mismatch");
       if (mode === "mismatch") {
         expect(sc(res)).toMatchObject({
           outcome: "outcome_unknown",

@@ -1857,38 +1857,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             return ok({ ...common, ...error.report, status: error.report.outcome, note: error.message });
           }
         }
-        // Совместимость со старыми записями без версии и хешей полей.
-        if (entry.check?.kind === "lineCount") {
-          const { ref, before, expected } = entry.check;
-          const count = (await getDocInfo(conn, entry.entitySet, ref)).rawRows.length;
-          if (count === expected && count !== before) {
-            await conn.client.reconcileOperation(operationId, { Ref_Key: ref });
-            return ok({
-              ...common,
-              status: "found_reconciled",
-              ref,
-              note: `В документе ${count} строк(и), как и ожидалось после правки: операция зафиксирована как успешная.`,
-            });
-          }
-          if (count === before && ageSec >= 120) {
-            await conn.client.markOperationNotApplied(operationId);
-            return ok({
-              ...common,
-              status: "not_applied",
-              ref,
-              note: `В документе по-прежнему ${count} строк(и): правка до 1С не дошла. Выполните новый предпросмотр.`,
-            });
-          }
+        // Количество строк не доказывает ни применение, ни отсутствие правки.
+        if (entry.check?.kind === "lineCount")
           return ok({
             ...common,
-            status: count === before ? "not_found" : "unverifiable",
-            ref,
-            note:
-              count === before
-                ? `Правка пока не видна (строк ${count}, с последней попытки ${ageSec} с): запрос мог ещё выполняться — повторите проверку позже.`
-                : `Число строк ${count} не совпадает ни с исходным (${before}), ни с ожидаемым (${expected}): документ меняли. Проверьте его в 1С вручную.`,
+            status: "unverifiable",
+            targetRef: entry.check.ref,
+            note: "В старой записи журнала нет версии и отпечатка строк. Сверьте документ в 1С вручную.",
           });
-        }
         // Создание с назначенным Ref_Key — сверка простым GET по ссылке (справочники тоже).
         if (entry.refKey) {
           let found: ODataEntity | undefined;
@@ -2435,7 +2411,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         // Состояние до и после действия: 1С может ответить 2xx, но документ не провести
         // (напр. платёжка без «Оплачено» записывается без проведения). Успех — только по Posted.
-        const docPath = `${entitySet}(guid'${guid}')?$format=json&$select=Posted,DataVersion`;
+        const docPath = `${entitySet}(guid'${guid}')?$format=json`;
         const before = await conn.client.getEntity(guardedImport ? importPath : docPath);
         if (guardedImport) verifyImport(before);
         const { response: raw, actual: after } = await verifiedWrite({

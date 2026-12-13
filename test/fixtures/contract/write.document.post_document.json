@@ -12,7 +12,9 @@
     "note": "Предпросмотр. Чтобы применить, повторите с confirm=true."
   },
   "confirm": {
-    "versionCheck": "unavailable",
+    "outcome": "applied",
+    "dataVersionBefore": "AAAAAAAAAAA=",
+    "dataVersionAfter": "AAAAAAAAAAE=",
     "done": true,
     "database": "default",
     "ref": "00000000-0000-4000-8000-000000000100",

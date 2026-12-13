@@ -37,7 +37,9 @@
     "note": "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
   },
   "confirm": {
-    "versionCheck": "unavailable",
+    "outcome": "applied",
+    "dataVersionBefore": "AAAAAAAAAAA=",
+    "dataVersionAfter": "AAAAAAAAAAE=",
     "updated": true,
     "database": "default",
     "entitySet": "Document_КомплектацияНоменклатуры",

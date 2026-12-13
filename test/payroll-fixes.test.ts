@@ -91,7 +91,11 @@ function postTool(
     getMetadata: async () => ({ entities: new Map([[entitySet, { properties: [] }]]) }),
     client: {
       actionRaw: action,
-      getEntity: async () => ({ ...doc, Posted: posted, DataVersion: posted ? "v2" : "v1" }),
+      getEntity: async () => ({
+        ...doc,
+        Posted: posted,
+        DataVersion: action.mock.calls.length ? "AAAAAAAAAAE=" : "AAAAAAAAAAA=",
+      }),
       getCollection: async () => ({ value: [] }),
     },
   };

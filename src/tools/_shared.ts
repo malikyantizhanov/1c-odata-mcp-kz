@@ -74,6 +74,15 @@ export async function guard(toolName: string, fn: () => Promise<CallToolResult>)
   return withCallScope(async () => {
     try {
       const result = await fn();
+      const data = result.structuredContent;
+      if (
+        data &&
+        (data.outcome === "applied_with_conflict" ||
+          data.outcome === "outcome_unknown" ||
+          data.versionCheck === "unavailable" ||
+          data.incomplete === true)
+      )
+        return reviewResult(data);
       const report = writeReport();
       if (!report || result.isError || !result.structuredContent) return result;
       const structuredContent = { ...result.structuredContent, ...report };
@@ -114,10 +123,30 @@ async function publishedAfterAll(toolName: string, e: NotPublishedError): Promis
   return false;
 }
 
+// Старые клиенты продолжают операцию при любом ref. Причину оставляем и в тексте MCP.
+function reviewResult(data: Record<string, unknown>): CallToolResult {
+  const { ref, ...rest } = data;
+  const reason = String(
+    data.problem || data.note || "Операция выполнена не полностью. Сверьте изменения в 1С.",
+  );
+  const text = reason + " Не продолжайте запись и не повторяйте её с новым operationId.";
+  return {
+    isError: true,
+    content: [{ type: "text", text }],
+    structuredContent: {
+      ...rest,
+      ...(ref ? { targetRef: ref } : {}),
+      done: false,
+      verified: false,
+      note: text,
+    },
+  };
+}
+
 function failure(toolName: string, e: unknown): CallToolResult {
   if (e instanceof WriteReview) {
     const [conn] = scopeConnections();
-    return ok({
+    return reviewResult({
       ...(conn ? { database: conn.cfg.name } : {}),
       ...writeReport(e.report),
       ...e.details,

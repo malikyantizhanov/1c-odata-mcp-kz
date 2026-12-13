@@ -158,7 +158,7 @@ describe("post_document: без договора — понятная ошибк
           Контрагент_Key: cp,
           ДоговорКонтрагента_Key: contract,
           Posted: posted,
-          DataVersion: posted ? "v2" : "v1",
+          DataVersion: action.mock.calls.length ? "AAAAAAAAAAE=" : "AAAAAAAAAAA=",
         }),
       },
     };

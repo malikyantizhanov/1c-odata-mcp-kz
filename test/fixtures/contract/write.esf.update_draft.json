@@ -180,7 +180,9 @@
     "operationId": "b6ecabe6-4a0f-441a-a1a2-19adec16d527"
   },
   "confirm": {
-    "versionCheck": "unavailable",
+    "outcome": "applied",
+    "dataVersionBefore": "AAAAAAAAAAA=",
+    "dataVersionAfter": "AAAAAAAAAAE=",
     "updated": true,
     "database": "default",
     "title": "ЭСФ № без номера от 2026-10-08",

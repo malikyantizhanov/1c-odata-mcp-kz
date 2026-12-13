@@ -239,19 +239,17 @@ describe("юр. адрес контрагента в казахстанской 
     const http = vi.mocked(f.conn.client.request);
     const perform = http.getMockImplementation()!;
     http.mockImplementation(async (...args) => {
-      if (args[1] === "PATCH") card.DataVersion = "AAAAAAAAAAI=";
       const result = await perform(...args);
       if (args[0].includes("ChartOfCharacteristicTypes_")) card.DataVersion = "AAAAAAAAAAE=";
       return result;
     });
-    const result = sc(
-      await f.call("write.counterparty.update_counterparty", {
-        ref: RU_BUYER,
-        ogrn: "new",
-        confirm: true,
-      }),
-    );
-    expect(result.outcome).toBe("applied_with_conflict");
+    const result = await f.call("write.counterparty.update_counterparty", {
+      ref: RU_BUYER,
+      ogrn: "new",
+      confirm: true,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent?.outcome).toBe("applied_with_conflict");
     expect(f.patches[0]!.body.ДополнительныеРеквизиты).toEqual([
       other,
       { Свойство_Key: prop, Значение: "new", LineNumber: 2 },

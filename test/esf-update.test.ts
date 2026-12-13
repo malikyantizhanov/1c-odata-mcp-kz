@@ -442,13 +442,12 @@ describe("write.esf.update_draft", () => {
           doc.DataVersion = "AAAAAAAAAAE=";
           throw new ODataError({ kind: "timeout", message: "Обрыв после записи" });
         }
-        if (method === "PATCH") doc.DataVersion = conflict ? "AAAAAAAAAAM=" : "AAAAAAAAAAI=";
-        if (method === "POST") doc.DataVersion = "AAAAAAAAAAM=";
+        if (method === "PATCH" && conflict) doc.DataVersion = "AAAAAAAAAAI=";
         return perform(...args);
       });
       const confirm = () => f.call(tool, { ...input, operationId, confirm: true });
       const res = await confirm();
-      expect(res.isError, text(res)).toBeFalsy();
+      expect(!!res.isError, text(res)).toBe(conflict);
       if (conflict) {
         const review = { outcome: "applied_with_conflict", posted: false, differingFields: [] };
         expect(sc(res)).toMatchObject(review);

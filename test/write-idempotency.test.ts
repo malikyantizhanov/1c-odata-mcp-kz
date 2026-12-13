@@ -317,23 +317,8 @@ describe("line operations (add/remove document line) and journal replay", () => 
       return { sc: res.structuredContent as { status: string }, reconcileOperation, markOperationNotApplied };
     };
 
-    it("expected count → found_reconciled", async () => {
-      const r = await status(3, 1000);
-      expect(r.sc.status).toBe("found_reconciled");
-      expect(r.reconcileOperation).toHaveBeenCalledOnce();
-    });
-    it("unchanged after 2+ minutes → not_applied (journal closed)", async () => {
-      const r = await status(2, 5 * 60_000);
-      expect(r.sc.status).toBe("not_applied");
-      expect(r.markOperationNotApplied).toHaveBeenCalledOnce();
-    });
-    it("unchanged right after the attempt → not_found, journal untouched", async () => {
-      const r = await status(2, 10_000);
-      expect(r.sc.status).toBe("not_found");
-      expect(r.markOperationNotApplied).not.toHaveBeenCalled();
-    });
-    it("some other count → unverifiable", async () => {
-      const r = await status(5, 5 * 60_000);
+    it.each([2, 3, 5])("legacy count %i cannot establish the effect", async (lines) => {
+      const r = await status(lines, 5 * 60_000);
       expect(r.sc.status).toBe("unverifiable");
       expect(r.reconcileOperation).not.toHaveBeenCalled();
       expect(r.markOperationNotApplied).not.toHaveBeenCalled();

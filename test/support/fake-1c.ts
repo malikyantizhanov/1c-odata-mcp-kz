@@ -627,6 +627,13 @@ export function fake1C(
   vi.spyOn(conn, "getMetadata").mockResolvedValue({ entities } as never);
   // Bound-действия Post/Unpost идут сырым fetch (client.actionRaw → send), мимо мока request — эмулируем здесь:
   // переворачиваем Posted у строки и отвечаем 200, как провела бы 1С.
+  const initialVersion = Buffer.alloc(8).toString("base64");
+  function advance(row: Row) {
+    const bytes = Buffer.from(String(row.DataVersion ?? initialVersion), "base64");
+    if (bytes.length !== 8) return;
+    bytes.writeBigUInt64BE(bytes.readBigUInt64BE() + 1n);
+    row.DataVersion = bytes.toString("base64");
+  }
   const rawSend = conn.client as unknown as {
     send: (url: string, init: RequestInit) => Promise<Response>;
   };
@@ -644,6 +651,7 @@ export function fake1C(
           .toLowerCase() === ref.toLowerCase(),
     );
     if (!row) return { ok: false, status: 404, text: async () => "" } as Response;
+    advance(row);
     row["Posted"] = actionName === "Post";
     return { ok: true, status: 200, text: async () => "" } as Response;
   });
@@ -756,6 +764,7 @@ export function fake1C(
       const row = (store[set] ?? []).find((r) => r["Ref_Key"] === act[1]);
       if (!row)
         throw new ODataError({ kind: "not_found", status: 404, message: `${set}(${act[1]}) не найден` });
+      advance(row);
       row["Posted"] = act[2] === "Post";
       return {};
     }
@@ -783,6 +792,7 @@ export function fake1C(
       const row = (store[set] ?? []).find((r) => r["Ref_Key"] === ref);
       if (!ref || !row)
         throw new ODataError({ kind: "not_found", status: 404, message: `${set}(${ref}) не найден` });
+      advance(row);
       Object.assign(row, body);
       patches.push({ set, ref, body: body ?? {} });
       return { ...row };
@@ -818,7 +828,7 @@ export function fake1C(
     if (key) {
       const row = (store[set] ?? []).find((r) => r["Ref_Key"] === key);
       if (!row) throw new ODataError({ kind: "not_found", status: 404, message: `${set}(${key}) не найден` });
-      return { ...row };
+      return { ...(/^(Document|Catalog)_/.test(set) ? { DataVersion: initialVersion } : {}), ...row };
     }
     const q = new URLSearchParams(p.slice(p.indexOf("?") + 1).replace(/\+/g, "%2B"));
     const all = (store[set] ?? []).filter((r) => matches(r, q.get("$filter") ?? undefined));

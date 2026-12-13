@@ -299,10 +299,11 @@ async function fillCatalog(
       if (!master.DataVersion)
         throw new ChangedEdvs("1С не вернула версию карточки номенклатуры для согласованной записи.");
       let failure: unknown;
+      let saved: Row | undefined;
       try {
-        await conn.client.patch(ITEMS + "(" + odataGuid(item) + ")", update, master);
+        saved = await conn.client.patch(ITEMS + "(" + odataGuid(item) + ")", update, master, "final");
       } catch (error) {
-        if (error instanceof WriteReview) throw error;
+        if (error instanceof WriteReview && error.report.outcome !== "applied") throw error;
         failure = error;
       }
       const attempted = Object.entries(update).map(([field, value]) => ({
@@ -311,10 +312,10 @@ async function fillCatalog(
         description:
           str(master.Description || item) + " · " + field + " " + show(master[field]) + " → " + show(value),
       }));
-      let saved: Row;
       try {
-        saved = await getRow(conn, ITEMS, item);
+        saved ??= await getRow(conn, ITEMS, item);
       } catch {
+        if (failure instanceof WriteReview) throw failure;
         throw new InputError(
           "1С не подтвердила результат записи: " +
             attempted.map((x) => x.description).join(", ") +
@@ -324,6 +325,9 @@ async function fillCatalog(
       const confirmed = attempted.filter((a) => !saved.DeletionMark && saved[a.field] === a.value);
       written.push(...confirmed.map((a) => a.description));
       if (confirmed.length) await conn.client.saveCatalogUpdates(op, written);
+      // Даже если согласованное поле записано, расхождение в остальных реквизитах
+      // карточки запрещает переход к следующей позиции. Квитанцию уже сохранили.
+      if (failure instanceof WriteReview) throw failure;
       if (confirmed.length !== attempted.length)
         throw failure ?? new InputError("1С не подтвердила согласованное изменение.");
     }

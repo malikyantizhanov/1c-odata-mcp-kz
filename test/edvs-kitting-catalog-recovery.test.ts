@@ -402,6 +402,33 @@ it("после ручного проведения проверяет резул
   expect(f.actions).toEqual([]);
 });
 
+it("останавливает второй PATCH при изменении реквизитов первой позиции в 1С", async () => {
+  const { f, button, master, part } = await withCatalogStep(true);
+  const http = vi.mocked(f.conn.client.request);
+  const original = http.getMockImplementation()!;
+  http.mockImplementation(async (...params) => {
+    const result = await original(...params);
+    if (params[1] === "PATCH" && params[0].includes(String(master.Ref_Key))) {
+      master.Description = "Changed item";
+      return { ...master };
+    }
+    return result;
+  });
+  const first = await f.call(WRITE, button);
+  const status = await f.call("write.operation.status", { operationId: button.operationId });
+  const replay = await f.call(WRITE, button);
+  for (const answer of [first, status, replay]) {
+    expect(answer.isError, JSON.stringify(answer.content)).toBe(true);
+    expect(answer.structuredContent).toMatchObject({
+      incomplete: true,
+      differingFields: ["Description"],
+      catalogUpdates: [expect.stringContaining("КодТНВЭД")],
+    });
+  }
+  expect(f.patches.filter((p) => p.set === ITEMS)).toHaveLength(1);
+  expect(part.ПризнакУчетаНаВиртуальномСкладе).toBeNull();
+});
+
 it.each(["conflict", "success", "reject"])(
   "EDVS catalog detail on cold status and replay %s",
   async (mode) => {

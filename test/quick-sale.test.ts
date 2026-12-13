@@ -343,6 +343,42 @@ describe("quick_sale: план на основании счёта (confirm=false
     },
   );
 
+  it.each(["другой день", "тот же день", "та же сумма", "пустое основание"])(
+    "проверяет добавленное в 1С основание документа пачки — %s",
+    async (mode) => {
+      const store = saleStore();
+      const f = await withSaleMeta(fake1C({ store, printOnCreate: false, honorSelect: true }));
+      const batchKey = "same-buyer";
+      const first = {
+        batchKey,
+        buyer: BUYER,
+        date: mode === "другой день" ? "2026-10-09" : "2026-10-08",
+        lines: [
+          { kind: "service", name: SERVICE_NAME, quantity: 1, price: mode === "та же сумма" ? 1550000 : 120 },
+        ],
+      };
+      const next = { batchKey, ...ON_BASIS };
+      const one = sc(await quick(f, first));
+      const two = sc(await quick(f, next));
+      expect(two.possibleDuplicates).toEqual([]);
+      const receipt = await quick(f, { ...first, confirm: true, operationId: one.operationId });
+      expect(sc(receipt)?.created, errText(receipt)).toBe(true);
+      const saved = store[SALE_SET]!.at(-1)!;
+      expect(saved.ДокументОснование).toBeUndefined();
+      const empty = mode === "пустое основание";
+      saved.ДокументОснование = empty ? "" : INVOICE;
+      saved.ДокументОснование_Type = empty ? "StandardODATA.Undefined" : BASIS_TYPE;
+      if (!empty)
+        expect(sc(await quick(f, next)).possibleDuplicates).toMatchObject([
+          { reason: "same_basis", ref: saved.Ref_Key },
+        ]);
+      const confirmed = await quick(f, { ...next, confirm: true, operationId: two.operationId });
+      if (empty) expect(sc(confirmed)?.created, errText(confirmed)).toBe(true);
+      else expect(confirmed.isError).toBe(true);
+      expect(f.posts.filter((p) => p.set === SALE_SET)).toHaveLength(empty ? 2 : 1);
+    },
+  );
+
   it("счёт по номеру и дате; дубль same_basis (на основании того же счёта) — в плане и в note", async () => {
     const f = await make();
     const plan = sc(await quick(f, { basis: "6", basisDate: "2026-10-08", date: "2026-10-08" }));

@@ -618,6 +618,15 @@ export class ODataClient {
   async batchMember(hash: string, set: string, ref: string, since: string, current: ODataEntity) {
     const command = await this.writeJournal.batchCommand(hash, set, ref, since);
     if (!command) return false;
+    // Добавленную в 1С значимую ссылку нельзя пропустить при сравнении
+    // только переданных полей. Пустые реквизиты 1С может вернуть и без них в POST.
+    for (const name of ["ДокументОснование", "ДоговорКонтрагента", "Договор", "Контрагент"]) {
+      for (const key of [name, name + "_Key"]) {
+        const value = current[key];
+        if (!(key in command) && value && !sameRef(value, "00000000-0000-0000-0000-000000000000"))
+          return false;
+      }
+    }
     // Пустая при создании таблица могла не входить в POST. Добавленные строки тоже существенны.
     for (const section of ["Товары", "Услуги"])
       if (!(section in command) && Array.isArray(current[section]) && current[section].length) return false;

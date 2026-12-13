@@ -145,6 +145,20 @@ describe.each(["quick_invoice", "quick_sale"])("пачка %s", (suffix) => {
       expect(restarted.posts).toHaveLength(0);
     },
   );
+  it.each(["Контрагент", "Договор", "ДокументОснование_Key"])(
+    "замечает заполненную позже ссылку %s даже без изменения суммы",
+    async (field) => {
+      const { f, store, preview } = fixture();
+      const one = await preview(200, batchKey);
+      const two = await preview(200, batchKey);
+      expect((await f.call(name, one)).structuredContent?.created).toBe(true);
+      const saved = store[set]![0]!;
+      expect(saved[field]).toBeUndefined();
+      saved[field] = id(989);
+      expect((await f.call(name, two)).isError).toBe(true);
+      expect(f.posts).toHaveLength(1);
+    },
+  );
   it("проверяет связь по постоянному журналу после перезапуска", async () => {
     const { f, store, preview } = fixture();
     const first = await preview(100, batchKey);

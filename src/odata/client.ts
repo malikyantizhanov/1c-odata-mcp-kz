@@ -52,6 +52,7 @@ import {
 import { InputError } from "../errors.js";
 import { uuidV1 } from "./uuid-v1.js";
 import {
+  commandDifferences,
   expectedFields,
   stepFields,
   missingFields,
@@ -614,8 +615,14 @@ export class ODataClient {
     if (!stagePreview(operationId, prepare)) await prepare();
   }
 
-  batchMember(hash: string, set: string, ref: string, since: string) {
-    return this.writeJournal.batchMember(hash, set, ref, since);
+  async batchMember(hash: string, set: string, ref: string, since: string, current: ODataEntity) {
+    const command = await this.writeJournal.batchCommand(hash, set, ref, since);
+    if (!command) return false;
+    // Пустая при создании таблица могла не входить в POST. Добавленные строки тоже существенны.
+    for (const section of ["Товары", "Услуги"])
+      if (!(section in command) && Array.isArray(current[section]) && current[section].length) return false;
+    const metadata = await this.metadata?.().catch(() => undefined);
+    return commandDifferences(set, command, current, metadata).length === 0;
   }
 
   edvsCatalogFor(ref: string) {

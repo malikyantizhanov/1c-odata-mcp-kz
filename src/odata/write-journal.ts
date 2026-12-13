@@ -505,13 +505,13 @@ export class WriteOperationJournal {
 
   /** Индекс — только подсказка. Подтверждаем принадлежность по защищённому плану
    * и успешной дочерней записи именно этого документа в этой базе. */
-  async batchMember(hash: string, set: string, ref: string, since: string) {
+  async batchCommand(hash: string, set: string, ref: string, since: string) {
     try {
       const id = await readFile(this.batchIndex(hash, ref), "utf8");
       const group = await this.lookup(id);
-      if (!group || group.entitySet !== set) return false;
+      if (!group || group.entitySet !== set) return;
       const plan = await this.command(group);
-      if ((plan?.batch as BatchPlan | undefined)?.hash !== hash) return false;
+      if ((plan?.batch as BatchPlan | undefined)?.hash !== hash) return;
       const childId = group.operationSteps?.at(-1)?.operationId;
       const child = childId && (await this.lookup(childId));
       if (
@@ -522,11 +522,11 @@ export class WriteOperationJournal {
         child.refKey?.toLowerCase() !== ref ||
         child.result?.Ref_Key?.toLowerCase() !== ref
       )
-        return false;
-      return !!(await this.command(child));
+        return;
+      return await this.command(child);
     } catch {
       // При утрате связи документ остаётся в проверке дублей.
-      return false;
+      return;
     }
   }
 

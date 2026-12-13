@@ -87,7 +87,7 @@ async function visibleRows(conn: Connection, set: string, candidates: ODataEntit
       batch.since &&
       !batch.seen.has(ref) &&
       row.DeletionMark !== true &&
-      (await conn.client.batchMember(batch.plan.hash, set, ref, batch.since))
+      (await conn.client.batchMember(batch.plan.hash, set, ref, batch.since, row))
     ) {
       batch.documents.push({
         ref,

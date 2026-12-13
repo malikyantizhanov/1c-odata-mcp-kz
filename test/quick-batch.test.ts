@@ -10,7 +10,7 @@ describe.each(["quick_invoice", "quick_sale"])("пачка %s", (suffix) => {
   function fixture() {
     const store = baseStore();
     store[set] = [];
-    const f = fake1C({ store, printOnCreate: false });
+    const f = fake1C({ store, printOnCreate: false, honorSelect: true });
     const preview = async (price: number, key?: string) => {
       const input = {
         buyer: BUYER,
@@ -68,6 +68,32 @@ describe.each(["quick_invoice", "quick_sale"])("пачка %s", (suffix) => {
       const count = f.posts.length;
       expect((await f.call(name, button)).isError).toBe(true);
       expect(f.posts).toHaveLength(count);
+    },
+  );
+  it.each(["итог и строки", "только строка", "добавлена таблица", "время", "пометка удаления"])(
+    "возвращает в проверку документ пачки после изменения — %s",
+    async (mode) => {
+      const { f, store, preview } = fixture();
+      const one = await preview(100, batchKey);
+      const two = await preview(200, batchKey);
+      expect((await f.call(name, one)).structuredContent?.created).toBe(true);
+      const saved = store[set]![0]!;
+      const line = (saved.Услуги as Row[])[0]!;
+      if (mode === "итог и строки") {
+        saved.СуммаДокумента = 200;
+        line.Сумма = line.Цена = 200;
+        const fresh = await f.call(name, { ...two, confirm: false, operationId: undefined });
+        expect(fresh.structuredContent?.possibleDuplicates).toHaveLength(1);
+      } else if (mode === "только строка") line.Количество = 2;
+      else if (mode === "добавлена таблица") saved.Товары = [{ LineNumber: 1, Сумма: 200 }];
+      else if (mode === "время")
+        saved.Date = date + (String(saved.Date).endsWith("T23:59:59") ? "T12:00:00" : "T23:59:59");
+      else saved.DeletionMark = true;
+      const restarted = fake1C({ store, honorSelect: true, printOnCreate: false });
+      restarted.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
+      const result = await restarted.call(name, two);
+      expect(result.isError, JSON.stringify(result.structuredContent)).toBe(true);
+      expect(restarted.posts).toHaveLength(0);
     },
   );
   it("проверяет связь по постоянному журналу после перезапуска", async () => {

@@ -320,16 +320,19 @@ export async function findDuplicateSales(
           cmp("Контрагент_Key", "eq", odataGuid(q.buyerRef)),
           cmp("Организация_Key", "eq", odataGuid(q.orgRef)),
         ),
-        select: [
-          "Ref_Key",
-          "Number",
-          "Date",
-          "Posted",
-          "DeletionMark",
-          "СуммаДокумента",
-          "ДокументОснование",
-          "ДокументОснование_Type",
-        ],
+        // Для исключения своей записи из предупреждения сверяем и строки документа.
+        select: batchPlan()
+          ? undefined
+          : [
+              "Ref_Key",
+              "Number",
+              "Date",
+              "Posted",
+              "DeletionMark",
+              "СуммаДокумента",
+              "ДокументОснование",
+              "ДокументОснование_Type",
+            ],
         orderby: "Date desc",
       },
       100,

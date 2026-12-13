@@ -94,6 +94,7 @@ const EDIT_OPERATION_TOOLS = new Set([
   // Правка черновика ЭСФ: перечитывает документ и пишет табличные части целиком — тоже через operationId.
   "write.esf.update_draft",
   "write.esf.link_invoice",
+  "write.avr.set_basis",
 ]);
 
 // Протокол C. Только эти правки раньше подтверждались без идентификатора.
@@ -101,6 +102,7 @@ const LEGACY_CONFIRM_TOOLS = new Set([
   "write.document.update_document",
   "write.document.update_document_lines",
   "write.esf.link_invoice",
+  "write.avr.set_basis",
 ]);
 
 /** Подсказки клиенту о характере инструмента — по имени (одна точка вместо правок 55 конфигов). */
@@ -198,10 +200,6 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         .describe("UUID из предпросмотра. Передайте его при confirm=true с теми же параметрами."),
     };
     const wrapped = async (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
-      if (name === "write.esf.link_invoice" && args.repost !== true)
-        return args.operationId
-          ? fail("Параметр repost отличается от согласованного. Выполните новый предпросмотр.")
-          : cb(args, extra);
       // Протокол C ищет последнюю карточку по аргументам в журнале выбранной базы.
       if (LEGACY_CONFIRM_TOOLS.has(name) && !args.database) args = { ...args, database: ctx.defaultName };
       const operationId = typeof args.operationId === "string" ? args.operationId : undefined;

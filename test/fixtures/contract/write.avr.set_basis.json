@@ -5,6 +5,7 @@
     "basisRef": "00000000-0000-4000-8000-000000000233"
   },
   "dryRun": {
+    "operationId": "<из предпросмотра>",
     "dryRun": true,
     "database": "default",
     "title": "ЭАВР № 898 от 2026-10-14",
@@ -83,6 +84,7 @@
     "note": "Предпросмотр. Будут записаны только перечисленные поля; для записи повторите вызов с confirm=true после согласия бухгалтера."
   },
   "confirm": {
+    "operationId": "<из предпросмотра>",
     "outcome": "applied",
     "dataVersionBefore": "AAAAAAAAAAA=",
     "dataVersionAfter": "AAAAAAAAAAE=",

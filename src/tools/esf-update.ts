@@ -304,8 +304,8 @@ const lineEdit = z
   })
   .strict();
 
-export function esfEditKey(ref: string, snapshot: ODataEntity, fields: ODataEntity) {
-  return { ref, preview: fingerprintWriteInput("esf", { snapshot, fields }) };
+export function esfEditKey(ref: string, snapshot: ODataEntity, fields: ODataEntity, source?: ODataEntity) {
+  return { ref, preview: fingerprintWriteInput("esf", { snapshot, fields, source }) };
 }
 
 export const repostSteps = ["Unpost", "PATCH", "Post"];

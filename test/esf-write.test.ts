@@ -142,6 +142,108 @@ const link = async (f: ReturnType<typeof make>, args: Row = {}) => {
 const setBasis = (f: ReturnType<typeof make>, args: Row = {}) =>
   f.call("write.avr.set_basis", { avrRef: AVR, basisRef: BASIS, ...args });
 
+describe.each(["write.avr.set_basis", "write.esf.link_invoice"])("%s без перепроведения", (name) => {
+  const avr = name === "write.avr.set_basis";
+  const args = avr
+    ? { avrRef: AVR, basisRef: BASIS, contractFromBasis: true }
+    : { esfRef: ESF, invoiceRef: INV, contractFromInvoice: true, repost: false };
+  const target = avr ? "Document_ЭлектронныйАктВыполненныхРабот" : "Document_ЭСФ";
+  const source = avr ? "Document_ПоступлениеТоваровУслуг" : "Document_СчетФактураПолученный";
+  it("MCP SDK подтверждает сохранённый договор и возвращает квитанцию повтора", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const { createServer } = await import("../src/mcp/server.js");
+    const f = make();
+    f.conn.behavior.legacyEditConfirm = false;
+    const [c, s] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test-client", version: "1" });
+    const server = createServer({
+      db: () => f.conn,
+      defaultName: "default",
+      databases: () => [{ name: "default", isDefault: true }],
+    } as never);
+    await server.connect(s);
+    await client.connect(c);
+    try {
+      const pre = await client.callTool({ name, arguments: args });
+      const operationId = (pre.structuredContent as Row).operationId;
+      expect(operationId).toBeTruthy();
+      const confirm = () => client.callTool({ name, arguments: { ...args, confirm: true, operationId } });
+      expect((await confirm()).structuredContent).toMatchObject({ verified: true, operationId });
+      expect((await confirm()).structuredContent).toMatchObject({
+        updated: true,
+        replayed: true,
+        operationId,
+      });
+      expect(f.patches).toHaveLength(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+  it.each(["missing ID", "source version", "source contract", "target version", "same", "final read"])(
+    "проверяет показанную привязку %s",
+    async (mode) => {
+      const f = make();
+      f.conn.behavior.legacyEditConfirm = false;
+      const pre = await f.call(name, args);
+      expect(pre.isError, text(pre)).toBeFalsy();
+      const operationId = pre.structuredContent!.operationId;
+      expect(operationId).toBeTruthy();
+      expect(pre.structuredContent?.fields).toMatchObject({
+        [avr ? "Договор_Key" : "ДоговорПоставки_Key"]: CTR,
+      });
+      const doc = f.store[target]![0]!;
+      if (mode === "source version") f.store[source]![0]!.DataVersion = "AAAAAAAAAAE=";
+      if (mode === "target version") doc.DataVersion = "AAAAAAAAAAE=";
+      if (mode === "source contract") {
+        const next = id(790);
+        f.store.Catalog_ДоговорыКонтрагентов!.push(contract(next, BUYER));
+        f.store[source]![0]!.ДоговорКонтрагента_Key = next;
+      }
+      const field = avr ? "ДокументОснование" : "СчетФактура";
+      if (mode === "final read") {
+        const request = vi.mocked(f.conn.client.request);
+        const send = request.getMockImplementation()!;
+        request.mockImplementation(async (...args) => {
+          const response = await send(...args);
+          if (args[1] === "PATCH") {
+            const short = structuredClone(response);
+            doc[field] = "";
+            return short;
+          }
+          return response;
+        });
+      }
+      const click = () =>
+        f.call(name, { ...args, confirm: true, ...(mode === "missing ID" ? {} : { operationId }) });
+      const result = await click();
+      if (mode === "same") {
+        expect(result.structuredContent?.verified, text(result)).toBe(true);
+        expect((await click()).structuredContent).toMatchObject({
+          replayed: true,
+          updated: true,
+          operationId,
+        });
+      } else {
+        expect(result.isError).toBe(true);
+        if (mode === "final read") {
+          for (const r of [result, await f.call("write.operation.status", { operationId }), await click()]) {
+            expect(r.isError).toBe(true);
+            expect(r.structuredContent).toMatchObject({
+              incomplete: true,
+              verified: false,
+              differingFields: [field],
+            });
+          }
+        }
+      }
+      expect(f.patches).toHaveLength(mode === "same" || mode === "final read" ? 1 : 0);
+      expect(f.actions).toHaveLength(0);
+    },
+  );
+});
+
 describe("exchangeVerdict", () => {
   const base = {
     direction: "Входящий",

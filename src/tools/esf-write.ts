@@ -13,7 +13,6 @@ import { databaseField, fail, guard, ok } from "./_shared.js";
 import { counterpartyByBin } from "./esf-avr.js";
 import { confirmField } from "./write.js";
 import { buildPreviewView, humanize } from "./preview-view.js";
-import { currentWriteOperationId } from "../odata/write-operation-context.js";
 import { esfEditKey, repostSteps, patchAndRepost, rowForPatch } from "./esf-update.js";
 import { writeBlockedMessage, notWritableMessage } from "../write-status.js";
 
@@ -341,9 +340,10 @@ async function applyOrPreview(
   info: ReturnType<typeof result>,
   confirm: boolean,
   snapshot: Row,
+  source: Row,
 ) {
   if (info.changes.length === 0) return fail("Менять нечего: перечисленные поля уже имеют нужные значения.");
-  const key = esfEditKey(guidOf(ref), snapshot, fields);
+  const key = esfEditKey(guidOf(ref), snapshot, fields, source);
   const execute = async () => {
     if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
     await withWriteDetails(info, () =>
@@ -366,7 +366,7 @@ async function applyOrPreview(
   };
   if (!confirm) {
     stageExecution(execute);
-    if (currentWriteOperationId()) await conn.client.prepareCreate(set, key, { withRefKey: false, fields });
+    await conn.client.prepareCreate(set, key, { withRefKey: false, fields });
     const base = await buildPreviewView(conn, set, fields).catch(() => undefined);
     const view = base
       ? {
@@ -385,7 +385,7 @@ async function applyOrPreview(
       ...(view ? { view } : {}),
       willPatch: `${set}(${guidOf(ref)})`,
       note: conn.cfg.writable
-        ? "Предпросмотр. Будут записаны только перечисленные поля; для записи повторите вызов с confirm=true после согласия бухгалтера."
+        ? "Предпросмотр. Будут записаны только перечисленные поля; после согласия бухгалтера передайте confirm=true и operationId предпросмотра."
         : `Предпросмотр. ВНИМАНИЕ: ${notWritableMessage(conn.cfg)}`,
     });
   }
@@ -405,9 +405,10 @@ async function repostAndPatch(
   info: ReturnType<typeof result>,
   confirm: boolean,
   snapshot: Row,
+  source: Row,
 ) {
   const g = guidOf(ref);
-  const key = esfEditKey(g, snapshot, fields);
+  const key = esfEditKey(g, snapshot, fields, source);
   if (!confirm) await conn.client.prepareCreate(set, key, { withRefKey: false, fields, steps: repostSteps });
   const steps = [
     `1) отменить проведение: ${set}(${g})/Unpost`,
@@ -473,6 +474,7 @@ const resultSchema = z
     checks: z.array(z.string()),
     warnings: z.array(z.string()),
   })
+  .partial() // При повторе возвращается сохранённая квитанция без исходной карточки.
   .passthrough();
 
 const refusal = (what: string, refuse: string[], warnings: string[], checks: string[]) =>
@@ -495,7 +497,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         "Меняет ТОЛЬКО эти поля; номер, даты, суммы, статус и регистрационный номер не трогает. Проверяет: ЭАВР и " +
         "основание существуют, организация и контрагент совпадают, основание не занято другим ЭАВР (в т.ч. по " +
         "регистру АктуальныеЭАВР), ЭАВР не отправлен в ИС и не отозван; суммы и даты — предупреждения. " +
-        "Предпросмотр «было → станет» по умолчанию; запись — confirm=true после согласия бухгалтера. Кандидатов " +
+        "Предпросмотр «было → станет» по умолчанию; после согласия передайте confirm=true и operationId предпросмотра. Кандидатов " +
         "подбирает read.esf.find_avr_basis.",
       inputSchema: {
         database: databaseField,
@@ -568,6 +570,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           basisSet,
           basisRef,
           [
+            "DataVersion",
             "Ref_Key",
             "Number",
             "Date",
@@ -760,6 +763,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           result(conn, `ЭАВР ${docLabel(avr, false)}`, set, avrRef, changed, changes, checks, warnings),
           confirm,
           avr,
+          basis,
         );
       }),
   );
@@ -773,12 +777,12 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         "Записывает в ЭСФ (Document_ЭСФ) счёт-фактуру: СчетФактура + _Type (полученный — для входящего ЭСФ, выданный — " +
         "для исходящего) и, по желанию, договор поставки ДоговорПоставки_Key (contractRef или contractFromInvoice). " +
         "Меняет ТОЛЬКО эти поля; номер, даты, суммы, статус, регистрационный номер и реквизиты обмена с ИС не трогает. " +
-        "Проведённый ЭСФ требует repost=true и при подтверждении operationId из предпросмотра. Шаги — отмена проведения → запись связи → проведение (шаги в предпросмотре; " +
+        "Проведённый ЭСФ требует repost=true. Шаги — отмена проведения → запись связи → проведение (шаги в предпросмотре; " +
         "при сбое проведения ЭСФ остаётся непроведённым с записанной связью — об этом будет сказано). " +
         "Отказ, если: ЭСФ отозван/аннулирован, в очереди отправки, исходящий ЭСФ уже отправлен/принят " +
         "(регистры АктуальныеЭСФ, ИсторияЭСФ, ОчередьОтправкиЭСФ); организация или контрагент СФ не совпадают; СФ уже " +
         "привязана к другому ЭСФ; договор не принадлежит контрагенту. Расхождение суммы и даты — предупреждения. " +
-        "Предпросмотр «было → станет» по умолчанию; запись — confirm=true после согласия бухгалтера. Кандидатов " +
+        "Предпросмотр «было → станет» по умолчанию; после согласия передайте confirm=true и operationId предпросмотра. Кандидатов " +
         "подбирает read.esf.find_esf_invoice. goods — сопоставить строки «Товары» ЭСФ с номенклатурой 1С (поле «Товар», " +
         "как делает бухгалтер в форме ЭСФ): только пустые или уже с той же номенклатурой; строка с другой номенклатурой — " +
         "отказ, ничего не меняется.",
@@ -870,6 +874,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           invSet,
           invoiceRef,
           [
+            "DataVersion",
             "Ref_Key",
             "Number",
             "Date",
@@ -1106,9 +1111,9 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         if (posted) {
           if (changes.length === 0)
             return fail("Менять нечего: перечисленные поля уже имеют нужные значения.");
-          return repostAndPatch(conn, set, esfRef, changed, info, confirm, esf);
+          return repostAndPatch(conn, set, esfRef, changed, info, confirm, esf, inv);
         }
-        return applyOrPreview(conn, set, esfRef, changed, info, confirm, esf);
+        return applyOrPreview(conn, set, esfRef, changed, info, confirm, esf, inv);
       }),
   );
 }

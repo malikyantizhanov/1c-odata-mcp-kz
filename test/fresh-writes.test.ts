@@ -62,6 +62,38 @@ describe("создание по ключу предпросмотра", () => {
     });
   });
 
+  it.each(["duplicate", "empty", "lost"])(
+    "создание папки через MCP, %s и повтор operationId",
+    async (mode) => {
+      const tool = "write.entity.create_folder";
+      const args = { entitySet: catalog, name: "Test", raw: true };
+      const sent: Row[] = [];
+      const { call, client } = transport((path, init) => {
+        if (init.method === "POST") {
+          sent.push(JSON.parse(String(init.body)));
+          if (mode === "lost") throw new TypeError("socket closed");
+          return mode === "duplicate" ? duplicate("-1", "") : Response.json({});
+        }
+        if (!sent.length) return Response.json({ value: [] });
+        expect(path).toContain(catalog + "(guid'" + sent[0]!.Ref_Key + "')");
+        return Response.json(sent[0]);
+      });
+      const operationId = (await call(tool, args)).structuredContent?.operationId as string;
+      const key = (await client.operationEntry(operationId))!.refKey;
+      const confirm = () => call(tool, { ...args, operationId, confirm: true });
+      const created = await confirm();
+      expect(created.structuredContent, JSON.stringify(created.content)).toMatchObject({
+        created: true,
+        existing: true,
+        reconciled: true,
+        ref: key,
+      });
+      expect((await confirm()).structuredContent).toMatchObject({ replayed: true, ref: key });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.Ref_Key).toBe(key);
+    },
+  );
+
   it("не выдаёт код -1 за успех без совпадающего объекта", async () => {
     expect(isUniqueViolation(fromHttpStatus(500, "", "unrelated"))).toBe(false);
     const { client } = transport((_path, init) =>
@@ -221,6 +253,37 @@ describe("проверка версии после записи", () => {
       posted: post,
     });
     expect(r.structuredContent?.http).toBeUndefined();
+    expect(sent).toBe(1);
+  });
+
+  it.each(["conflict", "lost"])("не объявляет проведение завершённым при %s", async (mode) => {
+    let sent = 0;
+    const { call } = transport((_path, init) => {
+      if (init.method === "POST") {
+        sent++;
+        if (mode === "lost") throw new TypeError("socket closed");
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({
+        Ref_Key: ref,
+        Posted: false,
+        DataVersion: version(start + BigInt(sent) * (mode === "lost" ? 1n : 2n)),
+      });
+    });
+    const result = await call("write.document.post_document", {
+      entitySet: document,
+      ref,
+      post: true,
+      confirm: true,
+      raw: true,
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      outcome: mode === "lost" ? "outcome_unknown" : "applied_with_conflict",
+      done: false,
+      posted: false,
+      differingFields: ["Posted"],
+    });
     expect(sent).toBe(1);
   });
 

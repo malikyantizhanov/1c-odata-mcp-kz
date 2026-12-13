@@ -1,5 +1,6 @@
 import { importBase, draftArgs, receiptArgs, copyArgs, basisRef, newSntRef } from "./support/snt-import.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { currentWriteOperationId } from "../src/odata/write-operation-context.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -124,6 +125,21 @@ function checkOrRecord(
 
 async function runWrite(c: WriteCase): Promise<void> {
   const f = c.build();
+  // Включая вложенные шаги быстрых документов. Проверяем журнал до того, как фейковая 1С
+  // могла бы сгенерировать собственный Ref_Key или вернуть уже созданную запись.
+  const sent: Array<{ set: string; ref: unknown; reserved?: string; state?: string }> = [];
+  const http = vi.mocked(f.conn.client.request);
+  const perform = http.getMockImplementation()!;
+  http.mockImplementation(async (...args) => {
+    const [path, method, body] = args;
+    const set = path.split("?")[0]!;
+    if (method === "POST" && /^(Document|Catalog)_[^(]+$/.test(set)) {
+      const id = currentWriteOperationId();
+      const entry = id ? await f.conn.client.operationEntry(id) : undefined;
+      sent.push({ set, ref: (body as Row)?.Ref_Key, reserved: entry?.refKey, state: entry?.state });
+    }
+    return perform(...args);
+  });
   const pre = await f.call(c.tool, c.args);
   expect(pre.isError, `${c.tool} preview: ${failed(pre)}`).toBeFalsy();
   const opId = sc(pre)["operationId"] as string | undefined;
@@ -132,6 +148,11 @@ async function runWrite(c: WriteCase): Promise<void> {
     opId ? { ...c.args, confirm: true, operationId: opId } : { ...c.args, confirm: true },
   );
   expect(post.isError, `${c.tool} confirm: ${failed(post)}`).toBeFalsy();
+  for (const { set, ref, reserved, state } of sent) {
+    expect(state, c.tool + " / " + set).toBe("executing");
+    expect(ref, c.tool + " / " + set).toBeTruthy();
+    expect(ref, c.tool + " / " + set).toBe(reserved);
+  }
   checkOrRecord(c.tool, { args: c.args, dryRun: sc(pre), confirm: sc(post) });
 }
 

@@ -379,6 +379,40 @@ describe("quick_sale: план на основании счёта (confirm=false
     },
   );
 
+  it("смена суммы между чтениями не скрывает реализацию по тому же счёту", async () => {
+    const store = saleStore();
+    const other = store[SALE_SET]!.pop()!;
+    const f = await make({ store });
+    const meta = (await f.conn.getMetadata()).entities.get(SALE_SET)!;
+    meta.properties.find((p) => p.name === "СуммаДокумента")!.type = "Edm.Decimal";
+    const args = { basis: OTHER_INVOICE, date: "2026-11-04" };
+    const pre = sc(await quick(f, args));
+    expect(pre.possibleDuplicates).toEqual([]);
+    store[SALE_SET]!.push(other);
+    const request = vi.mocked(f.conn.client.request);
+    const send = request.getMockImplementation()!;
+    const filters: string[] = [];
+    request.mockImplementation(async (...params) => {
+      const answer = await send(...params);
+      const filter = new URLSearchParams(params[0].split("?")[1]).get("$filter") ?? "";
+      if (params[0].startsWith(SALE_SET + "?") && filter.includes("ДокументОснование eq cast(")) {
+        filters.push(filter);
+        const snapshot = structuredClone(answer);
+        other.СуммаДокумента = 250;
+        other.Услуги = [serviceRow(250)];
+        return snapshot;
+      }
+      return answer;
+    });
+    const result = await quick(f, { ...args, confirm: true, operationId: pre.operationId });
+    expect(result.isError).toBe(true);
+    expect(filters).toHaveLength(1);
+    expect(filters[0]).not.toContain("СуммаДокумента");
+    expect(f.posts).toHaveLength(0);
+    expect(sc(await quick(f, args)).possibleDuplicates).toMatchObject([
+      { ref: SALE18, reason: "same_basis", total: 250 },
+    ]);
+  });
   it("счёт по номеру и дате; дубль same_basis (на основании того же счёта) — в плане и в note", async () => {
     const f = await make();
     const plan = sc(await quick(f, { basis: "6", basisDate: "2026-10-08", date: "2026-10-08" }));

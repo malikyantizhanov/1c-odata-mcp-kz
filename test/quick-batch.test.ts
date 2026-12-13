@@ -57,16 +57,19 @@ describe.each(["quick_invoice", "quick_sale"])("пачка %s", (suffix) => {
       }),
     ]);
   });
-  it("разделяет суммы по метаданным и останавливает запись при неполной проверке дублей", async () => {
+  it("проверяет все суммы одним отбором и останавливает запись при превышении лимита", async () => {
     const { f, store, preview } = fixture();
     const meta = (await f.conn.getMetadata()).entities.get(set)!;
     meta.properties.push({ name: "СуммаДокумента", type: "Edm.Decimal" } as (typeof meta.properties)[number]);
-    f.conn.behavior.maxRows = 2;
+    f.conn.behavior.maxRows = 3;
     store[set]!.push(candidate(1, 200), candidate(2, 200), candidate(3, 100));
     const button = await preview(200);
-    expect(
-      f.gets.some((q) => decodeURIComponent(q).replaceAll("+", " ").includes("СуммаДокумента eq 200")),
-    ).toBe(true);
+    const filters = f.gets
+      .filter((path) => path.startsWith(set + "?"))
+      .map((path) => new URLSearchParams(path.split("?")[1]).get("$filter") ?? "")
+      .filter((s) => s.includes("Контрагент_Key") && s.includes("Date ge"));
+    expect(filters).toHaveLength(1);
+    expect(filters[0]).not.toContain("СуммаДокумента");
     store[set]!.push(candidate(4, 200));
     const stopped = await f.call(name, button);
     expect(stopped.isError).toBe(true);

@@ -81,6 +81,7 @@
     "note": "Предпросмотр. Будут записаны только перечисленные поля; для записи повторите вызов с confirm=true после согласия бухгалтера."
   },
   "confirm": {
+    "versionCheck": "unavailable",
     "updated": true,
     "database": "default",
     "title": "ЭСФ № 5029 от 2026-10-13, 0,00",

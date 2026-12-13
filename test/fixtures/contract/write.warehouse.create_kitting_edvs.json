@@ -331,6 +331,7 @@
     "operationId": "f56fa734-519b-408c-992d-039a70774040"
   },
   "confirm": {
+    "versionCheck": "unavailable",
     "created": true,
     "posted": false,
     "entitySet": "Document_ЭлектронныйДокументВС",

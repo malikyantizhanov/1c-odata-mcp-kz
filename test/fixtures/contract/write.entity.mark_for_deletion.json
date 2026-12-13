@@ -12,6 +12,7 @@
     "note": "Предпросмотр. Чтобы применить пометку, повторите с confirm=true."
   },
   "confirm": {
+    "versionCheck": "unavailable",
     "updated": true,
     "database": "default",
     "ref": "00000000-0000-4000-8000-000000000004"

@@ -14,6 +14,7 @@
     "note": "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
   },
   "confirm": {
+    "versionCheck": "unavailable",
     "updated": true,
     "database": "default",
     "entitySet": "Catalog_Номенклатура",

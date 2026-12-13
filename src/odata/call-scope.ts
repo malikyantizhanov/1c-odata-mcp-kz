@@ -40,7 +40,8 @@ export function writeReport(review?: WriteReport) {
     current?.reconciled || writes.some((w) => w.report.reconciled) ? { reconciled: true } : {};
   if (!writes.length) return current?.reconciled ? reconciled : undefined;
   if (review) return { writeChecks: [...writes.map((w) => ({ ...w.target, ...w.report })), review] };
-  if (writes.length === 1) return { ...writes[0]!.report, ...reconciled };
+  if (writes.length === 1 || writes.every((w) => w.report.versionCheck === "unavailable"))
+    return { ...writes[0]!.report, ...reconciled };
   return {
     writeChecks: writes.map((w) => ({ ...w.target, ...w.report })),
     ...(writes.every((w) => w.report.outcome === "applied")

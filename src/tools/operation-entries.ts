@@ -1,3 +1,4 @@
+import { writeReportFields } from "../schemas/output.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -271,6 +272,7 @@ export function registerOperationEntriesTools(server: McpServer, ctx: ServerCont
       },
       outputSchema: z
         .object({
+          ...writeReportFields,
           database: z.string(),
           documentRef: z.string(),
           entries: z.array(z.object({}).passthrough()),

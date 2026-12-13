@@ -1833,13 +1833,20 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         const ageSec = Math.round((Date.now() - Date.parse(entry.updatedAt)) / 1000);
         if (entry.check?.fields) {
-          const { ref, version, fields } = entry.check;
+          const { ref, version, fields, previous } = entry.check;
           const actual = await conn.client.readAssigned(entry.entitySet, ref).catch(() => undefined);
           try {
-            const report = verifyObservation({ DataVersion: version }, fields, actual, true, {
-              entitySet: entry.entitySet,
-              ref,
-            });
+            const report = verifyObservation(
+              { DataVersion: version },
+              fields,
+              actual,
+              true,
+              {
+                entitySet: entry.entitySet,
+                ref,
+              },
+              { previous },
+            );
             await conn.client.reconcileOperation(operationId, { Ref_Key: ref });
             return ok({ ...common, ...report, ref, status: "found_reconciled" });
           } catch (error) {

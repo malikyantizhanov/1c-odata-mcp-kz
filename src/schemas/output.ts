@@ -64,9 +64,28 @@ export const odataEntitySchema = z.object({}).passthrough();
 // ─── Запись: общие формы (createOrPreview/createSubordinate, patchOrPreview,
 //     mark_for_deletion, post_document) — см. docs плана, все поля optional ───
 
+const writeCheckFields = {
+  outcome: z.enum(["applied", "applied_with_conflict", "outcome_unknown"]).optional(),
+  versionCheck: z.literal("unavailable").optional(),
+  dataVersionBefore: z.string().optional(),
+  dataVersionAfter: z.string().optional(),
+  differingFields: z.array(z.string()).optional(),
+  comparisonIncomplete: z.boolean().optional(),
+  reconciled: z.boolean().optional(),
+  problem: z.string().optional(),
+};
+
+export const writeReportFields = {
+  ...writeCheckFields,
+  writeChecks: z.array(z.object(writeCheckFields).passthrough()).optional(),
+  savedRef: z.string().optional(),
+  incomplete: z.boolean().optional(),
+};
+
 /** create_* через createOrPreview()/createSubordinate(): dry-run ИЛИ created. */
 export const createResultSchema = z
   .object({
+    ...writeReportFields,
     dryRun: z.boolean().optional(),
     database: z.string().optional(),
     writableBase: z.boolean().optional(),
@@ -87,6 +106,7 @@ export const createResultSchema = z
 /** update_* через patchOrPreview(): dry-run ИЛИ updated. */
 export const patchResultSchema = z
   .object({
+    ...writeReportFields,
     dryRun: z.boolean().optional(),
     database: z.string().optional(),
     willPatch: z.string().optional(),
@@ -105,6 +125,7 @@ export const patchResultSchema = z
 /** write.entity.mark_for_deletion: свой вариант (без entitySet/description, есть deletionMark). */
 export const markForDeletionResultSchema = z
   .object({
+    ...writeReportFields,
     dryRun: z.boolean().optional(),
     database: z.string().optional(),
     willPatch: z.string().optional(),
@@ -119,6 +140,7 @@ export const markForDeletionResultSchema = z
 /** write.document.post_document: свой вариант (willCall/done/action). */
 export const postDocumentResultSchema = z
   .object({
+    ...writeReportFields,
     dryRun: z.boolean().optional(),
     database: z.string().optional(),
     willCall: z.string().optional(),
@@ -627,6 +649,7 @@ export const organizationCardResultSchema = z
 /** write.operation.status: состояние операции создания и результат сверки с 1С. */
 export const operationStatusSchema = z
   .object({
+    ...writeReportFields,
     operationId: z.string().uuid(),
     database: z.string().optional(),
     status: z.enum([

@@ -20,6 +20,7 @@
     "note": "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
   },
   "confirm": {
+    "versionCheck": "unavailable",
     "updated": true,
     "ref": "00000000-0000-4000-8000-000000000410",
     "entitySet": "Document_ПоступлениеТоваровУслуг",

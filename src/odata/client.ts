@@ -658,6 +658,9 @@ export class ODataClient {
       ...(check ?? { kind: "fields", ref: String(key.ref) }),
       ...(typeof snapshot.DataVersion === "string" ? { version: snapshot.DataVersion } : {}),
       fields: expectedFields(payload),
+      previous: expectedFields(
+        Object.fromEntries(Object.entries(snapshot).filter(([k]) => !Object.hasOwn(payload, k))),
+      ),
     };
     return this.editOnce(entitySet, key, send, verification);
   }

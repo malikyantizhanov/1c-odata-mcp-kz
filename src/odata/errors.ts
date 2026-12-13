@@ -217,7 +217,7 @@ function extract1cError(body?: string): { detail?: string; odataCode?: string } 
     // не JSON — пробуем грубо выдрать <message> из XML
     const match = body.match(/<message[^>]*>([^<]+)<\/message>/i);
     if (match?.[1]) return { detail: match[1].trim(), odataCode: body.match(/<code>([^<]+)<\/code>/i)?.[1] };
-    if (!body.includes("<") && UNIQUE_TEXT.test(body)) return { detail: body.slice(0, 500) };
+    if (UNIQUE_TEXT.test(body)) return { detail: htmlText(body, 500) };
   }
   return {};
 }

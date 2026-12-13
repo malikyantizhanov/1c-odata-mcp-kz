@@ -76,6 +76,7 @@
     "note": "Предпросмотр. Будет записан весь набор проводок документа; для записи повторите вызов с confirm=true после согласия бухгалтера."
   },
   "confirm": {
+    "versionCheck": "unavailable",
     "updated": true,
     "database": "default",
     "document": "Операция (БУ) № 1 от 2026-09-30",

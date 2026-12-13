@@ -24,6 +24,7 @@ export type OperationCheck = {
   ref: string;
   version?: string;
   fields?: ExpectedFields;
+  previous?: ExpectedFields;
 } & ({ kind: "lineCount"; section: string; before: number; expected: number } | { kind: "fields" });
 
 export interface JournalEntry {

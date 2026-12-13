@@ -178,6 +178,32 @@ describe("проверка версии после записи", () => {
     });
   });
 
+  it("ETag без DataVersion не доказывает отсутствие конфликта", async () => {
+    const { call } = transport((_path, init) =>
+      Response.json({ Ref_Key: ref }, { headers: { ETag: init.method === "PATCH" ? '"b"' : '"a"' } }),
+    );
+    const r = await call(edit, change);
+    expect(r.structuredContent).toMatchObject({ updated: true, versionCheck: "unavailable" });
+    expect(r.structuredContent?.outcome).toBeUndefined();
+  });
+
+  it("не перечисляет отсутствующие поля короткого ответа PATCH как изменённые", async () => {
+    let sent = false;
+    const { call } = transport((_path, init) => {
+      if (init.method === "PATCH") {
+        sent = true;
+        return Response.json({ DataVersion: version(start + 2n) });
+      }
+      if (sent) throw new TypeError("offline");
+      return Response.json({ Ref_Key: ref, DataVersion: version(start), Code: "A" });
+    });
+    expect((await call(edit, change)).structuredContent).toMatchObject({
+      outcome: "applied_with_conflict",
+      differingFields: [],
+      comparisonIncomplete: true,
+    });
+  });
+
   it.each(["normal", "empty", "lost"])("PATCH %s, +1 ровно один раз", async (mode) => {
     const row = { Ref_Key: ref, DataVersion: version(start), Description: "Before" };
     const requests: string[] = [];
@@ -388,6 +414,27 @@ describe("PATCH заменяет табличную часть целиком", 
       expect(r.structuredContent?.updated).not.toBe(true);
     }
     expect(writes).toBe(1);
+  });
+
+  it("отложенная сверка находит изменение шапки по хешам исходной карточки", async () => {
+    const doc = { ...initial(), Number: "A" };
+    let hidden = false;
+    const { call } = transport((_path, init) => {
+      if (init.method === "PATCH") {
+        Object.assign(doc, JSON.parse(String(init.body)), { DataVersion: version(start + 2n), Number: "B" });
+        hidden = true;
+      }
+      if (hidden) throw new TypeError("offline");
+      return Response.json(doc);
+    });
+    const operationId = (await call(remove, args)).structuredContent?.operationId;
+    const r = await call(remove, { ...args, operationId, confirm: true });
+    expect(r.structuredContent?.outcome).toBe("outcome_unknown");
+    hidden = false;
+    expect((await call("write.operation.status", { operationId })).structuredContent).toMatchObject({
+      outcome: "applied_with_conflict",
+      differingFields: ["Number"],
+    });
   });
 
   it("после обрыва совпадения числа строк недостаточно, сверка проверяет поля и версию", async () => {

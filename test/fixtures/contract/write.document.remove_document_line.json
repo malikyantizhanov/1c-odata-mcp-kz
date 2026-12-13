@@ -31,6 +31,7 @@
     "operationId": "63f31d17-0f4d-4faf-8f44-fa711c25602f"
   },
   "confirm": {
+    "versionCheck": "unavailable",
     "updated": true,
     "database": "default",
     "entitySet": "Document_РеализацияТоваровУслуг",

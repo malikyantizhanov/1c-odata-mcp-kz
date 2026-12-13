@@ -1,3 +1,4 @@
+import { writeReportFields } from "../schemas/output.js";
 import { withWriteDetails, WriteReview } from "../odata/write-verification.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -337,6 +338,7 @@ export async function patchAndRepost(
 
 const resultSchema = z
   .object({
+    ...writeReportFields,
     dryRun: z.boolean().optional(),
     updated: z.boolean().optional(),
     verified: z.boolean().optional(),

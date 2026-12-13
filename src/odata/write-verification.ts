@@ -66,6 +66,7 @@ export interface WriteReport {
   dataVersionAfter?: string;
   reconciled?: boolean;
   differingFields?: string[];
+  comparisonIncomplete?: boolean;
   problem?: string;
   ref?: string;
   entitySet?: string;
@@ -129,6 +130,7 @@ export function verifyObservation(
   actual: Row | undefined,
   lost: boolean,
   target: WriteReport,
+  options: { previous?: ExpectedFields; partial?: boolean } = {},
 ): WriteReport {
   const v = counter(before.DataVersion);
   const next = counter(actual?.DataVersion);
@@ -144,13 +146,26 @@ export function verifyObservation(
     return { ...versions, outcome: "applied", ...(lost ? { reconciled: true } : {}) };
 
   const conflict = confirmed && v !== undefined && next !== undefined && next > v + 1n;
-  const fields =
-    conflict && actual ? differences({ ...expectedFields(before), ...expected }, actual) : changed;
+  let fields = changed;
+  let comparisonIncomplete = false;
+  if (conflict && actual) {
+    const compared = { ...(options.previous ?? expectedFields(before)), ...expected };
+    // Если повторное чтение недоступно, в коротком ответе PATCH могут быть только версия и ссылка.
+    if (options.partial) {
+      for (const name of Object.keys(compared)) {
+        if (Object.hasOwn(actual, name)) continue;
+        delete compared[name];
+        comparisonIncomplete = true;
+      }
+    }
+    fields = differences(compared, actual);
+  }
   throw new WriteReview({
     ...target,
     ...versions,
     ...(typeof actual?.Posted === "boolean" ? { posted: actual.Posted } : {}),
     ...(fields ? { differingFields: fields } : {}),
+    ...(comparisonIncomplete ? { comparisonIncomplete } : {}),
     outcome: conflict ? "applied_with_conflict" : "outcome_unknown",
     problem: conflict
       ? "Запись применена с конфликтом. Между чтением и проверкой объект менялся. Сверьте изменения в 1С."
@@ -202,7 +217,9 @@ export async function verifiedWrite<T>({
   }
   if (target.ref && actual?.Ref_Key && actual.Ref_Key.toLowerCase() !== target.ref.toLowerCase())
     actual = undefined;
-  const report = verifyObservation(snapshot, expected, actual, lost, target);
-  if (report.outcome || entityTag(before)) noteWrite(report, target);
+  const report = verifyObservation(snapshot, expected, actual, lost, target, {
+    partial: !!returned && returned === actual,
+  });
+  noteWrite(report, target);
   return { actual: actual!, response, report };
 }

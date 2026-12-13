@@ -902,10 +902,7 @@ export class ODataClient {
     check?: OperationCheck,
   ): Promise<T> {
     const id = currentWriteOperationId();
-    if (id) {
-      await this.writeJournal.waitForInspections(id);
-      await this.writeJournal.setStep(id, name, "executing", check);
-    }
+    if (id) await this.writeJournal.setStep(id, name, "executing", check);
     try {
       const result = await work();
       if (id) await this.writeJournal.setStep(id, name, "succeeded");

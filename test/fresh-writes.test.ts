@@ -786,34 +786,50 @@ describe("PATCH заменяет табличную часть целиком", 
     });
   });
 
-  it("после обрыва совпадения числа строк недостаточно, сверка проверяет поля и версию", async () => {
-    const doc = initial();
-    let saved: Row | undefined;
-    const { call, client } = transport((_path, init) => {
-      if (init.method === "PATCH") {
-        saved = JSON.parse(String(init.body));
-        doc.Товары.pop();
-        doc.DataVersion = version(start + 1n);
-        throw new TypeError("socket closed");
+  it.each([true, false])(
+    "после обрыва сверяет версию и содержимое строк, наблюдалось расхождение на новой версии %s",
+    async (changed) => {
+      const doc = initial();
+      let saved: Row | undefined;
+      const { call, client } = transport((_path, init) => {
+        if (init.method === "PATCH") {
+          saved = JSON.parse(String(init.body));
+          if (changed) {
+            doc.Товары.pop();
+            doc.DataVersion = version(start + 1n);
+          }
+          throw new TypeError("socket closed");
+        }
+        return Response.json(doc);
+      });
+      const operationId = String((await call(remove, args)).structuredContent?.operationId);
+      const result = await call(remove, { ...args, operationId, confirm: true });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).not.toHaveProperty("ref");
+      expect(result.structuredContent?.outcome).toBe("outcome_unknown");
+      expect((await call("write.operation.status", { operationId })).structuredContent?.status).toBe(
+        "outcome_unknown",
+      );
+      const entry = await client.operationEntry(operationId);
+      expect(JSON.stringify(entry?.check)).not.toContain(doc.Товары[0]!.Номенклатура);
+      Object.assign(doc, saved, { DataVersion: version(start + 1n) });
+      const late = await call("write.operation.status", { operationId });
+      if (changed) {
+        // При той же новой версии уже видели удаление другой строки.
+        expect(result.structuredContent?.differingFields).toContain("Товары[2].Номенклатура");
+        const replay = await call(remove, { ...args, operationId, confirm: true });
+        for (const answer of [late, replay]) {
+          expect(answer.isError).toBe(true);
+          expect(answer.structuredContent).toMatchObject({
+            outcome: "outcome_unknown",
+            differingFields: result.structuredContent!.differingFields,
+          });
+        }
+      } else {
+        expect(late.structuredContent).toMatchObject({ status: "found_reconciled", outcome: "applied" });
       }
-      return Response.json(doc);
-    });
-    const operationId = String((await call(remove, args)).structuredContent?.operationId);
-    const result = await call(remove, { ...args, operationId, confirm: true });
-    expect(result.isError).toBe(true);
-    expect(result.structuredContent).not.toHaveProperty("ref");
-    expect(result.structuredContent?.outcome).toBe("outcome_unknown");
-    expect((await call("write.operation.status", { operationId })).structuredContent?.status).toBe(
-      "outcome_unknown",
-    );
-    const entry = await client.operationEntry(operationId);
-    expect(JSON.stringify(entry?.check)).not.toContain(doc.Товары[0]!.Номенклатура);
-    Object.assign(doc, saved);
-    expect((await call("write.operation.status", { operationId })).structuredContent).toMatchObject({
-      status: "found_reconciled",
-      outcome: "applied",
-    });
-  });
+    },
+  );
 
   it("не удаляет другую строку при изменении версии между планом и подтверждением", async () => {
     const doc = initial();

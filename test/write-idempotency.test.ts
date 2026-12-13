@@ -177,7 +177,7 @@ describe("operation marker and write.operation.status", () => {
       updatedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
     };
     const id = "33333333-3333-4333-8333-333333333333";
-    const status = async (conn: unknown) =>
+    const status = async (conn: ReturnType<typeof mk>) =>
       (await toolsOf(conn)["write.operation.status"]!.handler({ database: "default", operationId: id }, {}))
         .structuredContent;
     expect(await status(mk(unknown, true, []))).toMatchObject({ status: "not_found" });
@@ -201,7 +201,7 @@ describe("line operations (add/remove document line) and journal replay", () => 
 
   it("add_document_line: preview gives operationId, confirm goes through patchOnce with a line-count check", async () => {
     const patchOnce = vi.fn(async () => ({ Ref_Key: ref }));
-    const prepareCreate = vi.fn(async () => undefined);
+    const prepareCreate = vi.fn(async (_set: string, _plan: unknown) => undefined);
     const connection = {
       cfg: { name: "default", writable: true },
       behavior: { writeOperationMarker: true },

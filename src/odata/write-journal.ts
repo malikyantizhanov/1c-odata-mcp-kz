@@ -100,6 +100,7 @@ export class WriteOperationJournal {
     else this.checkedMissing.add(id);
   }
   // У двух подключений к одной публикации могут быть разные каталоги и ключи снимков.
+  private static readonly committing = new Map<string, Promise<void>>();
   private static readonly inspections = new Map<string, Set<Promise<void>>>();
   private static readonly sent = new Map<string, { entry: JournalEntry; journal: WriteOperationJournal }>();
 
@@ -666,13 +667,12 @@ export class WriteOperationJournal {
         }
         result = await send(entry, command);
       } catch (cause) {
-        await this.waitForInspections(operationId);
         const rejected = !retryRefKey && isDefinitiveRejection(cause);
         const review = cause instanceof WriteReview ? cause.report : undefined;
         const conflict = reviewConflict(review);
         let failed: JournalEntry;
         try {
-          failed = await this.transition(
+          failed = await this.afterInspections(
             operationId,
             (current) => {
               if (current.state === "succeeded" && !hasMismatch(review)) return current;
@@ -710,9 +710,8 @@ export class WriteOperationJournal {
         throw this.unknownResult(operationId, cause);
       }
 
-      await this.waitForInspections(operationId);
       try {
-        await this.transition(operationId, (current) => ({
+        await this.afterInspections(operationId, (current) => ({
           ...current,
           review: undefined,
           state: "succeeded",
@@ -845,7 +844,7 @@ export class WriteOperationJournal {
 
   /** Сохраняем шаг до сетевого запроса, включая хеши для отложенной проверки. */
   async setStep(id: string, name: string, state: OperationState, check?: OperationCheck) {
-    return this.transition(id, (entry) => {
+    const update = (entry: JournalEntry) => {
       const step = entry.operationSteps?.find((s) => s.name === name);
       if (!step) throw new InputError("Шаг не был согласован в предпросмотре. Сверьте операцию в 1С.");
       step.state = state;
@@ -853,7 +852,8 @@ export class WriteOperationJournal {
       if (state === "succeeded") step.savedRef = entry.check?.ref ?? entry.result?.Ref_Key;
       if (state === "succeeded" || state === "rejected") entry.check = undefined;
       return entry;
-    });
+    };
+    return state === "executing" ? this.afterInspections(id, update) : this.transition(id, update);
   }
 
   async recordReview(operationId: string, review: WriteReport) {
@@ -1046,6 +1046,9 @@ export class WriteOperationJournal {
   // исполнителя. Ожидание идёт вне файловой блокировки, иначе сверка не сможет завершиться.
   async inspect<T>(id: string, work: () => Promise<T>): Promise<T> {
     const key = this.recordPath(id);
+    // После начала фиксации новые запросы читают уже её результат.
+    const committing = WriteOperationJournal.committing;
+    while (committing.has(key)) await committing.get(key);
     const active = WriteOperationJournal.inspections;
     const checks = active.get(key) ?? new Set<Promise<void>>();
     active.set(key, checks);
@@ -1063,9 +1066,31 @@ export class WriteOperationJournal {
     }
   }
 
-  async waitForInspections(id: string) {
-    const checks = WriteOperationJournal.inspections.get(this.recordPath(id));
-    if (checks) await Promise.all(checks);
+  /** Исполнитель закрывает приём сверок на время перехода. Иначе ещё один GET
+   * может прочитать executing между ожиданием предыдущих проверок и rename. */
+  private async afterInspections(
+    id: string,
+    update: (entry: JournalEntry) => JournalEntry,
+    review?: WriteReport,
+  ) {
+    const key = this.recordPath(id);
+    const committing = WriteOperationJournal.committing;
+    if (committing.has(key)) throw this.unknownResult(id);
+    let release!: () => void;
+    committing.set(
+      key,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    try {
+      const checks = WriteOperationJournal.inspections.get(key);
+      if (checks) await Promise.all(checks);
+      return await this.transition(id, update, review);
+    } finally {
+      committing.delete(key);
+      release();
+    }
   }
 
   // Блокировка отправки живёт весь HTTP-запрос. Для изменения записи нужна
@@ -1278,6 +1303,7 @@ export function pendingSteps(
 export function hasMismatch(report?: WriteReport) {
   return !!(
     reviewConflict(report) ||
+    report?.notVerified?.length ||
     // Сразу после обрыва чтение может вернуть ещё прежнюю версию до записи.
     (report?.differingFields?.length &&
       !(

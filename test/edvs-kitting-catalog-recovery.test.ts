@@ -10,11 +10,11 @@ function data(result: CallToolResult): Row {
   return result.structuredContent as Row;
 }
 
-async function withCatalogStep(twoItems = false) {
+async function withCatalogStep(twoItems = false, version = "test-product") {
   const f = fixture();
   const [master, part] = f.store[ITEMS]!;
   const answers: Record<string, string> = { ["edvs_tn_" + master!.Ref_Key]: "1234567890" };
-  Object.assign(master!, { КодТНВЭД: "", DataVersion: "test-product" });
+  Object.assign(master!, { КодТНВЭД: "", DataVersion: version });
   if (twoItems) {
     f.store[VS + "/Balance"]!.length = 0;
     Object.assign(part!, { ПризнакУчетаНаВиртуальномСкладе: null, DataVersion: "test-component" });
@@ -35,6 +35,32 @@ async function withCatalogStep(twoItems = false) {
     button: { ...input, operationId: preview.operationId, confirm: true },
   };
 }
+
+it("повтор ЭДВС сохраняет конфликт версии в карточке номенклатуры", async () => {
+  const { f, master, button } = await withCatalogStep(false, "AAAAAAAAAAA=");
+  const http = vi.mocked(f.conn.client.request);
+  const perform = http.getMockImplementation()!;
+  http.mockImplementation(async (...params) => {
+    if (params[1] === "PATCH" && params[0].startsWith(ITEMS + "(")) {
+      master.DataVersion = "AAAAAAAAAAI=";
+      master.Description += "!";
+    }
+    return perform(...params);
+  });
+  const result = data(await f.call(WRITE, button));
+  const review = {
+    incomplete: true,
+    savedRef: f.posts.find((p) => p.set === EDVS)!.body.Ref_Key,
+    outcome: "applied_with_conflict",
+    differingFields: ["Description"],
+  };
+  expect(result).toMatchObject(review);
+  expect(data(await f.call(WRITE, button))).toMatchObject({ ...review, replayed: true });
+  expect(data(await f.call("write.operation.status", { operationId: button.operationId }))).toMatchObject(
+    review,
+  );
+  expect(f.patches.filter((p) => p.set === ITEMS)).toHaveLength(1);
+});
 
 it("если справочник отклонил второй реквизит, новый запрос по основанию сообщает, что осталось заполнить", async () => {
   const { f, master, part, button } = await withCatalogStep(true);

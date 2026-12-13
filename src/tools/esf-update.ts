@@ -1,3 +1,4 @@
+import { withWriteDetails, WriteReview } from "../odata/write-verification.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -151,7 +152,7 @@ export interface LineEdit {
 export function rowForPatch(r: Record<string, unknown>, i: number): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(r)) {
-    if (k === "Ref_Key" || k.includes("@") || k.startsWith("odata.")) continue;
+    if (k === "Ref_Key" || k === "DataVersion" || k.includes("@") || k.startsWith("odata.")) continue;
     out[k] = v;
   }
   out["LineNumber"] = i + 1;
@@ -294,6 +295,46 @@ const lineEdit = z
   })
   .strict();
 
+/** Не проводим заново при конфликте или неподтверждённом PATCH. Каждый шаг использует версию предыдущего. */
+export async function patchAndRepost(
+  conn: Connection,
+  path: string,
+  before: ODataEntity,
+  fields: ODataEntity,
+): Promise<ODataEntity> {
+  const unposted = await conn.client.action<ODataEntity>(path + "/Unpost?$format=json", before);
+  if (unposted.Posted !== false)
+    throw new InputError("1С не подтвердила отмену проведения ЭСФ. Изменения не отправлены.");
+  let patched: ODataEntity;
+  try {
+    patched = await conn.client.patch(path + "?$format=json", fields, unposted);
+  } catch (error) {
+    // Восстановление допустимо лишь после определённого отказа в изменении полей.
+    if (!(error instanceof ODataError && error.status === 400)) throw error;
+    let restored = false;
+    try {
+      restored =
+        (await conn.client.action<ODataEntity>(path + "/Post?$format=json", unposted)).Posted === true;
+    } catch (e) {
+      if (e instanceof WriteReview) throw e;
+    }
+    throw new InputError(
+      "Связь не записана. " +
+        error.message +
+        (restored ? " ЭСФ проведён обратно без изменений." : " Проверьте проведение ЭСФ в 1С."),
+    );
+  }
+  let result: ODataEntity;
+  try {
+    result = await conn.client.action<ODataEntity>(path + "/Post?$format=json", patched);
+  } catch (error) {
+    if (error instanceof WriteReview) throw error;
+    throw new InputError("Изменения записаны, но ЭСФ НЕ проведён заново. " + (error as Error).message);
+  }
+  if (result.Posted !== true) throw new InputError("Изменения записаны, но ЭСФ НЕ проведён заново.");
+  return result;
+}
+
 const resultSchema = z
   .object({
     dryRun: z.boolean().optional(),
@@ -307,6 +348,8 @@ const resultSchema = z
     checks: z.array(z.string()),
     warnings: z.array(z.string()),
   })
+  // При повторе журнал возвращает только итог и ссылку, без полей исходной карточки.
+  .partial()
   .passthrough();
 
 export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): void {
@@ -637,7 +680,7 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
           warnings,
         };
         const g = guidOf(esfRef);
-        const key = { ref: g };
+        const key = { ref: g, ...(esf.DataVersion ? { version: esf.DataVersion } : {}) };
         if (!confirm) {
           await conn.client.prepareCreate(set, key, { withRefKey: false });
           return ok({
@@ -660,39 +703,12 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
           });
         }
         if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
-        const postedNow = async () =>
-          (await conn.client.getEntity(`${set}(guid'${g}')${buildQuery({ select: ["Posted"] })}`))[
-            "Posted"
-          ] === true;
-        if (posted) {
-          await conn.client.action(`${set}(guid'${g}')/Unpost?$format=json`);
-          if (await postedNow()) return fail("1С не отменила проведение ЭСФ — изменения не записаны.");
-        }
-        try {
-          await conn.client.patchOnce(`${set}(guid'${g}')?$format=json`, changed, set, key);
-        } catch (e) {
-          if (posted) {
-            await conn.client.action(`${set}(guid'${g}')/Post?$format=json`).catch(() => undefined);
-            const back = await postedNow().catch(() => false);
-            throw new InputError(
-              `ЭСФ не изменён: ${(e as Error).message}. ${back ? "ЭСФ проведён обратно без изменений." : "ВНИМАНИЕ: ЭСФ остался НЕпроведённым — проведите его в 1С."}`,
-            );
-          }
-          throw e;
-        }
-        let postError = "";
-        if (posted) {
-          try {
-            await conn.client.action(`${set}(guid'${g}')/Post?$format=json`);
-          } catch (e) {
-            postError = (e as Error).message;
-          }
-          if (!(await postedNow()))
-            return fail(
-              `Изменения записаны, но ЭСФ НЕ проведён заново${postError ? ` (1С: ${postError})` : ""}. Проведите ЭСФ в 1С.`,
-            );
-        }
-        const after = await conn.client.getEntity<ODataEntity>(`${set}(guid'${g}')${buildQuery({})}`);
+        const path = `${set}(guid'${g}')`;
+        const after = await withWriteDetails(info, async () => {
+          if (posted) return conn.client.editOnce(set, key, () => patchAndRepost(conn, path, esf, changed));
+          await conn.client.patchOnce(path + "?$format=json", changed, set, key, undefined, esf);
+          return conn.client.getEntity(path + buildQuery({}));
+        });
         const notVerified = diff(after, changed).map((c) => c.field);
         return ok({
           updated: true,

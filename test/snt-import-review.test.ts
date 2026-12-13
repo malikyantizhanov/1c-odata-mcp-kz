@@ -1252,6 +1252,29 @@ it("compares OData decimal numbers exactly including scientific notation and sig
   expect(state("1000000000000000.01", "1.20")).not.toBe(state("1000000000000000.02", 1.2));
 });
 
+it("does not repost a receipt after a version jump on the link PATCH", async () => {
+  const f = importBase(true);
+  const receipt = f.store[RECEIPT]![0]!;
+  receipt.DataVersion = "AAAAAAAAAAA=";
+  const args = await linkArgs(f);
+  const http = vi.mocked(f.conn.client.request);
+  const perform = http.getMockImplementation()!;
+  http.mockImplementation(async (...params) => {
+    const [path, method] = params;
+    if (path.startsWith(RECEIPT + "(")) {
+      if (method === "POST") receipt.DataVersion = "AAAAAAAAAAE=";
+      if (method === "PATCH") receipt.DataVersion = "AAAAAAAAAAM=";
+    }
+    return perform(...params);
+  });
+  expect(data(await f.call(LINK, { ...args, confirm: true }))).toMatchObject({
+    outcome: "applied_with_conflict",
+    posted: false,
+    verified: false,
+  });
+  expect(f.actions).toEqual([RECEIPT + "/Unpost"]);
+});
+
 it("refuses a later receipt version after the link PATCH even with the same basket", async () => {
   const f = importBase(true);
   const receipt = f.store[RECEIPT]![0]!;

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор structuredContent в проверках */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ODataError } from "../src/odata/errors.js";
 import {
   esfNumberField,
   formatNumber,
@@ -422,6 +423,46 @@ describe("write.esf.update_draft", () => {
     expect(row.Сумма).toBe(116000);
     expect(sc(r)["fields"]).not.toHaveProperty("СуммаДокумента"); // итог не изменился — в правку не попадает
   });
+
+  it.each([false, true])(
+    "проверяет каждую версию ЭСФ после потери ответа Unpost, конфликт %s",
+    async (conflict) => {
+      const doc = draft({ Posted: true, DataVersion: "AAAAAAAAAAA=" });
+      const f = make({ esf: [doc] });
+      const tool = "write.esf.update_draft";
+      const input = { esfRef: DRAFT, repost: true, assignNumber: true };
+      const operationId = sc(await f.call(tool, input)).operationId;
+      const http = vi.mocked(f.conn.client.request);
+      const perform = http.getMockImplementation()!;
+      http.mockImplementation(async (...args) => {
+        const [path, method] = args;
+        if (!path.startsWith("Document_ЭСФ(")) return perform(...args);
+        if (method === "POST" && path.includes("/Unpost")) {
+          await perform(...args);
+          doc.DataVersion = "AAAAAAAAAAE=";
+          throw new ODataError({ kind: "timeout", message: "Обрыв после записи" });
+        }
+        if (method === "PATCH") doc.DataVersion = conflict ? "AAAAAAAAAAM=" : "AAAAAAAAAAI=";
+        if (method === "POST") doc.DataVersion = "AAAAAAAAAAM=";
+        return perform(...args);
+      });
+      const confirm = () => f.call(tool, { ...input, operationId, confirm: true });
+      const res = await confirm();
+      expect(res.isError, text(res)).toBeFalsy();
+      if (conflict) {
+        const review = { outcome: "applied_with_conflict", posted: false, differingFields: [] };
+        expect(sc(res)).toMatchObject(review);
+        expect(sc(await confirm())).toMatchObject({ ...review, replayed: true });
+        expect(sc(await f.call("write.operation.status", { operationId }))).toMatchObject(review);
+        expect(f.actions).toEqual(["Document_ЭСФ/Unpost"]);
+      } else {
+        expect(sc(res)).toMatchObject({ outcome: "applied", reconciled: true, verified: true });
+        expect(sc(res).writeChecks).toHaveLength(3);
+        expect(f.actions).toEqual(["Document_ЭСФ/Unpost", "Document_ЭСФ/Post"]);
+      }
+      expect(f.patches).toHaveLength(1);
+    },
+  );
 
   it("проведённый — только с repost; READ_ONLY и writable=false запрещают запись", async () => {
     const posted = await make({ esf: [draft({ Posted: true })] }).call("write.esf.update_draft", {

@@ -119,6 +119,7 @@ function failure(toolName: string, e: unknown): CallToolResult {
     const [conn] = scopeConnections();
     return ok({
       ...(conn ? { database: conn.cfg.name } : {}),
+      ...writeReport(e.report),
       ...e.details,
       ...e.report,
       done: false,

@@ -359,7 +359,12 @@ export class WriteOperationJournal {
     // Только явное повторное подтверждение создания после GET по тому же ключу.
     // Запущенный запрос, импорт со своим резервом и PATCH повторять здесь нельзя.
     const retry = (e: JournalEntry) =>
-      !!retryRefKey && retryRefKey === e.refKey && e.state === "outcome_unknown" && !e.importKey && !e.check;
+      !!retryRefKey &&
+      retryRefKey === e.refKey &&
+      e.state === "outcome_unknown" &&
+      !e.importKey &&
+      !e.check &&
+      !e.review;
     const existingResult = retry(entry) ? undefined : this.resultForExisting<T>(entry);
     if (existingResult !== undefined) return existingResult;
 
@@ -629,7 +634,14 @@ export class WriteOperationJournal {
   }
 
   private resultForExisting<T extends ODataEntity>(entry: JournalEntry): T | undefined {
-    if (entry.review) throw new WriteReview(entry.review, { operationId: entry.operationId, replayed: true });
+    if (entry.review)
+      throw new WriteReview(entry.review, {
+        operationId: entry.operationId,
+        replayed: true,
+        ...(entry.refKey && entry.result?.Ref_Key
+          ? { savedRef: entry.result.Ref_Key, incomplete: true }
+          : {}),
+      });
     if (entry.state === "succeeded") {
       return { ...(entry.result ?? {}), _operation_replayed: true } as unknown as T;
     }

@@ -83,6 +83,16 @@ export class WriteReview extends Error {
   }
 }
 
+/** Оставляем в ответе инструмента карточку и реквизиты уже выполненных шагов. */
+export async function withWriteDetails<T>(details: Row, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof WriteReview) throw new WriteReview(error.report, { ...details, ...error.details });
+    throw error;
+  }
+}
+
 export function verifyObservation(
   before: Row,
   expected: ExpectedFields,
@@ -163,6 +173,6 @@ export async function verifiedWrite<T>({
   if (target.ref && actual?.Ref_Key && actual.Ref_Key.toLowerCase() !== target.ref.toLowerCase())
     actual = undefined;
   const report = verifyObservation(snapshot, expected, actual, lost, target);
-  if (report.outcome || entityTag(before)) noteWrite(report);
+  if (report.outcome || entityTag(before)) noteWrite(report, target);
   return { actual: actual!, response, report };
 }

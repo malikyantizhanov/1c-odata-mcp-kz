@@ -1,3 +1,4 @@
+import { withWriteDetails } from "../odata/write-verification.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -8,9 +9,9 @@ import { requireEntity } from "../odata/publication.js";
 import { buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { databaseField, fail, guard, ok } from "./_shared.js";
 import { counterpartyByBin } from "./esf-avr.js";
-import { confirmField, patchOrPreview } from "./write.js";
+import { confirmField } from "./write.js";
 import { buildPreviewView, humanize } from "./preview-view.js";
-import { rowForPatch } from "./esf-update.js";
+import { patchAndRepost, rowForPatch } from "./esf-update.js";
 import { writeBlockedMessage, notWritableMessage } from "../write-status.js";
 
 /**
@@ -336,6 +337,7 @@ async function applyOrPreview(
   fields: Record<string, unknown>,
   info: ReturnType<typeof result>,
   confirm: boolean,
+  snapshot: Row,
 ) {
   if (info.changes.length === 0) return fail("Менять нечего: перечисленные поля уже имеют нужные значения.");
   if (!confirm) {
@@ -362,8 +364,9 @@ async function applyOrPreview(
     });
   }
   if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
-  const res = await patchOrPreview(conn, set, ref, fields, true, info.warnings);
-  if (res.isError) return res;
+  await withWriteDetails(info, () =>
+    conn.client.patch(`${set}(guid'${guidOf(ref)}')?$format=json`, fields, snapshot),
+  );
   const after = await conn.client.getEntity(
     `${set}(guid'${guidOf(ref)}')${buildQuery({ select: Object.keys(fields) })}`,
   );
@@ -393,6 +396,7 @@ async function repostAndPatch(
   fields: Record<string, unknown>,
   info: ReturnType<typeof result>,
   confirm: boolean,
+  snapshot: Row,
 ) {
   const g = guidOf(ref);
   const steps = [
@@ -426,47 +430,12 @@ async function repostAndPatch(
     });
   }
   if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
-  const postedNow = async () =>
-    (await conn.client.getEntity(`${set}(guid'${g}')${buildQuery({ select: ["Posted"] })}`))["Posted"] ===
-    true;
-  await conn.client.action(`${set}(guid'${g}')/Unpost?$format=json`);
-  if (await postedNow())
-    return fail("1С не отменила проведение ЭСФ — связь не записана, документ не изменён.");
-  try {
-    await patchOrPreview(conn, set, ref, fields, true, info.warnings);
-  } catch (e) {
-    let reposted = false;
-    try {
-      await conn.client.action(`${set}(guid'${g}')/Post?$format=json`);
-      reposted = await postedNow();
-    } catch {
-      /* сообщим ниже */
-    }
-    throw new InputError(
-      `Связь не записана: ${(e as Error).message}. ` +
-        (reposted
-          ? "ЭСФ проведён обратно без изменений."
-          : "ВНИМАНИЕ: ЭСФ остался НЕпроведённым — проведите его в 1С."),
-    );
-  }
-  let postError = "";
-  try {
-    await conn.client.action(`${set}(guid'${g}')/Post?$format=json`);
-  } catch (e) {
-    postError = (e as Error).message;
-  }
-  const reposted = await postedNow();
-  const after = await conn.client.getEntity(
-    `${set}(guid'${g}')${buildQuery({ select: Object.keys(fields) })}`,
+  const after = await withWriteDetails({ ...info, repost: true, steps }, () =>
+    patchAndRepost(conn, `${set}(guid'${g}')`, snapshot, fields),
   );
   const mismatched = Object.entries(fields).filter(
     ([k, v]) => !(k.endsWith("_Type") ? sameValue(typeOf(after[k]), typeOf(v)) : sameValue(after[k], v)),
   );
-  if (!reposted)
-    return fail(
-      `Связь записана, но ЭСФ НЕ проведён заново${postError ? ` (1С: ${postError})` : ""}. Проведите ЭСФ в 1С и проверьте ` +
-        "регистры ЭСФ; до проведения связь в регистрах не обновится.",
-    );
   return ok({
     updated: true,
     ...info,
@@ -554,6 +523,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           set,
           avrRef,
           [
+            "DataVersion",
             "Ref_Key",
             "Number",
             "Date",
@@ -778,6 +748,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           changed,
           result(conn, `ЭАВР ${docLabel(avr, false)}`, set, avrRef, changed, changes, checks, warnings),
           confirm,
+          avr,
         );
       }),
   );
@@ -856,6 +827,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           set,
           esfRef,
           [
+            "DataVersion",
             "Ref_Key",
             "Number",
             "Date",
@@ -1123,9 +1095,9 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         if (posted) {
           if (changes.length === 0)
             return fail("Менять нечего: перечисленные поля уже имеют нужные значения.");
-          return repostAndPatch(conn, set, esfRef, changed, info, confirm);
+          return repostAndPatch(conn, set, esfRef, changed, info, confirm, esf);
         }
-        return applyOrPreview(conn, set, esfRef, changed, info, confirm);
+        return applyOrPreview(conn, set, esfRef, changed, info, confirm, esf);
       }),
   );
 }

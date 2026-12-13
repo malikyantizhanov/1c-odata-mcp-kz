@@ -1,3 +1,4 @@
+import { noteReconciliation } from "./call-scope.js";
 import type { Behavior, ConnectionConfig } from "../config/env.js";
 import { logger } from "../logger.js";
 import {
@@ -40,7 +41,7 @@ import {
 } from "../tools/import-state.js";
 import { InputError } from "../errors.js";
 import { uuidV1 } from "./uuid-v1.js";
-import { expectedFields, verifiedWrite, type WriteReport } from "./write-verification.js";
+import { expectedFields, verifiedWrite, WriteReview, type WriteReport } from "./write-verification.js";
 import { safeFetch } from "./safe-fetch.js";
 
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
@@ -243,7 +244,12 @@ export class ODataClient {
         }
       }
       const created = await this.request<T>(`${entitySet}?$format=json`, "POST", body);
-      if (!created || typeof created !== "object" || Array.isArray(created)) {
+      if (
+        !created ||
+        typeof created !== "object" ||
+        Array.isArray(created) ||
+        (operationId && !created.Ref_Key)
+      ) {
         throw new ODataError({
           kind: "unknown",
           message: "1С ответила на создание без объекта; результат записи нужно сверить вручную.",
@@ -261,6 +267,7 @@ export class ODataClient {
         !previous.importKey &&
         !previous.importClaim &&
         !previous.check &&
+        !previous.review &&
         previous.requestHash === requestHash &&
         previous.entitySet === entitySet
           ? previous.refKey
@@ -279,7 +286,10 @@ export class ODataClient {
           let found: ODataEntity | undefined;
           if (retryRefKey) {
             const actual = await this.readAssigned(entitySet, refKey);
-            if (actual) return { ...actual, _create_reconciled: true, _operation_replayed: true };
+            if (actual) {
+              noteReconciliation();
+              return { ...actual, _create_reconciled: true, _operation_replayed: true };
+            }
           }
           if (entry.importKey) {
             try {
@@ -303,6 +313,7 @@ export class ODataClient {
             if (!saved) throw error;
             created = saved;
             reconciled = true;
+            noteReconciliation();
           }
           if (!entry.importKey) return reconciled ? { ...created, _create_reconciled: true } : created;
           const existing = !!found || reconciled;
@@ -610,6 +621,18 @@ export class ODataClient {
     return this.writeJournal.recordReview(operationId, report);
   }
 
+  /** Создание уже подтверждено, но зависимая запись требует сверки. Повтор не должен скрыть её исход. */
+  async afterCreate<T>(savedRef: string, work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (!(error instanceof WriteReview)) throw error;
+      const id = currentWriteOperationId();
+      if (id) await this.recordReview(id, error.report);
+      throw new WriteReview(error.report, { ...error.details, savedRef, incomplete: true });
+    }
+  }
+
   /** Фиксирует найденный сверкой результат неизвестной операции. */
   reconcileOperation(operationId: string, result: ODataEntity, edvsCatalogComplete = false): Promise<void> {
     return this.writeJournal.reconcile(operationId, result, edvsCatalogComplete);
@@ -631,16 +654,27 @@ export class ODataClient {
     this.assertWritable("PATCH");
     const snapshot = before ?? (await this.getEntity(path));
     const send = () => this.patch<T>(path, payload, snapshot);
-    const operationId = currentWriteOperationId();
-    if (!operationId) return send();
-    const requestHash = currentWriteRequestHash();
-    if (!requestHash) throw new Error("Для подтверждённой записи отсутствует отпечаток предпросмотра.");
     const verification: OperationCheck = {
       ...(check ?? { kind: "fields", ref: String(key.ref) }),
       ...(typeof snapshot.DataVersion === "string" ? { version: snapshot.DataVersion } : {}),
       fields: expectedFields(payload),
     };
-    return this.writeJournal.execute(operationId, entitySet, key, requestHash, send, verification);
+    return this.editOnce(entitySet, key, send, verification);
+  }
+
+  /** У составной правки журнал охватывает весь цикл, включая отмену проведения и повторное проведение. */
+  async editOnce<T extends ODataEntity>(
+    entitySet: string,
+    key: Record<string, unknown>,
+    send: () => Promise<T>,
+    check?: OperationCheck,
+  ): Promise<T> {
+    this.assertWritable("PATCH");
+    const operationId = currentWriteOperationId();
+    if (!operationId) return send();
+    const requestHash = currentWriteRequestHash();
+    if (!requestHash) throw new Error("Для подтверждённой записи отсутствует отпечаток предпросмотра.");
+    return this.writeJournal.execute(operationId, entitySet, key, requestHash, send, check);
   }
 
   /** Итог уже подтверждённой операции (для повтора до повторного чтения 1С); undefined — не подтверждалась. */
@@ -690,6 +724,7 @@ export class ODataClient {
       !entry.importKey &&
       !entry.importClaim &&
       !entry.check &&
+      !entry.review &&
       entry.requestHash === requestHash
     ) {
       const actual = await this.readAssigned(entry.entitySet, entry.refKey);

@@ -1407,7 +1407,7 @@ async function kzCreateWithContacts(
       ...sc,
       notes: [...allNotes, "Контактная информация не записана: 1С не вернула ссылку на контрагента."],
     });
-  const applied = await kzContactApply(conn, ref, plan.items);
+  const applied = await conn.client.afterCreate(ref, () => kzContactApply(conn, ref, plan.items));
   const done = [
     ...allNotes,
     ...applied.notes.map((n) => `Контрагент создан, но ${n.charAt(0).toLowerCase()}${n.slice(1)}`),
@@ -1597,7 +1597,9 @@ async function createSubordinate(
   const ref = String(created["Ref_Key"] ?? "");
   if (main && ref) {
     const g = main.ownerRef.replace(/[{}']/g, "");
-    await conn.client.patch(`${main.ownerSet}(guid'${g}')?$format=json`, { [main.field]: ref });
+    await conn.client.afterCreate(ref, () =>
+      conn.client.patch(`${main.ownerSet}(guid'${g}')?$format=json`, { [main.field]: ref }),
+    );
   }
   return ok({
     created: true,
@@ -1756,7 +1758,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         const common = { ...base, entitySet: entry.entitySet };
         if (entry.state === "applied_with_conflict" || (entry.review && !entry.check?.fields))
-          return ok({ ...common, ...entry.review, status: entry.state, note: entry.review?.problem });
+          return ok({
+            ...common,
+            ...entry.review,
+            status: entry.state,
+            note: entry.review?.problem,
+            ...(entry.refKey && entry.result?.Ref_Key
+              ? { savedRef: entry.result.Ref_Key, incomplete: true }
+              : {}),
+          });
         if (
           entry.entitySet === EDVS &&
           entry.refKey &&

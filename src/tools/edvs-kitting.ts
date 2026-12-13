@@ -419,6 +419,8 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
   const entry = await conn.client.operationEntry(op);
   if (!entry?.refKey || entry.entitySet !== EDVS || entry.requestHash !== hash)
     throw new InputError("Подтвердите исходный предпросмотр ЭДВС.");
+  if (entry.review)
+    throw new WriteReview(entry.review, { savedRef: entry.refKey, incomplete: true, replayed: true });
   plan = catalogForDocument(plan, plan);
   const key = entry.refKey;
   const lookup = async (ownRef?: string) =>
@@ -531,12 +533,14 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     await conn.client.reconcileOperation(op, doc);
     return result;
   } catch (error) {
-    if (error instanceof WriteReview)
+    if (error instanceof WriteReview) {
+      await conn.client.recordReview(op, error.report);
       throw new WriteReview(error.report, {
         savedRef: doc.Ref_Key,
         incomplete: true,
         catalogUpdates: written,
       });
+    }
     if (error instanceof DuplicateEdvs) throw new DuplicateEdvs(error.message + receipt());
     // Параллельная ручная запись возможна и пока 1С заполняет источник изделия.
     try {

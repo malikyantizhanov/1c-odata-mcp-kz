@@ -1999,8 +1999,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               (report.differingFields?.length &&
                 report.dataVersionAfter &&
                 report.dataVersionAfter !== version)
-            )
+            ) {
+              // При отложенной сверке шага исполнитель мог ещё не получить ответ 1С.
+              if (entry.operationSteps) {
+                report.operationSteps = entry.operationSteps;
+                report.incomplete = true;
+                report.savedRef ??= entry.result?.Ref_Key ?? ref;
+                if (report.differingFields?.length) report.notVerified = report.differingFields;
+              }
               await conn.client.recordReview(operationId, report);
+            }
             return ok({ ...common, ...report, status: report.outcome, note: error.message });
           }
         }

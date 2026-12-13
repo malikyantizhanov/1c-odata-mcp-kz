@@ -6861,6 +6861,15 @@
           "updated": {
             "type": "boolean"
           },
+          "notVerified": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "posted": {
+            "type": "boolean"
+          },
           "database": {
             "type": "string"
           },
@@ -7153,6 +7162,15 @@
             "type": "boolean"
           },
           "updated": {
+            "type": "boolean"
+          },
+          "notVerified": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "posted": {
             "type": "boolean"
           },
           "database": {
@@ -10970,6 +10988,15 @@
           "updated": {
             "type": "boolean"
           },
+          "notVerified": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "posted": {
+            "type": "boolean"
+          },
           "database": {
             "type": "string"
           },
@@ -13015,6 +13042,12 @@
           },
           "incomplete": {
             "type": "boolean"
+          },
+          "notVerified": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "needsNewCard": {
             "type": "boolean"

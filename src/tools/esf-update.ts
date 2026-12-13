@@ -379,6 +379,8 @@ const resultSchema = z
     dryRun: z.boolean().optional(),
     updated: z.boolean().optional(),
     verified: z.boolean().optional(),
+    notVerified: z.array(z.string()).optional(),
+    posted: z.boolean().optional(),
     database: z.string(),
     entitySet: z.string(),
     ref: z.string(),

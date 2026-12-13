@@ -251,6 +251,7 @@ describe.each(["write.avr.set_basis", "write.esf.link_invoice"])("%s без пе
               incomplete: true,
               verified: false,
               differingFields: [field],
+              notVerified: [field],
             });
           }
         }
@@ -496,6 +497,7 @@ describe("write.esf.link_invoice", () => {
         savedRef: ESF,
       });
       expect(response.structuredContent?.differingFields).toContain(field);
+      expect(response.structuredContent?.notVerified).toContain(field);
     }
     expect(f.patches).toHaveLength(step === "Unpost" ? 0 : 1);
     expect(f.actions).toHaveLength(posted ? 2 : 1);

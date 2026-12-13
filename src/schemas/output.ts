@@ -683,6 +683,7 @@ export const organizationCardResultSchema = z
 export const operationStatusSchema = z
   .object({
     ...writeReportFields,
+    notVerified: z.array(z.string()).optional(),
     needsNewCard: z.boolean().optional(),
     refKey: z.string().optional(),
     operationId: z.string().uuid(),

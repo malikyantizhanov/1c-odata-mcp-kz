@@ -131,6 +131,25 @@ describe("Номенклатура за первой тысячей подска
     });
   });
 
+  it("кавычки вокруг слова не скрывают вторую ссылку, одиночный знак дюйма сохраняется", async () => {
+    const f = setup([
+      item(8000, { Description: "Экран дисплея" }),
+      item(8001, { Description: "«Экран» дисплея" }),
+      item(8002, { Description: 'Экран 10"' }),
+    ]);
+    const args = (name: string) => ({ ...invoice, lines: [{ ...invoice.lines[0], name }] });
+    const pre = await f.quick(args("Экран дисплея"));
+    expect(pre.structuredContent, text(pre)).toMatchObject({
+      ready: false,
+      choices: [{ options: [{ ref: id(8000) }, { ref: id(8001) }] }],
+    });
+    const other = await f.quick({
+      ...invoice,
+      lines: [{ ...invoice.lines[0], name: "Экран 10", createNew: true }],
+    });
+    expect(other.structuredContent).toMatchObject({ ready: true, lines: [{ action: "создать" }] });
+  });
+
   it("при смене кавычек между частями eq итоговое чтение находит полное название", async () => {
     const name = "Услуга «" + "сопровождение ".repeat(30) + "системы»";
     const f = setup([]);

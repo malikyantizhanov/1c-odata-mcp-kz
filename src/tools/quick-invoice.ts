@@ -11,7 +11,7 @@ import type { Connection, ServerContext } from "../context.js";
 import { CATALOGS, DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import { IncompleteDuplicateCheck, fetchAll } from "../odata/pagination.js";
-import { checkCatalogNames, normName } from "../odata/catalog-names.js";
+import { catalogNameKey, checkCatalogNames, normName } from "../odata/catalog-names.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, contains, odataString } from "../odata/query.js";
 import {
@@ -648,7 +648,12 @@ async function resolveLine(
   const items = exact.length ? exact : similar;
   const exactKind = exact.filter((r) => (r["Услуга"] === true) === wantService);
   // Если совпадение получилось только после исправления написания в базе, показываем вариант.
-  const spellings = [name.toLowerCase(), name.toLowerCase().replace(/\s+/g, " "), normName(name)];
+  const spellings = [
+    name.toLowerCase(),
+    name.toLowerCase().replace(/\s+/g, " "),
+    normName(name),
+    catalogNameKey(name),
+  ];
   const literal = (v: unknown) => typeof v === "string" && spellings.includes(v.toLowerCase());
   if (
     exactKind.length === 1 &&
@@ -960,7 +965,7 @@ function planNomenclature(entitySet: string, lines: PlannedLine[]): QuickPlan["n
   const byLine = new Map<number, string>();
   for (const line of lines) {
     if (line.action !== "create") continue;
-    const key = line.kind + ":" + normName(line.name);
+    const key = line.kind + ":" + catalogNameKey(line.name);
     let item = byName.get(key);
     if (!item) {
       item = {

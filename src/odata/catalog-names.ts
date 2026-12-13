@@ -15,6 +15,15 @@ export const normName = (s: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
+/** Кавычки вокруг слова или фразы могут отсутствовать в карточке.
+ * Одиночная кавычка, например знак дюйма в артикуле, остаётся частью названия. */
+export function catalogNameKey(value: string) {
+  return normName(value)
+    .replace(/(^|\s)"([^"]+)"(?=\s|$)/gu, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** Каждый фрагмент сохраняется при нормализации пробелов и кавычек. В нём
  * не больше одной «е», поэтому обе формы проверяем в одном запросе. */
 function candidateFilter(field: string, name: string): string {
@@ -51,6 +60,7 @@ export async function checkCatalogNames(
 ) {
   const normalized = new Set(names.map(normName).filter(Boolean));
   const keys = [...normalized];
+  const comparable = keys.map(catalogNameKey);
   if (!normalized.size) throw new InputError("Укажите непустое наименование.");
   const fields = opts.fullName ? ["Description", "НаименованиеПолное"] : ["Description"];
   const code = opts.code ? cmp("Code", "eq", odataString(opts.code)) : undefined;
@@ -100,10 +110,13 @@ export async function checkCatalogNames(
   for (const row of rows) {
     pending.delete(guidOf(String(row.Ref_Key)));
     if (opts.accept && !opts.accept(row)) continue;
-    const values = fields.map((f) => normName(String(row[f] ?? "")));
-    if (values.some((v) => normalized.has(v)) || (opts.code && String(row.Code ?? "").trim() === opts.code))
+    const values = fields.map((f) => catalogNameKey(String(row[f] ?? "")));
+    if (
+      values.some((v) => comparable.includes(v)) ||
+      (opts.code && String(row.Code ?? "").trim() === opts.code)
+    )
       matches.push(row);
-    else if (values.some((v) => keys.some((n) => v.includes(n)))) similar.push(row);
+    else if (values.some((v) => comparable.some((n) => v.includes(n)))) similar.push(row);
   }
   // Если ссылка из eq исчезла из окончательной выборки, мы уже видели изменение справочника.
   if (pending.size)

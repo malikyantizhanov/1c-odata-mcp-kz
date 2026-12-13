@@ -351,13 +351,18 @@ export class WriteOperationJournal {
     entitySet: string,
     payload: Record<string, unknown>,
     requestHash: string,
-    send: () => Promise<T>,
+    send: (prepared: JournalEntry) => Promise<T>,
     check?: OperationCheck,
+    retryRefKey?: string,
   ): Promise<T> {
     this.validateOperationId(operationId);
     let entry = await this.read(operationId);
     this.assertMatches(entry, entitySet, payload, requestHash);
-    const existingResult = this.resultForExisting<T>(entry);
+    // Только явное повторное подтверждение создания после GET по тому же ключу.
+    // Запущенный запрос, импорт со своим резервом и PATCH повторять здесь нельзя.
+    const retry = (e: JournalEntry) =>
+      !!retryRefKey && retryRefKey === e.refKey && e.state === "outcome_unknown" && !e.importKey && !e.check;
+    const existingResult = retry(entry) ? undefined : this.resultForExisting<T>(entry);
     if (existingResult !== undefined) return existingResult;
 
     const lockPath = this.lockPath(operationId);
@@ -377,9 +382,9 @@ export class WriteOperationJournal {
     try {
       entry = await this.read(operationId);
       this.assertMatches(entry, entitySet, payload, requestHash);
-      const racedResult = this.resultForExisting<T>(entry);
+      const racedResult = retry(entry) ? undefined : this.resultForExisting<T>(entry);
       if (racedResult !== undefined) return racedResult;
-      if (entry.state !== "prepared") throw this.unknownResult(operationId);
+      if (entry.state !== "prepared" && !retry(entry)) throw this.unknownResult(operationId);
 
       entry = {
         ...entry,
@@ -403,7 +408,7 @@ export class WriteOperationJournal {
         } catch (cause) {
           throw new WriteNotSent("Номер СНТ не зарезервирован", { cause });
         }
-        result = await send();
+        result = await send(entry);
       } catch (cause) {
         if (cause instanceof WriteNotSent) {
           await this.replace({ ...entry, state: "prepared" });
@@ -412,7 +417,7 @@ export class WriteOperationJournal {
           await rm(lockPath, { force: true });
           throw cause.cause;
         }
-        const rejected = isDefinitiveRejection(cause);
+        const rejected = !retryRefKey && isDefinitiveRejection(cause);
         const failed: JournalEntry = {
           ...entry,
           state: rejected ? "rejected" : "outcome_unknown",

@@ -19,6 +19,7 @@ export type ODataErrorKind =
 export class ODataError extends Error {
   readonly kind: ODataErrorKind;
   readonly status?: number;
+  readonly odataCode?: string;
   readonly retryable: boolean;
   readonly notForwarded: boolean;
   readonly url?: string;
@@ -27,6 +28,7 @@ export class ODataError extends Error {
     kind: ODataErrorKind;
     message: string;
     status?: number;
+    odataCode?: string;
     retryable?: boolean;
     notForwarded?: boolean;
     url?: string;
@@ -36,10 +38,33 @@ export class ODataError extends Error {
     this.name = "ODataError";
     this.kind = opts.kind;
     this.status = opts.status;
+    this.odataCode = opts.odataCode;
     this.notForwarded = opts.notForwarded === true;
     this.retryable = opts.retryable ?? RETRYABLE_DEFAULT[opts.kind];
     this.url = opts.url;
   }
+}
+
+const UNIQUE_TEXT = /уникальн|duplicate key|unique constraint|уже существует/i;
+
+/** Повод для сверки по ключу, не доказательство существования объекта. Код -1 бывает и у других ошибок. */
+export function isUniqueViolation(error: unknown): boolean {
+  return (
+    error instanceof ODataError &&
+    (error.status === 409 ||
+      ((error.status === 400 || error.status === 500) &&
+        (UNIQUE_TEXT.test(error.message) || (error.status === 500 && error.odataCode === "-1"))))
+  );
+}
+
+/** После отправки не получен достоверный ответ. Явный отказ шлюза и блокировка 412 сюда не входят. */
+export function isLostWriteResponse(error: unknown): error is ODataError {
+  return (
+    error instanceof ODataError &&
+    !error.notForwarded &&
+    (["network", "timeout", "unavailable", "parse"].includes(error.kind) ||
+      (error.kind === "unknown" && !error.status))
+  );
 }
 
 const RETRYABLE_DEFAULT: Record<ODataErrorKind, boolean> = {
@@ -57,11 +82,12 @@ const RETRYABLE_DEFAULT: Record<ODataErrorKind, boolean> = {
 
 /** Строит ODataError из HTTP-статуса и (опционально) тела ответа. */
 export function fromHttpStatus(status: number, url: string, body?: string): ODataError {
-  const detail = extract1cMessage(body);
+  const { detail, odataCode } = extract1cError(body);
   const base = (msg: string, kind: ODataErrorKind) =>
     new ODataError({
       kind,
       status,
+      odataCode,
       url,
       message: detail ? `${msg}: ${detail}` : msg,
     });
@@ -174,20 +200,24 @@ export function writeOutcomeUnknown(err: ODataError): ODataError {
 }
 
 /** Пытается достать человекочитаемое сообщение из тела ошибки OData (JSON или XML). */
-function extract1cMessage(body?: string): string | undefined {
-  if (!body) return undefined;
+function extract1cError(body?: string): { detail?: string; odataCode?: string } {
+  if (!body) return {};
   try {
     // OData v3 (1С) кладёт ошибку в ключ "odata.error", v2/v4 — в "error".
-    const json = JSON.parse(body) as Record<string, { message?: { value?: string } | string }>;
-    const m = (json["odata.error"] ?? json["error"])?.message;
-    if (typeof m === "string") return m;
-    if (m?.value) return m.value;
+    const json = JSON.parse(body);
+    const error = json?.["odata.error"] ?? json?.error;
+    const m = error?.message;
+    return {
+      detail: typeof m === "string" ? m : m?.value,
+      odataCode: error?.code == null ? undefined : String(error.code),
+    };
   } catch {
     // не JSON — пробуем грубо выдрать <message> из XML
     const match = body.match(/<message[^>]*>([^<]+)<\/message>/i);
-    if (match?.[1]) return match[1].trim();
+    if (match?.[1]) return { detail: match[1].trim(), odataCode: body.match(/<code>([^<]+)<\/code>/i)?.[1] };
+    if (!body.includes("<") && UNIQUE_TEXT.test(body)) return { detail: body.slice(0, 500) };
   }
-  return undefined;
+  return {};
 }
 
 /**

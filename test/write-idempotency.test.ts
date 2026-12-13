@@ -379,10 +379,10 @@ describe("write.operation.status по назначенному Ref_Key", () => {
     expect(r.sc).toMatchObject({ status: "found_reconciled", ref: refKey });
     expect(r.reconcileOperation).toHaveBeenCalledOnce();
   });
-  it("объекта нет 2+ минуты → not_applied", async () => {
+  it("даже поздний 404 сохраняет назначенный ключ для повтора", async () => {
     const r = await status(false, 5 * 60_000);
-    expect(r.sc.status).toBe("not_applied");
-    expect(r.markOperationNotApplied).toHaveBeenCalledOnce();
+    expect(r.sc.status).toBe("not_found");
+    expect(r.markOperationNotApplied).not.toHaveBeenCalled();
   });
   it("объекта нет сразу после попытки → not_found без закрытия", async () => {
     const r = await status(false, 5_000);

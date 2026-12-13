@@ -60,7 +60,7 @@ const tablesShape = z
 
 /** Служебные поля: их заполняет 1С или отдельные инструменты. */
 const SERVICE_FIELDS: Record<string, string> = {
-  Ref_Key: "ссылку назначает 1С",
+  Ref_Key: "ссылку назначает коннектор при предпросмотре",
   DataVersion: "версию данных ведёт 1С",
   Posted: "проводите через write.document.post_document",
   DeletionMark: "помечайте через write.entity.mark_for_deletion",

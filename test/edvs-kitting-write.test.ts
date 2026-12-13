@@ -139,7 +139,7 @@ describe("Состояние ЭДВС в подставной 1С при под�
   });
 
   it.each([EDVS, SOURCES])(
-    "повтор после потери ответа на создание %s продолжает тот же ЭДВС",
+    "при потере ответа на создание %s и недоступной сверке повтор продолжает тот же ЭДВС",
     async (set) => {
       const f = fixture();
       const request = await preview(f);
@@ -147,6 +147,8 @@ describe("Состояние ЭДВС в подставной 1С при под�
       const http = vi.mocked(f.conn.client.request).getMockImplementation()!;
       let dropped = false;
       vi.mocked(f.conn.client.request).mockImplementation(async (...params) => {
+        if (dropped && params[0].startsWith(set + "(guid'"))
+          throw new ODataError({ kind: "timeout", message: "Сверка недоступна" });
         const result = await http(...params);
         if (!dropped && params[0].startsWith(set + "?") && params[1] === "POST") {
           dropped = true;
@@ -156,6 +158,7 @@ describe("Состояние ЭДВС в подставной 1С при под�
       });
       expect((await f.call(WRITE, request)).isError).toBe(true);
       expect(dropped).toBe(true);
+      vi.mocked(f.conn.client.request).mockImplementation(http);
       if (set === EDVS) {
         expect((await f.conn.client.operationEntry(request.operationId))?.state).toBe("outcome_unknown");
         expect(forBasis(f)[0]!.Posted).toBe(false);

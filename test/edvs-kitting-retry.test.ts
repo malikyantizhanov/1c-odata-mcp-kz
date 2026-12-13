@@ -76,12 +76,15 @@ it.each([false, true])("unknown document POST across restart, remote write appli
     }
     return http(...params);
   });
-  expect((await f.call(WRITE, req)).isError).toBe(true);
-  expect(await f.conn.client.operationEntry(req.operationId)).toMatchObject({ state: "outcome_unknown" });
+  const result = await f.call(WRITE, req);
+  if (applied) expect(success(result)).toMatchObject({ posted: false });
+  else expect(result.isError).toBe(true);
+  expect(await f.conn.client.operationEntry(req.operationId)).toMatchObject({
+    state: applied ? "succeeded" : "outcome_unknown",
+  });
   const next = restart(f);
   expect(await status(next, req.operationId)).toMatchObject({
-    status: applied ? "unverifiable" : "not_found",
-    ...(applied ? { problem: expect.stringMatching(/источник/i) } : {}),
+    status: applied ? "succeeded" : "not_found",
   });
   for (let i = 0; i < 2; i++) {
     expect(success(await next.call(WRITE, req))).toMatchObject({ posted: false });
@@ -162,8 +165,7 @@ it("a late original POST and its retry with the same reference leave one EDVS", 
   const firstAnswer = await next.call(WRITE, req);
   expect(documents(next)).toHaveLength(1);
   expect([...f.actions, ...next.actions]).toEqual([]);
-  expect(firstAnswer.isError).toBe(true);
-  expect(JSON.stringify(firstAnswer.content)).toContain("найден в 1С после сбоя записи");
+  expect(success(firstAnswer)).toMatchObject({ posted: false, ref: documents(f)[0]!.Ref_Key });
   expect(success(await next.call(WRITE, req))).toMatchObject({ posted: false });
   expect([...f.posts, ...next.posts].map((p) => p.set)).toEqual([EDVS, SOURCES]);
 });

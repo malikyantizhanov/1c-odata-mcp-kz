@@ -229,6 +229,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
                   : { created: true }
                 : { updated: true }),
               replayed: true,
+              ...(settled.reconciled ? { reconciled: true, existing: true } : {}),
               note: "Операция с этим operationId уже выполнена; повторный запрос в 1С не отправлялся.",
               database: conn.cfg.name,
               entitySet: settled.entitySet,

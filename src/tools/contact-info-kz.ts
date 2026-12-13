@@ -1,5 +1,5 @@
 import type { Connection } from "../context.js";
-import { ODataError } from "../odata/errors.js";
+import { ODataError, isUniqueViolation } from "../odata/errors.js";
 import { contactKindsForCounterparties, type ContactKind } from "../odata/refdata.js";
 
 /**
@@ -118,7 +118,7 @@ export async function kzContactApply(
           continue;
         } catch (e) {
           // запись появилась между чтением и POST (или была с пустым «Представлением») — меняем её
-          if (!(e instanceof ODataError && /уже существует/i.test(e.message))) throw e;
+          if (!isUniqueViolation(e)) throw e;
         }
       }
       await conn.client.patchRecord(keyPath(objectRef, kind), { Представление: item.after });

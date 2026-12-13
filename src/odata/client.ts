@@ -4,6 +4,8 @@ import {
   ODataError,
   fromHttpStatus,
   htmlText,
+  isLostWriteResponse,
+  isUniqueViolation,
   isUnavailablePage,
   looksLikeHtml,
   unavailablePageError,
@@ -252,51 +254,61 @@ export class ODataClient {
     if (operationId) {
       const requestHash = currentWriteRequestHash();
       if (!requestHash) throw new Error("Для подтверждённой записи отсутствует отпечаток предпросмотра.");
-      // Ref_Key, назначенный при предпросмотре: повтор с ним 1С отвергнет (уникальный индекс),
-      // а сверка после таймаута — простой GET. В отпечаток payload не входит.
-      const entry = await this.writeJournal.lookup(operationId);
-      const refKey = entry?.refKey;
-      const body = refKey ? { Ref_Key: refKey, ...payload } : payload;
-      return this.writeJournal.execute(
+      const previous = await this.writeJournal.lookup(operationId);
+      const retryRefKey =
+        previous?.state === "outcome_unknown" &&
+        !previous.importKey &&
+        !previous.importClaim &&
+        !previous.check &&
+        previous.requestHash === requestHash &&
+        previous.entitySet === entitySet
+          ? previous.refKey
+          : undefined;
+      return this.writeJournal.execute<ODataEntity>(
         operationId,
         entitySet,
-        payload as Record<string, unknown>,
+        payload,
         requestHash,
-        async () => {
-          if (!entry?.importKey || !refKey) return send(body);
+        async (entry) => {
+          const refKey = entry.refKey;
+          if (!refKey)
+            throw new WriteNotSent("Нет ключа создания", {
+              cause: new InputError("В журнале нет ссылки для создания. Нужен новый предпросмотр."),
+            });
           let found: ODataEntity | undefined;
-          try {
-            found = await findExisting?.();
-            if (!found && entitySet === "Document_СНТ") {
-              const conflict = await sntNumberConflict(this, payload);
-              if (conflict) throw new InputError(conflict);
+          if (retryRefKey) {
+            const actual = await this.readAssigned(entitySet, refKey);
+            if (actual) return { ...actual, _create_reconciled: true, _operation_replayed: true };
+          }
+          if (entry.importKey) {
+            try {
+              found = await findExisting?.();
+              if (!found && entitySet === "Document_СНТ") {
+                const conflict = await sntNumberConflict(this, payload);
+                if (conflict) throw new InputError(conflict);
+              }
+            } catch (cause) {
+              throw new WriteNotSent("Предзаписная сверка не пройдена", { cause });
             }
-          } catch (cause) {
-            throw new WriteNotSent("Предзаписная сверка не пройдена", { cause });
           }
-          let existing = !!found;
-          let savedRef = String(found?.Ref_Key ?? refKey);
+          let created: ODataEntity;
+          let reconciled = false;
           try {
-            const created = found ?? (await send(body));
-            if (typeof created.Ref_Key === "string" && /^[0-9a-f-]{36}$/i.test(created.Ref_Key))
-              savedRef = created.Ref_Key;
-          } catch (e) {
-            if (!(
-              e instanceof ODataError &&
-              (e.status === 409 || (e.status === 400 && /уникальн|duplicate key/i.test(e.message)))
-            ))
-              throw e;
-            existing = true;
+            // Назначенная ссылка важнее служебных полей скопированной карточки.
+            created = found ?? (await send({ ...payload, Ref_Key: refKey }));
+          } catch (error) {
+            if (!isUniqueViolation(error) && !isLostWriteResponse(error)) throw error;
+            const saved = await this.readAssigned(entitySet, refKey);
+            if (!saved) throw error;
+            created = saved;
+            reconciled = true;
           }
-          const actual = await this.getEntity<T>(entitySet + "(guid'" + savedRef + "')?$format=json").catch(
-            (cause) => {
-              throw new ODataError({
-                kind: "unknown",
-                message: "1С приняла запрос записи; итог следует сверить по ссылке.",
-                cause,
-              });
-            },
-          );
+          if (!entry.importKey) return reconciled ? { ...created, _create_reconciled: true } : created;
+          const existing = !!found || reconciled;
+          const savedRef = created.Ref_Key ?? refKey;
+          const actual = reconciled ? created : await this.readAssigned(entitySet, savedRef);
+          if (!actual)
+            throw new ODataError({ kind: "unknown", message: "1С не подтвердила запись по ссылке." });
           let problem: string | undefined;
           try {
             ({ problem } = await this.compareImport(entry, actual));
@@ -316,13 +328,29 @@ export class ODataClient {
           return {
             ...actual,
             _import_fact: true,
+            ...(reconciled ? { _create_reconciled: true } : {}),
             ...(existing ? { _import_existing: true } : {}),
             ...(problem ? { _import_problem: problem } : {}),
           };
         },
-      );
+        undefined,
+        retryRefKey,
+      ) as Promise<T>;
     }
     return send(payload);
+  }
+
+  /** Только совпавший ключ доказывает создание. Ошибка чтения не означает отказ в записи. */
+  async readAssigned(entitySet: string, refKey: string): Promise<ODataEntity | undefined> {
+    try {
+      const row = await this.getEntity(entitySet + "(guid'" + refKey + "')?$format=json");
+      if (String(row?.Ref_Key).toLowerCase() !== refKey.toLowerCase())
+        throw new Error("Ответ не содержит запрошенную ссылку.");
+      return row;
+    } catch (cause) {
+      if (cause instanceof ODataError && cause.kind === "not_found") return undefined;
+      throw new ODataError({ kind: "unknown", message: "Не удалось сверить запись по ссылке.", cause });
+    }
   }
 
   /**
@@ -613,6 +641,7 @@ export class ODataClient {
         entitySet: string;
         result: Record<string, string>;
         recorded?: Record<string, string>;
+        reconciled?: boolean;
         problem?: string | undefined;
       }
     | undefined
@@ -642,7 +671,21 @@ export class ODataClient {
       }
       return this.writeJournal.settled(operationId, requestHash, entry);
     }
-    return this.writeJournal.settled(operationId, requestHash);
+    const entry = await this.operationEntry(operationId);
+    if (
+      entry?.state === "outcome_unknown" &&
+      entry.refKey &&
+      !entry.importKey &&
+      !entry.importClaim &&
+      !entry.check &&
+      entry.requestHash === requestHash
+    ) {
+      const actual = await this.readAssigned(entry.entitySet, entry.refKey);
+      if (!actual) return undefined; // Явное подтверждение может повторить POST с тем же ключом.
+      await this.reconcileOperation(operationId, actual);
+      return { entitySet: entry.entitySet, result: resultSummary(actual), reconciled: true };
+    }
+    return this.writeJournal.settled(operationId, requestHash, entry);
   }
 
   /** Состояние журнала для health_check (только когда запись в базу включена). */

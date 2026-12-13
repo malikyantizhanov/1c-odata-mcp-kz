@@ -24,6 +24,6 @@ describe("normalizeFields", () => {
   it("служебные поля по-прежнему — понятный отказ", () => {
     expect(() =>
       normalizeFields(em as never, { Ref_Key: "x", Содержание: "Услуга" }, "Услуги, строка 1"),
-    ).toThrow(/Ref_Key — ссылку назначает 1С/);
+    ).toThrow(/Ref_Key — ссылку назначает коннектор/);
   });
 });

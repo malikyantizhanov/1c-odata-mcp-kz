@@ -1458,10 +1458,11 @@ export async function createOrPreview(
     ...(created._import_existing
       ? {
           existing: true,
-          payload: Object.fromEntries(Object.entries(created).filter(([key]) => !key.startsWith("_import_"))),
+          payload: Object.fromEntries(Object.entries(created).filter(([key]) => !key.startsWith("_"))),
         }
       : {}),
     ...(created._import_problem ? { problem: created._import_problem } : {}),
+    ...(created._create_reconciled ? { existing: true, reconciled: true } : {}),
     ...(created["_operation_replayed"] === true
       ? {
           replayed: true,
@@ -1576,7 +1577,7 @@ async function createSubordinate(
   main?: { ownerSet: string; ownerRef: string; field: string },
 ) {
   if (!confirm) return createOrPreview(conn, set, payload, false);
-  const created = await conn.client.create<ODataEntity>(set, payload);
+  const created = await conn.client.create<ODataEntity>(set, await withOperationMarker(conn, set, payload));
   const ref = String(created["Ref_Key"] ?? "");
   if (main && ref) {
     const g = main.ownerRef.replace(/[{}']/g, "");
@@ -1584,6 +1585,7 @@ async function createSubordinate(
   }
   return ok({
     created: true,
+    ...(created._create_reconciled ? { existing: true, reconciled: true } : {}),
     ...(created["_operation_replayed"] === true
       ? {
           replayed: true,
@@ -1845,38 +1847,24 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           } catch (e) {
             if (!(e instanceof ODataError && e.kind === "not_found")) throw e;
           }
-          if (found) {
-            await conn.client.reconcileOperation(operationId, { ...found, Ref_Key: entry.refKey });
+          if (found && String(found.Ref_Key).toLowerCase() === entry.refKey.toLowerCase()) {
+            await conn.client.reconcileOperation(operationId, found);
             return ok({
               ...common,
               status: "found_reconciled",
               ref: entry.refKey,
-              number: found.Number,
+              number: found.Number ?? found.Code,
               ...importFactFields(found),
               ...(importDifference(entry, found) ? { problem: importDifference(entry, found) } : {}),
               note: "Объект с назначенной ссылкой есть в 1С; операция зафиксирована как успешная. Повторное подтверждение вернёт эту ссылку.",
             });
           }
-          if (
-            ageSec >= 120 &&
-            !entry.importKey &&
-            !entry.importClaim &&
-            !Object.values(importEntities).includes(entry.entitySet)
-          ) {
-            await conn.client.markOperationNotApplied(operationId);
-            return ok({
-              ...common,
-              status: "not_applied",
-              note: "Объекта с назначенной ссылкой в 1С нет: запись не дошла. Выполните новый предпросмотр.",
-            });
-          }
           return ok({
             ...common,
-            status: "not_found",
-            note:
-              ageSec >= 120
-                ? "Объекта по ссылке пока нет. Новый предпросмотр проверит запись по накладной, основанию или артикулу в 1С."
-                : `Объекта пока нет (с последней попытки ${ageSec} с): запрос мог ещё выполняться — повторите проверку позже.`,
+            status: found ? "unverifiable" : "not_found",
+            note: found
+              ? "Ответ 1С не содержит назначенную ссылку. Исход записи неизвестен."
+              : `Объект пока не найден (с последней попытки ${ageSec} с). Повторите сверку с тем же operationId.`,
           });
         }
         // executing | outcome_unknown, старые операции без Ref_Key — сверяем с 1С по метке

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
-import { ODataError } from "../odata/errors.js";
+import { ODataError, UncertainWrite } from "../odata/errors.js";
 import { InputError } from "../errors.js";
 import { and, cmp, odataGuid, odataString } from "../odata/query.js";
 import {
@@ -260,6 +260,7 @@ async function fillCatalog(
   conn: Connection,
   changes: NonNullable<Plan["catalogChanges"]>,
   written: string[],
+  op: string,
 ) {
   const show = (v: unknown) => (v === ZERO || !str(v) ? "пусто" : str(v));
   try {
@@ -268,7 +269,11 @@ async function fillCatalog(
         update: Row = {};
       for (const change of changes.filter((c) => c.item === item)) {
         if (!master.DeletionMark && master[change.field] === change.value) {
-          written.push(change.name + " · " + change.field + " уже в 1С: " + show(change.value));
+          const label = change.name + " · " + change.field + " ";
+          if (!written.some((line) => line.startsWith(label))) {
+            written.push(label + "уже в 1С: " + show(change.value));
+            await conn.client.saveCatalogUpdates(op, written);
+          }
           continue;
         }
         if (
@@ -318,6 +323,7 @@ async function fillCatalog(
       }
       const confirmed = attempted.filter((a) => !saved.DeletionMark && saved[a.field] === a.value);
       written.push(...confirmed.map((a) => a.description));
+      if (confirmed.length) await conn.client.saveCatalogUpdates(op, written);
       if (confirmed.length !== attempted.length)
         throw failure ?? new InputError("1С не подтвердила согласованное изменение.");
     }
@@ -438,13 +444,25 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     throw new WriteReview(entry.review, { savedRef: entry.refKey, incomplete: true, replayed: true });
   plan = catalogForDocument(plan, plan);
   const key = entry.refKey;
+  const body = await conn.client.checkPrepared(op, EDVS, { ...draft, Ref_Key: key }, hash).catch((error) => {
+    if (entry.state !== "prepared")
+      throw new UncertainWrite(
+        op,
+        "Не удалось проверить исходный снимок ЭДВС. Восстановите журнал и сверьте запись в 1С.",
+        error,
+      );
+    throw error;
+  });
+  const written: string[] = entry.catalogUpdates ?? [];
+  const withReceipt = (result: Awaited<ReturnType<typeof existingResult>>) =>
+    written.length ? ok({ ...result.structuredContent, catalogUpdates: written }) : result;
   const lookup = async (ownRef?: string) =>
     unique(await existingEdvs(conn, req.organizationRef, req.basisRef), ownRef);
   const manuallyPosted = async (saved: Row) => {
     const outcome = await existingResult(conn, saved, true);
     if (outcome.structuredContent?.incomplete) throw new InputError(str(outcome.structuredContent.note));
     await conn.client.reconcileOperation(op, saved, true);
-    return outcome;
+    return withReceipt(outcome);
   };
   let found = await lookup(entry.state === "prepared" ? undefined : key);
   if (found) {
@@ -457,7 +475,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
     ) {
       const result = await existingResult(conn, doc, doc.Ref_Key === key && entry.state !== "prepared");
       await conn.client.reconcileOperation(op, doc, true);
-      return result;
+      return withReceipt(result);
     }
     if (doc.Posted) return manuallyPosted(doc);
     // Повтор дозаполняет источник по ранее согласованной стоимости.
@@ -472,7 +490,6 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
   } else {
     if (entry.state === "succeeded")
       throw new InputError("Ранее записанный ЭДВС больше не найден по основанию. Проверьте его в 1С.");
-    const body = { ...draft, Ref_Key: key };
     const beforeCreate = async () => {
       const already = await agreedPlan(conn, req, plan);
       // Последнее чтение перед HTTP POST — живые документы именно этого основания.
@@ -522,7 +539,6 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
   }
   const doc = await getRow(conn, EDVS, key);
   if (doc.Posted) return manuallyPosted(doc);
-  const written: string[] = [];
   const receipt = () =>
     written.length ? " Подтверждены записи в справочнике: " + written.join(", ") + "." : "";
   try {
@@ -534,7 +550,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
       const saved = await getRow(conn, EDVS, key);
       checkSaved(saved, plan);
       await linkedSource(conn, saved);
-      await fillCatalog(conn, plan.catalogChanges, written);
+      await fillCatalog(conn, plan.catalogChanges, written, op);
       const final = await lookup(key);
       if (final?.Ref_Key !== key) throw new InputError("ЭДВС больше не найден по основанию.");
       await conn.client.reconcileOperation(op, final, true);

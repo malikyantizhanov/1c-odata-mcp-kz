@@ -1,3 +1,5 @@
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { expect, it, vi } from "vitest";
 import { ODataError } from "../src/odata/errors.js";
@@ -397,3 +399,73 @@ it("после ручного проведения проверяет резул
   expect(f.patches).toHaveLength(readsBefore);
   expect(f.actions).toEqual([]);
 });
+
+it.each(["conflict", "success", "reject"])(
+  "EDVS catalog detail on cold status and replay %s",
+  async (mode) => {
+    const { f, button, master, part } = await withCatalogStep(true);
+    const operationId = button.operationId;
+    const root = f.conn.behavior.writeJournalDir;
+    const dir = join(root, (await readdir(root))[0]!);
+    const http = vi.mocked(f.conn.client.request);
+    const original = http.getMockImplementation()!;
+    http.mockImplementation(async (...params) => {
+      if (params[1] === "PATCH" && params[0].includes(String(part.Ref_Key))) {
+        if (mode === "conflict") part.DataVersion = "AAAAAAAAAAE=";
+        if (mode === "reject")
+          throw new ODataError({ kind: "bad_request", status: 400, message: "rejected by 1C" });
+      }
+      return original(...params);
+    });
+    const initial = await f.call(WRITE, button);
+    expect(master.КодТНВЭД).toBe("1234567890");
+    const written = initial.structuredContent?.catalogUpdates;
+    expect(written, JSON.stringify(initial.content)).toHaveLength(mode === "success" ? 2 : 1);
+    const raw = await readFile(join(dir, operationId + ".json"), "utf8");
+    expect(raw).not.toContain("1234567890");
+    const other = fake1C({ store: f.store, honorSelect: true });
+    other.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
+    const status = await other.call("write.operation.status", { operationId });
+    const replay = await other.call(WRITE, button);
+    expect(other.posts).toHaveLength(0);
+    expect
+      .soft(status.structuredContent?.catalogUpdates, JSON.stringify(status.structuredContent))
+      .toEqual(written);
+    if (mode !== "reject") {
+      expect(other.patches).toHaveLength(0);
+      expect(replay.structuredContent?.catalogUpdates, JSON.stringify(replay.structuredContent)).toEqual(
+        written,
+      );
+    }
+  },
+);
+
+it.each(["missing-key", "missing-command", "refKey"])(
+  "повтор ЭДВС после таймаута проверяет исходный снимок %s",
+  async (mode) => {
+    const { f, button } = await withCatalogStep(true);
+    const root = f.conn.behavior.writeJournalDir;
+    const dir = join(root, (await readdir(root))[0]!);
+    f.failOn((set) => (set === EDVS ? new ODataError({ kind: "timeout", message: "lost" }) : undefined));
+    const failed = await f.call(WRITE, button);
+    expect(failed.isError).toBe(true);
+    expect(f.posts).toHaveLength(0);
+    if (mode === "missing-key") await rm(join(dir, ".snapshot-key"));
+    else {
+      const file = join(dir, button.operationId + ".json");
+      const entry = JSON.parse(await readFile(file, "utf8"));
+      if (mode === "refKey") entry.refKey = id(811);
+      else delete entry.command;
+      await writeFile(file, JSON.stringify(entry));
+    }
+    const other = fake1C({ store: f.store, honorSelect: true });
+    other.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
+    const replay = await other.call(WRITE, button);
+    expect(
+      other.posts.map((p) => p.set),
+      JSON.stringify(replay.structuredContent),
+    ).toEqual([]);
+    expect(other.patches).toHaveLength(0);
+    expect(replay.isError).toBe(true);
+  },
+);

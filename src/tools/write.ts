@@ -1803,7 +1803,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             note: "В этом каталоге журнала операция не найдена. Проверьте запись в 1С по основанию, накладной или артикулу.",
           });
         }
-        const common = { ...base, entitySet: entry.entitySet };
+        const common = {
+          ...base,
+          entitySet: entry.entitySet,
+          ...(entry.catalogUpdates ? { catalogUpdates: entry.catalogUpdates } : {}),
+        };
         if (entry.operationSteps?.[0]?.operationId)
           return ok({ ...common, ...(await groupStatus(conn, entry)) });
         const partial = pendingSteps(entry);

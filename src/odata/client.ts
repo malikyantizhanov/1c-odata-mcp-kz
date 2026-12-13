@@ -798,6 +798,10 @@ export class ODataClient {
     return this.writeJournal.forDisplay(operationId);
   }
 
+  saveCatalogUpdates(operationId: string, updates: string[]) {
+    return this.writeJournal.saveCatalogUpdates(operationId, updates);
+  }
+
   recordReview(operationId: string, report: WriteReport) {
     return this.writeJournal.recordReview(operationId, report);
   }

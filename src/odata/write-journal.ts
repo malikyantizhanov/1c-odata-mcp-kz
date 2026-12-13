@@ -159,14 +159,25 @@ export class WriteOperationJournal {
     }
   }
 
-  async forDisplay(operationId: string) {
+  async forDisplay(operationId: string): Promise<(JournalEntry & { catalogUpdates?: string[] }) | undefined> {
     const entry = await this.lookup(operationId);
-    if (entry?.catalogReceipt && entry.review)
-      entry.review.catalogUpdates = await this.snapshots.read<string[]>(
+    if (!entry?.catalogReceipt) return entry;
+    try {
+      const catalogUpdates = await this.snapshots.read<string[]>(
         operationId + "/catalog",
         entry.catalogReceipt,
       );
-    return entry;
+      if (entry.review) entry.review.catalogUpdates = catalogUpdates;
+      return { ...entry, catalogUpdates };
+    } catch (error) {
+      throw this.unknownResult(operationId, error);
+    }
+  }
+
+  async saveCatalogUpdates(operationId: string, updates: string[]) {
+    const entry = await this.read(operationId);
+    const catalogReceipt = await this.snapshots.seal(operationId + "/catalog", updates);
+    await this.replace({ ...entry, catalogReceipt, updatedAt: new Date().toISOString() });
   }
 
   /** UUIDv8 из SHA-256, общий для экземпляров одной базы независимо от каталога журнала. */
@@ -796,10 +807,15 @@ export class WriteOperationJournal {
       (entry.state === "succeeded" && !(edvsCatalogComplete && entry.edvsCatalog))
     )
       return;
+    if (edvsCatalogComplete && entry.edvsCatalog) {
+      // Команда и перечень согласованных шагов проверяются вместе, даже при закрытии последнего шага.
+      const command = await this.command(entry);
+      delete entry.edvsCatalog;
+      if (command) entry.command = await this.snapshots.seal(this.label(entry), command);
+    }
     await this.replace({
       ...entry,
       review: undefined,
-      ...(edvsCatalogComplete ? { edvsCatalog: undefined } : {}),
       state: "succeeded",
       updatedAt: new Date().toISOString(),
       ...recordedResult(entry, result),

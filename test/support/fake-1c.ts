@@ -572,7 +572,10 @@ export function fake1C(
     class: docClass(set.split("/")[0]!),
     properties: [
       ...new Set([
-        ...(set.startsWith("Document_") && store.ChartOfAccounts_Хозрасчетный ? ["Date"] : []),
+        ...(set.startsWith("Document_") &&
+        (store.ChartOfAccounts_Хозрасчетный || set === "Document_АктСверкиВзаиморасчетов")
+          ? ["Date"]
+          : []),
         ...(store[set] ?? []).flatMap((r) => Object.keys(r)),
       ]),
     ].map((name) => ({

@@ -1,5 +1,6 @@
+import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { writeReportFields } from "../schemas/output.js";
-import { withWriteDetails, WriteReview } from "../odata/write-verification.js";
+import { expectedFields, withWriteDetails, WriteReview } from "../odata/write-verification.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -296,6 +297,12 @@ const lineEdit = z
   })
   .strict();
 
+export function esfEditKey(ref: string, snapshot: ODataEntity, fields: ODataEntity) {
+  return { ref, preview: fingerprintWriteInput("esf", { snapshot, fields }) };
+}
+
+export const repostSteps = ["Unpost", "PATCH", "Post"];
+
 /** Не проводим заново при конфликте или неподтверждённом PATCH. Каждый шаг использует версию предыдущего. */
 export async function patchAndRepost(
   conn: Connection,
@@ -303,37 +310,57 @@ export async function patchAndRepost(
   before: ODataEntity,
   fields: ODataEntity,
 ): Promise<ODataEntity> {
-  const unposted = await conn.client.action<ODataEntity>(path + "/Unpost?$format=json", before);
-  if (unposted.Posted !== false)
-    throw new InputError("1С не подтвердила отмену проведения ЭСФ. Изменения не отправлены.");
-  let patched: ODataEntity;
+  const ref = String(before.Ref_Key);
+  const check = (row: ODataEntity, expected: ODataEntity) => ({
+    kind: "fields" as const,
+    ref,
+    version: typeof row.DataVersion === "string" ? row.DataVersion : undefined,
+    fields: expectedFields(expected),
+    previous: expectedFields(row),
+  });
+  const unposted = await conn.client.writeStep(
+    "Unpost",
+    undefined,
+    async () => {
+      const doc = await conn.client.action<ODataEntity>(path + "/Unpost?$format=json", before);
+      if (doc.Posted !== false)
+        throw new InputError("1С не подтвердила отмену проведения ЭСФ. Изменения не отправлены.");
+      return doc;
+    },
+    check(before, { Posted: false }),
+  );
   try {
-    patched = await conn.client.patch(path + "?$format=json", fields, unposted);
+    const patched = await conn.client.writeStep(
+      "PATCH",
+      ref,
+      () => conn.client.patch(path + "?$format=json", fields, unposted),
+      check(unposted, { ...fields, Posted: false }),
+    );
+    return await conn.client.writeStep(
+      "Post",
+      ref,
+      async () => {
+        const result = await conn.client.action<ODataEntity>(path + "/Post?$format=json", patched);
+        if (result.Posted !== true) throw new InputError("Изменения записаны, но ЭСФ НЕ проведён заново.");
+        return result;
+      },
+      check({ ...unposted, ...patched }, { ...fields, Posted: true }),
+    );
   } catch (error) {
-    // Восстановление допустимо лишь после определённого отказа в изменении полей.
-    if (!(error instanceof ODataError && error.status === 400)) throw error;
-    let restored = false;
-    try {
-      restored =
-        (await conn.client.action<ODataEntity>(path + "/Post?$format=json", unposted)).Posted === true;
-    } catch (e) {
-      if (e instanceof WriteReview) throw e;
-    }
-    throw new InputError(
-      "Связь не записана. " +
-        error.message +
-        (restored ? " ЭСФ проведён обратно без изменений." : " Проверьте проведение ЭСФ в 1С."),
+    if (!(error instanceof WriteReview) || error.report.outcome !== "incomplete") throw error;
+    const patched = error.report.operationSteps?.some((s) => s.name === "PATCH" && s.state === "succeeded");
+    throw new WriteReview(
+      {
+        ...error.report,
+        posted: false,
+        ref,
+        problem: patched
+          ? "Изменения записаны, но ЭСФ НЕ проведён заново. Сверьте документ в 1С."
+          : "После отмены проведения ЭСФ запись не завершена. Проверьте поля и проведение в 1С.",
+      },
+      error.details,
     );
   }
-  let result: ODataEntity;
-  try {
-    result = await conn.client.action<ODataEntity>(path + "/Post?$format=json", patched);
-  } catch (error) {
-    if (error instanceof WriteReview) throw error;
-    throw new InputError("Изменения записаны, но ЭСФ НЕ проведён заново. " + (error as Error).message);
-  }
-  if (result.Posted !== true) throw new InputError("Изменения записаны, но ЭСФ НЕ проведён заново.");
-  return result;
 }
 
 const resultSchema = z
@@ -682,9 +709,12 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
           warnings,
         };
         const g = guidOf(esfRef);
-        const key = { ref: g, ...(esf.DataVersion ? { version: esf.DataVersion } : {}) };
+        const key = esfEditKey(g, esf, changed);
         if (!confirm) {
-          await conn.client.prepareCreate(set, key, { withRefKey: false });
+          await conn.client.prepareCreate(set, key, {
+            withRefKey: false,
+            steps: posted ? repostSteps : undefined,
+          });
           return ok({
             dryRun: true,
             ...info,

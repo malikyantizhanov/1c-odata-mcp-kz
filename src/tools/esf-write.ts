@@ -12,7 +12,8 @@ import { databaseField, fail, guard, ok } from "./_shared.js";
 import { counterpartyByBin } from "./esf-avr.js";
 import { confirmField } from "./write.js";
 import { buildPreviewView, humanize } from "./preview-view.js";
-import { patchAndRepost, rowForPatch } from "./esf-update.js";
+import { currentWriteOperationId } from "../odata/write-operation-context.js";
+import { esfEditKey, repostSteps, patchAndRepost, rowForPatch } from "./esf-update.js";
 import { writeBlockedMessage, notWritableMessage } from "../write-status.js";
 
 /**
@@ -341,7 +342,9 @@ async function applyOrPreview(
   snapshot: Row,
 ) {
   if (info.changes.length === 0) return fail("Менять нечего: перечисленные поля уже имеют нужные значения.");
+  const key = esfEditKey(guidOf(ref), snapshot, fields);
   if (!confirm) {
+    if (currentWriteOperationId()) await conn.client.prepareCreate(set, key, { withRefKey: false });
     const base = await buildPreviewView(conn, set, fields).catch(() => undefined);
     const view = base
       ? {
@@ -366,7 +369,16 @@ async function applyOrPreview(
   }
   if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
   await withWriteDetails(info, () =>
-    conn.client.patch(`${set}(guid'${guidOf(ref)}')?$format=json`, fields, snapshot),
+    currentWriteOperationId()
+      ? conn.client.patchOnce(
+          set + "(guid'" + guidOf(ref) + "')?$format=json",
+          fields,
+          set,
+          key,
+          undefined,
+          snapshot,
+        )
+      : conn.client.patch(`${set}(guid'${guidOf(ref)}')?$format=json`, fields, snapshot),
   );
   const after = await conn.client.getEntity(
     `${set}(guid'${guidOf(ref)}')${buildQuery({ select: Object.keys(fields) })}`,
@@ -400,6 +412,8 @@ async function repostAndPatch(
   snapshot: Row,
 ) {
   const g = guidOf(ref);
+  const key = esfEditKey(g, snapshot, fields);
+  if (!confirm) await conn.client.prepareCreate(set, key, { withRefKey: false, steps: repostSteps });
   const steps = [
     `1) отменить проведение: ${set}(${g})/Unpost`,
     `2) записать поля: ${Object.keys(fields).join(", ")}`,
@@ -426,13 +440,13 @@ async function repostAndPatch(
       steps,
       willPatch: `${set}(${g})`,
       note: conn.cfg.writable
-        ? "Предпросмотр. ЭСФ проведён: будет выполнено три шага (см. steps). Для записи повторите с confirm=true после согласия бухгалтера."
+        ? "Предпросмотр. ЭСФ проведён: будет выполнено три шага (см. steps). После согласия бухгалтера передайте confirm=true и operationId предпросмотра."
         : `Предпросмотр. ВНИМАНИЕ: ${notWritableMessage(conn.cfg)}`,
     });
   }
   if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
   const after = await withWriteDetails({ ...info, repost: true, steps }, () =>
-    patchAndRepost(conn, `${set}(guid'${g}')`, snapshot, fields),
+    conn.client.editOnce(set, key, () => patchAndRepost(conn, set + "(guid'" + g + "')", snapshot, fields)),
   );
   const mismatched = Object.entries(fields).filter(
     ([k, v]) => !(k.endsWith("_Type") ? sameValue(typeOf(after[k]), typeOf(v)) : sameValue(after[k], v)),

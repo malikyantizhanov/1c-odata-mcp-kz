@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ODataError, fromHttpStatus, isUniqueViolation } from "../src/odata/errors.js";
 import { withWriteOperation } from "../src/odata/write-operation-context.js";
-import { fake1C, type Row } from "./support/fake-1c.js";
+import { baseStore, BUYER, fake1C, type Row } from "./support/fake-1c.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -138,6 +138,65 @@ describe("создание по ключу предпросмотра", () => {
     expect(first.posts).toHaveLength(1);
     expect(other.posts).toHaveLength(0);
   });
+
+  it.each(["owner-412", "lost-create", "lost-main"])(
+    "журнал хранит назначение основного счёта %s",
+    async (mode) => {
+      const store = baseStore();
+      store.Catalog_Банки![0]!.IsFolder = false;
+      const f = fake1C({ store });
+      const name = "write.counterparty.create_bank_account";
+      const input = {
+        ownerRef: BUYER,
+        accountNumber: "TEST-1",
+        bik: store.Catalog_Банки![0]!.БИК,
+        makeMain: true,
+      };
+      const preview = await f.call(name, input);
+      const operationId = String(preview.structuredContent?.operationId);
+      const savedRef = (await f.conn.client.operationEntry(operationId))?.refKey;
+      expect(savedRef).toBeTruthy();
+      const http = vi.mocked(f.conn.client.request);
+      const perform = http.getMockImplementation()!;
+      let offline = false;
+      http.mockImplementation(async (...params) => {
+        const method = params[1];
+        if (mode === "owner-412" && method === "PATCH")
+          throw new ODataError({ kind: "bad_request", status: 412, message: "412" });
+        if (!offline) {
+          const r = await perform(...params);
+          offline =
+            (mode === "lost-create" && method === "POST") || (mode === "lost-main" && method === "PATCH");
+          if (!offline) return r;
+        }
+        throw new ODataError({ kind: "timeout", message: "offline" });
+      });
+      const confirm = () => f.call(name, { ...input, confirm: true, operationId });
+      const first = await confirm();
+      expect(first.isError).toBe(true);
+      expect(first.structuredContent).not.toHaveProperty("ref");
+      offline = false;
+      const replay = await confirm();
+      const status = await f.call("write.operation.status", { operationId });
+      if (mode === "lost-main") {
+        expect(status.structuredContent).toMatchObject({ status: "found_reconciled", ref: savedRef });
+        expect((await confirm()).structuredContent).toMatchObject({ replayed: true, ref: savedRef });
+      } else {
+        for (const res of [replay, status]) {
+          expect(res.isError).toBe(true);
+          expect(res.structuredContent).toMatchObject({
+            outcome: "incomplete",
+            incomplete: true,
+            savedRef,
+            operationSteps: [{ name: "makeMain", state: mode === "lost-create" ? "prepared" : "rejected" }],
+          });
+          expect(res.structuredContent).not.toHaveProperty("ref");
+        }
+      }
+      expect(f.posts).toHaveLength(1);
+      expect(f.patches).toHaveLength(mode === "lost-main" ? 1 : 0);
+    },
+  );
 
   it("копирование не обрезает время и продолжение комментария", async () => {
     const source = { Ref_Key: randomUUID(), Posted: false, Комментарий: "2026-11-10T11:00 первая партия" };

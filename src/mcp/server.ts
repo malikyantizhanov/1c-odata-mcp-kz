@@ -83,6 +83,7 @@ const EDIT_OPERATION_TOOLS = new Set([
   "write.document.remove_document_line",
   // Правка черновика ЭСФ: перечитывает документ и пишет табличные части целиком — тоже через operationId.
   "write.esf.update_draft",
+  "write.esf.link_invoice",
 ]);
 
 /** Подсказки клиенту о характере инструмента — по имени (одна точка вместо правок 55 конфигов). */
@@ -157,7 +158,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
       async (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
         const result = await handler(args, extra);
         const issue = result?.structuredContent?.problem;
-        if (name in importEntities && args.confirm === true && typeof issue === "string")
+        if (!result.isError && name in importEntities && args.confirm === true && typeof issue === "string")
           return {
             ...result,
             content: [
@@ -180,6 +181,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         .describe("UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат."),
     };
     const wrapped = async (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
+      if (name === "write.esf.link_invoice" && args.repost !== true) return cb(args, extra);
       const operationId = typeof args.operationId === "string" ? args.operationId : undefined;
       if (args.confirm === true && !operationId) {
         return fail("Сначала выполните dry-run. При confirm=true передайте operationId из его результата.");

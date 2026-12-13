@@ -1,7 +1,7 @@
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
 import { importEntities } from "./import-state.js";
-import { canRetryUnsent, importDifference, importFactFields } from "../odata/write-journal.js";
+import { pendingSteps, canRetryUnsent, importDifference, importFactFields } from "../odata/write-journal.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { analyticsFields, applyLineAnalytics, type LineAnalytics } from "./line-analytics.js";
@@ -1406,7 +1406,9 @@ async function kzCreateWithContacts(
 ) {
   const plan = await kzContactPlan(conn, undefined, contacts);
   const allNotes = [...notes, ...plan.notes];
-  const res = await createOrPreview(conn, set, payload, confirm, allNotes);
+  const res = await createOrPreview(conn, set, payload, confirm, allNotes, {
+    steps: plan.items.map((item) => item.field),
+  });
   if (res.isError || !plan.items.length) return res;
   const sc = { ...(res.structuredContent as Record<string, unknown>) };
   if (!confirm) return ok({ ...sc, contactInfo: kzContactPreview(plan.items) });
@@ -1416,12 +1418,16 @@ async function kzCreateWithContacts(
       ...sc,
       notes: [...allNotes, "Контактная информация не записана: 1С не вернула ссылку на контрагента."],
     });
-  const applied = await conn.client.afterCreate(ref, () => kzContactApply(conn, ref, plan.items));
-  const done = [
-    ...allNotes,
-    ...applied.notes.map((n) => `Контрагент создан, но ${n.charAt(0).toLowerCase()}${n.slice(1)}`),
-  ];
-  return ok({ ...sc, contactInfo: applied.written, ...(done.length ? { notes: done } : {}) });
+  const written = [];
+  for (const item of plan.items) {
+    const result = await conn.client.writeStep(item.field, ref, async () => {
+      const applied = await kzContactApply(conn, ref, [item]);
+      if (applied.notes.length) throw new InputError(applied.notes.join(" "));
+      return applied.written;
+    });
+    written.push(...result);
+  }
+  return ok({ ...sc, contactInfo: written });
 }
 
 function creationDetails(created: ODataEntity) {
@@ -1444,6 +1450,7 @@ export async function createOrPreview(
   confirm: boolean,
   notes?: string[],
   options: {
+    steps?: string[];
     verifiedContract?: boolean;
     findExisting?: () => Promise<ODataEntity | undefined>;
   } = {},
@@ -1458,7 +1465,11 @@ export async function createOrPreview(
     ...(contract.contractAutoSelected ? { contractAutoSelected: contract.contractAutoSelected } : {}),
   };
   if (!confirm) {
-    await conn.client.prepareCreate(entitySet, payload);
+    await conn.client.prepareCreate(
+      entitySet,
+      payload,
+      options.steps?.length ? { steps: options.steps } : undefined,
+    );
     const view = await buildPreviewView(conn, entitySet, payload).catch(() => undefined);
     return ok({
       dryRun: true,
@@ -1611,14 +1622,13 @@ async function createSubordinate(
   confirm: boolean,
   main?: { ownerSet: string; ownerRef: string; field: string },
 ) {
-  if (!confirm) return createOrPreview(conn, set, payload, false);
+  if (!confirm)
+    return createOrPreview(conn, set, payload, false, undefined, { steps: main ? ["makeMain"] : undefined });
   const created = await conn.client.create<ODataEntity>(set, await withOperationMarker(conn, set, payload));
   const ref = String(created["Ref_Key"] ?? "");
   if (main && ref) {
     const g = main.ownerRef.replace(/[{}']/g, "");
-    await conn.client.afterCreate(ref, () =>
-      conn.client.patch(`${main.ownerSet}(guid'${g}')?$format=json`, { [main.field]: ref }),
-    );
+    await conn.client.setMain(ref, main.ownerSet, g, main.field);
   }
   return ok({
     created: true,
@@ -1770,10 +1780,18 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           });
         }
         const common = { ...base, entitySet: entry.entitySet };
-        if (entry.state === "applied_with_conflict" || (entry.review && !entry.check?.fields))
+        const partial = pendingSteps(entry);
+        if (entry.state === "succeeded" && partial)
+          return ok({ ...common, ...partial, status: "incomplete" });
+        if (
+          entry.state === "applied_with_conflict" ||
+          entry.state === "incomplete" ||
+          (entry.review && !entry.check?.fields)
+        )
           return ok({
             ...common,
             ...entry.review,
+            ...(entry.operationSteps ? { operationSteps: entry.operationSteps } : {}),
             status: entry.state,
             note: entry.review?.problem,
             ...(entry.refKey && entry.result?.Ref_Key
@@ -1847,7 +1865,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const ageSec = Math.round((Date.now() - Date.parse(entry.updatedAt)) / 1000);
         if (entry.check?.fields) {
           const { ref, version, fields, previous } = entry.check;
-          const actual = await conn.client.readAssigned(entry.entitySet, ref).catch(() => undefined);
+          const set = entry.check.entitySet ?? entry.entitySet;
+          const actual = await conn.client.readAssigned(set, ref).catch(() => undefined);
           try {
             const report = verifyObservation(
               { DataVersion: version },
@@ -1855,18 +1874,21 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               actual,
               true,
               {
-                entitySet: entry.entitySet,
+                entitySet: set,
                 ref,
               },
               { previous },
             );
-            await conn.client.reconcileOperation(operationId, { Ref_Key: ref });
-            return ok({ ...common, ...report, ref, status: "found_reconciled" });
+            const savedRef = entry.result?.Ref_Key ?? ref;
+            const incomplete = await conn.client.reconcileStep(entry, { Ref_Key: savedRef });
+            if (incomplete) return ok({ ...common, ...incomplete, status: "incomplete" });
+            return ok({ ...common, ...report, ref: savedRef, status: "found_reconciled" });
           } catch (error) {
             if (!(error instanceof WriteReview)) throw error;
-            if (error.report.outcome === "applied_with_conflict")
-              await conn.client.recordReview(operationId, error.report);
-            return ok({ ...common, ...error.report, status: error.report.outcome, note: error.message });
+            const report = { ...entry.review, ...error.report };
+            if (report.outcome === "applied_with_conflict")
+              await conn.client.recordReview(operationId, report);
+            return ok({ ...common, ...report, status: report.outcome, note: error.message });
           }
         }
         // Количество строк не доказывает ни применение, ни отсутствие правки.
@@ -1886,10 +1908,19 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               entry.entitySet + "(guid'" + entry.refKey + "')?$format=json" + select,
             );
           } catch (e) {
-            if (!(e instanceof ODataError && e.kind === "not_found")) throw e;
+            if (!(e instanceof ODataError && e.kind === "not_found"))
+              return ok({
+                ...common,
+                status: "outcome_unknown",
+                outcome: "outcome_unknown",
+                targetRef: entry.refKey,
+                problem: "Сверка по назначенной ссылке недоступна. Повторите проверку с тем же operationId.",
+              });
           }
           if (found && String(found.Ref_Key).toLowerCase() === entry.refKey.toLowerCase()) {
             await conn.client.reconcileOperation(operationId, found);
+            const remaining = pendingSteps(entry, found.Ref_Key);
+            if (remaining) return ok({ ...common, ...remaining, status: "incomplete" });
             return ok({
               ...common,
               status: "found_reconciled",

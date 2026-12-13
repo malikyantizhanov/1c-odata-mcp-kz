@@ -203,17 +203,23 @@ describe("юр. адрес контрагента в казахстанской 
     f.failOn((set) => (set === `${REG}/POST` ? new Error("нет прав на регистр") : undefined));
     const args = { name: "ТОО Alioth", address: ADDR };
     const plan = sc(await f.call("write.counterparty.create_counterparty", args));
-    const done = sc(
-      await f.call("write.counterparty.create_counterparty", {
+    const commit = () =>
+      f.call("write.counterparty.create_counterparty", {
         ...args,
         confirm: true,
-        operationId: plan["operationId"],
-      }),
-    );
-    expect(done).toMatchObject({ created: true });
-    expect(done["notes"].join(" ")).toMatch(
-      /Контрагент создан, но юридический адрес не записан: нет прав на регистр/,
-    );
+        operationId: plan.operationId,
+      });
+    const result = await commit();
+    expect(JSON.stringify(result.content)).toContain("нет прав на регистр");
+    for (const r of [
+      result,
+      await commit(),
+      await f.call("write.operation.status", { operationId: plan.operationId }),
+    ]) {
+      expect(r.isError).toBe(true);
+      expect(r.structuredContent).toMatchObject({ incomplete: true, savedRef: expect.any(String) });
+      expect(r.structuredContent).not.toHaveProperty("ref");
+    }
   });
 
   it("карточка контрагента показывает юр. адрес из регистра", async () => {

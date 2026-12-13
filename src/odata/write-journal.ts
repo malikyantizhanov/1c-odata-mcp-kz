@@ -1,4 +1,9 @@
-import { WriteReview, type WriteReport, type ExpectedFields } from "./write-verification.js";
+import {
+  WriteReview,
+  type WriteReport,
+  type ExpectedFields,
+  type OperationStep,
+} from "./write-verification.js";
 import { numericSntNumber } from "./snt-series.js";
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
@@ -16,12 +21,12 @@ const STALE_FILE_MS = 24 * 60 * 60 * 1_000;
 const IMPORT_PENDING_MS = 120_000;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
 
-export type OperationState =
-  "prepared" | "executing" | "succeeded" | "rejected" | "outcome_unknown" | "applied_with_conflict";
+export type OperationState = OperationStep["state"];
 
 /** До отправки PATCH сохраняем версию и хеши ожидаемых полей. Старые записи содержат только счётчик строк. */
 export type OperationCheck = {
   ref: string;
+  entitySet?: string;
   version?: string;
   fields?: ExpectedFields;
   previous?: ExpectedFields;
@@ -42,6 +47,7 @@ export interface JournalEntry {
   errorKind?: string;
   check?: OperationCheck;
   review?: WriteReport;
+  operationSteps?: OperationStep[];
   /** Ref_Key, который MCP задаёт создаваемому объекту: по нему сверка — простым GET. */
   refKey?: string;
   /** Ключ прежнего формата журнала, только для чтения. */
@@ -284,6 +290,7 @@ export class WriteOperationJournal {
     refKey?: string,
     edvsCatalog?: JournalEntry["edvsCatalog"],
     dateFields: string[] = [],
+    operationSteps?: OperationStep[],
   ): Promise<void> {
     this.validateOperationId(operationId);
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
@@ -298,6 +305,7 @@ export class WriteOperationJournal {
       entitySet,
       payloadHash: this.payloadHash(entitySet, payload, dateFields),
       ...(dateFields.length ? { dateFields } : {}),
+      ...(operationSteps?.length ? { operationSteps } : {}),
       requestHash,
       state: "prepared",
       ...agreedSeries(entitySet, payload),
@@ -420,7 +428,9 @@ export class WriteOperationJournal {
           throw new WriteNotSent("Номер СНТ не зарезервирован", { cause });
         }
         result = await send(entry);
+        if (entry.operationSteps) entry = await this.read(operationId);
       } catch (cause) {
+        if (entry.operationSteps) entry = await this.read(operationId);
         if (cause instanceof WriteNotSent) {
           await this.replace({ ...entry, state: "prepared" });
           if (reservation?.own) await rm(reservation.path, { force: true });
@@ -434,7 +444,13 @@ export class WriteOperationJournal {
         const failed: JournalEntry = {
           ...entry,
           ...(review ? { review } : {}),
-          state: conflict ? "applied_with_conflict" : rejected ? "rejected" : "outcome_unknown",
+          state: conflict
+            ? "applied_with_conflict"
+            : review?.outcome === "incomplete"
+              ? "incomplete"
+              : rejected
+                ? "rejected"
+                : "outcome_unknown",
           updatedAt: new Date().toISOString(),
           ...(cause instanceof ODataError
             ? { errorKind: cause.notForwarded ? "request_not_forwarded" : cause.kind }
@@ -446,7 +462,7 @@ export class WriteOperationJournal {
           throw this.unknownResult(operationId, journalError);
         }
         await rm(lockPath, { force: true }).catch(() => undefined);
-        if (rejected || conflict) {
+        if (rejected || conflict || failed.state === "incomplete") {
           if (reservation?.own) await rm(reservation.path, { force: true });
           WriteOperationJournal.sent.delete(pendingKey);
           throw cause;
@@ -503,7 +519,12 @@ export class WriteOperationJournal {
       if (!file.endsWith(".json")) continue;
       try {
         const entry = JSON.parse(await readFile(join(this.directory, file), "utf8")) as JournalEntry;
-        if (entry.state === "executing" || entry.state === "outcome_unknown")
+        if (
+          entry.state === "executing" ||
+          entry.state === "outcome_unknown" ||
+          entry.state === "incomplete" ||
+          pendingSteps(entry)
+        )
           uncertain.push(entry.operationId);
       } catch {
         uncertain.push(file.slice(0, -".json".length));
@@ -551,6 +572,19 @@ export class WriteOperationJournal {
     return (await this.lookup(operationId))?.refKey;
   }
 
+  /** Сохраняем шаг до сетевого запроса, включая хеши для отложенной проверки. */
+  async setStep(id: string, name: string, state: OperationState, check?: OperationCheck) {
+    const entry = await this.read(id);
+    const step = entry.operationSteps?.find((s) => s.name === name);
+    if (!step) throw new InputError("Шаг не был согласован в предпросмотре. Сверьте операцию в 1С.");
+    step.state = state;
+    if (state === "executing") entry.check = check;
+    if (state === "succeeded" || state === "rejected") entry.check = undefined;
+    entry.updatedAt = new Date().toISOString();
+    await this.replace(entry);
+    return entry;
+  }
+
   async recordReview(operationId: string, review: WriteReport) {
     const entry = await this.read(operationId);
     if (entry.state === "applied_with_conflict") return;
@@ -558,7 +592,11 @@ export class WriteOperationJournal {
     await this.replace({
       ...entry,
       review,
-      state: conflict ? "applied_with_conflict" : "outcome_unknown",
+      state: conflict
+        ? "applied_with_conflict"
+        : review.outcome === "incomplete"
+          ? "incomplete"
+          : "outcome_unknown",
       updatedAt: new Date().toISOString(),
     });
     if (conflict) WriteOperationJournal.sent.delete(this.namespace + "/" + operationId);
@@ -642,8 +680,10 @@ export class WriteOperationJournal {
   }
 
   private resultForExisting<T extends ODataEntity>(entry: JournalEntry): T | undefined {
-    if (entry.review)
-      throw new WriteReview(entry.review, {
+    const review = entry.review ?? pendingSteps(entry);
+    if (review)
+      throw new WriteReview(review, {
+        operationSteps: entry.operationSteps,
         operationId: entry.operationId,
         replayed: true,
         ...(entry.refKey && entry.result?.Ref_Key
@@ -807,7 +847,11 @@ export class WriteOperationJournal {
           try {
             const entry = JSON.parse(await readFile(join(this.directory, file), "utf8")) as JournalEntry;
             const age = now - Date.parse(entry.updatedAt);
-            const uncertain = entry.state === "executing" || entry.state === "outcome_unknown";
+            const uncertain =
+              entry.state === "executing" ||
+              entry.state === "outcome_unknown" ||
+              entry.state === "incomplete" ||
+              !!pendingSteps(entry);
             if (
               !(uncertain && entry.series) &&
               !(entry.edvsCatalog?.length && (uncertain || entry.state === "succeeded")) &&
@@ -889,6 +933,18 @@ export class WriteOperationJournal {
       cause,
     });
   }
+}
+
+/** Успех основного POST не подтверждает, что завершены зависимые шаги. */
+export function pendingSteps(entry: JournalEntry, savedRef = entry.result?.Ref_Key): WriteReport | undefined {
+  if (!savedRef || !entry.operationSteps?.some((s) => s.state !== "succeeded")) return;
+  return {
+    outcome: "incomplete",
+    incomplete: true,
+    savedRef,
+    operationSteps: entry.operationSteps,
+    problem: "Объект сохранён. Выполнены не все согласованные шаги. Сверьте их в 1С.",
+  };
 }
 
 export class WriteNotSent extends Error {}

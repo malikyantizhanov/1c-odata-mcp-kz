@@ -128,8 +128,17 @@ const make = (extra: Record<string, Row[]> = {}) =>
 
 const text = (r: { content: Array<{ type: string; text?: string }> }) =>
   r.content.map((c) => c.text ?? "").join("\n");
-const link = (f: ReturnType<typeof make>, args: Row = {}) =>
-  f.call("write.esf.link_invoice", { esfRef: ESF, invoiceRef: INV, ...args });
+const link = async (f: ReturnType<typeof make>, args: Row = {}) => {
+  const input = { esfRef: ESF, invoiceRef: INV, ...args };
+  if (args.repost && args.confirm) {
+    const preview = await f.call("write.esf.link_invoice", { ...input, confirm: false });
+    return f.call("write.esf.link_invoice", {
+      ...input,
+      operationId: preview.structuredContent?.operationId,
+    });
+  }
+  return f.call("write.esf.link_invoice", input);
+};
 const setBasis = (f: ReturnType<typeof make>, args: Row = {}) =>
   f.call("write.avr.set_basis", { avrRef: AVR, basisRef: BASIS, ...args });
 
@@ -307,7 +316,7 @@ describe("write.esf.link_invoice", () => {
     expect(esf["СчетФактура"]).toBe(INV);
   });
 
-  it("repost=true: 1С не провела заново — ошибка «ЭСФ НЕ проведён»; PATCH упал — проводим обратно", async () => {
+  it("repost=true: 1С не провела заново — ошибка «ЭСФ НЕ проведён»; отказ PATCH оставляет явный частичный результат", async () => {
     const f = make();
     f.store["Document_ЭСФ"]![0]!["Posted"] = true;
     f.failOn((set) =>
@@ -327,8 +336,14 @@ describe("write.esf.link_invoice", () => {
     }) as typeof g.conn.client.patch;
     const r2 = await link(g, { repost: true, confirm: true });
     expect(r2.isError).toBe(true);
-    expect(text(r2)).toMatch(/Связь не записана.*проведён обратно без изменений/s);
-    expect(g.store["Document_ЭСФ"]![0]!["Posted"]).toBe(true);
+    expect(r2.structuredContent).toMatchObject({
+      outcome: "incomplete",
+      incomplete: true,
+      posted: false,
+      savedRef: ESF,
+    });
+    expect(g.store["Document_ЭСФ"]![0]!["Posted"]).toBe(false);
+    expect(g.actions).toEqual(["Document_ЭСФ/Unpost"]);
   });
 
   it("отказ: исходящий ЭСФ уже отправлен в ИС (рег. номер, история)", async () => {

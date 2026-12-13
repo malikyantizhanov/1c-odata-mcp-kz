@@ -463,6 +463,56 @@ describe("write.esf.update_draft", () => {
     },
   );
 
+  it.each(["412", "lost-patch", "lost-post", "opaque"])(
+    "сверяет отдельные шаги перепроведения ЭСФ %s",
+    async (mode) => {
+      const doc = draft({ Posted: true, DataVersion: mode === "opaque" ? "opaque" : "AAAAAAAAAAA=" });
+      const f = make({ esf: [doc] });
+      const tool = "write.esf.update_draft";
+      const input = { esfRef: DRAFT, repost: true, assignNumber: true };
+      const operationId = sc(await f.call(tool, input)).operationId;
+      const http = vi.mocked(f.conn.client.request);
+      const perform = http.getMockImplementation()!;
+      let offline = false;
+      http.mockImplementation(async (...args) => {
+        const [path, method] = args;
+        if (method === "PATCH" && mode === "412")
+          throw new ODataError({ kind: "bad_request", status: 412, message: "412" });
+        if (!offline) {
+          const result = await perform(...args);
+          offline =
+            (mode === "lost-post" && path.includes("/Post?")) ||
+            (mode === "lost-patch" && method === "PATCH");
+          if (!offline) return result;
+        }
+        throw new ODataError({ kind: "timeout", message: "offline" });
+      });
+      const confirm = () => f.call(tool, { ...input, operationId, confirm: true });
+      const result = await confirm();
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).not.toHaveProperty("ref");
+      offline = false;
+      const status = await f.call("write.operation.status", { operationId });
+      const replay = await confirm();
+      if (mode === "lost-post") {
+        expect(result.structuredContent?.outcome).toBe("outcome_unknown");
+        expect(sc(status)).toMatchObject({ status: "found_reconciled", outcome: "applied", ref: DRAFT });
+        expect(sc(replay)).toMatchObject({ updated: true, replayed: true });
+      } else {
+        for (const r of [status, replay]) {
+          expect(r.isError).toBe(true);
+          if (mode === "opaque") expect(sc(r)).toMatchObject({ versionCheck: "unavailable" });
+          else expect(sc(r)).toMatchObject({ outcome: "incomplete", incomplete: true, savedRef: DRAFT });
+        }
+        expect(doc.Posted).toBe(false);
+      }
+      expect(f.patches).toHaveLength(mode.startsWith("lost") ? 1 : 0);
+      expect(f.actions).toEqual(
+        mode === "lost-post" ? ["Document_ЭСФ/Unpost", "Document_ЭСФ/Post"] : ["Document_ЭСФ/Unpost"],
+      );
+    },
+  );
+
   it("проведённый — только с repost; READ_ONLY и writable=false запрещают запись", async () => {
     const posted = await make({ esf: [draft({ Posted: true })] }).call("write.esf.update_draft", {
       esfRef: DRAFT,

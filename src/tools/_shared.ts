@@ -129,7 +129,10 @@ function reviewResult(data: Record<string, unknown>): CallToolResult {
   const reason = String(
     data.problem || data.note || "Операция выполнена не полностью. Сверьте изменения в 1С.",
   );
-  const text = reason + " Не продолжайте запись и не повторяйте её с новым operationId.";
+  const text =
+    reason +
+    (data.reason ? " " + String(data.reason) : "") +
+    " Не продолжайте запись и не повторяйте её с новым operationId.";
   return {
     isError: true,
     content: [{ type: "text", text }],

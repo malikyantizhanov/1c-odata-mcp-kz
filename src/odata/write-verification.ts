@@ -59,8 +59,25 @@ function differences(expected: ExpectedFields, actual: Row, prefix = ""): string
   return changed;
 }
 
+export interface OperationStep {
+  name: string;
+  state:
+    | "prepared"
+    | "executing"
+    | "succeeded"
+    | "rejected"
+    | "applied_with_conflict"
+    | "outcome_unknown"
+    | "incomplete";
+  operationId?: string;
+  savedRef?: string;
+}
+
 export interface WriteReport {
-  outcome?: "applied" | "applied_with_conflict" | "outcome_unknown";
+  outcome?: "applied" | "applied_with_conflict" | "outcome_unknown" | "incomplete";
+  incomplete?: boolean;
+  savedRef?: string;
+  operationSteps?: OperationStep[];
   versionCheck?: "unavailable";
   dataVersionBefore?: string;
   dataVersionAfter?: string;

@@ -14,6 +14,13 @@ export const isGuid = (value: unknown): boolean => guidValue(value) !== undefine
 /** Ключ для индексов и множеств. Текстовые коды сохраняют регистр. */
 export const guidOf = (value: string): string => guidValue(value) ?? value;
 
+export const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
+
+/** Только для полей ссылочного или составного типа. Отсутствующее поле не означает очистку. */
+export function isEmptyReferenceValue(value: unknown): boolean {
+  return value === null || value === "" || guidValue(value) === EMPTY_GUID;
+}
+
 export function sameRef(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   const ref = guidValue(a);

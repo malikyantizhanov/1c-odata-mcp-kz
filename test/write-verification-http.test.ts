@@ -30,6 +30,9 @@ function source() {
           { name: "СуммаДокумента", type: "Edm.Decimal" },
           { name: "Комментарий", type: "Edm.String" },
           { name: "ДатаОплаты", type: "Edm.DateTime" },
+          { name: "Склад_Key", type: "Edm.Guid" },
+          { name: "Владелец", type: "Edm.String" },
+          { name: "Владелец_Type", type: "Edm.String" },
         ],
         navigations: [],
       },
@@ -89,6 +92,38 @@ it.each(["lost", "late", "normal", "same", "short"])("PATCH Decimal comparison %
     });
     expect(status.structuredContent).toMatchObject({ incomplete: true, comparisonIncomplete: true });
   } else expect(result.structuredContent?.outcome, JSON.stringify(result.structuredContent)).toBe("applied");
+});
+
+it("после потери PATCH статус сверяет пустые ссылки по журналу без повторной записи", async () => {
+  const f = source();
+  const fields = { Склад_Key: null, Владелец: null, Владелец_Type: "StandardODATA.Undefined" };
+  const input = { ...args, fields };
+  const pre = await f.call(update, input);
+  expect(pre.isError, JSON.stringify(pre.content)).toBeFalsy();
+  const operationId = String(pre.structuredContent!.operationId);
+  const zero = "00000000-0000-0000-0000-000000000000";
+  const same = await withWriteOperation(operationId, "review", () =>
+    f.conn.client.previewCommand(invoice, { ...fields, Склад_Key: "", Владелец: zero }),
+  );
+  expect(same).toEqual(pre.structuredContent!.fields);
+  const request = vi.mocked(f.conn.client.request);
+  const send = request.getMockImplementation()!;
+  const timeout = new ODataError({ kind: "timeout", message: "lost" });
+  request.mockImplementation(async (...req) => {
+    if (f.patches.length) throw timeout;
+    const out = await send(...req);
+    if (req[1] !== "PATCH") return out;
+    Object.assign(f.store[invoice]![0]!, { Склад_Key: "", Владелец: zero });
+    throw timeout;
+  });
+  const lost = await f.call(update, { ...input, confirm: true, operationId });
+  expect(lost.structuredContent?.outcome).toBe("outcome_unknown");
+  const worker = fake1C({ store: f.store });
+  worker.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
+  const status = await worker.call("write.operation.status", { operationId });
+  expect(status.structuredContent).toMatchObject({ outcome: "applied", reconciled: true });
+  expect(f.patches).toHaveLength(1);
+  expect(worker.patches).toHaveLength(0);
 });
 
 it("сравнивает пересобранную команду с точностью сохранённой даты", async () => {

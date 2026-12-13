@@ -1,5 +1,5 @@
 import { documentAmounts } from "./document-totals.js";
-import { guidOf, sameRef } from "./guid.js";
+import { EMPTY_GUID, guidOf, isEmptyReferenceValue, sameRef } from "./guid.js";
 import { createHash } from "node:crypto";
 import type { MetadataMap, MetaProperty, ODataEntity as Row } from "../types/odata.js";
 import { isLostWriteResponse, isUniqueViolation } from "./errors.js";
@@ -53,6 +53,13 @@ function digest(value: unknown, expected?: string): string {
     .digest("hex");
 }
 
+function referenceField(name: string, fields: object): boolean {
+  return name.endsWith("_Key") || Object.hasOwn(fields, name + "_Type");
+}
+
+// Для старых проверок и регистров в журнале могут быть отпечатки любого из трёх представлений.
+const emptyRefHashes = new Set([null, "", EMPTY_GUID].map((v) => digest(v)));
+
 function comparisonEntries(fields: object) {
   return Object.entries(fields).filter(
     ([k, v]) => v !== undefined && k !== "DataVersion" && !k.startsWith("odata.") && !k.includes("@"),
@@ -70,7 +77,11 @@ function differences(expected: ExpectedFields, actual: Row, prefix = "", missing
   for (const [name, value] of Object.entries(expected)) {
     const key = prefix + name;
     const got = actual[name];
-    if (!Object.hasOwn(actual, name)) missing?.push(key);
+    if (!Object.hasOwn(actual, name)) {
+      missing?.push(key);
+      changed.push(key);
+      continue;
+    }
     if (Array.isArray(value)) {
       if (!Array.isArray(got) || value.length !== got.length) changed.push(key);
       if (Array.isArray(got)) {
@@ -93,7 +104,15 @@ function differences(expected: ExpectedFields, actual: Row, prefix = "", missing
           else changed.push(...differences(row, item, path + ".", missing));
         });
       }
-    } else if (!Object.hasOwn(actual, name) || digest(got, value) !== value) changed.push(key);
+    } else if (digest(got, value) !== value) {
+      if (
+        emptyRefHashes.has(value) &&
+        isEmptyReferenceValue(got) &&
+        (referenceField(name, expected) || referenceField(name, actual))
+      )
+        continue;
+      changed.push(key);
+    }
   }
   return changed;
 }
@@ -217,6 +236,15 @@ export function normalizeEntity(
             ),
           ];
         }
+        // У составного значения тип сверяется отдельно. Пустая строка текста остаётся строкой.
+        if (
+          isEmptyReferenceValue(value) &&
+          (referenceField(name, row) ||
+            property?.type === "Edm.Guid" ||
+            property?.type === "StandardODATA.Undefined" ||
+            properties.some((p) => p.name === name + "_Type"))
+        )
+          return [name, ""];
         if (property?.type && dateTypes.has(property.type)) {
           const reference = shape[name];
           if (typeof reference === "string" && midnight.test(reference))

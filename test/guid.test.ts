@@ -1,8 +1,14 @@
 import { expect, it } from "vitest";
 import { guidValue, sameRef } from "../src/odata/guid.js";
 import { odataGuid } from "../src/odata/query.js";
-import { commandDifferences, verifyCreated } from "../src/odata/write-verification.js";
-import { id } from "./support/fake-1c.js";
+import {
+  commandDifferences,
+  expectedFields,
+  normalizeEntity,
+  verifyCreated,
+  verifyObservation,
+} from "../src/odata/write-verification.js";
+import { fake1C, id } from "./support/fake-1c.js";
 
 const ref = id(31).replace(/^0{8}/, "abcdefab");
 const upper = ref.toUpperCase();
@@ -29,4 +35,71 @@ it("не считает произвольные коды или неполны�
   expect(guidValue("guid'" + ref)).toBeUndefined();
   expect(guidValue("{" + ref)).toBeUndefined();
   expect(guidValue(ref + "extra")).toBeUndefined();
+});
+
+const zero = "00000000-0000-0000-0000-000000000000";
+const set = "Document_Test";
+const commandWith = (value: string | null) => ({
+  Склад_Key: value,
+  Получатель: value,
+  Получатель_Type: "StandardODATA.Catalog_Контрагенты",
+  Услуги: [{ LineNumber: 1, Субконто1: value, Субконто1_Type: "StandardODATA.Undefined" }],
+});
+
+it.each([null, "", zero, "guid'" + zero + "'"])("сверяет пустые ссылки и составные значения %j", (sent) => {
+  const command = commandWith(sent);
+  for (const value of [null, "", zero]) {
+    const actual = commandWith(value);
+    expect(normalizeEntity(set, command)).toEqual(normalizeEntity(set, actual));
+    expect(verifyCreated(set, ref, command, { ...actual, Ref_Key: ref }).ok).toBe(true);
+    expect(
+      verifyObservation(
+        { DataVersion: "AAAAAAAAAAA=" },
+        expectedFields(command),
+        { ...actual, DataVersion: "AAAAAAAAAAE=" },
+        true,
+        {},
+      ),
+    ).toMatchObject({ outcome: "applied", reconciled: true });
+  }
+});
+
+it("учитывает тип в метаданных даже без суффикса _Key и переданного _Type", async () => {
+  const db = fake1C({
+    entities: {
+      [set]: {
+        properties: [
+          { name: "Склад", type: "Edm.Guid" },
+          { name: "Владелец", type: "Edm.String" },
+          { name: "Владелец_Type", type: "Edm.String" },
+          { name: "Комментарий", type: "Edm.String" },
+        ],
+      },
+    },
+  });
+  const meta = await db.conn.getMetadata();
+  const sent = { Склад: null, Владелец: zero, Комментарий: null };
+  const actual = { Склад: zero, Владелец: "", Комментарий: "" };
+  expect(commandDifferences(set, sent, actual, meta)).toEqual(["Комментарий"]);
+  expect(commandDifferences(set, actual, sent, meta)).toEqual(["Комментарий"]);
+  expect(commandDifferences(set, { Комментарий: zero }, { Комментарий: "" }, meta)).toEqual(["Комментарий"]);
+});
+
+it("пустота не скрывает исчезновение ссылки, смену типа или отсутствие поля", () => {
+  const sent = { ...commandWith(null), Получатель: ref };
+  const saved = { ...commandWith(""), Получатель: ref };
+  expect(commandDifferences(set, sent, { ...saved, Получатель: "" })).toEqual(["Получатель"]);
+  expect(
+    commandDifferences(set, sent, { ...saved, Получатель_Type: "StandardODATA.Catalog_Организации" }),
+  ).toEqual(["Получатель_Type"]);
+  expect(commandDifferences(set, sent, { ...saved, Склад_Key: ref })).toEqual(["Склад_Key"]);
+  expect(
+    commandDifferences(set, sent, {
+      ...saved,
+      Услуги: [{ LineNumber: 1, Субконто1: "", Субконто1_Type: "StandardODATA.Catalog_Склады" }],
+    }),
+  ).toEqual(["Услуги[1].Субконто1_Type"]);
+  const missing: string[] = [];
+  expect(commandDifferences(set, { Склад_Key: null }, {}, undefined, missing)).toEqual(["Склад_Key"]);
+  expect(missing).toEqual(["Склад_Key"]);
 });

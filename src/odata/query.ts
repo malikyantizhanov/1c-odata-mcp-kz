@@ -1,3 +1,5 @@
+import { guidValue } from "./guid.js";
+
 /**
  * Типобезопасный билдер OData-запросов (v3).
  *
@@ -13,8 +15,8 @@ export function odataString(value: string): string {
 
 /** GUID-литерал OData v3: guid'xxxxxxxx-...'. Валидирует формат. */
 export function odataGuid(value: string): string {
-  const v = value.trim().replace(/[{}]/g, "");
-  if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) {
+  const v = guidValue(value);
+  if (!v) {
     throw new Error(`Некорректный GUID: ${value}`);
   }
   return `guid'${v}'`;

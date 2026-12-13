@@ -5,6 +5,7 @@ import {
   type OperationStep,
 } from "./write-verification.js";
 import { checkingPreview } from "./write-operation-context.js";
+import { guidOf, sameRef } from "./guid.js";
 import { WriteSnapshots } from "./write-snapshot.js";
 import { numericSntNumber } from "./snt-series.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -262,7 +263,7 @@ export class WriteOperationJournal {
         throw error;
       }
       // Повтор подтверждённой карточки после сверки использует тот же уникальный Ref_Key в 1С.
-      if (owner.refKey === entry.refKey) return { path, own: owner.operationId === entry.operationId };
+      if (sameRef(owner.refKey, entry.refKey)) return { path, own: owner.operationId === entry.operationId };
       const current = await this.lookup(owner.operationId);
       if (current && (current.state === "executing" || current.state === "outcome_unknown"))
         throw new InputError("Номер СНТ " + number + " уже зарезервирован. Нужен новый предпросмотр.");
@@ -277,30 +278,24 @@ export class WriteOperationJournal {
   }
 
   private approvalPath(ref: string) {
-    return join(this.directory, "snt-" + keyHash([ref.toLowerCase()]) + ".approval");
+    return join(this.directory, "snt-" + keyHash([guidOf(ref)]) + ".approval");
   }
 
   /** Один согласованный снимок на записанный Ref_Key, даже после очистки журнала операций. */
   async sntApproval(ref: string): Promise<JournalEntry | undefined> {
     try {
       const entry: JournalEntry = JSON.parse(await readFile(this.approvalPath(ref), "utf8"));
-      if (
-        entry.database !== this.database ||
-        entry.refKey?.toLowerCase() !== ref.toLowerCase() ||
-        !entry.agreedFingerprint
-      )
+      if (entry.database !== this.database || !sameRef(entry.refKey, ref) || !entry.agreedFingerprint)
         throw new InputError("Не удалось проверить согласованный снимок СНТ.");
       return entry;
     } catch (error) {
       if (!isNodeError(error, "ENOENT")) throw error;
     }
-    return (await this.pending()).find(
-      (e) => e.series && e.agreedFingerprint && e.refKey?.toLowerCase() === ref.toLowerCase(),
-    );
+    return (await this.pending()).find((e) => e.series && e.agreedFingerprint && sameRef(e.refKey, ref));
   }
 
   async pendingImportBases(org: string) {
-    const prefix = org.toLowerCase() + "/";
+    const prefix = guidOf(org) + "/";
     return (await this.pending())
       .filter((entry) => entry.series?.toLowerCase().startsWith(prefix))
       .flatMap((entry) => (entry.importBasisRef ? [entry.importBasisRef] : []));
@@ -329,7 +324,7 @@ export class WriteOperationJournal {
       const match =
         knownKey === key ||
         e.sourceHash === sourceHash ||
-        e.refKey === ref ||
+        sameRef(e.refKey, ref) ||
         e.requestHash === requestHash ||
         (!knownKey &&
           !!payload &&
@@ -360,7 +355,7 @@ export class WriteOperationJournal {
       if (
         !e.refKey ||
         (e.sourceHash && e.sourceHash !== sourceHash && !checkedBefore) ||
-        (previousRef && previousRef !== e.refKey) ||
+        (previousRef && !sameRef(previousRef, e.refKey)) ||
         Date.now() - Date.parse(e.updatedAt) < IMPORT_PENDING_MS
       )
         throw new InputError(
@@ -385,7 +380,7 @@ export class WriteOperationJournal {
         );
       if (
         e?.importKey &&
-        (e.refKey !== ref || e.sourceHash !== sourceHash || e.basisFingerprint !== basisFingerprint)
+        (!sameRef(e.refKey, ref) || e.sourceHash !== sourceHash || e.basisFingerprint !== basisFingerprint)
       )
         throw new InputError(
           "Запись по естественному ключу изменилась после согласования. Нужен новый предпросмотр.",
@@ -495,7 +490,7 @@ export class WriteOperationJournal {
   }
 
   private batchIndex(hash: string, ref: string) {
-    return join(this.directory, keyHash(["batch", hash, ref.toLowerCase()]) + ".batch");
+    return join(this.directory, keyHash(["batch", hash, guidOf(ref)]) + ".batch");
   }
 
   async rememberBatch(hash: string, operationId: string, documentId: string) {
@@ -520,8 +515,8 @@ export class WriteOperationJournal {
         child.state !== "succeeded" ||
         child.entitySet !== set ||
         child.updatedAt < since ||
-        child.refKey?.toLowerCase() !== ref ||
-        child.result?.Ref_Key?.toLowerCase() !== ref
+        !sameRef(child.refKey, ref) ||
+        !sameRef(child.result?.Ref_Key, ref)
       )
         return;
       return await this.command(child);
@@ -826,8 +821,8 @@ export class WriteOperationJournal {
         if (!entry) continue;
         if (!entry.edvsCatalog?.length) this.withoutEdvsCatalog.add(entry.operationId);
         else if (
-          entry.refKey === ref &&
-          (!entry.result?.Ref_Key || entry.result.Ref_Key === ref) &&
+          sameRef(entry.refKey, ref) &&
+          (!entry.result?.Ref_Key || sameRef(entry.result.Ref_Key, ref)) &&
           entry.state !== "prepared" &&
           entry.state !== "rejected"
         )
@@ -1147,7 +1142,7 @@ export class WriteOperationJournal {
         entry.series &&
         entry.agreedFingerprint &&
         entry.refKey &&
-        entry.result?.Ref_Key?.toLowerCase() === entry.refKey.toLowerCase()
+        sameRef(entry.result?.Ref_Key, entry.refKey)
       ) {
         // Первый согласованный снимок неизменен. Журнал подтверждений и резерв номера живут своим сроком.
         await link(temporaryPath, this.approvalPath(entry.refKey)).catch((error: unknown) => {
@@ -1324,7 +1319,7 @@ export class WriteNotSent extends Error {}
 
 export const receiptContractKey = (ref: unknown, number: unknown) =>
   keyHash([
-    String(ref).toLowerCase(),
+    guidOf(String(ref)),
     String(number ?? "")
       .trim()
       .replace(/^№\s*/, "")
@@ -1374,7 +1369,7 @@ function agreedSeries(entitySet: string, payload: ODataEntity) {
     ? {
         agreedSnt: resultSummary(payload),
         ...(payload.ВидОперации === "Ввоз" && payload.ДокументОснование
-          ? { importBasisRef: String(payload.ДокументОснование).toLowerCase() }
+          ? { importBasisRef: guidOf(String(payload.ДокументОснование)) }
           : {}),
         series: String(payload.Организация_Key) + "/" + String(payload.Date).slice(0, 4),
       }

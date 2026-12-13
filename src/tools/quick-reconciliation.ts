@@ -1,3 +1,4 @@
+import { guidOf as guid, isGuid, sameRef } from "../odata/guid.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
@@ -50,9 +51,6 @@ const REGISTER = "AccountingRegister_Типовой";
 const SUBCONTO_TYPES = "ChartOfCharacteristicTypes_ВидыСубконтоТиповые";
 const CHART = "ChartOfAccounts_Типовой";
 const EMPTY = "00000000-0000-0000-0000-000000000000";
-const GUID_RE = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
-const isGuid = (s: string | undefined): boolean => !!s && GUID_RE.test(s.trim());
-const guid = (s: string): string => s.trim().replace(/[{}]/g, "");
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 const MAX_RECORDS = 20000;
@@ -494,7 +492,7 @@ async function planReconciliation(conn: Connection, input: QuickInput): Promise<
     20,
   );
   const duplicates = existing
-    .filter((a) => (str(a["ДоговорКонтрагента_Key"]) || EMPTY) === (contract?.ref ?? EMPTY))
+    .filter((a) => sameRef(str(a["ДоговорКонтрагента_Key"]) || EMPTY, contract?.ref ?? EMPTY))
     .map((a) => ({
       ref: str(a["Ref_Key"]),
       number: trimNumber(str(a["Number"])),

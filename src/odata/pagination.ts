@@ -1,3 +1,4 @@
+import { guidOf } from "./guid.js";
 import { InputError } from "../errors.js";
 import type { ODataClient } from "./client.js";
 import { and, buildQuery, cmp, odataGuid, or, type QueryOptions } from "./query.js";
@@ -32,7 +33,7 @@ export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
   const field = opts.field ?? "Ref_Key";
   const distinct = new Set<string>();
   for (const key of keys) {
-    const normalized = key?.trim().replace(/[{}]/g, "").toLowerCase();
+    const normalized = key && guidOf(key.trim());
     if (normalized) distinct.add(normalized);
   }
   const list = [...distinct];

@@ -1,3 +1,4 @@
+import { guidOf as guid, isGuid, sameRef } from "../odata/guid.js";
 import { buyerCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { subOperationId, subRequestHash, withGroupStatus } from "./quick-steps.js";
@@ -67,11 +68,9 @@ import { docDate, kzNow } from "../odata/kz-time.js";
 export const QUICK_INVOICE_TOOL = "write.sales.quick_invoice";
 
 const EMPTY = "00000000-0000-0000-0000-000000000000";
-const GUID_RE = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
-const isGuid = (s: string | undefined): boolean => !!s && GUID_RE.test(s.trim());
-const guid = (s: string): string => s.trim().replace(/[{}]/g, "");
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
-const refOf = (v: unknown): string | undefined => (typeof v === "string" && v && v !== EMPTY ? v : undefined);
+const refOf = (v: unknown): string | undefined =>
+  typeof v === "string" && v && !sameRef(v, EMPTY) ? guid(v) : undefined;
 const roundMoney = (n: number): number => Math.round(n * 100) / 100;
 const OPTIONS_LIMIT = 10;
 
@@ -287,9 +286,12 @@ export interface DuplicateInvoice {
 
 /** Подпись строки для сравнения с существующим счётом; новая номенклатура не совпадёт ни с чем. */
 const lineKey = (ref: string | undefined, quantity: unknown, price: unknown, sum: unknown): string =>
-  [ref ?? "new", Number(quantity ?? 0), roundMoney(Number(price ?? 0)), roundMoney(Number(sum ?? 0))].join(
-    "|",
-  );
+  [
+    ref ? guid(ref) : "new",
+    Number(quantity ?? 0),
+    roundMoney(Number(price ?? 0)),
+    roundMoney(Number(sum ?? 0)),
+  ].join("|");
 
 /**
  * Возможные дубли: счета на оплату того же покупателя от той же организации за тот же календарный день с той же
@@ -881,7 +883,7 @@ export async function planQuickInvoice(
   const currency: CurrencyInfo | undefined = input.currency?.trim()
     ? await resolveCurrency(conn, input.currency)
     : (contractCurrency ?? (currencyRef ? await currencyByRef(conn, currencyRef) : undefined));
-  if (currency && contractCurrency && currency.ref.toLowerCase() !== contractCurrency.ref.toLowerCase())
+  if (currency && contractCurrency && !sameRef(currency.ref, contractCurrency.ref))
     notes.push(
       `Валюта счёта ${currency.name} не совпадает с валютой договора ${contractCurrency.name} — 1С ведёт взаиморасчёты ` +
         "в валюте договора; проверьте договор или валюту.",
@@ -917,7 +919,7 @@ export async function planQuickInvoice(
   if (pick.note) notes.push(pick.note);
   let bank: QuickPlan["bank"];
   if (pick.ref) {
-    const known = accounts.find((a) => a.ref.toLowerCase() === guid(pick.ref!).toLowerCase());
+    const known = accounts.find((a) => sameRef(a.ref, pick.ref));
     const acc =
       known ??
       (await conn.client

@@ -1,3 +1,4 @@
+import { guidOf as guid, isGuid, sameRef } from "../odata/guid.js";
 import { buyerCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
@@ -65,11 +66,9 @@ import { docDate } from "../odata/kz-time.js";
 export const QUICK_SALE_TOOL = "write.sales.quick_sale";
 const BASIS_TYPE = "StandardODATA.Document_СчетНаОплатуПокупателю";
 const EMPTY = "00000000-0000-0000-0000-000000000000";
-const GUID_RE = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
-const isGuid = (s: string | undefined): boolean => !!s && GUID_RE.test(s.trim());
-const guid = (s: string): string => s.trim().replace(/[{}]/g, "");
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
-const refOf = (v: unknown): string | undefined => (typeof v === "string" && v && v !== EMPTY ? v : undefined);
+const refOf = (v: unknown): string | undefined =>
+  typeof v === "string" && v && !sameRef(v, EMPTY) ? guid(v) : undefined;
 const SAMPLE_CANDIDATES = 30;
 
 export const quickSaleInput = {
@@ -297,7 +296,8 @@ export function pickSample(
 ): ODataEntity | undefined {
   const field = table === "Услуги" ? "СчетДоходовБУ_Key" : "СчетУчетаБУ_Key";
   const ok = candidates.filter(
-    (c) => c["DeletionMark"] !== true && c["Организация_Key"] === orgRef && hasAccounts(c[table], field),
+    (c) =>
+      c["DeletionMark"] !== true && sameRef(c["Организация_Key"], orgRef) && hasAccounts(c[table], field),
   );
   return ok.find((c) => c["Posted"] === true) ?? ok[0];
 }
@@ -314,7 +314,9 @@ export async function findDuplicateSales(
   try {
     const rows = await buyerCandidates(conn, saleSet, q, BASIS_TYPE);
     const sameBasis = (r: ODataEntity) =>
-      !!q.basisRef && r["ДокументОснование"] === q.basisRef && r["ДокументОснование_Type"] === BASIS_TYPE;
+      !!q.basisRef &&
+      sameRef(r["ДокументОснование"], q.basisRef) &&
+      r["ДокументОснование_Type"] === BASIS_TYPE;
     const sameDay = (r: ODataEntity) => str(r["Date"]).slice(0, 10) === q.date;
     const sameSum = (r: ODataEntity) => Math.abs(Number(r["СуммаДокумента"] ?? 0) - q.total) < 0.005;
     const hits = rows.filter((r) => sameBasis(r) || (sameDay(r) && sameSum(r)));
@@ -399,10 +401,10 @@ async function resolveWarehouse(
     : rows;
   const pick = exact.length ? exact : rows;
   if (pick.length === 1) return { ref: str(pick[0]!["Ref_Key"]) };
-  if (!input && fromSample && rows.some((r) => r["Ref_Key"] === fromSample))
+  if (!input && fromSample && rows.some((r) => sameRef(r["Ref_Key"], fromSample)))
     return {
       ref: fromSample,
-      note: `Склад не указан и в основании пуст — взят склад последней реализации с товарами (${String(rows.find((r) => r["Ref_Key"] === fromSample)?.["Description"] ?? fromSample)}).`,
+      note: `Склад не указан и в основании пуст — взят склад последней реализации с товарами (${String(rows.find((r) => sameRef(r["Ref_Key"], fromSample))?.["Description"] ?? fromSample)}).`,
     };
   return {
     choice: {
@@ -533,7 +535,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       bin: str(buyerCard["ИдентификационныйКодЛичности"]) || undefined,
     };
     // Договор — только если он той же организации (как ЗаполнитьШапкуДокументаПоОснованию).
-    const contractOk = contractRef && contractCard["Организация_Key"] === orgRef;
+    const contractOk = contractRef && sameRef(contractCard["Организация_Key"], orgRef);
     if (contractRef && !contractOk)
       choices.push({
         field: "contract",
@@ -553,7 +555,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       currencyByRef(conn, basisCurrencyRef).catch(() => undefined),
       orgBankAccountsWithCurrency(conn, orgRef),
     ]);
-    if (currency && basisCurrencyRef && currency.toLowerCase() !== basisCurrencyRef.toLowerCase())
+    if (currency && basisCurrencyRef && !sameRef(currency, basisCurrencyRef))
       warnings.push(
         `Валюта счёта-основания № ${docNumber(str(basis["Number"]))} (${basisCurrency?.name ?? basisCurrencyRef}) не совпадает ` +
           `с валютой договора (${docCurrency?.name ?? currency}). Реализация будет в валюте договора, а цены и суммы ` +

@@ -1,3 +1,4 @@
+import { sameRef } from "../odata/guid.js";
 import { checkingPreview, stageExecution, wrapExecution } from "../odata/write-operation-context.js";
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
@@ -921,7 +922,7 @@ export async function resolveOrgBankAccount(
   }
   // Несколько совпадений: основной среди них — берём его, иначе просим уточнить.
   const main = await mainOrgBankAccount(conn, orgKey);
-  const preferred = hits.find((a) => a.ref === main);
+  const preferred = hits.find((a) => sameRef(a.ref, main));
   if (preferred) return preferred.ref;
   throw new InputError(
     `Под «${q}» подходит несколько счетов организации: ${hits.map((a) => a.name).join("; ")}. Уточните номер счёта.`,
@@ -2037,7 +2038,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 problem: "Сверка по назначенной ссылке недоступна. Повторите проверку с тем же operationId.",
               });
           }
-          if (found && String(found.Ref_Key).toLowerCase() === entry.refKey.toLowerCase()) {
+          if (found && sameRef(found.Ref_Key, entry.refKey)) {
             if (entry.command || entry.refKey[14] === "8") await conn.client.checkAssigned(entry, found);
             await conn.client.reconcileOperation(operationId, found);
             const remaining = pendingSteps(entry, found.Ref_Key);
@@ -4446,7 +4447,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             if (
               !row.Ref_Key ||
               ["Owner", "Owner_Type", "Банк_Key", "ВалютаДенежныхСредств_Key"].some(
-                (key) => String(row[key] ?? "").toLowerCase() !== String(payload[key]).toLowerCase(),
+                (key) => !sameRef(row[key], payload[key]),
               )
             )
               throw new InputError(

@@ -1,3 +1,4 @@
+import { sameRef } from "./guid.js";
 import { notePreviewRead } from "./preview-reads.js";
 import { noteReconciliation } from "./call-scope.js";
 import type { Behavior, ConnectionConfig } from "../config/env.js";
@@ -523,8 +524,7 @@ export class ODataClient {
   async readAssigned(entitySet: string, refKey: string): Promise<ODataEntity | undefined> {
     try {
       const row = await this.getEntity(entitySet + "(guid'" + refKey + "')?$format=json");
-      if (String(row?.Ref_Key).toLowerCase() !== refKey.toLowerCase())
-        throw new Error("Ответ не содержит запрошенную ссылку.");
+      if (!sameRef(row?.Ref_Key, refKey)) throw new Error("Ответ не содержит запрошенную ссылку.");
       return row;
     } catch (cause) {
       if (cause instanceof ODataError && cause.kind === "not_found") return undefined;
@@ -710,7 +710,7 @@ export class ODataClient {
         const source = basis && invoiceKey(basis);
         if (
           !basis ||
-          String(basis.Ref_Key).toLowerCase() !== String(actual.ДокументОснование).toLowerCase() ||
+          !sameRef(basis.Ref_Key, actual.ДокументОснование) ||
           basis.DeletionMark ||
           (isImport && !basis.Posted) ||
           (isImport && source && keyHash(source) !== entry.sourceHash)
@@ -810,7 +810,7 @@ export class ODataClient {
       return undefined;
     }
     this.writeJournal.observedIn1C(entry.operationId, true);
-    if (String(actual.Ref_Key).toLowerCase() !== ref.toLowerCase()) return undefined;
+    if (!sameRef(actual.Ref_Key, ref)) return undefined;
     return { actual, ...(await this.compareImport(entry, actual)) };
   }
 
@@ -871,7 +871,7 @@ export class ODataClient {
       const path = entitySet + "(guid'" + ref + "')?$format=json";
       const fields = { [field]: savedRef };
       const before = await this.getEntity(path);
-      if (before[field] === savedRef && !before.DeletionMark) return;
+      if (sameRef(before[field], savedRef) && !before.DeletionMark) return;
       const owner = checkedView()?.owner as ODataEntity | undefined;
       if (
         before.DeletionMark ||

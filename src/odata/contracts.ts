@@ -1,3 +1,4 @@
+import { isGuid, sameRef } from "./guid.js";
 import type { Connection } from "../context.js";
 import { CATALOGS } from "../config/mapping.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -13,9 +14,7 @@ import { and, cmp, odataGuid } from "./query.js";
  */
 
 const EMPTY = "00000000-0000-0000-0000-000000000000";
-const GUID_RE = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
-const guidOf = (s: string): string => s.trim().replace(/[{}']/g, "").toLowerCase();
 
 /** Поля договора, которые нужны для выбора и вариантов в сообщениях. */
 export const CONTRACT_SELECT = [
@@ -56,7 +55,7 @@ export function isNoNumberContract(r: ODataEntity): boolean {
 export function matchContracts(items: ODataEntity[], q: string): ODataEntity[] {
   const text = q.trim();
   if (!text) return [];
-  if (GUID_RE.test(text)) return items.filter((r) => guidOf(str(r["Ref_Key"])) === guidOf(text));
+  if (isGuid(text)) return items.filter((r) => sameRef(r.Ref_Key, text));
   const n = (s: string) => normalizeName(s);
   const bare = text.replace(/^(договор\s*)?№\s*/i, "");
   const exact = items.filter(
@@ -121,7 +120,7 @@ export async function counterpartyContracts(
     (r) =>
       r["IsFolder"] !== true &&
       (!owner?.clientField || sameOwner(r[owner.clientField], counterparty)) &&
-      str(r["Ref_Key"]) !== EMPTY,
+      !sameRef(r.Ref_Key, EMPTY),
   );
 }
 
@@ -146,8 +145,7 @@ export function pickLikelyContract(
   mainContract?: string | undefined,
 ): { row: ODataEntity; auto: ContractAutoSelected; note: string } | undefined {
   if (!candidates.length) return undefined;
-  const main = mainContract ? guidOf(mainContract) : "";
-  const byMain = main ? candidates.find((r) => guidOf(str(r["Ref_Key"])) === main) : undefined;
+  const byMain = mainContract ? candidates.find((r) => sameRef(r.Ref_Key, mainContract)) : undefined;
   const dateOf = (r: ODataEntity) =>
     [str(r["ДатаДоговора"]), str(r["ДатаНачалаДействияДоговора"])].find((d) => d && !d.startsWith("0001")) ??
     "";

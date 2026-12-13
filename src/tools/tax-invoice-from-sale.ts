@@ -1,3 +1,4 @@
+import { guidOf as guid, isGuid, sameRef } from "../odata/guid.js";
 import { checkingPreview, stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
@@ -51,13 +52,11 @@ const INVOICE_OUT = "Document_СчетФактураВыданный";
 const SALE_TYPE = "StandardODATA.Document_РеализацияТоваровУслуг";
 const ORG_TYPE = "StandardODATA.Catalog_Организации";
 const EMPTY = "00000000-0000-0000-0000-000000000000";
-const GUID_RE = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
 const str = (v: unknown): string => (v === undefined || v === null ? "" : String(v).trim());
 const refOf = (v: unknown): string | undefined => {
-  const s = str(v);
+  const s = guid(str(v));
   return s && s !== EMPTY ? s : undefined;
 };
-const guid = (s: string) => s.trim().replace(/[{}]/g, "");
 const money = (n: number) => Math.round(n * 100) / 100;
 const ru = (d: string) => d.slice(0, 10).split("-").reverse().join(".");
 const addDays = (d: string, n: number) => {
@@ -254,7 +253,7 @@ export async function planTaxInvoiceFromSale(
 ): Promise<TaxInvoicePlan> {
   const saleSet = await requireEntity(conn, DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");
   await requireEntity(conn, DOCUMENTS.issuedInvoice, "Документ «Счёт-фактура выданный»");
-  const saleRef = GUID_RE.test(input.sale.trim())
+  const saleRef = isGuid(input.sale)
     ? guid(input.sale)
     : (await findSaleByNumber(conn, input.sale, { date: input.saleDate, year: input.saleYear })).ref;
   const sale = await conn.client.getEntity(`${saleSet}(guid'${saleRef}')?$format=json`);
@@ -439,7 +438,7 @@ export async function planTaxInvoiceFromSale(
   if (pick.note) notes.push(pick.note);
   if (!saleBank)
     notes.push("В реализации не указан банковский счёт организации — подобран по валюте реализации.");
-  const bankAcc = accounts.find((a) => a.ref.toLowerCase() === (pick.ref ?? "").toLowerCase());
+  const bankAcc = accounts.find((a) => sameRef(a.ref, pick.ref));
 
   // Даты.
   if (turnoverDate < saleDate)
@@ -485,7 +484,7 @@ export async function planTaxInvoiceFromSale(
     );
 
   const contractCurrency = refOf(contractCard["ВалютаВзаиморасчетов_Key"]);
-  if (saleCurrency && contractCurrency && contractCurrency.toLowerCase() !== saleCurrency.ref.toLowerCase())
+  if (saleCurrency && contractCurrency && !sameRef(contractCurrency, saleCurrency.ref))
     warnings.push("Валюта реализации не совпадает с валютой договора — проверьте реализацию до выписки СФ.");
 
   const comment =

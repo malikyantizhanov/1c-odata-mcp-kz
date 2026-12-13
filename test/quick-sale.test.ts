@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { copyRows, fixSubconto, operationKind, pickSample } from "../src/tools/quick-sale.js";
@@ -298,6 +298,50 @@ describe("quick_sale: план на основании счёта (confirm=false
     expect(again).toMatchObject({ created: true, replayed: true, sale: { ref: out["sale"].ref } });
     expect(f.posts).toHaveLength(1);
   });
+
+  it.each(["upper", "braces", "literal", "response", "after preview"])(
+    "сопоставляет основание реализации по значению GUID — %s",
+    async (mode) => {
+      const store = saleStore();
+      const ref = OTHER_INVOICE.replace(/^0{8}/, "abcdefab");
+      const upper = ref.toUpperCase();
+      store.Document_СчетНаОплатуПокупателю![1]!.Ref_Key = ref;
+      const previous = store[SALE_SET]!.pop()!;
+      previous.ДокументОснование = ref;
+      if (mode !== "after preview") store[SALE_SET]!.push(previous);
+      const f = await make({ store });
+      if (mode === "response") {
+        const request = vi.mocked(f.conn.client.request);
+        const send = request.getMockImplementation()!;
+        request.mockImplementation(async (...args) => {
+          const result = await send(...args);
+          if (
+            args[0].startsWith(SALE_SET + "?") &&
+            decodeURIComponent(args[0]).includes("ДокументОснование eq cast(")
+          ) {
+            const page = structuredClone(result) as { value: Row[] };
+            for (const r of page.value) r.ДокументОснование = "guid'" + upper + "'";
+            return page;
+          }
+          return result;
+        });
+      }
+      const basis =
+        mode === "braces" ? "{" + upper + "}" : mode === "literal" ? "guid'" + upper + "'" : upper;
+      const args = { basis, date: "2026-11-02", batchKey: "sale-review" };
+      const pre = await quick(f, args);
+      expect(sc(pre)?.ready, errText(pre)).toBe(true);
+      if (mode === "after preview") {
+        store[SALE_SET]!.push(previous);
+        expect((await quick(f, { ...args, operationId: sc(pre).operationId, confirm: true })).isError).toBe(
+          true,
+        );
+        expect(f.posts).toHaveLength(0);
+      } else {
+        expect(sc(pre).possibleDuplicates).toMatchObject([{ ref: SALE18, reason: "same_basis" }]);
+      }
+    },
+  );
 
   it("счёт по номеру и дате; дубль same_basis (на основании того же счёта) — в плане и в note", async () => {
     const f = await make();

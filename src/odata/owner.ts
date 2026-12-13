@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "./guid.js";
 import type { Connection } from "../context.js";
 import { ODataError } from "./errors.js";
 import { buildQuery, cmp, odataGuid } from "./query.js";
@@ -49,7 +50,7 @@ export async function catalogOfRef(
   ref: string,
   candidates: readonly string[] = OWNER_CATALOGS,
 ): Promise<string | undefined> {
-  const guid = ref.trim().replace(/[{}']/g, "").toLowerCase();
+  const guid = guidOf(ref.trim());
   let known = refCatalogs.get(conn);
   if (!known) refCatalogs.set(conn, (known = new Map()));
   const cached = known.get(guid);
@@ -58,7 +59,7 @@ export async function catalogOfRef(
   const sets = candidates.filter((s) => available.has(s));
   const has = (s: string) =>
     conn.client
-      .getEntity(`${s}(guid'${guid}')${buildQuery({ select: ["Ref_Key"] })}`)
+      .getEntity(`${s}(${odataGuid(guid)})${buildQuery({ select: ["Ref_Key"] })}`)
       .then(() => true)
       .catch((e: unknown) => {
         if (e instanceof ODataError && e.kind !== "not_found" && e.kind !== "auth") throw e;
@@ -98,7 +99,7 @@ export async function ownerFilter(
   const props = (await conn.getMetadata()).entities.get(set)?.properties ?? [];
   const field = ownerFieldOf(props);
   if (!field) return undefined;
-  const guid = owner.trim().replace(/[{}']/g, "");
+  const guid = guidOf(owner.trim());
   if (field.kind === "key") return { field, filter: cmp(field.field, "eq", odataGuid(guid)) };
   const type = ownerType ?? (await catalogOfRef(conn, guid));
   if (!type) return { field, clientField: field.field };
@@ -106,7 +107,4 @@ export async function ownerFilter(
 }
 
 /** Значение владельца в строке совпадает с guid (для отбора на стороне MCP). */
-export const sameOwner = (value: unknown, guid: string): boolean =>
-  String(value ?? "")
-    .replace(/[{}]/g, "")
-    .toLowerCase() === guid.replace(/[{}']/g, "").toLowerCase();
+export const sameOwner = (value: unknown, guid: string): boolean => sameRef(value, guid);

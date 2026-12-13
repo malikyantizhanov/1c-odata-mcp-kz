@@ -1,3 +1,4 @@
+import { guidOf, sameRef } from "./guid.js";
 import { createHash } from "node:crypto";
 import type { MetadataMap, MetaProperty, ODataEntity as Row } from "../types/odata.js";
 import { isLostWriteResponse, isUniqueViolation } from "./errors.js";
@@ -27,7 +28,7 @@ export interface ExpectedFields {
 
 function digest(value: unknown) {
   const text = value !== null && typeof value === "object" ? JSON.stringify(value) : String(value);
-  const normalized = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(text) ? text.toLowerCase() : text;
+  const normalized = guidOf(text);
   return createHash("sha256")
     .update(JSON.stringify(value == null ? null : normalized))
     .digest("hex");
@@ -402,8 +403,7 @@ export async function verifiedWrite<T>({
       reread = true;
     }
   }
-  if (target.ref && actual?.Ref_Key && actual.Ref_Key.toLowerCase() !== target.ref.toLowerCase())
-    actual = undefined;
+  if (target.ref && actual?.Ref_Key && !sameRef(actual.Ref_Key, target.ref)) actual = undefined;
   const meta = await metadata?.().catch(() => undefined);
   const set = target.entitySet!;
   const shape = fields as Row;

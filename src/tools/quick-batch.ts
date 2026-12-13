@@ -1,3 +1,4 @@
+import { guidOf } from "../odata/guid.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -83,7 +84,7 @@ async function visibleRows(conn: Connection, set: string, candidates: ODataEntit
   if (!batch) return candidates;
   const visible: ODataEntity[] = [];
   for (const row of candidates) {
-    const ref = String(row.Ref_Key ?? "").toLowerCase();
+    const ref = guidOf(String(row.Ref_Key ?? ""));
     if (
       ref &&
       batch.since &&
@@ -161,6 +162,6 @@ export async function buyerCandidates(
     (a, b) =>
       String(a.Date).localeCompare(String(b.Date)) ||
       String(a.Number).localeCompare(String(b.Number)) ||
-      String(a.Ref_Key).localeCompare(String(b.Ref_Key)),
+      guidOf(String(a.Ref_Key)).localeCompare(guidOf(String(b.Ref_Key))),
   );
 }

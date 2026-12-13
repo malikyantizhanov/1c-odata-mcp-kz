@@ -649,7 +649,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
     ({ database, entitySet, ref, fields = {}, tables = {}, confirm }) =>
       guard("write.document.update_document", async () => {
         const conn = ctx.db(database);
-        const plain = await plainFields(conn, entitySet, fields, tables);
+        const plain = await plainFields(conn, entitySet, fields, tables, true);
         const { guid, patch, notes, snapshot } = await prepareDocumentPatch(conn, {
           entitySet,
           ref,
@@ -670,6 +670,7 @@ async function plainFields(
   entitySet: string,
   fields: Record<string, Loose>,
   tables: Record<string, Array<Record<string, Loose>>>,
+  editing = false,
 ): Promise<{ fields: Record<string, Scalar>; tables: Record<string, Array<Record<string, Scalar>>> }> {
   const em = (await conn.getMetadata()).entities.get(entitySet);
   if (!em)
@@ -677,7 +678,7 @@ async function plainFields(
       fields: fields as Record<string, Scalar>,
       tables: tables as Record<string, Array<Record<string, Scalar>>>,
     };
-  return fromReadable(conn, em as never, fields, tables);
+  return fromReadable(conn, em as never, fields, tables, editing);
 }
 
 /** Наименования ставок НДС по Ref_Key (для проверки ставки по дате). Нет справочника — пустая карта. */

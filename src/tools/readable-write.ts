@@ -151,6 +151,7 @@ export async function fromReadable(
   em: EntityMeta,
   fields: Record<string, Loose>,
   tables: Record<string, Array<Record<string, Loose>>>,
+  editing = false,
 ): Promise<{ fields: Record<string, Scalar>; tables: Record<string, Array<Record<string, Scalar>>> }> {
   const meta = await conn.getMetadata();
   const ctx: { counterparty?: string } = {};
@@ -171,7 +172,8 @@ export async function fromReadable(
     for (const [i, row] of rows.entries()) {
       const r: Record<string, Scalar> = {};
       for (const [name, value] of Object.entries(row)) {
-        if (name === "line_number" || name === "LineNumber") {
+        if (name === "line_number" && !editing) continue;
+        if (editing && (name === "line_number" || name === "LineNumber")) {
           if (
             Object.hasOwn(r, "LineNumber") ||
             !["string", "number"].includes(typeof value) ||

@@ -4,7 +4,7 @@ import type { ServerContext } from "../context.js";
 import { CATALOGS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import { requireEntity } from "../odata/publication.js";
-import { fetchDuplicateCandidates } from "../odata/pagination.js";
+import { fetchMatches } from "../odata/pagination.js";
 import { and, or, cmp, odataString } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, guard } from "./_shared.js";
@@ -53,7 +53,7 @@ export function registerBankTools(server: McpServer, ctx: ServerContext): void {
           );
         // Проверяем обе схемы хранения, в том числе удалённые записи; не снимаем пометку автоматически.
         const keys = [bikField, ...(bikField !== "Code" && fields.has("Code") ? ["Code"] : [])];
-        const matches = await fetchDuplicateCandidates(
+        const matches = await fetchMatches(
           conn.client,
           set,
           {
@@ -63,11 +63,10 @@ export function registerBankTools(server: McpServer, ctx: ServerContext): void {
             ),
             select: ["Ref_Key", "Description", ...(fields.has("DeletionMark") ? ["DeletionMark"] : [])],
           },
-          3,
-          3,
+          conn.behavior.pageSize,
         );
-        if (matches.rows.length) {
-          const existing = matches.rows
+        if (matches.length) {
+          const existing = matches
             .map(
               (r) =>
                 `${r["Description"]} (${r["Ref_Key"]})` +

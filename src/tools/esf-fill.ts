@@ -2,7 +2,7 @@ import { guidOf, sameRef } from "../odata/guid.js";
 import { z } from "zod";
 import type { Connection } from "../context.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchDuplicateCandidates } from "../odata/pagination.js";
+import { fetchMatches } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 
@@ -173,7 +173,8 @@ export async function checkEsfNumber(
   selfRef?: string,
 ): Promise<{ refuse?: string; warnings: string[] }> {
   const warnings: string[] = [];
-  const { rows } = await fetchDuplicateCandidates(
+  // Все годы нужны для предупреждения о повторе номера при годовой нумерации.
+  const others = await fetchMatches(
     conn.client,
     set,
     {
@@ -184,10 +185,9 @@ export async function checkEsfNumber(
       ),
       select: ["Ref_Key", "Number", "Date", "DeletionMark"],
     },
-    50,
-    200,
+    conn.behavior.pageSize,
+    (r) => !selfRef || !sameRef(r.Ref_Key, selfRef),
   );
-  const others = rows.filter((r) => !selfRef || !sameRef(r.Ref_Key, selfRef));
   const sameYear = others.filter((r) => str(r["Date"]).slice(0, 4) === date.slice(0, 4));
   if (sameYear.length)
     return {

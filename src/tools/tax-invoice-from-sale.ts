@@ -10,12 +10,7 @@ import type { Connection, ServerContext } from "../context.js";
 import { DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 
-import {
-  fetchAll,
-  fetchDuplicateCandidates,
-  IncompleteDuplicateCheck,
-  fetchByKeys,
-} from "../odata/pagination.js";
+import { fetchAll, fetchMatches, IncompleteDuplicateCheck, fetchByKeys } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
@@ -300,7 +295,7 @@ export async function planTaxInvoiceFromSale(
     readOpt(conn, "Catalog_ДоговорыКонтрагентов", contractRef, ["Description", "ВалютаВзаиморасчетов_Key"]),
     currencyByRef(conn, refOf(sale["ВалютаДокумента_Key"])),
     orgBankAccountsWithCurrency(conn, orgRef),
-    fetchDuplicateCandidates(
+    fetchMatches(
       conn.client,
       INVOICE_OUT,
       {
@@ -310,10 +305,8 @@ export async function planTaxInvoiceFromSale(
         filter: cmp("ДокументОснование", "eq", `cast(${odataGuid(saleRef)}, '${saleSet}')`),
         select: ["Ref_Key", "Number", "Date", "Posted", "СуммаДокумента", "DeletionMark"],
       },
-      20,
-      20,
+      conn.behavior.pageSize,
     )
-      .then((r) => r.rows as ODataEntity[] | null)
       // Ошибку чтения показываем в плане. Подтвердить неполную сверку нельзя.
       .catch((e: unknown) => {
         if (e instanceof IncompleteDuplicateCheck || checkingPreview())

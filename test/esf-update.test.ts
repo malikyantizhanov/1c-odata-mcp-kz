@@ -289,6 +289,25 @@ describe("нумерация ЭСФ", () => {
     expect(sc(okIncoming)["payload"]["Number"]).toBe("00000000569");
   });
 
+  it("номер ЭСФ после 201 совпадения в других годах — предупреждение, совпадение в этом году — отказ", async () => {
+    const number = "00000000570";
+    const name = "write.esf.create_draft";
+    const args = { basisRef: INV, number, date: "2026-10-14" };
+    const esf = Array.from({ length: 201 }, (_, i) =>
+      esfRow(7000 + i, number, { Date: "2025-11-03T00:00:00" }),
+    );
+    const f = make({ esf });
+    const pre = await f.call(name, args);
+    expect(pre.isError, text(pre)).toBeFalsy();
+    expect(text(pre)).toContain("в другом году");
+    const saved = await f.call(name, { ...args, confirm: true, operationId: sc(pre).operationId });
+    expect(saved.isError, text(saved)).toBeFalsy();
+    expect(f.posts).toHaveLength(1);
+    const dup = await make({ esf: [...esf.slice(0, 201), esfRow(8000, number)] }).call(name, args);
+    expect(dup.isError).toBe(true);
+    expect(text(dup)).toContain("уже занят исходящим ЭСФ");
+  });
+
   it("create_draft: ЭСФ в базе нет — формат как у счетов-фактур выданных, номер 1", async () => {
     const r = await make().call("write.esf.create_draft", { basisRef: INV });
     expect(r.isError, text(r)).toBeFalsy();

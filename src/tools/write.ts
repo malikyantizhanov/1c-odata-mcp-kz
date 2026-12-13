@@ -37,7 +37,7 @@ import {
   type ContractAutoSelected,
 } from "../odata/contracts.js";
 import { fuzzyCandidates } from "../odata/fuzzy.js";
-import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
+import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { and, buildQuery, cmp, contains, odataString } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 import {
@@ -4423,7 +4423,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ВалютаДенежныхСредств_Key: cur.ref,
         });
         if (confirm || checkingPreview()) {
-          const existing = await fetchDuplicateCandidates(
+          const matches = await fetchMatches(
             conn.client,
             set,
             {
@@ -4440,10 +4440,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 "ВалютаДенежныхСредств_Key",
               ],
             },
-            20,
-            20,
+            conn.behavior.pageSize,
+            (row) => row.НомерСчета === accountNumber,
           );
-          const matches = existing.rows.filter((row) => row.НомерСчета === accountNumber);
           if (matches.length > 1)
             throw new InputError("В 1С несколько карточек с этим номером счёта. Сверьте их до записи.");
           const row = matches[0];

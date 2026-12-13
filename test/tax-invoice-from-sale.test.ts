@@ -281,6 +281,35 @@ describe("tax_invoice_from_sale: валютная реализация", () => {
     expect(auto["currency"]["source"]).toMatch(/как в СФ № 3 от 02\.10\.2026/);
   });
 
+  it("по основанию находит действующую СФ за 21 помеченной и сохраняет предупреждение", async () => {
+    const store = saleStore();
+    const item = (i: number, deleted: boolean) => ({
+      Ref_Key: id(8000 + i),
+      Number: String(i),
+      Date: "2026-10-13T00:00:00",
+      Posted: false,
+      DeletionMark: deleted,
+      Организация_Key: ORG,
+      ДокументОснование: SALE,
+      ДокументОснование_Type: SALE_TYPE,
+      СуммаДокумента: 100,
+    });
+    store[SF_SET]!.push(...Array.from({ length: 21 }, (_, i) => item(i, true)));
+    const f = fake1C({ store });
+    f.conn.behavior.pageSize = 10;
+    const pre = sc(await f.call(TOOL, base));
+    expect(pre.possibleDuplicates).toEqual([]);
+    store[SF_SET]!.push(item(22, false));
+    const stale = await f.call(TOOL, { ...base, confirm: true, operationId: pre.operationId });
+    expect(stale.isError).toBe(true);
+    expect(f.posts).toHaveLength(0);
+    const fresh = sc(await f.call(TOOL, base));
+    expect(fresh.possibleDuplicates).toMatchObject([{ ref: id(8022) }]);
+    const saved = await f.call(TOOL, { ...base, confirm: true, operationId: fresh.operationId });
+    expect(saved.isError, errText(saved)).toBeFalsy();
+    expect(f.posts).toHaveLength(1);
+  });
+
   it("уже есть СФ по этой реализации — предупреждение и possibleDuplicates; валюта ≠ договору — предупреждение", async () => {
     const store = saleStore();
     Object.assign(store["Catalog_ДоговорыКонтрагентов"]![0]!, { ВалютаВзаиморасчетов_Key: KZT });

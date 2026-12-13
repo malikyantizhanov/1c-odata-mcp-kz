@@ -46,7 +46,8 @@ describe("создание банка", () => {
         return;
       }
       expect(preview.isError).toBeFalsy();
-      const confirmArgs = { ...args, confirm: true, operationId: preview.structuredContent!.operationId };
+      const { operationId } = preview.structuredContent as { operationId: string };
+      const confirmArgs = { ...args, confirm: true, operationId };
       for (let i = 0; i < 2; i++) {
         const result = await client.callTool({
           name: "meta.call_tool",
@@ -140,6 +141,63 @@ describe("создание банка", () => {
     expect(r.isError).toBe(true);
     expect(JSON.stringify(r.content)).toContain("уже существует");
     expect(f.posts).toHaveLength(0);
+  });
+
+  it("после трёх совпадений по БИК или коду сообщает о найденных банках", async () => {
+    const f = setup();
+    f.conn.behavior.pageSize = 2;
+    const rows = f.store[SET]!;
+    rows.push(
+      ...Array.from({ length: 4 }, (_, i) => ({
+        ...rows[0],
+        Ref_Key: id(9000 + i),
+        БИК: i < 3 ? args.bik : "",
+        Code: i === 3 ? args.bik : "",
+        Description: "Вариант " + i,
+      })),
+    );
+    const result = await f.call(TOOL, args);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toMatch(/уже существует.*Вариант 3/);
+    const input = { ...args, bik: "OTHERKZX" };
+    const pre = await f.call(TOOL, input);
+    const saved = await f.call(TOOL, {
+      ...input,
+      confirm: true,
+      operationId: pre.structuredContent!.operationId,
+    });
+    expect(saved.isError, JSON.stringify(saved.content)).toBeFalsy();
+    expect(f.posts).toHaveLength(1);
+  });
+
+  it("проверка номера счёта отличает 21 чужую карточку от 21 совпадения", async () => {
+    const f = setup();
+    const name = "write.counterparty.create_bank_account";
+    const input = {
+      ownerKind: "organization",
+      ownerRef: ORG,
+      bik: f.store[SET]![0]!.БИК,
+      accountNumber: "test-account",
+    };
+    const bankAccounts = f.store.Catalog_БанковскиеСчета!;
+    f.conn.behavior.pageSize = 8;
+    const pre = await f.call(name, input);
+    expect(pre.isError).toBeFalsy();
+    const rows = Array.from({ length: 21 }, (_, i) => ({
+      Ref_Key: id(9100 + i),
+      НомерСчета: input.accountNumber,
+      DeletionMark: false,
+    }));
+    bankAccounts.push(...rows);
+    const button = { ...input, confirm: true, operationId: pre.structuredContent!.operationId };
+    const conflict = await f.call(name, button);
+    expect(JSON.stringify(conflict.content)).toContain("несколько карточек");
+    expect(f.posts).toHaveLength(0);
+    for (const r of rows) r.НомерСчета = "other-account";
+    const fresh = await f.call(name, input);
+    const result = await f.call(name, { ...button, operationId: fresh.structuredContent!.operationId });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    expect(f.posts).toHaveLength(1);
   });
 
   it("банк появился после preview — подтверждение не создаёт дубль", async () => {

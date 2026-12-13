@@ -89,7 +89,7 @@ export function normalizeFields(
   const unknown: string[] = [];
   for (const [name, value] of Object.entries(fields)) {
     const prop = props.get(name);
-    // LineNumber строки проставляем сами по порядку (normalizeTables) — переданный не ошибка, просто не нужен
+    // Для правки входной LineNumber определяет источник сохраняемых полей. Номера на отправку задаёт normalizeTables.
     // (прод: «LineNumber — номер строки проставляется сам» отказывал 24 раза за 400 ч)
     if (name === "LineNumber") continue;
     if (SERVICE_FIELDS[name]) problems.push(`${name} — ${SERVICE_FIELDS[name]}`);
@@ -620,7 +620,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
         "затем измените и проведите снова. Субконто затрат в строках (СубконтоЗатратБУn/НУn): _Type допишется по субконто " +
         "счёта затрат, в notes — итог и предупреждения о пустых слотах. Точечно править аналитику существующих строк " +
         "(статья затрат по коду, подразделение, контрагент) без передачи всех строк — write.document.update_document_lines " +
-        "(analytics). По умолчанию предпросмотр (dry-run); применение — при confirm=true.",
+        "(analytics). Для подтверждения передайте confirm=true и operationId предпросмотра. При изменении документа нужен новый предпросмотр.",
       inputSchema: {
         database: databaseField,
         entitySet: z

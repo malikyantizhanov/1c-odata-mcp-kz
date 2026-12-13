@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { operationStatusSchema } from "../src/schemas/output.js";
 import { createServer } from "../src/mcp/server.js";
 
 /**
@@ -12,7 +15,11 @@ const pkg = JSON.parse(read("package.json")) as { version: string; description: 
 const manifest = JSON.parse(read("manifest.json")) as {
   version: string;
   long_description: string;
-  tools: Array<{ name: string; inputSchema: { properties?: Record<string, unknown> } }>;
+  tools: Array<{
+    name: string;
+    inputSchema: { properties?: Record<string, unknown> };
+    outputSchema?: { properties?: Record<string, { enum?: string[] }> };
+  }>;
 };
 const readme = read("README.md");
 const changelog = read("CHANGELOG.md");
@@ -41,6 +48,26 @@ describe("документация совпадает с кодом", () => {
     const inManifest = (n: string) =>
       "operationId" in (manifest.tools.find((t) => t.name === n)!.inputSchema.properties ?? {});
     expect(names.filter(inManifest)).toEqual(names.filter(withOperationId));
+  });
+
+  it("manifest.json содержит актуальные статусы и схемы ответов всех write.*", async () => {
+    const client = new Client({ name: "contract", version: "1" });
+    const server = createServer({ db: () => undefined } as never);
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b);
+    await client.connect(a);
+    try {
+      const declared = new Map(manifest.tools.map((tool) => [tool.name, tool.outputSchema]));
+      expect(declared.get("write.operation.status")?.properties?.status?.enum).toEqual(
+        operationStatusSchema.shape.status.options,
+      );
+      for (const tool of (await client.listTools()).tools.filter((t) => t.name.startsWith("write."))) {
+        expect(declared.get(tool.name), tool.name).toEqual(tool.outputSchema);
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 
   it("версия одна в package.json и manifest.json, в CHANGELOG есть её раздел", () => {

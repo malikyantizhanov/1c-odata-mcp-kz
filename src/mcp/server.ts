@@ -65,9 +65,9 @@ const INSTRUCTIONS =
   "сначала показывайте пользователю, что будет создано/изменено, и выполняйте запись " +
   "только после явного согласия (confirm=true). У инструментов есть параметр database " +
   "(см. read.system.list_databases) и organization (см. read.system.list_organizations). " +
-  "Для создания объекта при подтверждении передавайте operationId из предпросмотра; " +
-  "при таймауте повторяйте подтверждение с тем же id и теми же аргументами, а не с новым предпросмотром. " +
-  "Это защищает от дубликата, если ответ 1С потерялся. " +
+  "Если предпросмотр вернул operationId, передайте его при подтверждении с прежними аргументами. " +
+  "При конфликте, неполной записи или неизвестном исходе остановитесь и проверьте write.operation.status " +
+  "с прежним operationId. Не создавайте новую операцию вслепую. " +
   "Ответы — в читаемом виде (TOON, первой строкой «# <что это>»): понятные английские поля, у каждой ссылки " +
   "{guid, name}. Такую ссылку можно передать в любой параметр-ссылку как есть — объектом, guid или названием. " +
   "structuredContent — данные 1С как есть (для кода интеграций); raw=true — текст тоже как есть.";
@@ -178,7 +178,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         .string()
         .uuid()
         .optional()
-        .describe("UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат."),
+        .describe("UUID из предпросмотра. Передайте его при confirm=true с теми же параметрами."),
     };
     const wrapped = async (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
       if (name === "write.esf.link_invoice" && args.repost !== true) return cb(args, extra);

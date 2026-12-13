@@ -35,7 +35,7 @@ function source() {
   });
 }
 const update = "write.document.update_document";
-it.each(["lost", "normal", "same", "short"])("PATCH Decimal comparison %s", async (mode) => {
+it.each(["lost", "late", "normal", "same", "short"])("PATCH Decimal comparison %s", async (mode) => {
   const f = source();
   f.conn.behavior.legacyEditConfirm = false;
   const input = { ...args, fields: { СуммаДокумента: 200 } };
@@ -45,13 +45,15 @@ it.each(["lost", "normal", "same", "short"])("PATCH Decimal comparison %s", asyn
   const send = r.getMockImplementation()!;
   let sent = false;
   r.mockImplementation(async (...req) => {
-    if (mode === "short" && sent) throw new ODataError({ kind: "timeout", message: "read timed out" });
+    if ((mode === "short" || mode === "late") && sent)
+      throw new ODataError({ kind: "timeout", message: "read timed out" });
     const out = await send(...req);
     if (req[1] === "PATCH") {
       sent = true;
       const row = f.store[invoice]![0]!;
       row.СуммаДокумента = mode === "short" ? 250 : mode === "same" ? 200 : "200.00";
-      if (mode === "lost" || mode === "same") throw new ODataError({ kind: "timeout", message: "lost" });
+      if (mode === "lost" || mode === "late" || mode === "same")
+        throw new ODataError({ kind: "timeout", message: "lost" });
       if (mode === "short") return { Ref_Key: sourceRef, DataVersion: row.DataVersion };
       return { ...row };
     }
@@ -63,7 +65,16 @@ it.each(["lost", "normal", "same", "short"])("PATCH Decimal comparison %s", asyn
     operationId: pre.structuredContent!.operationId,
   });
   expect(f.patches).toHaveLength(1);
-  if (mode === "short") {
+  if (mode === "late") {
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ outcome: "outcome_unknown" });
+    sent = false;
+    const status = await f.call("write.operation.status", {
+      operationId: pre.structuredContent!.operationId,
+    });
+    expect(status.structuredContent).toMatchObject({ outcome: "applied", reconciled: true });
+    expect(f.patches).toHaveLength(1);
+  } else if (mode === "short") {
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
       outcome: "applied",
@@ -78,7 +89,7 @@ it.each(["lost", "normal", "same", "short"])("PATCH Decimal comparison %s", asyn
   } else expect(result.structuredContent?.outcome, JSON.stringify(result.structuredContent)).toBe("applied");
 });
 
-it.each(["short", "full", "lost", "same"])(
+it.each(["short", "unavailable", "full", "lost", "same"])(
   "verified dependent quick invoice contract POST %s",
   async (mode) => {
     const store = baseStore();
@@ -94,12 +105,14 @@ it.each(["short", "full", "lost", "same"])(
     const request = vi.mocked(db.conn.client.request);
     const original = request.getMockImplementation()!;
     request.mockImplementation(async (...req) => {
+      if (mode === "unavailable" && db.posts.length && (req[1] ?? "GET") === "GET")
+        throw new ODataError({ kind: "timeout", message: "verification timed out" });
       const out = await original(...req);
       if (req[1] === "POST" && req[0].startsWith("Catalog_ДоговорыКонтрагентов") && mode !== "same") {
         const saved = store.Catalog_ДоговорыКонтрагентов!.at(-1)!;
         saved.Owner_Key = id(994);
         if (mode === "lost") throw new ODataError({ kind: "timeout", message: "lost" });
-        if (mode === "short") return { Ref_Key: saved.Ref_Key };
+        if (mode === "short" || mode === "unavailable") return { Ref_Key: saved.Ref_Key };
         return { ...saved };
       }
       return out;
@@ -113,6 +126,7 @@ it.each(["short", "full", "lost", "same"])(
         JSON.stringify(r.structuredContent),
       ).toEqual(["Catalog_ДоговорыКонтрагентов"]);
       expect(r.isError).toBe(true);
+      if (mode === "unavailable") expect(r.structuredContent).toMatchObject({ unknown: true });
     }
   },
 );

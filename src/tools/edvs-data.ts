@@ -4,7 +4,17 @@ import { InputError } from "../errors.js";
 import { recorderFilter } from "../odata/accounting.js";
 import { kzNow } from "../odata/kz-time.js";
 import { fetchAll } from "../odata/pagination.js";
-import { and, buildQuery, cmp, or, odataGuid, odataString, type QueryOptions } from "../odata/query.js";
+import {
+  and,
+  buildQuery,
+  cmp,
+  contains,
+  or,
+  odataGuid,
+  odataString,
+  withTextFilter,
+  type QueryOptions,
+} from "../odata/query.js";
 import type { ODataEntity as Row, MetadataMap } from "../types/odata.js";
 import { supplierParty } from "./esf-fill.js";
 import {
@@ -471,10 +481,12 @@ export async function prepareKitting(
     if (!name || /^\d+(?:[.,]\d+)?$/.test(name)) continue;
     if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(name)) itemKeys.push(name.toLowerCase());
     else {
-      const candidates = await collection(conn, ITEMS, {
-        filter: cmp("Description", "eq", odataString(name)),
-        select: ["Ref_Key", "Description", "DeletionMark", "IsFolder"],
-      });
+      const candidates = await withTextFilter((term) =>
+        collection(conn, ITEMS, {
+          filter: term("Description", name),
+          select: ["Ref_Key", "Description", "DeletionMark", "IsFolder"],
+        }),
+      );
       itemKeys.push(
         ...candidates
           .filter(
@@ -568,7 +580,7 @@ export async function prepareKitting(
         ]),
     collection(conn, COUNTRIES, {
       filter: or(
-        "КодАльфа2 eq 'KZ'",
+        contains("КодАльфа2", "KZ"),
         ...Array.from(
           new Set(
             Object.values(sources)
@@ -604,12 +616,14 @@ export async function prepareKitting(
           gsMaster[str(row.Ref_Key)] = row;
     }
     for (const value of new Set(requestedGoods.filter((v) => !isGuid(v)))) {
-      const fields = ["СоставнойКодГСВС", "СоставнойКод", "Code"].filter((f) => names.includes(f));
-      if (fields.length)
-        for (const row of await collection(conn, gsSet, {
-          filter: or(...fields.map((f) => cmp(f, "eq", odataString(value)))),
-        }))
-          if (row.Ref_Key) gsMaster[row.Ref_Key] = row;
+      if (!codeFields.length) continue;
+      const candidates = await withTextFilter((term) =>
+        collection(conn, gsSet, {
+          filter: or(...codeFields.map((field) => term(field, value))),
+        }),
+      );
+      for (const row of candidates)
+        if (row.Ref_Key && codeFields.some((field) => str(row[field]) === value)) gsMaster[row.Ref_Key] = row;
     }
   }
   const goodsCodes: Record<string, string> = {};

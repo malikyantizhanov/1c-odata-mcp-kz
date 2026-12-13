@@ -4441,10 +4441,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             conn.client,
             set,
             {
-              filter: and(
-                cmp("НомерСчета", "eq", odataString(accountNumber)),
-                cmp("DeletionMark", "eq", "false"),
-              ),
+              filter: and(contains("НомерСчета", accountNumber), cmp("DeletionMark", "eq", "false")),
               select: [
                 "Ref_Key",
                 "Owner",

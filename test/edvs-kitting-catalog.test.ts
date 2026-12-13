@@ -79,6 +79,17 @@ it("вопросы нового изделия предлагают коды п�
   );
 });
 
+it("ищет по подстроке кода страны и ГСВС, выбирает полное совпадение", async () => {
+  const { f, prior, gsField, tnField, noGtin } = newProduct();
+  f.store[goods]!.unshift({ Ref_Key: id(95115), СоставнойКод: "9" + secondCode });
+  const answers = { ...noGtin, [tnField]: prior.КодТНВЭД, [gsField]: secondCode };
+  const reply = data(await f.call(READ, { ...args, answers }));
+  expect(reply.status).toBe("ready");
+  expect(rows((reply.plan as Plan).document.Товары)[0]!.ГСВС_Key).toBe(secondGs);
+  expect(f.gets.some((q) => q.includes("substringof('KZ', КодАльфа2)"))).toBe(true);
+  expect(f.gets.some((q) => q.includes("substringof('" + secondCode + "', СоставнойКод)"))).toBe(true);
+});
+
 it("после ответа на ТН ВЭД форма предлагает ГСВС с этим кодом из справочника", async () => {
   const { f, prior, tnField, gsField, noGtin } = newProduct();
   const next = data(await f.call(READ, { ...args, answers: { ...noGtin, [tnField]: prior.КодТНВЭД } }));

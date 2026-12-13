@@ -229,6 +229,21 @@ it.each(["refKey", "sourceHash", "importKey"])("проверяет привяз�
   expect(f.posts).toHaveLength(0);
 });
 
+it("повторный предпросмотр поступления отличает тип и значение от формы пустой ссылки", async () => {
+  const { WriteOperationJournal } = await import("../src/odata/write-journal.js");
+  const f = fake1C();
+  const j = new WriteOperationJournal(f.conn.behavior.writeJournalDir, f.conn.cfg.name, f.conn.cfg.baseUrl);
+  const first = async (n: number, value: string | null, type = "StandardODATA.Undefined") => {
+    const command = { Услуги: [{ СубконтоЗатратБУ1: value, СубконтоЗатратБУ1_Type: type }] };
+    await j.prepare(id(n), "Document_ПоступлениеТоваровУслуг", command, "receipt", id(n + 100));
+    return j.matchesFirstReceiptPreview(id(n), "receipt");
+  };
+  expect(await first(110, null)).toBe(true);
+  expect(await first(111, "")).toBe(true);
+  expect(await first(112, "", "Edm.String")).toBe(false);
+  expect(await first(113, id(700))).toBe(false);
+});
+
 it.each([0, 1])("identical receipt sample on a newly generated Date, delay in seconds %i", async (delay) => {
   const { WriteOperationJournal } = await import("../src/odata/write-journal.js");
   const f = fake1C();

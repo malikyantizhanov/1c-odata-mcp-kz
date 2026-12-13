@@ -886,8 +886,9 @@ export class ODataClient {
     return entry ? importDifference(entry, actual) : undefined;
   }
 
-  matchesFirstReceiptPreview(id: string, receiptRequest: string) {
-    return this.writeJournal.matchesFirstReceiptPreview(id, receiptRequest);
+  async matchesFirstReceiptPreview(id: string, receiptRequest: string) {
+    const metadata = await this.metadata?.().catch(() => undefined);
+    return this.writeJournal.matchesFirstReceiptPreview(id, receiptRequest, metadata);
   }
 
   inspectOperation<T>(id: string, work: () => Promise<T>) {

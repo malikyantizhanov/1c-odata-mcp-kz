@@ -14,6 +14,7 @@ import {
   fingerprintWriteInput,
   withWriteOperation,
 } from "../odata/write-operation-context.js";
+import { normalizeEntity } from "../odata/write-verification.js";
 import { ensurePublished } from "../odata/publication.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, fail, guard, ok, organizationField } from "./_shared.js";
@@ -425,8 +426,10 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           // У старого HTTP-клиента повтор без UUID выглядит как новая операция.
           // При разных реквизитах выдаём UUID для отдельного предпросмотра.
           const related = [...pending].filter(([, entry]) => entry.request === request);
-          const same = (entry: ReceiptAccounting) =>
-            isDeepStrictEqual(agreed.header, entry.header) && isDeepStrictEqual(agreed.rows, entry.rows);
+          const identity = (entry: ReceiptAccounting) =>
+            normalizeEntity(RECEIPT, { ...entry.header, Услуги: entry.rows }, meta);
+          const current = identity(agreed);
+          const same = (entry: ReceiptAccounting) => isDeepStrictEqual(current, identity(entry));
           if (related.some(([, entry]) => !entry.needsPreview && !same(entry))) {
             const waiting = related.find(([, entry]) => entry.needsPreview && same(entry))?.[0];
             if (!waiting) remember(operation, { ...agreed, needsPreview: true });

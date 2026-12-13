@@ -1,4 +1,5 @@
 import {
+  normalizeEntity,
   WriteReview,
   type WriteReport,
   type ExpectedFields,
@@ -15,7 +16,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, join } from "node:path";
 import { InputError } from "../errors.js";
 import { importEntities, importFingerprint } from "../tools/import-state.js";
-import type { ODataEntity } from "../types/odata.js";
+import type { MetadataMap, ODataEntity } from "../types/odata.js";
 import { ODataError, UncertainWrite } from "./errors.js";
 
 const OPERATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -557,7 +558,11 @@ export class WriteOperationJournal {
 
   /** Первый предпросмотр старого клиента переживает смену HTTP-сессии и перезапуск.
    * В индексе та же запись журнала (UUID и хеши), с тем же сроком хранения. */
-  async matchesFirstReceiptPreview(id: string, receiptRequest: string): Promise<boolean> {
+  async matchesFirstReceiptPreview(
+    id: string,
+    receiptRequest: string,
+    metadata?: MetadataMap,
+  ): Promise<boolean> {
     this.validateOperationId(id);
     const entry = await this.read(id);
     // Если старый индекс уже существует, именно его первый снимок должен
@@ -577,7 +582,7 @@ export class WriteOperationJournal {
           const command = await this.command(record);
           if (!command) return record.payloadHash;
           return this.payloadHash(record.entitySet, {
-            ...command,
+            ...normalizeEntity(record.entitySet, command, metadata),
             Date: typeof command.Date === "string" ? command.Date.slice(0, 10) : command.Date,
           });
         };

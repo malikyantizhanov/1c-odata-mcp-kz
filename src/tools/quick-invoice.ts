@@ -1425,7 +1425,7 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext):
         // Значения по умолчанию (quantity, kind, sumIncludesVat…) — и при вызове в обход валидации SDK.
         const input = z.object(quickInvoiceInput).parse(args) as QuickInput;
         const conn = ctx.db(input.database);
-        return withGroupStatus(conn, QUICK_INVOICE_TOOL, input, () => quickInvoice(conn, input));
+        return withGroupStatus(conn, QUICK_INVOICE_TOOL, input, (current) => quickInvoice(conn, current));
       }),
   );
 }

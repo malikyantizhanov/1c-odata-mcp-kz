@@ -17,6 +17,8 @@ import { notWritableMessage, readOnlyMessage } from "../write-status.js";
 import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.js";
 import {
   currentCreateGuard,
+  checkingPreview,
+  stagePreview,
   bindEditPreview,
   currentWriteOperationId,
   currentWriteRequestHash,
@@ -123,6 +125,7 @@ export class ODataClient {
    */
   private assertWritable(method: string): void {
     if (READ_METHODS.has(method)) return;
+    if (checkingPreview()) throw new InputError("При сверке предпросмотра запись запрещена.");
     // Тексты — в write-status.ts: кто и как включает запись (READ_ONLY, файл баз, env, командный режим).
     if (this.behavior.readOnly) {
       throw new ODataError({ kind: "bad_request", message: `Операция ${method}: ${readOnlyMessage()}` });
@@ -518,22 +521,34 @@ export class ODataClient {
   ): Promise<void> {
     // Предпросмотр при выключенной записи ничего не пишет на диск (READ_ONLY=true или база без writable).
     if (this.behavior.readOnly || !this.conn.writable) return;
-    if (!withRefKey) bindEditPreview(this.conn.baseUrl, entitySet, payload);
-    const operationId = currentWriteOperationId();
+    const id = currentWriteOperationId();
     const requestHash = currentWriteRequestHash();
-    if (!operationId || !requestHash)
+    if (!id || !requestHash)
       throw new Error("Для предпросмотра записи отсутствуют operationId и отпечаток запроса.");
-    await this.writeJournal.prepare(
-      operationId,
-      entitySet,
-      payload,
-      requestHash,
-      withRefKey ? (refKey ?? this.writeJournal.creationRef(operationId, entitySet)) : undefined,
-      edvsCatalog,
-      [],
-      steps?.map((name) => ({ name, state: "prepared" })),
-      { command: fields ?? payload, copySource, derivedRef: withRefKey && !refKey },
-    );
+    const prepare = async (viewHash?: string) => {
+      if (!withRefKey) bindEditPreview(this.conn.baseUrl, entitySet, { payload, viewHash });
+      const operationId = currentWriteOperationId()!;
+      await this.writeJournal.prepare(
+        operationId,
+        entitySet,
+        payload,
+        requestHash,
+        withRefKey ? (refKey ?? this.writeJournal.creationRef(operationId, entitySet)) : undefined,
+        edvsCatalog,
+        [],
+        steps?.map((name) => ({ name, state: "prepared" })),
+        { command: fields ?? payload, copySource, derivedRef: withRefKey && !refKey },
+        viewHash,
+      );
+      if (!withRefKey && viewHash && !checkingPreview() && this.behavior.legacyEditConfirm !== false)
+        await this.writeJournal.rememberEdit(requestHash, operationId);
+    };
+    if (!stagePreview(id, prepare)) await prepare();
+  }
+
+  legacyEditId(requestHash: string, prepare: () => Promise<string>) {
+    this.assertWritable("PATCH");
+    return this.writeJournal.legacyEditId(requestHash, prepare);
   }
 
   /** План с дочерними operationId. Статус вычисляется по их журналам без повторной отправки. */
@@ -544,16 +559,20 @@ export class ODataClient {
     steps: { name: string; operationId: string }[],
   ) {
     if (this.behavior.readOnly || !this.conn.writable) return;
-    await this.writeJournal.prepare(
-      operationId,
-      entitySet,
-      { steps },
-      requestHash,
-      undefined,
-      undefined,
-      [],
-      steps.map((step) => ({ ...step, state: "prepared" })),
-    );
+    const prepare = (viewHash?: string) =>
+      this.writeJournal.prepare(
+        operationId,
+        entitySet,
+        { steps },
+        requestHash,
+        undefined,
+        undefined,
+        [],
+        steps.map((step) => ({ ...step, state: "prepared" })),
+        undefined,
+        viewHash,
+      );
+    if (!stagePreview(operationId, prepare)) await prepare();
   }
 
   edvsCatalogFor(ref: string) {

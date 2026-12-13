@@ -5,6 +5,9 @@ import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import {
   currentWriteOperationId,
+  checkingPreview,
+  reviewPreview,
+  afterPreviewSaved,
   currentWriteRequestHash,
   fingerprintWriteInput,
   withWriteOperation,
@@ -363,19 +366,25 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         const continuation = explicit ? operation : last?.request === request ? last.operation : undefined;
         const previous = continuation ? pending.get(continuation) : undefined;
         if (continuation && (!previous || previous.request !== request)) {
-          if (a.confirm && last?.request === request && last.operation !== continuation) {
+          if (
+            (a.confirm || checkingPreview()) &&
+            last?.request === request &&
+            last.operation !== continuation
+          ) {
             const fresh = pending.get(last.operation);
             const expired = await conn.client.operationEntry(continuation);
             if (fresh && expired?.state === "prepared" && expired.requestHash === request) {
               // На подтверждение старой карточки отвечаем новым предпросмотром. Журнал
               // проверяет, что заново прочитанные поля совпадают именно с новым UUID.
               const shown = await withWriteOperation(last.operation, request, () =>
-                createOrPreview(
-                  conn,
-                  RECEIPT,
-                  { ...prepared.payload, Date: fresh.documentDate },
-                  false,
-                  notes,
+                reviewPreview(last.operation, true, () =>
+                  createOrPreview(
+                    conn,
+                    RECEIPT,
+                    { ...prepared.payload, Date: fresh.documentDate },
+                    false,
+                    notes,
+                  ),
                 ),
               );
               if (!shown.isError) {
@@ -449,18 +458,20 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
             fields: a.fields ?? {},
             lines: a.lines.map((l) => ({ ...l, quantity: l.quantity ?? 1 })),
           });
-          const firstPayload =
-            legacy && !explicit
-              ? await conn.client.matchesFirstReceiptPreview(operation, receiptRequest)
-              : agreed.firstPayload;
-          remember(operation, {
-            ...agreed,
-            documentDate: prepared.payload.Date,
-            needsPreview: false,
-            firstPayload,
-            previewedById: explicit || agreed.previewedById,
+          await afterPreviewSaved(async () => {
+            const firstPayload =
+              legacy && !explicit
+                ? await conn.client.matchesFirstReceiptPreview(operation, receiptRequest)
+                : agreed.firstPayload;
+            remember(operation, {
+              ...agreed,
+              documentDate: prepared.payload.Date,
+              needsPreview: false,
+              firstPayload,
+              previewedById: explicit || agreed.previewedById,
+            });
+            lastPreview.set(conn, { request, operation });
           });
-          lastPreview.set(conn, { request, operation });
         }
         return result;
       }),

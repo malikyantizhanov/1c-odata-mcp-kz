@@ -1628,8 +1628,29 @@ async function createSubordinate(
   confirm: boolean,
   main?: { ownerSet: string; ownerRef: string; field: string },
 ) {
-  if (!confirm)
-    return createOrPreview(conn, set, payload, false, undefined, { steps: main ? ["makeMain"] : undefined });
+  if (!confirm) {
+    const preview = await createOrPreview(conn, set, payload, false, undefined, {
+      steps: main ? ["makeMain"] : undefined,
+    });
+    if (!main || preview.isError) return preview;
+    const owner = await conn.client.getEntity(
+      main.ownerSet + "(guid'" + main.ownerRef.replace(/[{}']/g, "") + "')?$format=json",
+    );
+    if (owner.DeletionMark)
+      throw new InputError(
+        "Владелец помечен на удаление. Проверьте карточку и выполните новый предпросмотр.",
+      );
+    return ok({
+      ...preview.structuredContent,
+      owner: {
+        ref: owner.Ref_Key,
+        description: owner.Description,
+        dataVersion: owner.DataVersion,
+        field: main.field,
+        currentMain: owner[main.field],
+      },
+    });
+  }
   const created = await conn.client.create<ODataEntity>(set, await withOperationMarker(conn, set, payload));
   const ref = String(created["Ref_Key"] ?? "");
   if (main && ref) {

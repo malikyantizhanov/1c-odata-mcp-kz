@@ -1,3 +1,4 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -100,4 +101,51 @@ function canonicalize(value: unknown): unknown {
     );
   }
   return value;
+}
+
+interface Preview {
+  id: string;
+  checking: boolean;
+  finish?: (viewHash: string) => Promise<void>;
+  afterSave?: () => Promise<void>;
+}
+
+const preview = new AsyncLocalStorage<Preview>();
+
+export function checkingPreview() {
+  return preview.getStore()?.checking === true;
+}
+
+/** Корневую запись сохраняем целиком, когда готовы в том числе проверки, подсказки и предупреждения.
+ * Дочерние команды плана готовятся сразу, чтобы их ссылки попали в последующие шаги. */
+export function stagePreview(id: string, finish: NonNullable<Preview["finish"]>) {
+  const current = preview.getStore();
+  if (!current || id !== current.id) return false;
+  if (current.finish) throw new InputError("В предпросмотре более одной основной команды.");
+  current.finish = AsyncLocalStorage.bind(finish);
+  return true;
+}
+
+export async function afterPreviewSaved(work: () => Promise<void>) {
+  const current = preview.getStore();
+  if (!current) return work();
+  if (!current.checking) current.afterSave = work;
+}
+
+export async function reviewPreview(id: string, checking: boolean, build: () => Promise<CallToolResult>) {
+  const capture: Preview = { id, checking };
+  return preview.run(capture, async () => {
+    const result = await build();
+    if (result.isError) return result;
+    if (!capture.finish || !result.structuredContent) {
+      if (checking)
+        throw new InputError("Состав или результат проверок изменился. Нужен новый предпросмотр.");
+      return result;
+    }
+    // operationId назначается обёрткой после построения карточки. Время измерения не часть согласия.
+    const viewHash = fingerprintWriteInput("preview", { ...result.structuredContent, elapsedMs: undefined });
+    await capture.finish(viewHash);
+    await capture.afterSave?.();
+    return result;
+  });
 }

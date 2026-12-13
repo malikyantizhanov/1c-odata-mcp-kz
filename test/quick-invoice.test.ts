@@ -498,12 +498,17 @@ describe("quick_invoice: возможные дубли", () => {
     expect(plan["notes"].join(" ")).toMatch(/Проверка на дубли не выполнена: boom/);
   });
 
-  it("confirm перепроверяет: дубль, появившийся после плана, не блокирует, но виден в ответе", async () => {
+  it("дубль после плана требует нового согласования, затем виден в ответе", async () => {
     const f = fake1C();
     const plan = sc(await f.quick(TRADESPACE));
     expect(plan["possibleDuplicates"]).toEqual([]);
     f.store["Document_СчетНаОплатуПокупателю"]!.push(invoice(id(40), "00000000003"));
-    const out = sc(await f.quick({ ...TRADESPACE, confirm: true, operationId: plan["operationId"] }));
+    const stale = await f.quick({ ...TRADESPACE, confirm: true, operationId: plan["operationId"] });
+    expect(stale.isError).toBe(true);
+    expect(f.posts).toHaveLength(0);
+    const fresh = sc(await f.quick(TRADESPACE));
+    expect(fresh["possibleDuplicates"]).toEqual([expect.objectContaining({ ref: id(40), linesMatch: true })]);
+    const out = sc(await f.quick({ ...TRADESPACE, confirm: true, operationId: fresh["operationId"] }));
     expect(out).toMatchObject({ created: true, invoice: { posted: false } });
     expect(out["possibleDuplicates"]).toEqual([expect.objectContaining({ ref: id(40), linesMatch: true })]);
     expect(out["invoice"].ref).not.toBe(id(40));

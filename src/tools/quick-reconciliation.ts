@@ -743,8 +743,8 @@ export function registerQuickReconciliationTool(server: McpServer, ctx: ServerCo
       guard(QUICK_RECONCILIATION_TOOL, async () => {
         const input = z.object(quickReconciliationInput).parse(args) as QuickInput;
         const conn = ctx.db(input.database);
-        return withGroupStatus(conn, QUICK_RECONCILIATION_TOOL, input, () =>
-          quickReconciliation(conn, input),
+        return withGroupStatus(conn, QUICK_RECONCILIATION_TOOL, input, (current) =>
+          quickReconciliation(conn, current),
         );
       }),
   );

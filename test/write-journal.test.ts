@@ -359,7 +359,7 @@ describe("uuidV1 и назначенный Ref_Key", () => {
     expect(await j.refKeyOf(a)).toBe("11111111-2222-1333-8444-555555555555");
     expect(await j.refKeyOf(b)).toBeUndefined();
     // повторный предпросмотр с тем же id не меняет назначенную ссылку
-    await j.prepare(a, "Catalog_X", { n: 1 }, "h", "99999999-2222-1333-8444-555555555555");
+    await expect(j.prepare(a, "Catalog_X", { n: 1 }, "h", randomUUID())).rejects.toThrow(/предпросмотр/);
     expect(await j.refKeyOf(a)).toBe("11111111-2222-1333-8444-555555555555");
   });
 

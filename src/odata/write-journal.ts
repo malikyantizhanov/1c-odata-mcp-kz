@@ -4,10 +4,11 @@ import {
   type ExpectedFields,
   type OperationStep,
 } from "./write-verification.js";
+import { checkingPreview } from "./write-operation-context.js";
 import { WriteSnapshots } from "./write-snapshot.js";
 import { numericSntNumber } from "./snt-series.js";
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { link, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, join } from "node:path";
 import { InputError } from "../errors.js";
@@ -309,6 +310,10 @@ export class WriteOperationJournal {
         e.sourceHash === sourceHash ||
         e.refKey === ref ||
         e.requestHash === requestHash ||
+        (!knownKey &&
+          !!payload &&
+          !!e.agreedFingerprint &&
+          e.agreedFingerprint === importFingerprint(e.entitySet, payload)) ||
         (payload && e.payloadHash === this.payloadHash(e.entitySet, payload));
       if (!match && e.version === 1 && !knownKey && !e.standardReceipt)
         throw new InputError(
@@ -372,16 +377,16 @@ export class WriteOperationJournal {
     dateFields: string[] = [],
     operationSteps?: OperationStep[],
     snapshot?: { command: ODataEntity; copySource?: string; derivedRef?: boolean },
+    viewHash?: string,
   ): Promise<void> {
     this.validateOperationId(operationId);
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    await this.pruneExpired();
 
     const now = new Date().toISOString();
     const scope = this.scope.getStore();
     const payloadHash = this.payloadHash(entitySet, payload);
     const entry: JournalEntry = {
       version: 2,
+      viewHash,
       operationId,
       database: this.database,
       entitySet,
@@ -394,6 +399,9 @@ export class WriteOperationJournal {
       state: "prepared",
       ...agreedSeries(entitySet, payload),
       ...(edvsCatalog?.length ? { edvsCatalog } : {}),
+      ...(!scope && entitySet === "Document_ПоступлениеТоваровУслуг" && payload.ВидОперации === "Импорт"
+        ? { agreedFingerprint: importFingerprint(entitySet, payload) }
+        : {}),
       ...(!scope && entitySet === "Document_ПоступлениеТоваровУслуг" && payload.ВидОперации !== "Импорт"
         ? { standardReceipt: true as const }
         : {}),
@@ -412,16 +420,71 @@ export class WriteOperationJournal {
           : {}),
     };
 
-    entry.command = await this.snapshots.seal(this.label(entry), snapshot?.command ?? payload);
+    if (!checkingPreview()) {
+      await mkdir(this.directory, { recursive: true, mode: 0o700 });
+      await this.pruneExpired();
+      entry.command = await this.snapshots.seal(this.label(entry), snapshot?.command ?? payload);
+      try {
+        await this.writeNew(this.recordPath(operationId), entry);
+        return;
+      } catch (error) {
+        if (!isNodeError(error, "EEXIST")) throw error;
+      }
+    }
+    const existing = await this.read(operationId);
+    this.assertMatches(existing, entitySet, payload, requestHash);
+    const saved = await this.command(existing);
+    if (existing.copySource !== snapshot?.copySource)
+      throw new InputError("Источник копии изменился. Выполните новый предпросмотр.");
+    if (
+      this.label(existing) !== this.label(entry) ||
+      !saved ||
+      this.payloadHash(entitySet, saved) !== this.payloadHash(entitySet, snapshot?.command ?? payload)
+    )
+      throw new InputError(
+        "Карточка, связанные записи или проверки изменились. Выполните новый предпросмотр.",
+      );
+  }
+
+  // Протокол C не возвращает UUID. Индекс живёт столько же, сколько последняя карточка
+  // с данными аргументами, и указывает на неё также после отправки или перезапуска.
+  private editIndex(requestHash: string) {
+    return join(this.directory, keyHash(["edit", requestHash]) + ".latest");
+  }
+
+  async rememberEdit(requestHash: string, id: string) {
+    const path = this.editIndex(requestHash);
+    const tmp = path + "." + randomUUID() + ".tmp";
+    await writeFile(tmp, id, { mode: 0o600, flag: "wx", flush: true });
+    await rename(tmp, path);
+  }
+
+  private static readonly preparing = new Map<string, Promise<string>>();
+
+  async legacyEditId(requestHash: string, prepare: () => Promise<string>): Promise<string> {
+    const path = this.editIndex(requestHash);
+    const pending = WriteOperationJournal.preparing;
+    const previous = pending.get(path);
+    if (previous) return previous;
+    const select = async () => {
+      let id;
+      try {
+        id = await readFile(path, "utf8");
+      } catch (error) {
+        if (!isNodeError(error, "ENOENT")) throw error;
+        return prepare();
+      }
+      const entry = await this.read(id);
+      if (entry.requestHash !== requestHash || entry.refKey)
+        throw new InputError("Не удалось определить согласованную правку. Передайте operationId.");
+      return id;
+    };
+    const selected = select();
+    pending.set(path, selected);
     try {
-      await this.writeNew(this.recordPath(operationId), entry);
-    } catch (error) {
-      if (!isNodeError(error, "EEXIST")) throw error;
-      const existing = await this.read(operationId);
-      this.assertMatches(existing, entitySet, payload, requestHash);
-      await this.command(existing);
-      if (existing.copySource !== snapshot?.copySource)
-        throw new InputError("Источник копии изменился. Выполните новый предпросмотр.");
+      return await selected;
+    } finally {
+      pending.delete(path);
     }
   }
 
@@ -536,7 +599,7 @@ export class WriteOperationJournal {
           ...(review ? { review } : {}),
           state:
             conflict ??
-            (review?.incomplete || review?.outcome === "incomplete"
+            ((review?.outcome === "applied" && review.incomplete) || review?.outcome === "incomplete"
               ? "incomplete"
               : rejected
                 ? "rejected"
@@ -980,7 +1043,12 @@ export class WriteOperationJournal {
     );
     await Promise.all(
       files.map(async (file) => {
-        if (file.endsWith(".tmp")) {
+        if (file.endsWith(".latest")) {
+          if ((await ageOf(file)) > TERMINAL_RETENTION_MS) {
+            const id = await readFile(join(this.directory, file), "utf8").catch(() => undefined);
+            if (id && !states.has(id)) await remove(file);
+          }
+        } else if (file.endsWith(".tmp")) {
           if ((await ageOf(file)) > STALE_FILE_MS) await remove(file);
         } else if (file.endsWith(".lock")) {
           const state = states.get(file.slice(0, -".lock".length));

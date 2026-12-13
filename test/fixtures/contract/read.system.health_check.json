@@ -18,6 +18,7 @@
     },
     "writeJournal": {
       "writable": true,
+      "snapshotKeyOk": true,
       "uncertainOperations": 0,
       "note": "Журнал в порядке."
     }

@@ -775,7 +775,13 @@ it("утраченный UUID нельзя подтвердить даже по�
     const other = await w.openClient();
     const fresh = await other(w.args);
     expect(fresh.structuredContent).toMatchObject({ payload: { Услуги: [{ ВидУчетаНУ_Key: id(706) }] } });
-    expect((await other({ ...w.args, operationId, confirm: true })).isError).toBe(true);
+    const replacement = await other({ ...w.args, operationId, confirm: true });
+    expect(replacement.isError).toBe(true);
+    expect(replacement.structuredContent).toMatchObject({
+      operationId: fresh.structuredContent!.operationId,
+      payload: fresh.structuredContent!.payload,
+    });
+    expect(JSON.stringify(replacement.content)).toContain(fresh.structuredContent!.operationId);
     expect(w.posts).toHaveLength(0);
     expect(
       (await other({ ...w.args, operationId: fresh.structuredContent!.operationId, confirm: true })).isError,

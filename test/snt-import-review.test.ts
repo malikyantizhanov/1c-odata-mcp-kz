@@ -2487,6 +2487,7 @@ async function asLegacyTimeout(f: Base, operationId: string) {
   expect(entry.state).toBe("outcome_unknown");
   entry.version = 1;
   delete entry.command;
+  delete entry.agreedFingerprint;
   await writeFile(file, JSON.stringify(entry));
 }
 

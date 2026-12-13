@@ -1,7 +1,13 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Connection } from "../context.js";
 import type { JournalEntry } from "../odata/write-journal.js";
 import { WriteReview, type OperationStep, type WriteReport } from "../odata/write-verification.js";
-import { fingerprintWriteInput, newCreateId, withPreviewClock } from "../odata/write-operation-context.js";
+import {
+  fingerprintWriteInput,
+  newCreateId,
+  withPreviewClock,
+  reviewPreview,
+} from "../odata/write-operation-context.js";
 import { UncertainWrite } from "../odata/errors.js";
 import { InputError } from "../errors.js";
 
@@ -87,12 +93,12 @@ export async function groupStatus(
 }
 
 /** Итоговый документ не может скрыть незавершённый договор или номенклатуру. */
-export async function withGroupStatus<T>(
+export async function withGroupStatus<T extends { operationId?: string; confirm: boolean }>(
   conn: Connection,
   name: string,
-  input: { operationId?: string; confirm: boolean },
-  work: () => Promise<T>,
-): Promise<T> {
+  input: T,
+  work: (args: T) => Promise<CallToolResult>,
+): Promise<CallToolResult> {
   if (!input.confirm) {
     if (
       input.operationId &&
@@ -104,18 +110,31 @@ export async function withGroupStatus<T>(
         "Для старого operationId нужен исходный журнал. Сверьте ранее назначенные ссылки.",
       );
     input.operationId ??= newCreateId();
-    return withPreviewClock(input.operationId, work);
+    const id = input.operationId;
+    return withPreviewClock(id, () => reviewPreview(id, false, () => work(input)));
   }
   const { operationId } = input;
-  if (!operationId) return work();
+  if (!operationId) return work(input);
   const group = await conn.client.operationEntry(operationId);
-  if (!group?.operationSteps?.[0]?.operationId) return withPreviewClock(operationId, work);
+  if (!group?.operationSteps?.[0]?.operationId) {
+    if (!conn.client.prepareGroup || conn.behavior.readOnly || !conn.cfg.writable)
+      return withPreviewClock(operationId, () => work(input));
+    throw new InputError(
+      "Документ не подготовлен планом с этим operationId. Проверьте журнал и выполните новый предпросмотр.",
+    );
+  }
   if (group.requestHash !== fingerprintWriteInput(name, input))
     throw new InputError("Параметры отличаются от предпросмотра. Сверьте операцию перед повтором.");
   const prior = await groupStatus(conn, group);
   if (prior.incomplete) throw new WriteReview(prior, { operationId, replayed: true });
   try {
-    return await withPreviewClock(operationId, work);
+    return await withPreviewClock(operationId, async () => {
+      if (prior.status === "prepared") {
+        const checked = await reviewPreview(operationId, true, () => work({ ...input, confirm: false }));
+        if (checked.isError) return checked;
+      }
+      return work(input);
+    });
   } catch (e) {
     const state = await groupStatus(conn, group, false);
     if (!state.incomplete) throw e;

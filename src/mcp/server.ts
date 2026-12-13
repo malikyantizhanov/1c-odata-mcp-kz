@@ -1,3 +1,4 @@
+import { InputError } from "../errors.js";
 import { importFactFields } from "../odata/write-journal.js";
 import { importEntities } from "../tools/import-state.js";
 import { randomUUID } from "node:crypto";
@@ -12,6 +13,7 @@ import {
   fingerprintWriteInput,
   newCreateId,
   withPreviewClock,
+  reviewPreview,
   withEditPreview,
   withWriteOperation,
 } from "../odata/write-operation-context.js";
@@ -195,7 +197,10 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         .describe("UUID из предпросмотра. Передайте его при confirm=true с теми же параметрами."),
     };
     const wrapped = async (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
-      if (name === "write.esf.link_invoice" && args.repost !== true) return cb(args, extra);
+      if (name === "write.esf.link_invoice" && args.repost !== true)
+        return args.operationId
+          ? fail("Параметр repost отличается от согласованного. Выполните новый предпросмотр.")
+          : cb(args, extra);
       const operationId = typeof args.operationId === "string" ? args.operationId : undefined;
       if (args.confirm === true && !operationId) {
         if (LEGACY_CONFIRM_TOOLS.has(name)) {
@@ -203,8 +208,19 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
             const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
             if (conn.behavior.legacyEditConfirm === false)
               return fail("Передайте operationId согласованного предпросмотра.");
-            // Здесь нет снимка пользователя. Сравниваем с чтением непосредственно перед записью.
-            return cb(args, extra);
+            const id = await conn.client.legacyEditId(fingerprintWriteInput(name, args), async () => {
+              const preview = await wrapped({ ...args, confirm: false }, extra);
+              const token = preview.structuredContent?.operationId;
+              if (preview.isError || typeof token !== "string") {
+                const detail = preview.content.find((item) => item.type === "text");
+                throw new InputError(
+                  (detail?.type === "text" ? detail.text + " " : "") +
+                    "Получите новый предпросмотр и передайте operationId.",
+                );
+              }
+              return token;
+            });
+            return wrapped({ ...args, operationId: id }, extra);
           });
         }
         return fail("Сначала выполните dry-run. При confirm=true передайте operationId из его результата.");
@@ -292,7 +308,17 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         if (replay) return replay;
       }
       return withWriteOperation(token, requestHash, async () => {
-        const invoke = () => cb(args, extra);
+        const invoke = () =>
+          guard(name, async () => {
+            if (!args.confirm) return reviewPreview(token, false, () => cb(args, extra));
+            const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
+            const entry = await conn.client.operationEntry?.(token);
+            if (entry?.state === "prepared" || entry?.errorKind === "request_not_forwarded") {
+              const checked = await reviewPreview(token, true, () => cb({ ...args, confirm: false }, extra));
+              if (checked.isError) return checked;
+            }
+            return cb(args, extra);
+          });
         const result = await (isCreateTool
           ? withPreviewClock(token, invoke)
           : args.confirm
@@ -303,7 +329,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
           return result;
         const structuredContent = {
           ...result.structuredContent,
-          operationId: currentWriteOperationId() ?? token,
+          operationId: result.structuredContent.operationId ?? currentWriteOperationId() ?? token,
         };
         if (result.isError) return { ...result, structuredContent };
         const content = result.content.map((item) =>

@@ -6,6 +6,7 @@ import { ODataError } from "../odata/errors.js";
 import { InputError } from "../errors.js";
 import { and, cmp, odataGuid, odataString } from "../odata/query.js";
 import {
+  checkingPreview,
   currentWriteOperationId,
   currentWriteRequestHash,
   fingerprintWriteInput,
@@ -387,6 +388,16 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
             ? { currentPlan: verified.currentPlan, choices: verified.choices }
             : {}),
         },
+      };
+    if (
+      checkingPreview() &&
+      verified.status === "ready" &&
+      fingerprintWriteInput(WRITE, verified.plan as unknown as Row) !==
+        fingerprintWriteInput(WRITE, plan as unknown as Row)
+    )
+      return {
+        ...fail("Стоимость, состав комплектующих или остатки изменились. Подготовьте новую карточку ЭДВС."),
+        structuredContent: { needsNewCard: true, currentPlan: verified.plan },
       };
     const hasCatalogStep = Boolean(plan.catalogChanges?.length);
     if (verified.status === "ready" && verified.plan.basisVersion === plan.basisVersion) plan = verified.plan;

@@ -1056,7 +1056,7 @@ async function finish(
 
 export async function quickSale(conn: Connection, input: QuickSaleInput): Promise<CallToolResult> {
   const args = { ...input };
-  return withGroupStatus(conn, QUICK_SALE_TOOL, args, () => runQuickSale(conn, args));
+  return withGroupStatus(conn, QUICK_SALE_TOOL, args, (current) => runQuickSale(conn, current));
 }
 
 async function runQuickSale(conn: Connection, input: QuickSaleInput): Promise<CallToolResult> {

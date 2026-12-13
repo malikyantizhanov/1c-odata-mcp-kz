@@ -6,7 +6,8 @@ import { InputError } from "../errors.js";
 import { catalogFields } from "../odata/catalog-fields.js";
 import { resolveNames } from "../odata/accounting.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
-import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
+import { linkedRows } from "./esf-links.js";
+import { fetchAll } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
 import { databaseField, dateField, guard, ok, organizationField } from "./_shared.js";
@@ -106,7 +107,7 @@ export function rankCandidates(
     const diffs = subject.dates.flatMap((s) => d.dates.map((x) => Math.abs(x - s)));
     const dateDiff = diffs.length ? Math.min(...diffs) : 0;
     if (dateDiff > opts.windowDays) continue;
-    const contractMatches = !!subject.contract && d.contract === subject.contract;
+    const contractMatches = !!subject.contract && sameRef(d.contract, subject.contract);
     const matchedBy = ["сумма"];
     if (subject.counterparty) matchedBy.push("контрагент");
     if (subject.org && d.org) matchedBy.push("организация");
@@ -125,6 +126,10 @@ export function rankCandidates(
     });
   }
   out.sort((a, b) => b.score - a.score || a.number.localeCompare(b.number));
+  return ranked(subject, out);
+}
+
+function ranked(subject: Subject, out: Candidate[]) {
   const verdict: Verdict = !subject.counterparty
     ? out.length
       ? "no_counterparty"
@@ -234,22 +239,28 @@ const avrCounterparty = (r: Record<string, unknown>): string | undefined =>
     ? String(r["Контрагент"])
     : undefined;
 
-/** Занятые основания: все документы, на которые уже ссылаются ЭАВР (кроме исключённого). */
-async function takenBases(conn: Connection, set: string, except?: string): Promise<Set<string>> {
-  const { rows } = await fetchDuplicateCandidates(
-    conn.client,
+/** Проверяем занятость подходящих ссылок по всей истории, даже при подборе за узкий период. */
+async function freeCandidates(
+  conn: Connection,
+  set: string,
+  field: string,
+  target: string,
+  subject: Subject,
+  docs: Doc[],
+  opts: { windowDays: number; tolerance: number },
+) {
+  const { candidates } = rankCandidates(subject, docs, { ...opts, taken: new Set() });
+  const rows = await linkedRows(
+    conn,
     set,
-    {
-      filter: cmp("DeletionMark", "eq", "false"),
-      select: ["Ref_Key", "ДокументОснование", "ДокументОснование_Type"],
-    },
-    conn.behavior.pageSize,
-    conn.behavior.maxRows,
+    field,
+    target,
+    candidates.map((c) => c.ref),
   );
-  return new Set(
-    rows
-      .filter((r) => !sameRef(r.Ref_Key, except) && avrHasBasis(r))
-      .map((r) => guidOf(String(r["ДокументОснование"]))),
+  const taken = new Set(rows.map((r) => guidOf(String(r[field]))));
+  return ranked(
+    subject,
+    candidates.filter((c) => !taken.has(guidOf(c.ref))),
   );
 }
 
@@ -507,7 +518,6 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
           throw new InputError(
             "У этого ЭАВР основание уже задано — подбор не нужен (read.esf.list_avr покажет его).",
           );
-        const taken = await takenBases(conn, loaded.set);
         const items: Array<Record<string, unknown>> = [];
         const summary = { unique: 0, ambiguous: 0, none: 0, noCounterparty: 0 };
         for (const r of todo) {
@@ -573,7 +583,11 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
                 )
               ).rows
             : [];
-          const { candidates, verdict } = rankCandidates(
+          const { candidates, verdict } = await freeCandidates(
+            conn,
+            loaded.set,
+            "ДокументОснование",
+            basisSet,
             {
               org: isRef(r["Организация_Key"]) ? String(r["Организация_Key"]) : undefined,
               counterparty,
@@ -582,7 +596,7 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
               dates,
             },
             docRows.map((d) => toDoc(d, "ДоговорКонтрагента_Key", [])),
-            { windowDays, tolerance, taken },
+            { windowDays, tolerance },
           );
           if (verdict === "unique") summary.unique++;
           else if (verdict === "ambiguous") summary.ambiguous++;
@@ -683,48 +697,29 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
           "СчетФактура",
           "СчетФактура_Type",
         ];
-        const rows = esfRef
-          ? [await conn.client.getEntity(`${set}(guid'${guidOf(esfRef)}')${buildQuery({ select })}`)]
-          : (
-              await fetchDuplicateCandidates(
-                conn.client,
-                set,
-                {
-                  filter: and(
-                    cmp("DeletionMark", "eq", "false"),
-                    org ? cmp("Организация_Key", "eq", odataGuid(org)) : undefined,
-                    from ? cmp("Date", "ge", `datetime'${from}T00:00:00'`) : undefined,
-                    to ? cmp("Date", "le", `datetime'${to}T23:59:59'`) : undefined,
-                  ),
-                  select,
-                  orderby: "Date desc",
-                },
-                conn.behavior.pageSize,
-                conn.behavior.maxRows,
-              )
-            ).rows;
+        const { rows, truncated } = esfRef
+          ? {
+              truncated: false,
+              rows: [await conn.client.getEntity(`${set}(guid'${guidOf(esfRef)}')${buildQuery({ select })}`)],
+            }
+          : await fetchAll(
+              conn.client,
+              set,
+              {
+                filter: and(
+                  cmp("DeletionMark", "eq", "false"),
+                  org ? cmp("Организация_Key", "eq", odataGuid(org)) : undefined,
+                  from ? cmp("Date", "ge", `datetime'${from}T00:00:00'`) : undefined,
+                  to ? cmp("Date", "le", `datetime'${to}T23:59:59'`) : undefined,
+                ),
+                select,
+                orderby: "Date desc",
+              },
+              conn.behavior.pageSize,
+              conn.behavior.maxRows,
+            );
         const linked = (r: Record<string, unknown>) =>
           isRef(r["СчетФактура"]) && typeOf(r["СчетФактура_Type"]) !== "Undefined";
-        const takenByType = new Map<string, Set<string>>();
-        const all = esfRef
-          ? (
-              await fetchDuplicateCandidates(
-                conn.client,
-                set,
-                {
-                  filter: cmp("DeletionMark", "eq", "false"),
-                  select: ["Ref_Key", "СчетФактура", "СчетФактура_Type"],
-                },
-                conn.behavior.pageSize,
-                conn.behavior.maxRows,
-              )
-            ).rows
-          : rows;
-        for (const r of all.filter(linked)) {
-          const t = typeOf(r["СчетФактура_Type"]);
-          if (!takenByType.has(t)) takenByType.set(t, new Set());
-          if (!sameRef(r.Ref_Key, esfRef)) takenByType.get(t)!.add(guidOf(String(r["СчетФактура"])));
-        }
         const todo = (esfRef ? rows : rows.filter((r) => !linked(r))).slice(0, limit);
         if (esfRef && todo[0] && linked(todo[0]))
           throw new InputError("У этого ЭСФ счёт-фактура уже привязана.");
@@ -800,7 +795,11 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
                 )
               ).rows
             : [];
-          const { candidates, verdict } = rankCandidates(
+          const { candidates, verdict } = await freeCandidates(
+            conn,
+            set,
+            "СчетФактура",
+            invSet,
             {
               org: isRef(r["Организация_Key"]) ? String(r["Организация_Key"]) : undefined,
               counterparty,
@@ -808,7 +807,7 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
               dates,
             },
             docs.map((d) => toDoc(d, "Договор_Key", ["ДатаСовершенияОборотаПоРеализации"])),
-            { windowDays, tolerance, taken: takenByType.get(invSet) ?? new Set() },
+            { windowDays, tolerance },
           );
           if (verdict === "unique") summary.unique++;
           else if (verdict === "ambiguous") summary.ambiguous++;
@@ -836,7 +835,13 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
           });
         }
         annotateBatch(items);
-        return ok({ database: conn.cfg.name, summary, count: items.length, items });
+        return ok({
+          database: conn.cfg.name,
+          summary,
+          count: items.length,
+          items,
+          ...(truncated ? { truncated } : {}),
+        });
       }),
   );
 }

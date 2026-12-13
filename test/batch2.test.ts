@@ -802,6 +802,33 @@ describe("ЭСФ и ЭАВР по основанию", () => {
     expect(f.posts[0]!.set).toBe("Document_ЭСФ");
   });
 
+  it("поиск СФ и создание черновиков проверяют основание за первой тысячей документов", async () => {
+    const other = Array.from({ length: 1001 }, (_, i) => ({ Ref_Key: id(4000 + i), DeletionMark: false }));
+    const f = esfMake({
+      Document_СчетФактураВыданный: [...other, inv()],
+      Document_ЭСФ: [...other],
+      Document_ЭлектронныйАктВыполненныхРабот: [...other],
+    });
+    for (const tool of ["write.esf.create_draft", "write.avr.create_draft"]) {
+      const pre = await f.call(tool, { basisRef: SALE });
+      expect(pre.isError, text(pre)).toBeFalsy();
+    }
+    f.store.Document_ЭСФ!.push({
+      Ref_Key: id(7000),
+      DeletionMark: false,
+      СчетФактура: INV,
+      СчетФактура_Type: "StandardODATA.Document_СчетФактураВыданный",
+    });
+    f.store.Document_ЭлектронныйАктВыполненныхРабот!.push({
+      Ref_Key: id(7001),
+      DeletionMark: false,
+      ДокументОснование: SALE,
+      ДокументОснование_Type: "StandardODATA.Document_РеализацияТоваровУслуг",
+    });
+    expect(text(await f.call("write.esf.create_draft", { basisRef: SALE }))).toContain("уже есть ЭСФ");
+    expect(text(await f.call("write.avr.create_draft", { basisRef: SALE }))).toContain("уже есть ЭАВР");
+  });
+
   it("ЭСФ по реализации находит её счёт-фактуру; дубль — отказ; бумажная / не обычная — отказ", async () => {
     const f = esfMake();
     const r = await f.call("write.esf.create_draft", { basisRef: SALE });

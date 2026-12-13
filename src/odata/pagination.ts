@@ -1,7 +1,7 @@
 import { guidOf } from "./guid.js";
 import { InputError } from "../errors.js";
 import type { ODataClient } from "./client.js";
-import { and, buildQuery, cmp, odataGuid, or, type QueryOptions } from "./query.js";
+import { and, buildQuery, cmp, odataGuid, odataString, or, type QueryOptions } from "./query.js";
 import type { ODataEntity } from "../types/odata.js";
 
 /**
@@ -24,6 +24,8 @@ export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
   keys: Iterable<string | null | undefined>,
   opts: {
     field?: string;
+    /** Вид ссылки для составного поля 1С (без префикса StandardODATA). */
+    referenceType?: string;
     select?: string[];
     filter?: string | undefined;
     pageSize?: number;
@@ -46,7 +48,19 @@ export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
       client,
       entitySet,
       {
-        filter: and(or(...part.map((k) => cmp(field, "eq", odataGuid(k)))), opts.filter),
+        filter: and(
+          or(
+            ...part.map((k) => {
+              const key = odataGuid(k);
+              return cmp(
+                field,
+                "eq",
+                opts.referenceType ? "cast(" + key + ", " + odataString(opts.referenceType) + ")" : key,
+              );
+            }),
+          ),
+          opts.filter,
+        ),
         ...(opts.select ? { select: opts.select } : {}),
       },
       opts.pageSize ?? 50,

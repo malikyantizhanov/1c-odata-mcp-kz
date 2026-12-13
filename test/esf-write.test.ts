@@ -142,6 +142,88 @@ const link = async (f: ReturnType<typeof make>, args: Row = {}) => {
 const setBasis = (f: ReturnType<typeof make>, args: Row = {}) =>
   f.call("write.avr.set_basis", { avrRef: AVR, basisRef: BASIS, ...args });
 
+describe("Отбор занятых ссылок при большой истории ЭСФ и ЭАВР", () => {
+  const act = "Document_ЭлектронныйАктВыполненныхРабот";
+  const esf = "Document_ЭСФ";
+  const activeAct = "InformationRegister_АктуальныеЭАВР";
+  const activeEsf = "InformationRegister_АктуальныеЭСФ";
+  const primary = "InformationRegister_АктуальныеЭСФПоПервичнымДокументам";
+  const linked = (set: string, ref: string, occupied: boolean): Row => {
+    const basis = occupied ? BASIS : BASIS2;
+    const invoice = occupied ? INV : INV2;
+    const other = { Ref_Key: ref, Date: "2025-01-05T00:00:00" };
+    if (set === act) return avrRow({ ...other, ДокументОснование: basis, ДокументОснование_Type: T_BASIS });
+    if (set === esf) return esfRow({ ...other, СчетФактура: invoice, СчетФактура_Type: T_INV });
+    if (set === activeAct)
+      return { ЭАВР_Key: ref, ПервичныеДокументыЭАВР: basis, ПервичныеДокументыЭАВР_Type: T_BASIS };
+    return { ЭСФ_Key: ref, СчетФактура: invoice, ...(set === primary ? {} : { СчетФактура_Type: T_INV }) };
+  };
+  function fill(f: ReturnType<typeof make>, set: string) {
+    for (let i = 0; i < 1001; i++) f.store[set]!.push(linked(set, id(3000 + i), false));
+  }
+
+  it.each(["акт", "ЭСФ", "проведённый ЭСФ", "черновик с repost"])(
+    "%s можно привязать при 1001 посторонней ссылке в каждом наборе",
+    async (mode) => {
+      const f = make();
+      f.conn.behavior.legacyEditConfirm = false;
+      const avr = mode === "акт";
+      const posted = mode === "проведённый ЭСФ";
+      const row = f.store[avr ? act : esf]![0]!;
+      Object.assign(row, { Posted: posted, DataVersion: "AAAAAAAAAAA=" });
+      for (const set of avr ? [act, activeAct] : [esf, activeEsf, primary]) fill(f, set);
+      const tool = avr ? "write.avr.set_basis" : "write.esf.link_invoice";
+      const args = avr
+        ? { avrRef: AVR, basisRef: BASIS, contractFromBasis: true }
+        : { esfRef: ESF, invoiceRef: INV, contractFromInvoice: true, repost: mode !== "ЭСФ" };
+      const preview = await f.call(tool, args);
+      expect(preview.isError, text(preview)).toBeFalsy();
+      const operationId = preview.structuredContent?.operationId;
+      const button = { ...args, confirm: true, operationId };
+      const result = await f.call(tool, button);
+      expect(result.structuredContent?.verified, text(result)).toBe(true);
+      expect((await f.call("write.operation.status", { operationId })).structuredContent?.status).toBe(
+        "succeeded",
+      );
+      expect((await f.call(tool, button)).structuredContent?.replayed).toBe(true);
+      expect(f.patches).toHaveLength(1);
+      expect(f.actions).toHaveLength(posted ? 2 : 0);
+      expect(row.Posted).toBe(posted);
+      expect(row[avr ? "Договор_Key" : "ДоговорПоставки_Key"]).toBe(CTR);
+    },
+  );
+
+  it.each([act, esf, activeAct, activeEsf, primary])(
+    "дубль в %s за первой тысячей и в другом году останавливает подтверждение",
+    async (set) => {
+      const f = make();
+      const run = set === act || set === activeAct ? setBasis : link;
+      const preview = await run(f);
+      expect(preview.isError, text(preview)).toBeFalsy();
+      fill(f, set);
+      f.store[set]!.push(linked(set, id(5000), true));
+      const result = await run(f, { confirm: true, operationId: preview.structuredContent?.operationId });
+      expect(result.isError).toBe(true);
+      expect(f.actions).toHaveLength(0);
+      expect(f.patches).toHaveLength(0);
+      expect(text(await run(f))).toContain("Дубль не создаём");
+    },
+  );
+
+  it.each([act, esf])("подбор по %s учитывает ссылку за пределами периода", async (set) => {
+    const f = make();
+    const avr = set === act;
+    const name = avr ? "read.esf.find_avr_basis" : "read.esf.find_esf_invoice";
+    fill(f, set);
+    const args = avr ? { avrRef: AVR } : { esfRef: ESF };
+    const free = await f.call(name, args);
+    expect(free.structuredContent?.summary, text(free)).toMatchObject({ unique: 1 });
+    f.store[set]!.push(linked(set, id(5000), true));
+    const taken = await f.call(name, args);
+    expect(taken.structuredContent?.summary, text(taken)).toMatchObject({ none: 1 });
+  });
+});
+
 it.each(["Document_ЭСФ", "InformationRegister_АктуальныеЭСФ"])(
   "не продолжает привязку при обрезанной проверке дублей в %s",
   async (set) => {
@@ -150,7 +232,8 @@ it.each(["Document_ЭСФ", "InformationRegister_АктуальныеЭСФ"])(
     const operationId = preview.structuredContent?.operationId;
     expect(operationId).toBeTruthy();
     f.conn.behavior.maxRows = 1;
-    f.store[set]!.push(esfRow({ Ref_Key: ESF2 }), esfRow({ Ref_Key: id(306) }));
+    for (const ref of [ESF2, id(306)])
+      f.store[set]!.push(esfRow({ Ref_Key: ref, ЭСФ_Key: ref, СчетФактура: INV, СчетФактура_Type: T_INV }));
     const result = await link(f, { confirm: true, operationId });
     expect(result.isError).toBe(true);
     expect(text(result)).toContain("Проверка дублей неполная");

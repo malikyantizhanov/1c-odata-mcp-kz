@@ -7,7 +7,8 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll, fetchDuplicateCandidates, IncompleteDuplicateCheck } from "../odata/pagination.js";
+import { linkedRows } from "./esf-links.js";
+import { fetchAll, IncompleteDuplicateCheck } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { databaseField, fail, guard, ok } from "./_shared.js";
@@ -147,29 +148,6 @@ async function registerRows(
   if (!(await conn.available()).has(set))
     throw new ODataError({ kind: "not_found", message: `${set} не опубликован` });
   const { rows } = await fetchAll(conn.client, set, { ...(filter ? { filter } : {}), select }, 50, 200);
-  return rows;
-}
-
-/**
- * Полный просмотр набора с отбором на стороне MCP: 1С не умеет отбирать по полям составного типа
- * (СчетФактура, ДокументОснование, ПервичныеДокументыЭАВР) — фильтр молча возвращает пусто, поэтому дубль
- * ищем сами. Неполная проверка останавливает запись в том числе для доступных регистров.
- */
-async function scanAll(
-  conn: Connection,
-  set: string,
-  filter: string | undefined,
-  select: string[],
-): Promise<Row[]> {
-  if (!(await conn.available()).has(set))
-    throw new ODataError({ kind: "not_found", message: `${set} не опубликован` });
-  const { rows } = await fetchDuplicateCandidates(
-    conn.client,
-    set,
-    { ...(filter ? { filter } : {}), select },
-    conn.behavior.pageSize,
-    conn.behavior.maxRows,
-  );
   return rows;
 }
 
@@ -659,30 +637,27 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
 
         // Дубль: основание уже занято другим ЭАВР.
         const taken = new Set<string>();
-        const dupDocs = await scanAll(conn, set, cmp("DeletionMark", "eq", "false"), [
-          "Ref_Key",
-          "Number",
-          "Date",
+        const dupDocs = await linkedRows(
+          conn,
+          set,
           "ДокументОснование",
-          "ДокументОснование_Type",
-        ]);
+          basisSet,
+          [basisRef],
+          ["Ref_Key", "Number", "Date"],
+        );
         for (const d of dupDocs)
-          if (
-            !sameValue(d["Ref_Key"], avrRef) &&
-            sameValue(d["ДокументОснование"], basisRef) &&
-            typeOf(d["ДокументОснование_Type"]) === basisSet
-          )
-            taken.add(`ЭАВР ${docLabel(d, false)}`);
+          if (!sameValue(d["Ref_Key"], avrRef)) taken.add(`ЭАВР ${docLabel(d, false)}`);
         await readOptional(
           "АктуальныеЭАВР",
           async () => {
-            const rows = (
-              await scanAll(conn, REG_AVR_ACTUAL, undefined, [
-                "ПервичныеДокументыЭАВР",
-                "ПервичныеДокументыЭАВР_Type",
-                "ЭАВР_Key",
-              ])
-            ).filter((r) => sameValue(r["ПервичныеДокументыЭАВР"], basisRef));
+            const rows = await linkedRows(
+              conn,
+              REG_AVR_ACTUAL,
+              "ПервичныеДокументыЭАВР",
+              basisSet,
+              [basisRef],
+              ["ЭАВР_Key"],
+            );
             for (const r of rows)
               if (!sameValue(r["ЭАВР_Key"], avrRef))
                 taken.add(`ЭАВР ${String(r["ЭАВР_Key"])} (регистр АктуальныеЭАВР)`);
@@ -991,26 +966,26 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
 
         // Дубль: СФ уже привязана к другому ЭСФ.
         const takenBy = new Set<string>();
-        const dup = await scanAll(conn, set, cmp("DeletionMark", "eq", "false"), [
-          "Ref_Key",
-          "Number",
-          "Date",
+        const dup = await linkedRows(
+          conn,
+          set,
           "СчетФактура",
-          "СчетФактура_Type",
-        ]);
-        for (const d of dup)
-          if (
-            !sameValue(d["Ref_Key"], esfRef) &&
-            sameValue(d["СчетФактура"], invoiceRef) &&
-            typeOf(d["СчетФактура_Type"]) === invSet
-          )
-            takenBy.add(`ЭСФ ${docLabel(d, false)}`);
+          invSet,
+          [invoiceRef],
+          ["Ref_Key", "Number", "Date"],
+        );
+        for (const d of dup) if (!sameValue(d["Ref_Key"], esfRef)) takenBy.add(`ЭСФ ${docLabel(d, false)}`);
         await readOptional(
           "АктуальныеЭСФ",
           async () => {
-            const rows = (
-              await scanAll(conn, REG_ESF_ACTUAL, undefined, ["СчетФактура", "СчетФактура_Type", "ЭСФ_Key"])
-            ).filter((r) => sameValue(r["СчетФактура"], invoiceRef));
+            const rows = await linkedRows(
+              conn,
+              REG_ESF_ACTUAL,
+              "СчетФактура",
+              invSet,
+              [invoiceRef],
+              ["ЭСФ_Key"],
+            );
             for (const r of rows)
               if (!sameValue(r["ЭСФ_Key"], esfRef))
                 takenBy.add(`ЭСФ ${String(r["ЭСФ_Key"])} (регистр АктуальныеЭСФ)`);
@@ -1021,9 +996,14 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         await readOptional(
           "АктуальныеЭСФПоПервичнымДокументам",
           async () => {
-            const rows = (
-              await scanAll(conn, REG_ESF_BY_PRIMARY, undefined, ["ЭСФ_Key", "СчетФактура"])
-            ).filter((r) => sameValue(r["СчетФактура"], invoiceRef));
+            const rows = await linkedRows(
+              conn,
+              REG_ESF_BY_PRIMARY,
+              "СчетФактура",
+              invSet,
+              [invoiceRef],
+              ["ЭСФ_Key"],
+            );
             for (const r of rows)
               if (!sameValue(r["ЭСФ_Key"], esfRef))
                 takenBy.add(`ЭСФ ${String(r["ЭСФ_Key"])} (регистр по первичным документам)`);

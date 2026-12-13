@@ -1,12 +1,13 @@
-import { guidOf, sameRef as same } from "../odata/guid.js";
+import { guidOf } from "../odata/guid.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
+import { linkedRows } from "./esf-links.js";
+import { fetchAll } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { buildQuery, cmp } from "../odata/query.js";
+import { buildQuery } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, dateField, guard } from "./_shared.js";
@@ -234,17 +235,6 @@ async function documentLines(
 
 const docText = (label: string, r: ODataEntity) => `${label} № ${num(r)} от ${day(r["Date"])}`;
 
-async function scanDocs(conn: Connection, set: string, select: string[]) {
-  const { rows } = await fetchDuplicateCandidates(
-    conn.client,
-    set,
-    { filter: cmp("DeletionMark", "eq", "false"), select },
-    conn.behavior.pageSize,
-    conn.behavior.maxRows,
-  );
-  return rows;
-}
-
 export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "write.esf.create_draft",
@@ -293,16 +283,13 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
           if (!available.has(SALE)) throw new InputError(`Счёт-фактура выданный ${basisRef} не найден.`);
           const sale = await getOptional(conn, SALE, basisRef, ["Ref_Key", "Number", "Date"]);
           if (!sale) throw new InputError(`${basisRef}: не найден ни счёт-фактура выданный, ни реализация.`);
-          const invs = (
-            await scanDocs(conn, invSet, [
-              "Ref_Key",
-              "Number",
-              "Date",
-              "ДокументОснование",
-              "ДокументОснование_Type",
-            ])
-          ).filter(
-            (r) => same(r["ДокументОснование"], basisRef) && typeOf(r["ДокументОснование_Type"]) === SALE,
+          const invs = await linkedRows(
+            conn,
+            invSet,
+            "ДокументОснование",
+            SALE,
+            [basisRef],
+            ["Ref_Key", "Number", "Date"],
           );
           if (invs.length === 0)
             throw new InputError(
@@ -338,17 +325,14 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
         if (!cp) refuse.push("В счёте-фактуре не указан контрагент (покупатель).");
 
         // Дубль: ЭСФ по этой СФ уже есть.
-        const dups = (
-          await scanDocs(conn, set, [
-            "Ref_Key",
-            "Number",
-            "Date",
-            "СчетФактура",
-            "СчетФактура_Type",
-            "Статус",
-            "Вид",
-          ])
-        ).filter((r) => same(r["СчетФактура"], invRef) && typeOf(r["СчетФактура_Type"]) === INVOICE_OUT);
+        const dups = await linkedRows(
+          conn,
+          set,
+          "СчетФактура",
+          INVOICE_OUT,
+          [invRef],
+          ["Ref_Key", "Number", "Date", "Статус", "Вид"],
+        );
         if (dups.length)
           refuse.push(
             `По счёту-фактуре уже есть ЭСФ: ${dups.map((r) => `${docText("ЭСФ", r)} (${str(r["Статус"]) || "без статуса"}, Ref_Key ${String(r["Ref_Key"])})`).join("; ")}. Дубль не создаём.`,
@@ -552,18 +536,13 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
         const lines = await documentLines(conn, services, includesVat, warnings);
         if (!lines.length) refuse.push("В реализации нет строк услуг — ЭАВР не из чего заполнить.");
 
-        const dups = (
-          await scanDocs(conn, set, [
-            "Ref_Key",
-            "Number",
-            "Date",
-            "ДокументОснование",
-            "ДокументОснование_Type",
-            "Статус",
-            "Направление",
-          ])
-        ).filter(
-          (r) => same(r["ДокументОснование"], basisRef) && typeOf(r["ДокументОснование_Type"]) === SALE,
+        const dups = await linkedRows(
+          conn,
+          set,
+          "ДокументОснование",
+          SALE,
+          [basisRef],
+          ["Ref_Key", "Number", "Date", "Статус", "Направление"],
         );
         if (dups.length)
           refuse.push(

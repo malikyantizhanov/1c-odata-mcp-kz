@@ -44,7 +44,13 @@ import {
 } from "../tools/import-state.js";
 import { InputError } from "../errors.js";
 import { uuidV1 } from "./uuid-v1.js";
-import { expectedFields, verifiedWrite, WriteReview, type WriteReport } from "./write-verification.js";
+import {
+  expectedFields,
+  verifyCreated,
+  verifiedWrite,
+  WriteReview,
+  type WriteReport,
+} from "./write-verification.js";
 import { safeFetch } from "./safe-fetch.js";
 
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
@@ -296,6 +302,7 @@ export class ODataClient {
             throw new UnconfirmedCreate(entitySet, refKey, error);
           throw error;
         }
+        verifyCreated(entitySet, refKey, command, saved);
         noteReconciliation();
         return { ...saved, _create_reconciled: true };
       }
@@ -336,6 +343,7 @@ export class ODataClient {
             if (retryRefKey) {
               const actual = await this.readAssigned(entitySet, refKey);
               if (actual) {
+                verifyCreated(entitySet, refKey, command, actual);
                 noteReconciliation();
                 return { ...actual, _create_reconciled: true, _operation_replayed: true };
               }
@@ -396,6 +404,31 @@ export class ODataClient {
     }
     // Прямой вызов клиента вне MCP. Между вызовами ключ может сохранить только вызывающая сторона.
     return send(payload.Ref_Key || uuidV1(), payload) as Promise<T>;
+  }
+
+  /** Повторная сверка после обрыва или перезапуска. Ошибка чтения не означает отказ в записи. */
+  async checkAssigned(entry: JournalEntry, actual: ODataEntity) {
+    if (!entry.refKey) return;
+    try {
+      const command = await this.writeJournal.command(entry);
+      if (!command) {
+        // У старого случайного ключа ровно один владелец. Детерминированный ключ
+        // мог быть подготовлен в другом журнале с другими реквизитами.
+        if (entry.refKey !== this.writeJournal.creationRef(entry.operationId, entry.entitySet)) return;
+        throw new WriteReview({
+          outcome: "outcome_unknown",
+          entitySet: entry.entitySet,
+          ref: entry.refKey,
+          problem: "В старом журнале нет снимка для проверки найденного объекта. Сверьте его реквизиты в 1С.",
+        });
+      }
+      verifyCreated(entry.entitySet, entry.refKey, command, actual);
+    } catch (error) {
+      if (error instanceof InputError) throw new UncertainWrite(entry.operationId, error.message, error);
+      if (!(error instanceof WriteReview)) throw error;
+      await this.recordReview(entry.operationId, error.report);
+      throw new WriteReview(error.report, { operationId: entry.operationId, status: error.report.outcome });
+    }
   }
 
   async copyCommand(source: string): Promise<ODataEntity> {
@@ -907,6 +940,7 @@ export class ODataClient {
           ? this.writeJournal.settled(operationId, requestHash, entry)
           : undefined;
       }
+      await this.checkAssigned(entry, actual);
       await this.reconcileOperation(operationId, actual);
       const partial = pendingSteps(entry, actual.Ref_Key);
       if (partial) throw new WriteReview(partial, { operationId, replayed: true });

@@ -1762,7 +1762,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       description:
         "Проверяет запись по operationId предпросмотра без повторной отправки. Создание сверяет по Ref_Key, " +
         "правку по версии и ожидаемым полям, составную операцию по шагам. Числа строк для сверки недостаточно. " +
-        "При applied_with_conflict, outcome_unknown, incomplete или versionCheck=unavailable остановитесь " +
+        "При applied_with_conflict, creation_conflict, outcome_unknown, incomplete или versionCheck=unavailable остановитесь " +
         "и сверьте состояние в 1С. Сохраните исходный operationId.",
       inputSchema: {
         database: databaseField,
@@ -1805,6 +1805,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           return ok({ ...common, ...partial, status: "incomplete" });
         if (
           entry.state === "applied_with_conflict" ||
+          entry.state === "creation_conflict" ||
           entry.state === "incomplete" ||
           (entry.review && !entry.check?.fields)
         )
@@ -1829,7 +1830,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           !!entry.refKey &&
           !entry.check &&
           Object.values(importEntities).includes(entry.entitySet) &&
-          (entry.importKey || entry.agreedSnt || entry.state !== "succeeded");
+          (entry.importKey ||
+            entry.importClaim ||
+            entry.agreedSnt ||
+            (!entry.command &&
+              !entry.standardReceipt &&
+              entry.refKey[14] !== "8" &&
+              entry.state !== "succeeded"));
         if (importCreate && ["succeeded", "executing", "outcome_unknown"].includes(entry.state)) {
           const outcome = await conn.client.readImportOutcome(entry);
           if (!outcome)
@@ -1923,9 +1930,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (entry.refKey) {
           let found: ODataEntity | undefined;
           try {
-            const select = Object.values(importEntities).includes(entry.entitySet) ? "" : "&$select=Ref_Key";
             found = await conn.client.getEntity(
-              entry.entitySet + "(guid'" + entry.refKey + "')?$format=json" + select,
+              entry.entitySet + "(guid'" + entry.refKey + "')?$format=json",
             );
           } catch (e) {
             if (!(e instanceof ODataError && e.kind === "not_found"))
@@ -1938,6 +1944,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               });
           }
           if (found && String(found.Ref_Key).toLowerCase() === entry.refKey.toLowerCase()) {
+            if (entry.command || entry.refKey[14] === "8") await conn.client.checkAssigned(entry, found);
             await conn.client.reconcileOperation(operationId, found);
             const remaining = pendingSteps(entry, found.Ref_Key);
             if (remaining) return ok({ ...common, ...remaining, status: "incomplete" });

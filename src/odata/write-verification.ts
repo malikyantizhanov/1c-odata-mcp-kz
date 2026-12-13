@@ -20,13 +20,13 @@ function counter(value: unknown): bigint | undefined {
   return bytes.length === 8 && bytes.toString("base64") === value ? bytes.readBigUInt64BE() : undefined;
 }
 
-// Сверка должна переживать перезапуск, но значения полей и строки документов в журнал не пишем.
+// Для проверки после перезапуска достаточно отпечатков полей. Снимок команды хранится отдельно.
 export interface ExpectedFields {
   [name: string]: string | ExpectedFields[];
 }
 
 function digest(value: unknown) {
-  const text = String(value);
+  const text = value !== null && typeof value === "object" ? JSON.stringify(value) : String(value);
   const normalized = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(text) ? text.toLowerCase() : text;
   return createHash("sha256")
     .update(JSON.stringify(value == null ? null : normalized))
@@ -52,7 +52,9 @@ function differences(expected: ExpectedFields, actual: Row, prefix = ""): string
       if (!Array.isArray(got) || value.length !== got.length) changed.push(key);
       if (Array.isArray(got))
         value.forEach((row, i) => {
-          if (got[i]) changed.push(...differences(row, got[i], key + "[" + (i + 1) + "]."));
+          const path = key + "[" + (i + 1) + "]";
+          if (!got[i] || typeof got[i] !== "object") changed.push(path);
+          else changed.push(...differences(row, got[i], path + "."));
         });
     } else if (!Object.hasOwn(actual, name) || digest(got) !== value) changed.push(key);
   }
@@ -67,6 +69,7 @@ export interface OperationStep {
     | "succeeded"
     | "rejected"
     | "applied_with_conflict"
+    | "creation_conflict"
     | "outcome_unknown"
     | "incomplete";
   operationId?: string;
@@ -74,7 +77,7 @@ export interface OperationStep {
 }
 
 export interface WriteReport {
-  outcome?: "applied" | "applied_with_conflict" | "outcome_unknown" | "incomplete";
+  outcome?: "applied" | "applied_with_conflict" | "creation_conflict" | "outcome_unknown" | "incomplete";
   incomplete?: boolean;
   savedRef?: string;
   operationSteps?: OperationStep[];
@@ -100,6 +103,22 @@ export class WriteReview extends Error {
   ) {
     super(report.problem);
   }
+}
+
+/** В ответе GET допустимы вычисленные поля 1С, но должны совпадать все переданные значения. */
+export function verifyCreated(entitySet: string, ref: string, command: Row, actual: Row) {
+  const expected = expectedFields({ ...command, Ref_Key: ref });
+  const changed = differences(expected, actual);
+  if (actual.DeletionMark === true && !changed.includes("DeletionMark")) changed.push("DeletionMark");
+  if (changed.length)
+    throw new WriteReview({
+      outcome: "creation_conflict",
+      entitySet,
+      ref,
+      differingFields: changed,
+      problem:
+        "По назначенной ссылке найден объект с другими реквизитами. Зависимые записи остановлены. Сверьте объект в 1С.",
+    });
 }
 
 /** Оставляем в ответе инструмента карточку и реквизиты уже выполненных шагов. */

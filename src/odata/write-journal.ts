@@ -465,17 +465,13 @@ export class WriteOperationJournal {
         }
         const rejected = !retryRefKey && isDefinitiveRejection(cause);
         const review = cause instanceof WriteReview ? cause.report : undefined;
-        const conflict = review?.outcome === "applied_with_conflict";
+        const conflict = reviewConflict(review);
         const failed: JournalEntry = {
           ...entry,
           ...(review ? { review } : {}),
-          state: conflict
-            ? "applied_with_conflict"
-            : review?.outcome === "incomplete"
-              ? "incomplete"
-              : rejected
-                ? "rejected"
-                : "outcome_unknown",
+          state:
+            conflict ??
+            (review?.outcome === "incomplete" ? "incomplete" : rejected ? "rejected" : "outcome_unknown"),
           updatedAt: new Date().toISOString(),
           ...(cause instanceof ODataError
             ? { errorKind: cause.notForwarded ? "request_not_forwarded" : cause.kind }
@@ -613,16 +609,12 @@ export class WriteOperationJournal {
 
   async recordReview(operationId: string, review: WriteReport) {
     const entry = await this.read(operationId);
-    if (entry.state === "applied_with_conflict") return;
-    const conflict = review.outcome === "applied_with_conflict";
+    if (entry.state === "applied_with_conflict" || entry.state === "creation_conflict") return;
+    const conflict = reviewConflict(review);
     await this.replace({
       ...entry,
       review,
-      state: conflict
-        ? "applied_with_conflict"
-        : review.outcome === "incomplete"
-          ? "incomplete"
-          : "outcome_unknown",
+      state: conflict ?? (review.outcome === "incomplete" ? "incomplete" : "outcome_unknown"),
       updatedAt: new Date().toISOString(),
     });
     if (conflict) WriteOperationJournal.sent.delete(this.namespace + "/" + operationId);
@@ -648,6 +640,7 @@ export class WriteOperationJournal {
     const entry = await this.read(operationId);
     if (
       entry.state === "applied_with_conflict" ||
+      entry.state === "creation_conflict" ||
       (entry.state === "succeeded" && !(edvsCatalogComplete && entry.edvsCatalog))
     )
       return;
@@ -995,6 +988,11 @@ export function pendingSteps(
     operationSteps: entry.operationSteps,
     problem: "Объект сохранён. Выполнены не все согласованные шаги. Сверьте их в 1С.",
   };
+}
+
+function reviewConflict(report?: WriteReport) {
+  const outcome = report?.outcome;
+  return outcome === "creation_conflict" || outcome === "applied_with_conflict" ? outcome : undefined;
 }
 
 export class WriteNotSent extends Error {}

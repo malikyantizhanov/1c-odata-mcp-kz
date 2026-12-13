@@ -80,6 +80,7 @@ export async function guard(toolName: string, fn: () => Promise<CallToolResult>)
         toolName.startsWith("write.") &&
         data &&
         (data.outcome === "applied_with_conflict" ||
+          data.outcome === "creation_conflict" ||
           data.outcome === "outcome_unknown" ||
           data.versionCheck === "unavailable" ||
           data.incomplete === true)

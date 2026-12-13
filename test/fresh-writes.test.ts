@@ -282,6 +282,39 @@ describe("создание по ключу предпросмотра", () => {
     expect(f.posts).toHaveLength(0);
   });
 
+  it("после HTTP 409 без доступного GET отложенная сверка проверяет содержимое", async () => {
+    let key: string | undefined;
+    let online = false;
+    let posts = 0;
+    const { call } = transport((_path, init) => {
+      if (init.method === "POST") {
+        posts++;
+        key = JSON.parse(String(init.body)).Ref_Key;
+        return duplicate("", "", 409);
+      }
+      if (!key) return Response.json({ value: [] });
+      if (!online) throw new TypeError("offline");
+      return Response.json({ Ref_Key: key, IsFolder: true, Description: "Other" });
+    });
+    const tool = "write.entity.create_folder";
+    const args = { entitySet: catalog, name: "Planned" };
+    const operationId = (await call(tool, args)).structuredContent!.operationId;
+    const confirm = () => call(tool, { ...args, operationId, confirm: true });
+    const first = await confirm();
+    expect(first.structuredContent).toMatchObject({ operationId, unknown: true, outcome: "outcome_unknown" });
+    online = true;
+    for (const result of [await call("write.operation.status", { operationId }), await confirm()]) {
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        outcome: "creation_conflict",
+        targetRef: key,
+        differingFields: ["Description"],
+      });
+      expect(result.structuredContent).not.toHaveProperty("ref");
+    }
+    expect(posts).toBe(1);
+  });
+
   it("не выдаёт код -1 за успех без совпадающего объекта", async () => {
     expect(isUniqueViolation(fromHttpStatus(500, "", "unrelated"))).toBe(false);
     const { client } = transport((_path, init) =>

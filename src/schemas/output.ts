@@ -65,7 +65,9 @@ export const odataEntitySchema = z.object({}).passthrough();
 //     mark_for_deletion, post_document) — см. docs плана, все поля optional ───
 
 const writeCheckFields = {
-  outcome: z.enum(["applied", "applied_with_conflict", "outcome_unknown", "incomplete"]).optional(),
+  outcome: z
+    .enum(["applied", "applied_with_conflict", "creation_conflict", "outcome_unknown", "incomplete"])
+    .optional(),
   versionCheck: z.literal("unavailable").optional(),
   dataVersionBefore: z.string().optional(),
   dataVersionAfter: z.string().optional(),
@@ -94,6 +96,7 @@ export const writeReportFields = {
           "rejected",
           "outcome_unknown",
           "applied_with_conflict",
+          "creation_conflict",
           "incomplete",
         ]),
         operationId: z.string().optional(),
@@ -683,6 +686,7 @@ export const operationStatusSchema = z
       "found_reconciled",
       "outcome_unknown",
       "applied_with_conflict",
+      "creation_conflict",
       "incomplete",
       "not_found",
       "not_applied",

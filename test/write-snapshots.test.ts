@@ -1,0 +1,198 @@
+import { randomUUID } from "node:crypto";
+import { readFile, readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { parseConfig } from "../src/config/env.js";
+import { WriteOperationJournal } from "../src/odata/write-journal.js";
+import { fingerprintWriteInput } from "../src/odata/write-operation-context.js";
+import { baseStore, BUYER, fake1C, id, ruStore, RU_SALE_BASE, type Row } from "./support/fake-1c.js";
+
+const issued = "write.sales.create_issued_invoice";
+const set = "Document_СчетФактураВыданный";
+const folder = "write.entity.create_folder";
+const folderSet = "Catalog_Номенклатура";
+const start = Date.parse("2026-11-30T18:59:59.950Z");
+afterEach(() => vi.useRealTimers());
+
+it.each([1, 60])("время шапки и выставления берётся из снимка через %i с, включая полночь", async (delay) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  const f = fake1C({ store: ruStore() });
+  const meta = (await f.conn.getMetadata()).entities.get(set)!;
+  expect(meta.properties).toEqual(
+    expect.arrayContaining(["Date", "ДатаВыставления"].map((name) => ({ name, type: "Edm.DateTime" }))),
+  );
+  if (delay === 60) meta.properties.length = 0;
+  const input = { baseDocumentRef: RU_SALE_BASE, ...(delay === 1 ? { date: "2026-11-02" } : {}) };
+  const preview = await f.call(issued, input);
+  const { operationId, payload } = preview.structuredContent!;
+  const shown = delay === 1 ? "2026-11-02T23:59:59" : "2026-11-30T23:59:59";
+  expect(payload).toMatchObject({ Date: shown, ДатаВыставления: shown });
+  vi.setSystemTime(start + delay * 1000);
+  const worker = fake1C({ store: f.store });
+  worker.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
+  const result = await worker.call(issued, { ...input, operationId, confirm: true });
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+  expect(worker.posts[0]!.body).toEqual({ ...(payload as Row), Ref_Key: result.structuredContent!.ref });
+});
+
+it("договор без заданной даты использует день предпросмотра в Алматы", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  const f = fake1C();
+  const tool = "write.catalog.create_contract";
+  const args = { counterpartyRef: BUYER, kind: "СПокупателем" };
+  const { operationId, payload } = (await f.call(tool, args)).structuredContent!;
+  expect(payload).toMatchObject({ ДатаДоговора: "2026-11-30T00:00:00" });
+  vi.setSystemTime(start + 60_000);
+  const result = await f.call(tool, { ...args, operationId, confirm: true });
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+  expect(f.posts[0]!.body).toMatchObject(payload as Row);
+});
+
+it.each(["version", "delivery", "unchanged"])("источник копии сверяется со снимком %s", async (mode) => {
+  const entitySet = "Document_СчетНаОплатуПокупателю";
+  const source = {
+    Ref_Key: id(201),
+    Posted: false,
+    DataVersion: "AAAAAAAAAAA=",
+    ДатаДоставки: "2026-11-10T11:00:00",
+  };
+  const f = fake1C({ store: { [entitySet]: [source] } });
+  const tool = "write.document.copy_document";
+  const input = { entitySet, ref: source.Ref_Key };
+  const { operationId, payload } = (await f.call(tool, input)).structuredContent!;
+  expect(payload).toMatchObject({ ДатаДоставки: source.ДатаДоставки });
+  if (mode === "version") source.DataVersion = "AAAAAAAAAAE=";
+  if (mode === "delivery") source.ДатаДоставки = "2026-11-10T18:00:00";
+  const r = await f.call(tool, { ...input, operationId, confirm: true });
+  if (mode === "unchanged") {
+    expect(r.isError).toBeFalsy();
+    expect(f.posts[0]!.body).toMatchObject({ ДатаДоставки: "2026-11-10T11:00:00" });
+  } else {
+    expect(r.isError).toBe(true);
+    expect(f.posts).toHaveLength(0);
+  }
+});
+
+it.each(["folder", "bank"])(
+  "совпадение ключа в двух журналах не подтверждает другую команду %s",
+  async (kind) => {
+    const store = baseStore();
+    store.Catalog_Банки![0]!.IsFolder = false;
+    const second = id(970);
+    store.Catalog_Контрагенты!.push({ Ref_Key: second, Description: "Second", DeletionMark: false });
+    const a = fake1C({ store }),
+      b = fake1C({ store });
+    const tool = kind === "folder" ? folder : "write.counterparty.create_bank_account";
+    const first =
+      kind === "folder"
+        ? { entitySet: folderSet, name: "First" }
+        : { ownerRef: BUYER, accountNumber: "TEST-1", bik: store.Catalog_Банки![0]!.БИК, makeMain: false };
+    const other =
+      kind === "folder"
+        ? { entitySet: folderSet, name: "Second" }
+        : { ...first, ownerRef: second, accountNumber: "TEST-2", makeMain: true };
+    const operationId = (await a.call(tool, first)).structuredContent!.operationId;
+    const secondPlan = await b.call(tool, { ...other, operationId });
+    expect(secondPlan.isError).toBeFalsy();
+    const result = await a.call(tool, { ...first, operationId, confirm: true });
+    expect(result.isError).toBeFalsy();
+    const confirm = () => b.call(tool, { ...other, operationId, confirm: true });
+    for (const r of [
+      await confirm(),
+      await confirm(),
+      await b.call("write.operation.status", { operationId }),
+    ]) {
+      expect(r.isError).toBe(true);
+      expect(r.structuredContent).not.toHaveProperty("ref");
+      expect(r.structuredContent).toMatchObject({
+        outcome: "creation_conflict",
+        targetRef: result.structuredContent!.ref,
+        differingFields: expect.arrayContaining([kind === "folder" ? "Description" : "Owner"]),
+      });
+    }
+    expect(b.posts).toHaveLength(0);
+    expect(b.patches).toHaveLength(0);
+    expect(
+      store.Catalog_Контрагенты!.find((r) => r.Ref_Key === second)?.ОсновнойБанковскийСчет_Key,
+    ).toBeUndefined();
+  },
+);
+
+it("потерянный ответ старой версии сверяется только с прежней ссылкой", async () => {
+  const a = fake1C(),
+    b = fake1C({ store: a.store });
+  const j = new WriteOperationJournal(a.conn.behavior.writeJournalDir, a.conn.cfg.name, a.conn.cfg.baseUrl);
+  const operationId = randomUUID(),
+    ref = randomUUID();
+  const args = { entitySet: folderSet, name: "test" };
+  const hash = fingerprintWriteInput(folder, { ...args, confirm: false });
+  const payload = { Description: args.name, IsFolder: true };
+  await j.prepare(operationId, folderSet, payload, hash, ref);
+  await expect(
+    j.execute(operationId, folderSet, payload, hash, async () => {
+      a.store[folderSet]!.push({ ...payload, Ref_Key: ref });
+      throw Error("lost");
+    }),
+  ).rejects.toThrow();
+  for (const confirm of [false, true]) {
+    const attempt = await b.call(folder, { ...args, operationId, confirm });
+    expect(attempt.isError).toBe(true);
+    expect(attempt.structuredContent).toMatchObject({
+      operationId,
+      outcome: "outcome_unknown",
+      unknown: true,
+    });
+  }
+  expect(b.posts).toHaveLength(0);
+  expect((await a.call("write.operation.status", { operationId })).structuredContent).toMatchObject({
+    status: "found_reconciled",
+    ref,
+  });
+  expect(a.store[folderSet]!.filter((r) => r.Ref_Key === ref)).toHaveLength(1);
+});
+
+it("детерминированная ссылка из журнала без снимка требует ручной сверки", async () => {
+  const f = fake1C();
+  const journal = new WriteOperationJournal(
+    f.conn.behavior.writeJournalDir,
+    f.conn.cfg.name,
+    f.conn.cfg.baseUrl,
+  );
+  const operationId = randomUUID();
+  const ref = journal.creationRef(operationId, folderSet);
+  const payload = { Description: "preview", IsFolder: true };
+  await journal.prepare(operationId, folderSet, payload, "old", ref);
+  await expect(
+    journal.execute(operationId, folderSet, payload, "old", async () => {
+      throw Error("lost");
+    }),
+  ).rejects.toThrow();
+  f.store[folderSet]!.push({ ...payload, Description: "different", Ref_Key: ref });
+  for (let i = 0; i < 2; i++) {
+    const result = await f.call("write.operation.status", { operationId });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ operationId, unknown: true, targetRef: ref });
+    expect(result.structuredContent).not.toHaveProperty("ref");
+  }
+});
+
+it("в JSON нет открытой команды, при потере ключа отправки нет", async () => {
+  const f = fake1C();
+  const input = { entitySet: folderSet, name: "private-preview-value" };
+  const operationId = (await f.call(folder, input)).structuredContent!.operationId;
+  const root = f.conn.behavior.writeJournalDir;
+  const dir = join(root, (await readdir(root))[0]!);
+  const raw = await readFile(join(dir, String(operationId) + ".json"), "utf8");
+  expect(raw).not.toContain(input.name);
+  expect(JSON.parse(raw).command).toEqual(expect.any(String));
+  await rm(join(dir, ".snapshot-key"));
+  const result = await f.call(folder, { ...input, operationId, confirm: true });
+  expect(result.isError).toBe(true);
+  expect(f.posts).toHaveLength(0);
+});
+
+it("поддержку старого подтверждения можно отключить в конфигурации", () => {
+  const env = { ODATA_BASE_URL: "https://example.invalid/", ODATA_USERNAME: "test", ODATA_PASSWORD: "test" };
+  expect(parseConfig(env).behavior.legacyEditConfirm).toBe(true);
+  expect(parseConfig({ ...env, ODATA_LEGACY_EDIT_CONFIRM: "false" }).behavior.legacyEditConfirm).toBe(false);
+});

@@ -1742,10 +1742,12 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
             : "Состояние СНТ неизвестно.");
         let writeVersion = entityTag(doc);
         if (!matches(doc)) {
+          let unpostedConfirmed = false;
           try {
             let current = doc;
             if (doc.Posted) {
               const unposted = await conn.client.action<Row | undefined>(path + "/Unpost?$format=json", doc);
+              unpostedConfirmed = unposted?.Posted === false;
               const unpostedVersion = unposted && entityTag(unposted);
               current = await read();
               if (unpostedVersion && entityTag(current) !== unpostedVersion)
@@ -1760,16 +1762,30 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
             const patched = await conn.client.patch(path + "?$format=json", fields, current);
             writeVersion = patched && entityTag(patched);
           } catch (error) {
-            if (error instanceof WriteReview) throw error;
+            if (error instanceof WriteReview) {
+              if (unpostedConfirmed || (doc.Posted && error.report.posted === false))
+                throw new WriteReview(
+                  { ...error.report, incomplete: true, savedRef: a.basisRef },
+                  error.details,
+                );
+              throw error;
+            }
             let state = await read().catch(() => undefined);
+            const locked = error instanceof ODataError && error.status === 412;
+            if (locked && unpostedConfirmed)
+              throw new WriteReview({
+                entitySet: RECEIPT,
+                ref: a.basisRef,
+                outcome: "incomplete",
+                incomplete: true,
+                savedRef: a.basisRef,
+                ...(typeof state?.Posted === "boolean" ? { posted: state.Posted } : {}),
+                problem:
+                  "1С отклонила запись после отмены проведения (HTTP 412). " + statusLine(state, lastSnt),
+              });
             let reason = (error as Error).message;
             let restored = false;
-            if (
-              doc.Posted &&
-              state &&
-              !state.Posted &&
-              !(error instanceof ODataError && error.status === 412)
-            ) {
+            if (doc.Posted && state && !state.Posted && !locked) {
               try {
                 await postVerified(state, true, writeVersion);
                 restored = true;

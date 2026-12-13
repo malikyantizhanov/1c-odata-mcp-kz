@@ -579,6 +579,7 @@ export class WriteOperationJournal {
     if (!step) throw new InputError("Шаг не был согласован в предпросмотре. Сверьте операцию в 1С.");
     step.state = state;
     if (state === "executing") entry.check = check;
+    if (state === "succeeded") step.savedRef = entry.check?.ref ?? entry.result?.Ref_Key;
     if (state === "succeeded" || state === "rejected") entry.check = undefined;
     entry.updatedAt = new Date().toISOString();
     await this.replace(entry);
@@ -936,7 +937,11 @@ export class WriteOperationJournal {
 }
 
 /** Успех основного POST не подтверждает, что завершены зависимые шаги. */
-export function pendingSteps(entry: JournalEntry, savedRef = entry.result?.Ref_Key): WriteReport | undefined {
+export function pendingSteps(
+  entry: JournalEntry,
+  savedRef = entry.result?.Ref_Key ??
+    entry.operationSteps?.find((s) => s.state === "succeeded" && s.savedRef)?.savedRef,
+): WriteReport | undefined {
   if (!savedRef || !entry.operationSteps?.some((s) => s.state !== "succeeded")) return;
   return {
     outcome: "incomplete",

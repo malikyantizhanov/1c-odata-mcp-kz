@@ -1268,7 +1268,11 @@ it.each(["opaque", "412"])("stops the receipt link after %s without a recovery P
   });
   const result = await f.call(LINK, { ...args, confirm: true });
   expect(result.isError).toBe(true);
-  if (mode === "opaque") expect(result.structuredContent?.versionCheck).toBe("unavailable");
+  expect(result.structuredContent).toMatchObject({
+    incomplete: true,
+    savedRef: basisRef,
+    ...(mode === "opaque" ? { versionCheck: "unavailable" } : { outcome: "incomplete", posted: false }),
+  });
   expect(patches).toBe(mode === "opaque" ? 0 : 1);
   expect(f.actions).toEqual([RECEIPT + "/Unpost"]);
 });

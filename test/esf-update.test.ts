@@ -463,6 +463,34 @@ describe("write.esf.update_draft", () => {
     },
   );
 
+  it("между отменой проведения и PATCH статус уже содержит результат Unpost", async () => {
+    const f = make({ esf: [draft({ Posted: true, DataVersion: "AAAAAAAAAAA=" })] });
+    const tool = "write.esf.update_draft";
+    const input = { esfRef: DRAFT, repost: true, assignNumber: true };
+    const operationId = sc(await f.call(tool, input)).operationId;
+    const step = f.conn.client.writeStep.bind(f.conn.client);
+    let between;
+    vi.spyOn(f.conn.client, "writeStep").mockImplementation(async (...args) => {
+      if (args[0] === "PATCH") between = await f.call("write.operation.status", { operationId });
+      return step(...args);
+    });
+    const result = await f.call(tool, { ...input, operationId, confirm: true });
+    expect(between).toMatchObject({
+      isError: true,
+      structuredContent: {
+        status: "incomplete",
+        incomplete: true,
+        savedRef: DRAFT,
+        operationSteps: [
+          { name: "Unpost", state: "succeeded", savedRef: DRAFT },
+          { name: "PATCH", state: "prepared" },
+          { name: "Post", state: "prepared" },
+        ],
+      },
+    });
+    expect(result.isError, text(result)).toBeFalsy();
+  });
+
   it.each(["412", "lost-patch", "lost-post", "opaque"])(
     "сверяет отдельные шаги перепроведения ЭСФ %s",
     async (mode) => {
@@ -501,7 +529,8 @@ describe("write.esf.update_draft", () => {
       } else {
         for (const r of [status, replay]) {
           expect(r.isError).toBe(true);
-          if (mode === "opaque") expect(sc(r)).toMatchObject({ versionCheck: "unavailable" });
+          if (mode === "opaque")
+            expect(sc(r)).toMatchObject({ versionCheck: "unavailable", incomplete: true, savedRef: DRAFT });
           else expect(sc(r)).toMatchObject({ outcome: "incomplete", incomplete: true, savedRef: DRAFT });
         }
         expect(doc.Posted).toBe(false);

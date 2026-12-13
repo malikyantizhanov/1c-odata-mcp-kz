@@ -733,6 +733,7 @@ export class ODataClient {
             ? "outcome_unknown"
             : "rejected";
       const entry = id ? await this.writeJournal.setStep(id, name, state) : undefined;
+      if (name === "Unpost" && review?.report.posted === false) savedRef ??= check?.ref;
       if (!review && !savedRef) throw error;
       const report: WriteReport = {
         ...(review?.report ?? {

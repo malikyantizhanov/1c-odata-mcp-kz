@@ -1781,7 +1781,22 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (entry.operationSteps?.[0]?.operationId)
           return ok({ ...common, ...(await groupStatus(conn, entry)) });
         const partial = pendingSteps(entry);
-        if (entry.state === "succeeded" && partial)
+        // У правки между шагами нет активного запроса для сверки и нет метки создания.
+        const betweenSteps =
+          entry.operationSteps?.length &&
+          !entry.refKey &&
+          !entry.check &&
+          !entry.review &&
+          (entry.state === "executing" || entry.state === "outcome_unknown");
+        if (betweenSteps && !partial)
+          return ok({
+            ...common,
+            status: "outcome_unknown",
+            outcome: "outcome_unknown",
+            operationSteps: entry.operationSteps,
+            problem: "Составная правка ещё не подтверждена. Проверьте статус позже.",
+          });
+        if ((entry.state === "succeeded" || betweenSteps) && partial)
           return ok({ ...common, ...partial, status: "incomplete" });
         if (
           entry.state === "applied_with_conflict" ||
@@ -2395,7 +2410,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         ensurePublished(await conn.available(), entitySet);
         const target = await postTarget(conn, entitySet, ref, number, date);
         const guid = target.guid;
-        const importPath = entitySet + "(guid'" + guid + "')?$format=json";
+        const docPath = `${entitySet}(guid'${guid}')?$format=json`;
         const guardedImport = !!(expectedImport || expectedImportVersion);
         const verifyImport = (receipt: ODataEntity) => {
           if (entitySet !== "Document_ПоступлениеТоваровУслуг" || !post || !expectedImport)
@@ -2412,7 +2427,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 " Нужен новый предпросмотр.",
             );
         };
-        if (guardedImport && !confirm) verifyImport(await conn.client.getEntity(importPath));
+        if (guardedImport && !confirm) verifyImport(await conn.client.getEntity(docPath));
         const action = post ? "Post" : "Unpost";
         const path = `${entitySet}(guid'${guid}')/${action}?$format=json`;
         if (!confirm) {
@@ -2454,8 +2469,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         // Состояние до и после действия: 1С может ответить 2xx, но документ не провести
         // (напр. платёжка без «Оплачено» записывается без проведения). Успех — только по Posted.
-        const docPath = `${entitySet}(guid'${guid}')?$format=json`;
-        const before = await conn.client.getEntity(guardedImport ? importPath : docPath);
+        const before = await conn.client.getEntity(docPath);
         if (guardedImport) verifyImport(before);
         const { response: raw, actual: after } = await verifiedWrite({
           path,
@@ -2463,7 +2477,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           action,
           fields: { Posted: post },
           send: (tag) => conn.client.actionRaw(path, tag),
-          read: () => conn.client.getEntity(guardedImport ? importPath : docPath),
+          read: () => conn.client.getEntity(docPath),
         });
         if (expectedImport && receiptFingerprint(after) !== expectedImport)
           throw new InputError(

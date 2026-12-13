@@ -85,6 +85,53 @@ it("учитывает тип в метаданных даже без суффи
   expect(commandDifferences(set, { Комментарий: zero }, { Комментарий: "" }, meta)).toEqual(["Комментарий"]);
 });
 
+it.each([
+  [zero, ""],
+  ["", null],
+  [null, zero],
+])("сохраняет строковый вариант составного поля %j", (sent, saved) => {
+  const command = (text: string | null) => ({
+    Товары: [{ LineNumber: 1, Значение: text, Значение_Type: "Edm.String" }],
+  });
+  expect(commandDifferences(set, command(sent), command(saved))).toEqual(["Товары[1].Значение"]);
+  expect(() => verifyCreated(set, ref, command(sent), { ...command(saved), Ref_Key: ref })).toThrow();
+  expect(() =>
+    verifyObservation(
+      { DataVersion: "AAAAAAAAAAA=" },
+      expectedFields(command(sent)),
+      { ...command(saved), DataVersion: "AAAAAAAAAAE=" },
+      true,
+      {},
+    ),
+  ).toThrow();
+});
+
+it("учитывает Edm.Guid в старых отпечатках шапки и строк без суффикса _Key", async () => {
+  const properties = [
+    { name: "Склад", type: "Edm.Guid" },
+    { name: "Комментарий", type: "Edm.String" },
+  ];
+  const db = fake1C({
+    entities: {
+      [set]: { properties: [...properties, { name: "Товары", type: "Collection(StandardODATA.Товар)" }] },
+      Товар: { properties },
+    },
+  });
+  const metadata = await db.conn.getMetadata();
+  const old = expectedFields({ Склад: null, Товары: [{ Склад: null, Комментарий: null }] });
+  const check = (text: string | null) =>
+    verifyObservation(
+      { DataVersion: "AAAAAAAAAAA=" },
+      old,
+      { Склад: "", Товары: [{ Склад: zero, Комментарий: text }], DataVersion: "AAAAAAAAAAE=" },
+      true,
+      { entitySet: set },
+      { metadata },
+    );
+  expect(check(null)).toMatchObject({ outcome: "applied", reconciled: true });
+  expect(() => check("")).toThrow();
+});
+
 it("пустота не скрывает исчезновение ссылки, смену типа или отсутствие поля", () => {
   const sent = { ...commandWith(null), Получатель: ref };
   const saved = { ...commandWith(""), Получатель: ref };

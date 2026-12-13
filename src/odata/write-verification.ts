@@ -1,5 +1,5 @@
 import { documentAmounts } from "./document-totals.js";
-import { EMPTY_GUID, guidOf, isEmptyReferenceValue, sameRef } from "./guid.js";
+import { EMPTY_GUID, guidOf, isEmptyReferenceValue, isReferenceType, sameRef } from "./guid.js";
 import { createHash } from "node:crypto";
 import type { MetadataMap, MetaProperty, ODataEntity as Row } from "../types/odata.js";
 import { isLostWriteResponse, isUniqueViolation } from "./errors.js";
@@ -53,8 +53,22 @@ function digest(value: unknown, expected?: string): string {
     .digest("hex");
 }
 
-function referenceField(name: string, fields: object): boolean {
-  return name.endsWith("_Key") || Object.hasOwn(fields, name + "_Type");
+/** Составное поле может содержать обычный текст. Фактический тип важнее наличия колонки _Type. */
+export function referenceField(name: string, row: Row, properties: MetaProperty[] = []): boolean {
+  const typeField = name + "_Type";
+  const actual = row[typeField];
+  if (typeof actual === "string" && actual) return isReferenceType(actual);
+  const declared = properties.find((p) => p.name === name)?.type;
+  return (
+    properties.some((p) => p.name === typeField) ||
+    (declared ? isReferenceType(declared) : name.endsWith("_Key"))
+  );
+}
+
+function tableSet(set: string, name: string, type?: string, metadata?: MetadataMap) {
+  const section = set + "_" + name;
+  const rowType = type?.match(/Collection\((?:[^.]+\.)?([^)]+)\)/)?.[1];
+  return rowType && !metadata?.entities.has(section) ? rowType : section;
 }
 
 // Для старых проверок и регистров в журнале могут быть отпечатки любого из трёх представлений.
@@ -72,7 +86,15 @@ export function expectedFields(fields: object): ExpectedFields {
   );
 }
 
-function differences(expected: ExpectedFields, actual: Row, prefix = "", missing?: string[]): string[] {
+function differences(
+  expected: ExpectedFields,
+  actual: Row,
+  prefix = "",
+  missing?: string[],
+  set = "",
+  metadata?: MetadataMap,
+): string[] {
+  const properties = metadata?.entities.get(set)?.properties;
   const changed: string[] = [];
   for (const [name, value] of Object.entries(expected)) {
     const key = prefix + name;
@@ -97,19 +119,16 @@ function differences(expected: ExpectedFields, actual: Row, prefix = "", missing
           )
             changed.push(key);
         }
+        const section = tableSet(set, name, properties?.find((p) => p.name === name)?.type, metadata);
         value.forEach((row, i) => {
           const item = numbered ? positions.get(String(row.LineNumber)) : got[i];
           const path = key + "[" + (i + 1) + "]";
           if (!item || typeof item !== "object") changed.push(path);
-          else changed.push(...differences(row, item, path + ".", missing));
+          else changed.push(...differences(row, item, path + ".", missing, section, metadata));
         });
       }
     } else if (digest(got, value) !== value) {
-      if (
-        emptyRefHashes.has(value) &&
-        isEmptyReferenceValue(got) &&
-        (referenceField(name, expected) || referenceField(name, actual))
-      )
+      if (emptyRefHashes.has(value) && isEmptyReferenceValue(got) && referenceField(name, actual, properties))
         continue;
       changed.push(key);
     }
@@ -215,10 +234,8 @@ export function normalizeEntity(
       Object.entries(row).map(([name, value]) => {
         const property = properties.find((p) => p.name === name);
         if (Array.isArray(value)) {
-          const section = set + "_" + name;
-          const rowType = property?.type?.match(/Collection\((?:[^.]+\.)?([^)]+)\)/)?.[1];
-          const fields =
-            metadata?.entities.get(section) ?? (rowType ? metadata?.entities.get(rowType) : undefined);
+          const section = tableSet(set, name, property?.type, metadata);
+          const fields = metadata?.entities.get(section);
           const sample = Array.isArray(shape[name]) ? (shape[name] as Row[]) : [];
           const byNumber = new Map(sample.map((row) => [String(row?.LineNumber), row]));
           return [
@@ -236,15 +253,7 @@ export function normalizeEntity(
             ),
           ];
         }
-        // У составного значения тип сверяется отдельно. Пустая строка текста остаётся строкой.
-        if (
-          isEmptyReferenceValue(value) &&
-          (referenceField(name, row) ||
-            property?.type === "Edm.Guid" ||
-            property?.type === "StandardODATA.Undefined" ||
-            properties.some((p) => p.name === name + "_Type"))
-        )
-          return [name, ""];
+        if (isEmptyReferenceValue(value) && referenceField(name, row, properties)) return [name, ""];
         if (property?.type && dateTypes.has(property.type)) {
           const reference = shape[name];
           if (typeof reference === "string" && midnight.test(reference))
@@ -294,7 +303,7 @@ export function commandDifferences(
 ) {
   const sent = normalizeEntity(entitySet, command, metadata, { submitted: true, shape: submitted });
   const read = normalizeEntity(entitySet, actual, metadata, { shape: submitted });
-  return differences(expectedFields(sent), read, "", missing);
+  return differences(expectedFields(sent), read, "", missing, entitySet, metadata);
 }
 
 /** Даже при наличии самой таблицы ответ может содержать лишь ключи строк. */
@@ -419,7 +428,7 @@ export function verifyObservation(
   actual: Row | undefined,
   lost: boolean,
   target: WriteReport,
-  options: { previous?: ExpectedFields; partial?: boolean } = {},
+  options: { previous?: ExpectedFields; partial?: boolean; metadata?: MetadataMap } = {},
 ): WriteReport {
   const v = counter(before.DataVersion);
   const next = counter(actual?.DataVersion);
@@ -427,7 +436,9 @@ export function verifyObservation(
     ...(typeof before.DataVersion === "string" ? { dataVersionBefore: before.DataVersion } : {}),
     ...(typeof actual?.DataVersion === "string" ? { dataVersionAfter: actual.DataVersion } : {}),
   };
-  const changed = actual && lost ? differences(expected, actual) : undefined;
+  const compare = (fields: ExpectedFields, row: Row) =>
+    differences(fields, row, "", undefined, target.entitySet, options.metadata);
+  const changed = actual && lost ? compare(expected, actual) : undefined;
   // После обрыва одного прироста счётчика недостаточно. Могла пройти только чужая запись.
   const confirmed = !lost || (changed !== undefined && !changed.length);
   if (confirmed && v !== undefined && next === v + 1n)
@@ -446,7 +457,7 @@ export function verifyObservation(
         comparisonIncomplete = true;
       }
     }
-    fields = differences(compared, actual);
+    fields = compare(compared, actual);
   }
   throw new WriteReview({
     ...target,
@@ -540,7 +551,7 @@ export async function verifiedWrite<T>({
     actual && normalizeEntity(set, actual, meta, { shape }),
     lost,
     target,
-    { partial: !!returned && returned === actual },
+    { partial: !!returned && returned === actual, metadata: meta },
   );
   if (actual && (verification || (!action && !lost))) {
     const observed = {

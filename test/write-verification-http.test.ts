@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { EMPTY_GUID } from "../src/odata/guid.js";
 import { ODataError } from "../src/odata/errors.js";
+import { expectedFields } from "../src/odata/write-verification.js";
 import { withWriteOperation } from "../src/odata/write-operation-context.js";
 
 import { baseStore, BUYER, ORG, SERVICE_NAME, fake1C, id } from "./support/fake-1c.js";
@@ -31,6 +33,7 @@ function source() {
           { name: "Комментарий", type: "Edm.String" },
           { name: "ДатаОплаты", type: "Edm.DateTime" },
           { name: "Склад_Key", type: "Edm.Guid" },
+          { name: "Склад", type: "Edm.Guid" },
           { name: "Владелец", type: "Edm.String" },
           { name: "Владелец_Type", type: "Edm.String" },
         ],
@@ -118,6 +121,50 @@ it.each(["Владелец", "Владелец_Type"])("PATCH сохраняет
     expect(result.structuredContent).toMatchObject({ incomplete: true, differingFields: [field] });
   }
   expect(f.patches).toHaveLength(1);
+});
+
+it("статус распознаёт старый отпечаток null по типу ссылки без _Key", async () => {
+  const f = source();
+  const client = f.conn.client;
+  const operationId = id(711);
+  const key = { ref: sourceRef };
+  const fields = { Склад: null };
+  const version = String(f.store[invoice]![0]!.DataVersion);
+  await withWriteOperation(operationId, "previous", async () => {
+    await client.prepareCreate(invoice, key, { fields, withRefKey: false });
+    const send = async () => {
+      await client.patch(invoice + "(guid'" + sourceRef + "')", fields);
+      throw new ODataError({ kind: "timeout", message: "lost" });
+    };
+    // До нормализации пустых ссылок в журнал попадал отпечаток исходного null.
+    const check = {
+      kind: "fields" as const,
+      ref: sourceRef,
+      normalized: true,
+      version,
+      fields: expectedFields(fields),
+    };
+    await expect(client.editOnce(invoice, key, fields, send, check)).rejects.toThrow();
+  });
+  expect(f.patches).toHaveLength(1);
+  const result = await f.call("write.operation.status", { operationId });
+  expect(result.structuredContent).toMatchObject({ outcome: "applied", reconciled: true });
+  expect(f.patches).toHaveLength(1);
+});
+
+it.each(["", EMPTY_GUID])("PATCH передаёт вариант Edm.String буквально (%j)", async (value) => {
+  const f = source();
+  const fields = { Владелец: value, Владелец_Type: "Edm.String" };
+  const input = { ...args, fields };
+  const pre = await f.call(update, input);
+  expect(pre.structuredContent?.fields).toMatchObject(fields);
+  const result = await f.call(update, {
+    ...input,
+    confirm: true,
+    operationId: pre.structuredContent!.operationId,
+  });
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+  expect(f.patches[0]!.body).toMatchObject(fields);
 });
 
 it("после потери PATCH статус сверяет пустые ссылки по журналу без повторной записи", async () => {

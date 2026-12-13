@@ -93,6 +93,7 @@ async function field(
   out: Record<string, Scalar>,
   dict: Readonly<Record<string, string>>,
   ctx: { counterparty?: string },
+  input: Record<string, Loose>,
 ): Promise<void> {
   const base = dict[name] ?? name;
   const props = new Set(em.properties.map((p) => p.name));
@@ -101,7 +102,8 @@ async function field(
     return;
   }
   const refField = props.has(`${base}_Key`) ? `${base}_Key` : props.has(`${base}_Type`) ? base : undefined;
-  if (!refField) {
+  // Строковый вариант составного поля передаётся буквально, в том числе "" и текст в формате GUID.
+  if (!refField || (refField === base && input[base + "_Type"] === "Edm.String")) {
     if (value && typeof value === "object")
       throw new InputError(`${where}: ${name} — не ссылка, передайте значение, а не объект.`);
     out[base] = value as Scalar;
@@ -158,7 +160,7 @@ export async function fromReadable(
     ([a], [b]) => Number(HEADER_FROM[b] === "Контрагент") - Number(HEADER_FROM[a] === "Контрагент"),
   );
   for (const [name, value] of order)
-    await field(conn, em, name, value, em.entitySet, header, HEADER_FROM, ctx);
+    await field(conn, em, name, value, em.entitySet, header, HEADER_FROM, ctx, fields);
   const outTables: Record<string, Array<Record<string, Scalar>>> = {};
   for (const [tname, rows] of Object.entries(tables)) {
     const ru = TABLES_FROM[tname] ?? tname;
@@ -170,7 +172,7 @@ export async function fromReadable(
       const r: Record<string, Scalar> = {};
       for (const [name, value] of Object.entries(row)) {
         if (name === "line_number") continue; // номер строки проставляется сам
-        await field(conn, rm, name, value, `${ru}, строка ${i + 1}`, r, ROW_FROM, ctx);
+        await field(conn, rm, name, value, `${ru}, строка ${i + 1}`, r, ROW_FROM, ctx, row);
       }
       outTables[ru].push(r);
     }

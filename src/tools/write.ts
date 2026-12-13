@@ -2026,19 +2026,18 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           const { ref, version, fields, previous } = entry.check;
           const set = entry.check.entitySet ?? entry.entitySet;
           const actual = await conn.client.readAssigned(set, ref).catch(() => undefined);
+          const metadata = actual ? await conn.getMetadata().catch(() => undefined) : undefined;
           try {
             const report = verifyObservation(
               { DataVersion: version },
               fields,
-              actual && entry.check.normalized
-                ? normalizeEntity(set, actual, await conn.getMetadata().catch(() => undefined))
-                : actual,
+              actual && entry.check.normalized ? normalizeEntity(set, actual, metadata) : actual,
               true,
               {
                 entitySet: set,
                 ref,
               },
-              { previous },
+              { previous, metadata },
             );
             const savedRef = entry.result?.Ref_Key ?? ref;
             const incomplete = await conn.client.reconcileStep(entry, { Ref_Key: savedRef });

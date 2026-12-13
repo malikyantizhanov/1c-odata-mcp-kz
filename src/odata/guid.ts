@@ -21,6 +21,23 @@ export function isEmptyReferenceValue(value: unknown): boolean {
   return value === null || value === "" || guidValue(value) === EMPTY_GUID;
 }
 
+/** Тип реально выбранного варианта составного реквизита 1С. */
+export function isReferenceType(type: string): boolean {
+  const name = type.replace(/^StandardODATA\./, "");
+  return (
+    name === "Edm.Guid" ||
+    name === "Undefined" ||
+    /^(Catalog|Document|ChartOfAccounts|ChartOfCharacteristicTypes|ChartOfCalculationTypes|ExchangePlan|BusinessProcess|Task)_/.test(
+      name,
+    )
+  );
+}
+
+/** Для известных ссылочных полей. В обычном тексте пустые значения различны. */
+export function sameReferenceValue(a: unknown, b: unknown): boolean {
+  return sameRef(a, b) || (isEmptyReferenceValue(a) && isEmptyReferenceValue(b));
+}
+
 export function sameRef(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   const ref = guidValue(a);

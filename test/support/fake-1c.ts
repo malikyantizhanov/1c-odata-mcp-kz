@@ -794,6 +794,19 @@ export function fake1C(
       const created: Row = { ...body, Ref_Key: ref };
       if (set.startsWith("Document_")) created["Number"] ??= String(++counter).padStart(11, "0");
       else created["Code"] ??= String(++counter).padStart(11, "0");
+      // Публикуемый итог счёта 1С заполняет по строкам, даже когда в POST его нет.
+      if (set === "Document_СчетНаОплатуПокупателю" && created.СуммаДокумента === undefined) {
+        const lines = [created.Товары, created.Услуги].filter(Array.isArray).flat();
+        if (lines.length && lines.every((r) => r.Сумма != null))
+          created.СуммаДокумента =
+            lines.reduce(
+              (n, r) =>
+                n +
+                Math.round(Number(r.Сумма) * 100) +
+                (created.СуммаВключаетНДС ? 0 : Math.round(Number(r.СуммаНДС ?? 0) * 100)),
+              0,
+            ) / 100;
+      }
       created["DeletionMark"] ??= false;
       created["IsFolder"] ??= false;
       (store[set] ??= []).push(created);

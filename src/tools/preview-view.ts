@@ -1,3 +1,4 @@
+import { documentAmounts } from "../odata/document-totals.js";
 import { guidOf, guidValue, sameRef } from "../odata/guid.js";
 import type { Connection } from "../context.js";
 import { readPreviewReferences } from "./preview-references.js";
@@ -273,7 +274,9 @@ export async function buildPreviewView(
     : sum || vat || Number.isFinite(headerVat)
       ? round2(sum + (includesVat ? 0 : vat))
       : NaN;
-  if (Number.isFinite(total) || sum || vat)
+  const calculated = !before && entitySet.startsWith("Document_") ? documentAmounts(data).totals : undefined;
+  if (calculated) view.totals = calculated;
+  else if (Number.isFinite(total) || sum || vat)
     view = {
       ...view,
       totals: {

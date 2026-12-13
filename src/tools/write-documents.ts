@@ -8,6 +8,7 @@ import { InputError } from "../errors.js";
 import { ensurePublished } from "../odata/publication.js";
 import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
+import { documentAmounts } from "../odata/document-totals.js";
 import { createDocumentResultSchema, patchResultSchema } from "../schemas/output.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok, organizationField } from "./_shared.js";
@@ -373,6 +374,13 @@ export async function prepareDocument(
   const composite = await fillCompositeTypes(conn, em, payload);
   payload = composite.payload;
   notes.push(...composite.notes);
+  const { differing } = documentAmounts(payload);
+  if (differing.size)
+    throw new InputError(
+      "Итоги документа не совпадают с суммами строк и режимом НДС. Проверьте " +
+        [...differing].join(", ") +
+        " и запросите новый предпросмотр.",
+    );
   notes.push(...(await kzCreateNotes(conn, em, payload, { sampleUsed: !!sampleRef })));
   notes.push(...vatRateNotes(when, payload, em, await vatRateNames(conn)));
   return { payload, notes, missingArticles: subconto.missingArticles };

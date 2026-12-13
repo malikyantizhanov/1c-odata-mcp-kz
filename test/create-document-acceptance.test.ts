@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { ODataError } from "../src/odata/errors.js";
 import { baseStore, BUYER, CONTRACT, fake1C, id, ORG, type Row } from "./support/fake-1c.js";
 
 const create = "write.document.create_document";
@@ -27,6 +28,8 @@ function setup(set = payment, sample?: Row, table = section) {
     ...["Контрагент", "ДоговорКонтрагента", "Сотрудник", "ФизЛицо", accountField].map((name) =>
       field(name + "_Key", "Edm.Guid"),
     ),
+    field("УчитыватьНДС", "Edm.Boolean"),
+    field("СуммаСНДС", "Edm.Decimal"),
     field("Номенклатура_Key", "Edm.Guid"),
     field("БанковскийСчетОрганизации_Key", "Edm.Guid"),
     field("СчетПолучателя_Key", "Edm.Guid"),
@@ -73,6 +76,7 @@ const preview = async (f: ReturnType<typeof setup>, args: Row) => {
   expect(data.operationId).toBeTruthy();
   return {
     payload: data.payload as Row,
+    view: data.view,
     notes: String(data.notes),
     operationId: data.operationId,
     confirm: () => f.call(create, { ...args, confirm: true, operationId: data.operationId }),
@@ -200,7 +204,11 @@ describe("Аналитика платёжного документа по обр
 });
 
 // Ответ POST бывает сокращённым. Фактические значения и порядок строк видны в GET.
-function savedDocument(f: ReturnType<typeof setup>, change: (doc: Row) => void, fullPost = false) {
+function savedDocument(
+  f: ReturnType<typeof setup>,
+  change: (doc: Row) => void,
+  responseMode: "full" | "lost" | "short" = "short",
+) {
   const request = vi.mocked(f.conn.client.request);
   const send = request.getMockImplementation()!;
   request.mockImplementation(async (...args) => {
@@ -210,7 +218,8 @@ function savedDocument(f: ReturnType<typeof setup>, change: (doc: Row) => void, 
     const doc = structuredClone(saved.at(-1)!);
     saved[saved.length - 1] = doc;
     change(doc);
-    return fullPost ? response : { Ref_Key: doc.Ref_Key, Number: doc.Number };
+    if (responseMode === "lost") throw new ODataError({ kind: "timeout", message: "Обрыв соединения" });
+    return responseMode === "full" ? response : { Ref_Key: doc.Ref_Key, Number: doc.Number };
   });
 }
 
@@ -315,7 +324,7 @@ describe("Сверка фактической команды создания", 
       (doc) => {
         doc.СуммаДокумента = 11000;
       },
-      true,
+      "full",
     );
     for (const result of [await card.confirm(), await card.confirm()]) {
       expect(result.structuredContent).toMatchObject({
@@ -362,7 +371,12 @@ describe("Итоги по строкам, возвращённым 1С", () => {
     return {
       entitySet: set,
       date,
-      fields: { Организация_Key: ORG, СуммаВключаетНДС: included, СуммаНДС: 0, СуммаДокумента: 1 },
+      fields: {
+        Организация_Key: ORG,
+        СуммаВключаетНДС: included,
+        СуммаНДС: 48.06,
+        СуммаДокумента: included ? 300.33 : 348.39,
+      },
       tables: {
         Услуги: [
           { Сумма: 100.11, СуммаНДС: 16.02 },
@@ -371,6 +385,18 @@ describe("Итоги по строкам, возвращённым 1С", () => {
       },
     };
   }
+  it("противоречивые итоги останавливают предпросмотр", async () => {
+    const f = setup(set, undefined, "Услуги");
+    const args = invoice(false);
+    args.fields.СуммаДокумента = 1;
+    args.fields.СуммаНДС = 0;
+    const result = await f.call(create, args);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("СуммаДокумента");
+    expect(JSON.stringify(result.content)).toContain("СуммаНДС");
+    expect(f.posts).toHaveLength(0);
+  });
+
   it.each([true, false])("сверяет итог и НДС после пересчёта, НДС включён в сумму %s", async (included) => {
     const f = setup(set, undefined, "Услуги");
     const card = await preview(f, invoice(included));
@@ -386,7 +412,7 @@ describe("Итоги по строкам, возвращённым 1С", () => {
       notCompared: [],
       compared: expect.arrayContaining(["Услуги", "СуммаДокумента", "СуммаНДС"]),
     });
-    expect(f.posts[0]!.body.СуммаДокумента).toBe(1);
+    expect(f.posts[0]!.body.СуммаДокумента).toBe(included ? 300.33 : 348.39);
   });
   it.each(["СуммаДокумента", "СуммаНДС", "Услуги[1].Сумма"])(
     "реальное расхождение %s сохраняется",
@@ -404,10 +430,117 @@ describe("Итоги по строкам, возвращённым 1С", () => {
       const saved = await card.confirm();
       expect(saved.structuredContent).toMatchObject({
         outcome: "creation_conflict",
-        differingFields: [field],
+        differingFields: field.startsWith("Услуги")
+          ? expect.arrayContaining([field, "СуммаДокумента"])
+          : [field],
       });
     },
   );
+  it.each([true, false])(
+    "без явного флага НДС режим следует из согласованной шапки, включён %s",
+    async (included) => {
+      const f = setup(set, undefined, "Услуги");
+      const a = invoice(included);
+      const fields: Row = { ...a.fields };
+      delete fields.СуммаВключаетНДС;
+      const card = await preview(f, { ...a, fields });
+      expect(card.view).toMatchObject({ totals: { total: a.fields.СуммаДокумента } });
+      savedDocument(f, (doc) => {
+        doc.СуммаВключаетНДС = !included;
+      });
+      expect((await card.confirm()).structuredContent).toMatchObject({
+        outcome: "creation_conflict",
+        differingFields: ["СуммаВключаетНДС"],
+      });
+    },
+  );
+
+  const untaxed = {
+    entitySet: set,
+    date,
+    fields: { Организация_Key: ORG, УчитыватьНДС: false, СуммаВключаетНДС: false },
+    tables: { Услуги: [{ Сумма: 100 }] },
+  };
+  it.each(["short", "lost", "full"] as const)(
+    "в отсутствие итога в команде сверяет показанную сумму, ответ %s",
+    async (mode) => {
+      const f = setup(set, undefined, "Услуги");
+      const card = await preview(f, untaxed);
+      expect(card.payload).not.toHaveProperty("СуммаДокумента");
+      expect(card.view).toMatchObject({ totals: { total: 100 } });
+      savedDocument(
+        f,
+        (doc) => {
+          doc.СуммаДокумента = 700;
+        },
+        mode,
+      );
+      for (const result of [
+        await card.confirm(),
+        await f.call("write.operation.status", { operationId: card.operationId }),
+        await card.confirm(),
+      ]) {
+        expect(result.structuredContent).toMatchObject({
+          outcome: "creation_conflict",
+          differingFields: ["СуммаДокумента"],
+        });
+      }
+      expect(f.posts).toHaveLength(1);
+    },
+  );
+  it.each(["СуммаНДС", "СуммаСНДС", "Товары"])(
+    "не принимает несогласованные данные 1С за основание пересчёта — %s",
+    async (field) => {
+      const f = setup(set, undefined, "Услуги");
+      const card = await preview(f, {
+        ...untaxed,
+        fields: { ...untaxed.fields, СуммаДокумента: 100, СуммаНДС: 0 },
+      });
+      savedDocument(f, (doc) => {
+        if (field === "Товары") doc.Товары = [{ LineNumber: 1, Сумма: 50 }];
+        else {
+          (doc.Услуги as Row[])[0]![field] = field === "СуммаНДС" ? 16 : 980;
+          doc.СуммаДокумента = field === "СуммаНДС" ? 116 : 980;
+        }
+      });
+      const fields = field === "Товары" ? [field] : ["СуммаДокумента", "Услуги[1]." + field];
+      for (const r of [
+        await card.confirm(),
+        await f.call("write.operation.status", { operationId: card.operationId }),
+        await card.confirm(),
+      ]) {
+        expect(r.structuredContent).toMatchObject({
+          outcome: "creation_conflict",
+          differingFields: expect.arrayContaining(fields),
+        });
+      }
+      expect(f.posts).toHaveLength(1);
+    },
+  );
+  it("не принимает неверную сумму с НДС даже при совпадении шапки", async () => {
+    const f = setup(set, undefined, "Услуги");
+    const card = await preview(f, untaxed);
+    savedDocument(f, (doc) => {
+      (doc.Услуги as Row[])[0]!.СуммаСНДС = 980;
+    });
+    expect((await card.confirm()).structuredContent).toMatchObject({
+      outcome: "creation_conflict",
+      differingFields: ["Услуги[1].СуммаСНДС"],
+    });
+  });
+
+  it("отсутствие публикуемого итога и в GET оставляет сумму непроверенной", async () => {
+    const f = setup(set, undefined, "Услуги");
+    const card = await preview(f, untaxed);
+    savedDocument(f, (doc) => {
+      delete doc.СуммаДокумента;
+    });
+    expect((await card.confirm()).structuredContent).toMatchObject({
+      verified: false,
+      notCompared: ["СуммаДокумента"],
+    });
+  });
+
   it("если и в GET нет суммы, явно указывает непроверенное поле", async () => {
     const f = setup();
     const card = await preview(f, inputs());

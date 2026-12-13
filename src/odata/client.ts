@@ -56,6 +56,7 @@ import {
   commandDifferences,
   expectedFields,
   stepFields,
+  missingDocumentTotal,
   missingFields,
   normalizeEntity,
   verifyCreated,
@@ -315,7 +316,8 @@ export class ODataClient {
         if (entry && !entry.importKey) {
           const expected = comparisonFields(command);
           const metadata = await this.metadata?.().catch(() => undefined);
-          const short = missingFields(expected, created);
+          const short =
+            missingFields(expected, created) || missingDocumentTotal(entitySet, expected, created, metadata);
           const post = verifyCreated(entitySet, refKey, short ? {} : expected, created, metadata);
           // Для квитанции create_document читаем всю карточку здесь, до успеха в журнале.
           // Полный POST остаётся доказательством, если дополнительное чтение недоступно.

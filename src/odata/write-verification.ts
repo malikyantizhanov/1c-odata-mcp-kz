@@ -1,3 +1,4 @@
+import { documentAmounts } from "./document-totals.js";
 import { guidOf, sameRef } from "./guid.js";
 import { createHash } from "node:crypto";
 import type { MetadataMap, MetaProperty, ODataEntity as Row } from "../types/odata.js";
@@ -251,45 +252,16 @@ export function confirmedCreation(command: Row): CreationCheck {
   return { ok: true, compared, notCompared: [], mismatch: [] };
 }
 
-// Складываем уже округлённые 1С денежные суммы без погрешности двоичной арифметики.
-function minorUnits(value: unknown): bigint | undefined {
-  const m = /^([+-]?\d+)(?:\.(\d{1,2})0*)?$/.exec(String(value));
-  return m ? BigInt(m[1]! + (m[2] ?? "").padEnd(2, "0")) : undefined;
-}
-
-// Расшифровка платежа не определяет итог кассового или банковского документа.
-// У товарных документов сверяем пересчитанную шапку с фактом, а сами строки — с командой.
-function checkLineTotals(command: Row, actual: Row, changed: Set<string>) {
-  if (
+/** Когда итога нет в команде, его всё равно видели в карточке.
+ * Для публикуемой суммы нужен ответ с этим полем, даже если POST вернул всё переданное. */
+export function missingDocumentTotal(entitySet: string, command: Row, actual: Row, metadata?: MetadataMap) {
+  return (
+    entitySet.startsWith("Document_") &&
     command.СуммаДокумента === undefined &&
-    command.СуммаНДС === undefined &&
-    command.СуммаСНДС === undefined
-  )
-    return;
-  const sections = ["Товары", "Услуги", "ОсновныеСредства", "НематериальныеАктивы"];
-  if (!sections.some((name) => Array.isArray(command[name]) && command[name].length)) return;
-  let total = 0n;
-  let vat = 0n;
-  for (const name of sections) {
-    const sent = command[name];
-    const rows = actual[name];
-    if (!Array.isArray(sent) && !Array.isArray(rows)) continue;
-    if (!Array.isArray(rows) || rows.length !== (Array.isArray(sent) ? sent.length : 0)) return;
-    for (const row of rows) {
-      const amount = minorUnits(row?.Сумма);
-      const tax = minorUnits(row?.СуммаНДС ?? 0);
-      if (tax === undefined || amount === undefined) return;
-      const gross = minorUnits(row.СуммаСНДС);
-      if (gross === undefined && tax && typeof actual.СуммаВключаетНДС !== "boolean") return;
-      total += gross ?? amount + (actual.СуммаВключаетНДС ? 0n : tax);
-      vat += tax;
-    }
-  }
-  for (const [field, sum] of Object.entries({ СуммаДокумента: total, СуммаСНДС: total, СуммаНДС: vat })) {
-    if (command[field] === undefined || !Object.hasOwn(actual, field)) continue;
-    if (minorUnits(actual[field]) === sum) changed.delete(field);
-    else changed.add(field);
-  }
+    actual.СуммаДокумента === undefined &&
+    metadata?.entities.get(entitySet)?.properties.some((p) => p.name === "СуммаДокумента") &&
+    documentAmounts(command).totals !== undefined
+  );
 }
 
 /** В ответе GET допустимы вычисленные поля 1С, но должны совпадать все переданные значения. */
@@ -303,7 +275,13 @@ export function verifyCreated(
   const expected = { ...command, Ref_Key: ref };
   const notCompared: string[] = [];
   const changed = new Set(commandDifferences(entitySet, expected, actual, metadata, notCompared));
-  if (entitySet.startsWith("Document_")) checkLineTotals(command, actual, changed);
+  if (entitySet.startsWith("Document_") && Object.keys(command).length) {
+    for (const field of documentAmounts(command, actual).differing) changed.add(field);
+    if (missingDocumentTotal(entitySet, command, actual, metadata)) {
+      changed.add("СуммаДокумента");
+      notCompared.push("СуммаДокумента");
+    }
+  }
   if (actual.DeletionMark === true) changed.add("DeletionMark");
   if (changed.size)
     throw new WriteReview({

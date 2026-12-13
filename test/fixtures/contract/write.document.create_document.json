@@ -135,6 +135,7 @@
     "number": "00000000001",
     "date": "2026-10-23",
     "posted": false,
+    "total": 100,
     "operationId": "ef69b4f4-261f-494a-a610-defd7266ccab"
   }
 }

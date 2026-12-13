@@ -1,3 +1,4 @@
+import { completePreview } from "./readable-result.js";
 import { isDeepStrictEqual } from "node:util";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -379,12 +380,14 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
               // проверяет, что заново прочитанные поля совпадают именно с новым UUID.
               const shown = await withWriteOperation(last.operation, request, () =>
                 reviewPreview(last.operation, true, () =>
-                  createOrPreview(
-                    conn,
-                    RECEIPT,
-                    { ...prepared.payload, Date: fresh.documentDate },
-                    false,
-                    notes,
+                  completePreview(conn, () =>
+                    createOrPreview(
+                      conn,
+                      RECEIPT,
+                      { ...prepared.payload, Date: fresh.documentDate },
+                      false,
+                      notes,
+                    ),
                   ),
                 ),
               );

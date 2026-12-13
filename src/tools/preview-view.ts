@@ -1,5 +1,5 @@
 import type { Connection } from "../context.js";
-import { fetchByKeys } from "../odata/pagination.js";
+import { readPreviewReferences } from "./preview-references.js";
 import { buildQuery } from "../odata/query.js";
 import { documentTitle } from "../print/doc-titles.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -96,6 +96,10 @@ export const COMMON_TARGETS: Record<string, string> = {
   Автор: "Catalog_Пользователи",
   ТипЦен: "Catalog_ТиповЦенНоменклатуры",
   Банк: "Catalog_Банки",
+  СчетОрганизации: "Catalog_БанковскиеСчета",
+  СчетКонтрагента: "Catalog_БанковскиеСчета",
+  СчетПолучателя: "Catalog_БанковскиеСчета",
+  БанковскийСчетКонтрагента: "Catalog_БанковскиеСчета",
   ОсновнойБанковскийСчет: "Catalog_БанковскиеСчета",
   БанковскийСчетОрганизации: "Catalog_БанковскиеСчета",
   ФизЛицо: "Catalog_ФизическиеЛица",
@@ -106,22 +110,6 @@ export const COMMON_TARGETS: Record<string, string> = {
   СтруктурноеПодразделение: "Catalog_ПодразделенияОрганизаций",
   СтранаРезидентства: "Catalog_КлассификаторСтранМира",
 };
-
-const NAME_FIELDS = ["НаименованиеПолное", "Description", "Code", "Number"];
-
-/** Название объекта для text: полное наименование, описание, код или номер с датой. */
-function rowText(r: ODataEntity): string {
-  for (const f of ["НаименованиеПолное", "Description"]) {
-    const s = str(r[f]);
-    if (s) return s;
-  }
-  const num = str(r["Number"]).replace(/^0+(?=\d)/, "");
-  if (num) {
-    const date = str(r["Date"]).slice(0, 10);
-    return date && !date.startsWith("0001") ? `№ ${num} от ${date}` : `№ ${num}`;
-  }
-  return str(r["Code"]);
-}
 
 /** Имя набора строк табличной части из типа поля: Collection(StandardODATA.<Набор>_RowType). */
 function rowEntitySet(type: unknown): string | undefined {
@@ -147,7 +135,7 @@ export async function buildPreviewView(
   const meta = await conn.getMetadata().catch(() => undefined);
   const em = meta?.entities.get(entitySet);
   const navOf = (base: string): string | undefined =>
-    em?.navigations.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base];
+    em?.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base];
   const rowMetaOf = (table: string): ReturnType<NonNullable<typeof meta>["entities"]["get"]> => {
     const prop = em?.properties.find((p) => p.name === table);
     const set = prop ? rowEntitySet(prop.type) : undefined;
@@ -176,9 +164,12 @@ export async function buildPreviewView(
 
   // Ссылки для разрешения в названия: поля шапки + ячейки таблиц (шапка и «до» для changes).
   const wanted = new Map<string, Set<string>>();
-  const simpleRefs = new Set<string>();
+  const headerTarget = (name: string, row: ODataEntity) => {
+    const base = name.replace(/_Key$/, "");
+    return str(row[base + "_Type"]).replace(/^StandardODATA\./, "") || navOf(base);
+  };
   let requested = 0;
-  const want = (target: string | undefined, value: unknown, typed = false) => {
+  const want = (target: string | undefined, value: unknown) => {
     if (!target || !isGuid(value)) return;
     const ref = normGuid(value);
     let refs = wanted.get(target);
@@ -188,9 +179,8 @@ export async function buildPreviewView(
       refs.add(ref);
       requested++;
     }
-    if (!typed) simpleRefs.add(target + "/" + ref);
   };
-  for (const [name, value] of fieldEntries) if (name.endsWith("_Key")) want(navOf(name.slice(0, -4)), value);
+  for (const [name, value] of fieldEntries) want(headerTarget(name, data), value);
   // У составного субконто набор может отличаться даже у двух строк одного столбца.
   const typedTarget = (name: string, row: unknown[], columns: Map<string, number>) => {
     const index = columns.get(name + "_Type");
@@ -210,9 +200,9 @@ export async function buildPreviewView(
         if (!isGuid(value)) return;
         if (c.name.endsWith("_Key")) {
           const base = c.name.slice(0, -4);
-          want(rm?.navigations.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base], value);
+          want(rm?.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base], value);
         } else {
-          want(typedTarget(c.name, row, columnIndices.get(t.name)!), value, true);
+          want(typedTarget(c.name, row, columnIndices.get(t.name)!), value);
         }
       });
   }
@@ -220,45 +210,17 @@ export async function buildPreviewView(
   if (before)
     for (const [name, value] of Object.entries(before)) {
       if (Array.isArray(value) || value === undefined) continue;
-      if (name.endsWith("_Key")) want(navOf(name.slice(0, -4)), value);
+      want(headerTarget(name, before), value);
     }
 
-  const texts = new Map<string, string>();
-  const typedTexts = new Map<string, string>();
-  for (const [target, guids] of wanted) {
-    try {
-      const props = new Set((meta?.entities.get(target)?.properties ?? []).map((p) => p.name));
-      // Только поля, которые у объекта есть: 1С отвергает весь запрос (400), если в $select чужое поле, — у
-      // справочника нет Date. Метаданных нет — по виду объекта: у документа номер и дата, у справочника — название.
-      const doc = target.startsWith("Document_");
-      const has = (f: string) =>
-        props.size ? props.has(f) : (doc ? ["Number", "Date"] : ["Description", "Code"]).includes(f);
-      const select = ["Ref_Key", ...[...NAME_FIELDS, "Date"].filter((f) => f !== "Ref_Key" && has(f))].filter(
-        (f, i, a) => a.indexOf(f) === i,
-      );
-      const { rows } = await fetchByKeys(conn.client, target, guids, { select });
-      for (const r of rows as ODataEntity[]) {
-        const text = rowText(r);
-        if (!text) continue;
-        const ref = normGuid(str(r["Ref_Key"]));
-        const key = target + "/" + ref;
-        typedTexts.set(key, text);
-        if (simpleRefs.has(key)) texts.set(ref, text);
-      }
-    } catch {
-      // Название не прочиталось — поле останется без text.
-    }
-  }
-  const textOf = (v: unknown): string | undefined => {
-    if (!isGuid(v)) return undefined;
-    return texts.get(normGuid(v as string));
-  };
-
+  const references = await readPreviewReferences(conn, wanted);
+  const textOf = (value: unknown, target: string | undefined) =>
+    isGuid(value) && target ? references.get(target + "/" + normGuid(value))?.name : undefined;
   const fields: PreviewField[] = fieldEntries.map(([name, value]) => ({
     name,
     label: humanize(name),
     value,
-    ...(textOf(value) ? { text: textOf(value)! } : {}),
+    ...(textOf(value, headerTarget(name, data)) ? { text: textOf(value, headerTarget(name, data))! } : {}),
   }));
   for (const t of tables) {
     const columns = columnIndices.get(t.name)!;
@@ -267,12 +229,18 @@ export async function buildPreviewView(
         const col = t.columns[i]!.name;
         if (col.endsWith("_Key")) {
           if (!isGuid(cell)) return "";
-          return textOf(cell) ?? cell;
+          const base = col.slice(0, -4);
+          return (
+            textOf(
+              cell,
+              rowMetaOf(t.name)?.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base],
+            ) ?? cell
+          );
         }
         if (col.endsWith("_Type") && typeof cell === "string") return cell.replace(/^StandardODATA\./, "");
         if (isGuid(cell)) {
           const target = typedTarget(col, row, columns);
-          if (target) return typedTexts.get(target + "/" + normGuid(cell)) ?? cell;
+          if (target) return textOf(cell, target) ?? cell;
         }
         return cell;
       }),
@@ -333,8 +301,18 @@ export async function buildPreviewView(
       changes.push({
         name,
         label: humanize(name),
-        from: { value: (was as unknown) ?? null, ...(textOf(was) ? { text: textOf(was)! } : {}) },
-        to: { value, ...(textOf(value) ? { text: textOf(value)! } : {}) },
+        from: {
+          value: (was as unknown) ?? null,
+          ...(textOf(was, headerTarget(name, before))
+            ? { text: textOf(was, headerTarget(name, before))! }
+            : {}),
+        },
+        to: {
+          value,
+          ...(textOf(value, headerTarget(name, data))
+            ? { text: textOf(value, headerTarget(name, data))! }
+            : {}),
+        },
       });
     }
     if (changes.length) view = { ...view, changes };

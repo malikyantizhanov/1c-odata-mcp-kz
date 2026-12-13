@@ -118,6 +118,19 @@ function checkOrRecord(
     throw new Error(`Нет фикстуры ${tool}.json — запишите: RECORD_FIXTURES=1 npm test -- contract-fixtures`);
   }
   const recorded = JSON.parse(raw) as Record<string, unknown>;
+  // Варианты отображения ссылок проверяем отдельными снимками типов. В публичные
+  // фикстуры не переносим названия, идентификаторы и номера счетов из карточек.
+  if (actual.dryRun && recorded.dryRun) {
+    const { view, references, ...rest } = actual.dryRun as SC;
+    const prior = { ...(recorded.dryRun as SC) };
+    if (prior.view) expect(view, tool).toBeDefined();
+    if (prior.references) expect(references, tool).toBeDefined();
+    expect(JSON.stringify(shape({ view, references }))).toMatchSnapshot(tool + ".preview");
+    delete prior.view;
+    delete prior.references;
+    recorded.dryRun = prior;
+    actual.dryRun = rest;
+  }
   for (const key of ["dryRun", "confirm", "result"] as const) {
     if (actual[key] !== undefined || recorded[key] !== undefined)
       expect(shape(actual[key]), `${tool}.${key}`).toEqual(shape(recorded[key]));

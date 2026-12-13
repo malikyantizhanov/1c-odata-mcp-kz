@@ -4646,6 +4646,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -4939,6 +4950,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -5239,6 +5261,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -6667,6 +6700,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -6959,6 +7003,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -7213,6 +7268,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -7453,6 +7519,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -7782,6 +7859,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -8201,6 +8289,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -8487,6 +8586,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -8868,6 +8978,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -9113,6 +9234,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -9989,6 +10121,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -10260,6 +10403,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -10673,6 +10827,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -11090,6 +11255,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -11668,6 +11844,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -12501,6 +12688,17 @@
           "created": {
             "type": "boolean"
           },
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -12681,6 +12879,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -12956,6 +13165,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -13194,6 +13414,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -13423,6 +13654,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -13701,6 +13943,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -14010,6 +14263,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -14267,6 +14531,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -14517,6 +14792,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -14775,6 +15061,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -15009,6 +15306,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -15312,6 +15620,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -15633,6 +15952,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -15972,6 +16302,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -16301,6 +16642,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -16655,6 +17007,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -16974,6 +17337,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -17283,6 +17657,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -17560,6 +17945,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -17835,6 +18231,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -18110,6 +18517,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -18387,6 +18805,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -18684,6 +19113,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -18985,6 +19425,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -19231,6 +19682,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -19550,6 +20012,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -19876,6 +20349,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -20133,6 +20617,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -20405,6 +20900,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -20677,6 +21183,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -20949,6 +21466,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -21195,6 +21723,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -21445,6 +21984,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -21713,6 +22263,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -21970,6 +22531,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -22214,6 +22786,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -22452,6 +23035,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -22688,6 +23282,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -23021,6 +23626,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -23343,6 +23959,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -23702,6 +24329,17 @@
           "created": {
             "type": "boolean"
           },
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -24045,6 +24683,17 @@
           "created": {
             "type": "boolean"
           },
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -24283,6 +24932,17 @@
           },
           "created": {
             "type": "boolean"
+          },
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
           },
           "outcome": {
             "type": "string",
@@ -24673,6 +25333,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -24997,6 +25668,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -25308,6 +25990,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -25653,6 +26346,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -25985,6 +26689,17 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": [

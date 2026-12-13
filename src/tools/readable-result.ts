@@ -1,3 +1,5 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { readPreviewReferences, withPreviewReferences, type PreviewReference } from "./preview-references.js";
 import { encode } from "@toon-format/toon";
 import { KNP_NAMES } from "../config/knp.js";
 import type { Connection } from "../context.js";
@@ -211,7 +213,7 @@ function shapeObject(
   const own = [o["entitySet"], o["willCreate"], o["willPatch"]].find(
     (v): v is string => typeof v === "string" && /^[A-Za-z]+_/.test(v),
   );
-  const set = own ?? parentSet;
+  const set = own?.split("(")[0] ?? parentSet;
   const used = new Set<string>();
   const out: Record<string, unknown> = {};
   // порядок полей — как в ответе 1С/инструмента: ссылка встаёт на место своего названия или ключа-ссылки
@@ -299,6 +301,54 @@ function shapeObject(
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (pos.get(a) ?? 0) - (pos.get(b) ?? 0)));
 }
 
+function requestedNames(pending: Pending[]) {
+  const wanted = new Map<string, Set<string>>();
+  for (const p of pending.slice(0, MAX_NAMES)) {
+    let refs = wanted.get(p.target);
+    if (!refs) wanted.set(p.target, (refs = new Set()));
+    refs.add(String(p.obj.guid));
+  }
+  return wanted;
+}
+
+async function shapeResult(conn: Connection | undefined, data: unknown) {
+  if (conn && !HAS_GUID.test(JSON.stringify(data))) conn = undefined;
+  const meta = await conn?.getMetadata?.().catch(() => undefined);
+  const ctx: Ctx = {
+    pending: [],
+    navTarget: (set, base) =>
+      set ? meta?.entities.get(set)?.navigations?.find((n) => n.name === base)?.toType : undefined,
+  };
+  const view = shapeValue(data, ctx, undefined);
+  return { view, pending: ctx.pending };
+}
+
+/** На экране и в тексте используются одни и те же факты. Дополнительное разрешение
+ * английских имён и составных ссылок тоже выполняется до фиксации карточки. */
+export function completePreview(conn: Connection, build: () => Promise<CallToolResult>) {
+  return withPreviewReferences(async () => {
+    const result = await build();
+    const data = result.structuredContent;
+    if (result.isError || !data || !data.dryRun || data.ready === false) return result;
+    const { pending } = await shapeResult(conn, data);
+    const resolved = await readPreviewReferences(conn, requestedNames(pending));
+    const references = [...resolved.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .flatMap(([, value]) => (value ? [value] : []));
+    if (!references.length) return result;
+    const structuredContent = { ...data, references };
+    return {
+      ...result,
+      structuredContent,
+      content: result.content.map((item) =>
+        item.type === "text" && item.text === JSON.stringify(data)
+          ? { ...item, text: JSON.stringify(structuredContent) }
+          : item,
+      ),
+    };
+  });
+}
+
 export interface ReadableResult {
   view: unknown;
   text: string;
@@ -310,25 +360,19 @@ export async function readableResult(
   title: string,
   data: unknown,
 ): Promise<ReadableResult> {
-  // ссылок в ответе нет — к 1С не ходим (ни $metadata, ни названия)
-  if (conn && !HAS_GUID.test(JSON.stringify(data))) conn = undefined;
-  const meta = conn ? await conn.getMetadata().catch(() => undefined) : undefined;
-  const ctx: Ctx = {
-    pending: [],
-    navTarget: (set, base) =>
-      set ? meta?.entities.get(set)?.navigations?.find((n) => n.name === base)?.toType : undefined,
-  };
-  const view = shapeValue(data, ctx, undefined);
-  if (conn && ctx.pending.length) {
-    const wanted = new Map<string, Set<string>>();
-    for (const p of ctx.pending.slice(0, MAX_NAMES)) {
-      let s = wanted.get(p.target);
-      if (!s) wanted.set(p.target, (s = new Set()));
-      s.add(String(p.obj["guid"]));
-    }
-    const names = await resolveNames(conn, wanted).catch(() => new Map<string, string>());
-    for (const p of ctx.pending) {
-      const name = names.get(String(p.obj["guid"]));
+  const { view, pending } = await shapeResult(conn, data);
+  if (conn && pending.length) {
+    const approved = isObj(data) && data.dryRun === true;
+    const facts = new Map<string, PreviewReference>();
+    if (approved && Array.isArray(data.references))
+      for (const fact of data.references as PreviewReference[])
+        facts.set(fact.entitySet + "/" + fact.ref, fact);
+    const names = approved
+      ? undefined
+      : await resolveNames(conn, requestedNames(pending)).catch(() => new Map<string, string>());
+    for (const p of pending) {
+      const guid = String(p.obj.guid);
+      const name = approved ? facts.get(p.target + "/" + guid)?.name : names?.get(guid);
       if (name) {
         // name — сразу после guid, тип — последним
         const { guid, type, ...rest } = p.obj;

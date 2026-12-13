@@ -1,3 +1,4 @@
+import { referenceName } from "./preview-references.js";
 import { encode } from "@toon-format/toon";
 import { KNP_NAMES } from "../config/knp.js";
 import type { Connection } from "../context.js";
@@ -41,22 +42,6 @@ function cacheOf(conn: Connection): Map<string, { name: string; at: number }> {
   return m;
 }
 
-/** Название объекта: полное наименование, описание, «№ номер от дата» у документа, код. */
-function nameOf(r: ODataEntity, set = ""): string {
-  if (set.startsWith("ChartOfAccounts_") && str(r["Code"]))
-    return [str(r["Code"]), str(r["Description"])].filter(Boolean).join(" "); // счёт: «1210 Краткосрочная …»
-  for (const f of ["НаименованиеПолное", "Description"]) {
-    const s = str(r[f]).trim();
-    if (s) return s;
-  }
-  const num = str(r["Number"]).replace(/^0+(?=\d)/, "");
-  if (num) {
-    const date = str(r["Date"]).slice(0, 10);
-    return date && !date.startsWith("0001") ? `№ ${num} от ${date}` : `№ ${num}`;
-  }
-  return str(r["Code"]);
-}
-
 /** Пакетно: названия ссылок по наборам. Сбой чтения набора — без названий (guid остаётся). */
 export async function resolveNames(
   conn: Connection,
@@ -94,7 +79,7 @@ export async function resolveNames(
           part.length,
         );
         for (const r of rows as ODataEntity[]) {
-          const name = nameOf(r, set);
+          const name = referenceName(r, set);
           if (!name) continue;
           const g = norm(r["Ref_Key"]);
           out.set(g, name);

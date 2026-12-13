@@ -78,6 +78,12 @@ const writeCheckFields = {
 };
 
 export const writeReportFields = {
+  references: z
+    .array(z.record(z.string(), z.unknown()))
+    .optional()
+    .describe(
+      "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+    ),
   ...writeCheckFields,
   unknown: z.boolean().optional(),
   writeChecks: z.array(z.object(writeCheckFields).passthrough()).optional(),

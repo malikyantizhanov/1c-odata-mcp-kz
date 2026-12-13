@@ -181,6 +181,8 @@ describe("view у создания (CP)", () => {
 describe("view у правки (PP)", () => {
   it("изменяемые поля и changes «было → станет» с названиями", async () => {
     const store = baseStore();
+    // Одинаковый GUID в двух наборах. Owner указывает именно на контрагента.
+    store.Catalog_Контрагенты!.push({ Ref_Key: ORG, Description: "Новый владелец" });
     store["Catalog_ДоговорыКонтрагентов"] = [
       {
         Ref_Key: CONTRACT,
@@ -210,14 +212,14 @@ describe("view у правки (PP)", () => {
     expect(res.isError).toBeFalsy();
     const view = sc(res)["view"] as Record<string, any>;
     expect(view["fields"]).toEqual([
-      { name: "Owner_Key", label: "Owner", value: ORG, text: "ИП Aru Market" },
+      { name: "Owner_Key", label: "Owner", value: ORG, text: "Новый владелец" },
     ]);
     expect(view["changes"]).toEqual([
       {
         name: "Owner_Key",
         label: "Owner",
         from: { value: BUYER, text: 'ТОО "TRADESPACE"' },
-        to: { value: ORG, text: "ИП Aru Market" },
+        to: { value: ORG, text: "Новый владелец" },
       },
     ]);
   });

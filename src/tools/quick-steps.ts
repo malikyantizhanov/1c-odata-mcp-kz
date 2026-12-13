@@ -12,6 +12,7 @@ import {
   confirmPreview,
 } from "../odata/write-operation-context.js";
 import { UncertainWrite } from "../odata/errors.js";
+import { completePreview } from "./readable-result.js";
 import { ok } from "./_shared.js";
 import { InputError } from "../errors.js";
 
@@ -186,7 +187,9 @@ export async function withGroupStatus<T extends { operationId?: string; confirm:
       );
     input.operationId ??= newCreateId();
     const id = input.operationId;
-    return withPreviewClock(id, () => reviewPreview(id, false, () => work(input)));
+    return withPreviewClock(id, () =>
+      reviewPreview(id, false, () => completePreview(conn, () => work(input))),
+    );
   }
   const { operationId } = input;
   if (!operationId) return work(input);
@@ -238,7 +241,9 @@ export async function withGroupStatus<T extends { operationId?: string; confirm:
   try {
     return await withPreviewClock(operationId, async () => {
       if (prior.status === "prepared") {
-        return confirmPreview(operationId, () => work({ ...input, confirm: false }));
+        return confirmPreview(operationId, () =>
+          completePreview(conn, () => work({ ...input, confirm: false })),
+        );
       }
       return work(input);
     });

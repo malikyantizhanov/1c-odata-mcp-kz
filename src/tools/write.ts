@@ -1606,7 +1606,7 @@ export async function patchLinesOrPreview(
   const guid = ref.replace(/[{}']/g, "");
   // Журнал сравнит снимок, включая версию и содержимое строк, до отправки PATCH.
   const metadata = await conn.getMetadata();
-  if (!confirm) fields = await conn.client.previewCommand(entitySet, fields);
+  if (!confirm && conn.client.previewCommand) fields = await conn.client.previewCommand(entitySet, fields);
   const key = {
     ref: guid,
     preview: fingerprintWriteInput(entitySet, {

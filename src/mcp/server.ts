@@ -64,7 +64,7 @@ import { registerQuickSaleTool } from "../tools/quick-sale.js";
 import { registerTaxInvoiceFromSaleTool } from "../tools/tax-invoice-from-sale.js";
 import { META_LIST, registerGatewayTools, registerKnownWriteTool } from "../tools/gateway.js";
 import { serverVersion as readVersion } from "../version.js";
-import { readableResult } from "../tools/readable-result.js";
+import { completePreview, readableResult } from "../tools/readable-result.js";
 import { unwrapRefs } from "../tools/readable-input.js";
 import { READ_HINTS, WRITE_HINTS, DESTRUCTIVE_HINTS, fail, guard, ok } from "../tools/_shared.js";
 
@@ -313,8 +313,9 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
       return withWriteOperation(token, requestHash, async () => {
         const invoke = () =>
           guard(name, async () => {
-            if (!args.confirm) return reviewPreview(token, false, () => cb(args, extra));
             const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
+            const build = () => completePreview(conn, () => cb({ ...args, confirm: false }, extra));
+            if (!args.confirm) return reviewPreview(token, false, build);
             const entry = await conn.client.operationEntry?.(token);
             // После обрыва сначала работает сверка выше. Если объект ещё не найден,
             // перед повторным POST с прежней ссылкой снова проверяем согласие.
@@ -325,7 +326,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
               !entry.review &&
               name !== "write.warehouse.create_kitting_edvs";
             if (entry && (entry.state === "prepared" || canRetryUnsent(entry) || retry)) {
-              return confirmPreview(token, () => cb({ ...args, confirm: false }, extra), Boolean(retry));
+              return confirmPreview(token, build, Boolean(retry));
             }
             return cb(args, extra);
           });

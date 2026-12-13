@@ -23,7 +23,7 @@ function newProduct() {
   Object.assign(master, {
     ГСВС_Key: ZERO,
     КодТНВЭД: "",
-    DataVersion: "sample-v1",
+    DataVersion: "AAAAAAAAAAA=",
     Description: "Опора учебная новая",
     Parent_Key: id(95112),
   });
@@ -164,7 +164,7 @@ it("при частичном отказе справочника называе
   const { f, master, prior, related, tnField, gsField, noGtin } = newProduct();
   const component = f.store[ITEMS]![1]!;
   f.store[VS + "/Balance"]!.length = 0;
-  Object.assign(component, { ПризнакУчетаНаВиртуальномСкладе: null, DataVersion: "sample" });
+  Object.assign(component, { ПризнакУчетаНаВиртуальномСкладе: null, DataVersion: "AAAAAAAAAAA=" });
   const answers = {
     ...noGtin,
     [tnField]: prior.КодТНВЭД,

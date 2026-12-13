@@ -1252,6 +1252,27 @@ it("compares OData decimal numbers exactly including scientific notation and sig
   expect(state("1000000000000000.01", "1.20")).not.toBe(state("1000000000000000.02", 1.2));
 });
 
+it.each(["opaque", "412"])("stops the receipt link after %s without a recovery Post", async (mode) => {
+  const f = importBase(true);
+  if (mode === "opaque") f.store[RECEIPT]![0]!.DataVersion = "opaque";
+  const args = await linkArgs(f);
+  const http = vi.mocked(f.conn.client.request);
+  const perform = http.getMockImplementation()!;
+  let patches = 0;
+  http.mockImplementation(async (...params) => {
+    if (params[1] === "PATCH") {
+      patches++;
+      throw new ODataError({ kind: "bad_request", status: 412, message: "412" });
+    }
+    return perform(...params);
+  });
+  const result = await f.call(LINK, { ...args, confirm: true });
+  expect(result.isError).toBe(true);
+  if (mode === "opaque") expect(result.structuredContent?.versionCheck).toBe("unavailable");
+  expect(patches).toBe(mode === "opaque" ? 0 : 1);
+  expect(f.actions).toEqual([RECEIPT + "/Unpost"]);
+});
+
 it("does not repost a receipt after a version jump on the link PATCH", async () => {
   const f = importBase(true);
   const receipt = f.store[RECEIPT]![0]!;
@@ -1262,12 +1283,13 @@ it("does not repost a receipt after a version jump on the link PATCH", async () 
   http.mockImplementation(async (...params) => {
     const [path, method] = params;
     if (path.startsWith(RECEIPT + "(")) {
-      if (method === "POST") receipt.DataVersion = "AAAAAAAAAAE=";
-      if (method === "PATCH") receipt.DataVersion = "AAAAAAAAAAM=";
+      if (method === "PATCH") receipt.DataVersion = "AAAAAAAAAAI=";
     }
     return perform(...params);
   });
-  expect(data(await f.call(LINK, { ...args, confirm: true }))).toMatchObject({
+  const review = await f.call(LINK, { ...args, confirm: true });
+  expect(review.isError).toBe(true);
+  expect(review.structuredContent).toMatchObject({
     outcome: "applied_with_conflict",
     posted: false,
     verified: false,
@@ -1278,7 +1300,7 @@ it("does not repost a receipt after a version jump on the link PATCH", async () 
 it("refuses a later receipt version after the link PATCH even with the same basket", async () => {
   const f = importBase(true);
   const receipt = f.store[RECEIPT]![0]!;
-  receipt.DataVersion = "initial";
+  receipt.DataVersion = "AAAAAAAAAAA=";
   const args = await linkArgs(f);
   const patch = f.conn.client.patch.bind(f.conn.client);
   vi.spyOn(f.conn.client, "patch").mockImplementationOnce(async (...args) => {
@@ -1295,11 +1317,11 @@ it("refuses a later receipt version after the link PATCH even with the same bask
 it("requests review when an Unpost times out and the published version has advanced", async () => {
   const f = importBase(true);
   const receipt = f.store[RECEIPT]![0]!;
-  receipt.DataVersion = "agreed";
+  receipt.DataVersion = "AAAAAAAAAAA=";
   const args = await linkArgs(f);
   const perform = f.conn.client.action.bind(f.conn.client);
   vi.spyOn(f.conn.client, "action").mockImplementationOnce(async (path, tag) => {
-    expect(tag).toMatchObject({ DataVersion: "agreed" });
+    expect(tag).toMatchObject({ DataVersion: "AAAAAAAAAAA=" });
     await perform(path, tag);
     receipt.DataVersion = "unknown-change";
     throw new Error("Ответ об отмене проведения потерян");
@@ -2288,7 +2310,7 @@ it.each(["source", "lineVat"])(
       ДатаВходящегоДокумента: on,
       Комментарий: "ТОРГ-12 № T-2 от " + on,
       УчитыватьНДС: true,
-      DataVersion: "r1",
+      DataVersion: "AAAAAAAAAAA=",
     });
     lines(r, "Товары")[0]!.СуммаНДС = 4.8;
     s.DataVersion = "s1";

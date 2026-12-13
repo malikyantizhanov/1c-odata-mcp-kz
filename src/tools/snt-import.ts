@@ -1764,7 +1764,12 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
             let state = await read().catch(() => undefined);
             let reason = (error as Error).message;
             let restored = false;
-            if (doc.Posted && state && !state.Posted) {
+            if (
+              doc.Posted &&
+              state &&
+              !state.Posted &&
+              !(error instanceof ODataError && error.status === 412)
+            ) {
               try {
                 await postVerified(state, true, writeVersion);
                 restored = true;

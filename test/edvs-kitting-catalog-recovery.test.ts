@@ -10,14 +10,14 @@ function data(result: CallToolResult): Row {
   return result.structuredContent as Row;
 }
 
-async function withCatalogStep(twoItems = false, version = "test-product") {
+async function withCatalogStep(twoItems = false, version = "AAAAAAAAAAA=") {
   const f = fixture();
   const [master, part] = f.store[ITEMS]!;
   const answers: Record<string, string> = { ["edvs_tn_" + master!.Ref_Key]: "1234567890" };
   Object.assign(master!, { КодТНВЭД: "", DataVersion: version });
   if (twoItems) {
     f.store[VS + "/Balance"]!.length = 0;
-    Object.assign(part!, { ПризнакУчетаНаВиртуальномСкладе: null, DataVersion: "test-component" });
+    Object.assign(part!, { ПризнакУчетаНаВиртуальномСкладе: null, DataVersion: "AAAAAAAAAAA=" });
     answers["edvs_tracking_" + part!.Ref_Key] = "без партии";
   }
   const request = { ...args, answers };
@@ -36,29 +36,59 @@ async function withCatalogStep(twoItems = false, version = "test-product") {
   };
 }
 
+it.each(["opaque", "second"])(
+  "ЭДВС останавливает запись и показывает подтверждённые изменения %s",
+  async (mode) => {
+    const { f, button, master, part } = await withCatalogStep(
+      true,
+      mode === "opaque" ? "opaque" : "AAAAAAAAAAA=",
+    );
+    const http = vi.mocked(f.conn.client.request);
+    const perform = http.getMockImplementation()!;
+    http.mockImplementation(async (...params) => {
+      if (params[1] === "PATCH" && params[0].includes(part.Ref_Key)) part.DataVersion = "AAAAAAAAAAE=";
+      return perform(...params);
+    });
+    const r = await f.call(WRITE, button);
+    expect(r.isError).toBe(true);
+    expect(r.structuredContent).toMatchObject({ incomplete: true, savedRef: expect.any(String) });
+    if (mode === "opaque") {
+      expect(r.structuredContent?.versionCheck).toBe("unavailable");
+      expect(f.patches.filter((x) => x.set === ITEMS)).toHaveLength(1);
+    } else {
+      expect(master.КодТНВЭД).toBe("1234567890");
+      expect(r.structuredContent?.catalogUpdates).toEqual([expect.stringContaining("КодТНВЭД")]);
+      expect(r.structuredContent?.outcome).toBe("applied_with_conflict");
+    }
+  },
+);
+
 it("повтор ЭДВС сохраняет конфликт версии в карточке номенклатуры", async () => {
   const { f, master, button } = await withCatalogStep(false, "AAAAAAAAAAA=");
   const http = vi.mocked(f.conn.client.request);
   const perform = http.getMockImplementation()!;
   http.mockImplementation(async (...params) => {
     if (params[1] === "PATCH" && params[0].startsWith(ITEMS + "(")) {
-      master.DataVersion = "AAAAAAAAAAI=";
+      master.DataVersion = "AAAAAAAAAAE=";
       master.Description += "!";
     }
     return perform(...params);
   });
-  const result = data(await f.call(WRITE, button));
+  const result = await f.call(WRITE, button);
   const review = {
     incomplete: true,
     savedRef: f.posts.find((p) => p.set === EDVS)!.body.Ref_Key,
     outcome: "applied_with_conflict",
     differingFields: ["Description"],
   };
-  expect(result).toMatchObject(review);
-  expect(data(await f.call(WRITE, button))).toMatchObject({ ...review, replayed: true });
-  expect(data(await f.call("write.operation.status", { operationId: button.operationId }))).toMatchObject(
-    review,
-  );
+  for (const r of [
+    result,
+    await f.call(WRITE, button),
+    await f.call("write.operation.status", { operationId: button.operationId }),
+  ]) {
+    expect(r.isError).toBe(true);
+    expect(r.structuredContent).toMatchObject(review);
+  }
   expect(f.patches.filter((p) => p.set === ITEMS)).toHaveLength(1);
 });
 
@@ -184,7 +214,7 @@ it("заданный вопрос о GTIN нового изделия остаё
   const f = fixture();
   const master = f.store[ITEMS]![0]!;
   f.history.Товары = [{ ...rows(f.history.Товары)[0], Товар: id(96001) }];
-  Object.assign(master, { КодТНВЭД: "", DataVersion: "sample-new-item" });
+  Object.assign(master, { КодТНВЭД: "", DataVersion: "AAAAAAAAAAA=" });
   const tn = "edvs_tn_" + master.Ref_Key,
     gtin = "edvs_gtin_" + master.Ref_Key;
   const initial = data(await f.call(READ, args));
@@ -248,7 +278,7 @@ it.each(["Деталь", "Опора"])(
 it("квитанция нескольких реквизитов перечисляет успешно сохранённые позиции и последнюю отклонённую", async () => {
   const f = fixture();
   const [product, firstComponent] = f.store[ITEMS]!;
-  Object.assign(product!, { КодТНВЭД: "", DataVersion: "product-version" });
+  Object.assign(product!, { КодТНВЭД: "", DataVersion: "AAAAAAAAAAA=" });
   const answers: Record<string, string> = { ["edvs_tn_" + product!.Ref_Key]: "1234567890" };
   const part = rows(f.kit.Комплектующие)[0]!;
   const postings = f.store["AccountingRegister_Типовой/RecordsWithExtDimensions"]!;
@@ -267,7 +297,7 @@ it("квитанция нескольких реквизитов перечис�
     Object.assign(item, {
       Description: name,
       ПризнакУчетаНаВиртуальномСкладе: null,
-      DataVersion: "version-" + index,
+      DataVersion: "AAAAAAAAAAA=",
     });
     answers["edvs_tracking_" + item.Ref_Key] = "без партии";
     if (index > 0) {

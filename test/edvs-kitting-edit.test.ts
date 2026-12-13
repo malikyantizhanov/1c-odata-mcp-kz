@@ -241,7 +241,7 @@ it("подмена согласованных правок старым operatio
 it("фискальный код из формы записывается в справочник и в ЭДВС только по подтверждению", async () => {
   const f = fixture(),
     master = f.store[ITEMS]![0]!;
-  Object.assign(master, { КодТНВЭД: "", DataVersion: "synthetic-v1" });
+  Object.assign(master, { КодТНВЭД: "", DataVersion: "AAAAAAAAAAA=" });
   const q = data(await f.call(READ, args)).choices.find((item: Row) =>
     String(item.field).startsWith("edvs_tn_"),
   );

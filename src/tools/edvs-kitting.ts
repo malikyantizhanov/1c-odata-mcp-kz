@@ -253,8 +253,11 @@ async function agreedPlan(conn: Connection, req: Request, plan: Plan, ownDraft?:
 
 class CatalogWriteError extends InputError {}
 
-async function fillCatalog(conn: Connection, changes: NonNullable<Plan["catalogChanges"]>) {
-  const written: string[] = [];
+async function fillCatalog(
+  conn: Connection,
+  changes: NonNullable<Plan["catalogChanges"]>,
+  written: string[],
+) {
   const show = (v: unknown) => (v === ZERO || !str(v) ? "пусто" : str(v));
   try {
     for (const item of new Set(changes.map((c) => c.item))) {
@@ -345,7 +348,6 @@ async function fillCatalog(conn: Connection, changes: NonNullable<Plan["catalogC
         (error instanceof Error ? error.message : "Ошибка записи справочника."),
     );
   }
-  return written;
 }
 
 async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: boolean) {
@@ -507,7 +509,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
   }
   const doc = await getRow(conn, EDVS, key);
   if (doc.Posted) return manuallyPosted(doc);
-  let written: string[] = [];
+  const written: string[] = [];
   const receipt = () =>
     written.length ? " Подтверждены записи в справочнике: " + written.join(", ") + "." : "";
   try {
@@ -519,7 +521,7 @@ async function writeEdvs(conn: Connection, req: Request, plan: Plan, confirm: bo
       const saved = await getRow(conn, EDVS, key);
       checkSaved(saved, plan);
       await linkedSource(conn, saved);
-      written = await fillCatalog(conn, plan.catalogChanges);
+      await fillCatalog(conn, plan.catalogChanges, written);
       const final = await lookup(key);
       if (final?.Ref_Key !== key) throw new InputError("ЭДВС больше не найден по основанию.");
       await conn.client.reconcileOperation(op, final, true);

@@ -61,6 +61,21 @@ describe.each(["по имени", "по номеру"])("Постранична�
   });
 });
 
+it("восстанавливает страницу без value только полным ответом на тот же отбор", async () => {
+  const f = setup();
+  const request = vi.mocked(f.conn.client.request);
+  const opts = { filter: "DeletionMark eq false", select: ["Ref_Key"] };
+  request.mockResolvedValueOnce({}).mockResolvedValueOnce({ value: [{ Ref_Key: id(880), Code: "extra" }] });
+  const page = await fetchDuplicateCandidates(f.conn.client, items, opts, 4, 20);
+  expect(page.rows).toEqual([{ Ref_Key: id(880) }]);
+  expect(request.mock.calls[1]![0]).toBe(request.mock.calls[0]![0].replace("&$select=Ref_Key", ""));
+  request.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+  await expect(fetchDuplicateCandidates(f.conn.client, items, opts, 4, 20)).rejects.toBeInstanceOf(
+    IncompleteDuplicateCheck,
+  );
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
 it.each([
   ["write.catalog.create_nomenclature", items, service, "НаименованиеПолное"],
   ["write.catalog.create_nomenclature", items, service, "Услуга"],

@@ -116,7 +116,30 @@ async function scanPages<T extends ODataEntity>(
   for (let read = 0; read < maxRows;) {
     const top = Math.min(pageSize, maxRows - read);
     const skip = (opts.skip ?? 0) + read;
-    const page = await client.getCollection<T>(set + buildQuery({ ...opts, top, skip }));
+    let page = await client.getCollection<T>(set + buildQuery({ ...opts, top, skip }));
+    const select = opts.select;
+    if (page && !Object.hasOwn(page, "value") && select?.length && !opts.expand?.length) {
+      if (
+        page["odata.nextLink"] ||
+        page["@odata.nextLink"] ||
+        page["odata.count"] !== undefined ||
+        page["@odata.count"] !== undefined
+      )
+        return true;
+      // Ответ на проекцию без коллекции не означает ноль строк. Один раз
+      // запрашиваем ту же страницу целиком, наружу отдаём лишь выбранные поля.
+      const full = await client.getCollection<T>(set + buildQuery({ ...opts, select: [], top, skip }));
+      if (!Array.isArray(full?.value)) return true;
+      page = {
+        ...full,
+        value: full.value.map(
+          (row) =>
+            Object.fromEntries(
+              select.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]),
+            ) as T,
+        ),
+      };
+    }
     const batch = page?.value;
     if (!Array.isArray(batch) || batch.length > top || (promised && !batch.length)) return true;
     const end = skip + batch.length;

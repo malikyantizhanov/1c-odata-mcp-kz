@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
-import type { AddressInfo } from "node:net";
+import { describe, it, expect, vi, beforeEach, afterAll, afterEach } from "vitest";
+import { Duplex, PassThrough } from "node:stream";
+import type { Socket } from "node:net";
+import { Agent } from "undici";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -53,17 +55,29 @@ const BOB = {
   label: "ИП Бета",
 };
 
-let url = "";
-let server: ReturnType<typeof buildHttpServer>;
+const url = "http://mcp.invalid";
 const pool = new ConnectionPool(behavior);
 const calls: Array<{ url: string; auth: string | null }> = [];
 
-beforeAll(async () => {
-  server = buildHttpServer({ token: TOKEN, pool });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+// Оба HTTP-парсера работают как обычно, но обмениваются байтами в памяти, без открытия порта.
+const server = buildHttpServer({ token: TOKEN, pool });
+server.keepAliveTimeout = 0;
+const dispatcher = new Agent({
+  connect(_options, ready) {
+    const request = new PassThrough();
+    const response = new PassThrough();
+    server.emit("connection", Duplex.from({ readable: request, writable: response }));
+    const client = Duplex.from({ readable: response, writable: request });
+    queueMicrotask(() => ready(null, client as Socket));
+  },
 });
-afterAll(() => new Promise<void>((r) => server.close(() => r())));
+beforeEach(() => {
+  const real = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) =>
+    real(input, { ...init, dispatcher } as RequestInit),
+  );
+});
+afterAll(() => dispatcher.destroy());
 afterEach(() => vi.unstubAllGlobals());
 
 /** Подмена 1С: $metadata для любой базы, запоминая адрес и учётку каждого запроса. Вызов MCP идёт настоящим fetch. */

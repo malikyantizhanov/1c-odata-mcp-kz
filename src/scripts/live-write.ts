@@ -6,7 +6,7 @@
  *
  * Пишет в боевую базу, поэтому запускается только явно:
  *   npm run test:live -- --db <имя базы> --yes [--slow]
- * --slow добавляет сценарий «правка не дошла» (ждёт 2 минуты, пока статус закроет операцию).
+ * --slow добавляет сценарий «правка не дошла» (проверяет через 2 минуты, что повтор не отправлен).
  * Журнал операций — во временном каталоге, рабочий журнал не трогается.
  * Код возврата 1 — если хоть один сценарий не прошёл.
  */
@@ -59,7 +59,7 @@ async function main(): Promise<number> {
   }
   const tools = (createServer(ctx) as unknown as { _registeredTools: Record<string, Tool> })._registeredTools;
   const client = conn.client as unknown as {
-    request: (path: string, method?: string, body?: unknown) => Promise<unknown>;
+    request: (...args: Parameters<typeof conn.client.request>) => Promise<unknown>;
     getEntity: (path: string) => Promise<Json>;
     getCollection: (path: string) => Promise<{ value: Json[] }>;
   };
@@ -71,7 +71,12 @@ async function main(): Promise<number> {
     if (!parsed.success)
       return { err: true, sc: {}, text: `входные данные: ${JSON.stringify(parsed.error)}` };
     const r = await tool.handler(parsed.data!, {});
-    return { err: !!r.isError, sc: r.structuredContent ?? {}, text: r.content?.[0]?.text ?? "" };
+    const sc = r.structuredContent ?? {};
+    return {
+      err: !!r.isError || sc.outcome === "outcome_unknown" || sc.outcome === "applied_with_conflict",
+      sc,
+      text: r.content?.[0]?.text ?? "",
+    };
   };
 
   const made: Array<[string, string]> = [];
@@ -102,10 +107,10 @@ async function main(): Promise<number> {
   /** Подменяет HTTP-запросы метода: after — ответ 1С «потерян» после отправки, before — запрос не ушёл. */
   const origRequest = client.request.bind(client);
   const lose = (method: string, when: "after" | "before") => {
-    client.request = async (path, m, body) => {
+    client.request = async (path, m, body, tag) => {
       if (m === method && when === "before")
         throw new ODataError({ kind: "timeout", message: "имитация: запрос не ушёл" });
-      const r = await origRequest(path, m, body);
+      const r = await origRequest(path, m, body, tag);
       if (m === method) throw new ODataError({ kind: "timeout", message: "имитация: ответ потерян" });
       return r;
     };
@@ -194,7 +199,7 @@ async function main(): Promise<number> {
         ref: String(inv["ref"]),
       });
 
-    // --- создание: ответ потерян → повтор заблокирован → статус по Ref_Key → повтор из журнала
+    // --- создание: ответ потерян → сверка по Ref_Key → повтор из журнала
     {
       const a = { name: `${tag} потерянный ответ` };
       const p = await run("write.counterparty.create_counterparty", { ...a, confirm: false });
@@ -202,9 +207,6 @@ async function main(): Promise<number> {
       lose("POST", "after");
       const c1 = await run("write.counterparty.create_counterparty", { ...a, confirm: true, operationId });
       restore();
-      const blocked = (
-        await run("write.counterparty.create_counterparty", { ...a, confirm: true, operationId })
-      ).err;
       const st = await run("write.operation.status", { operationId });
       const c3 = await run("write.counterparty.create_counterparty", { ...a, confirm: true, operationId });
       if (typeof st.sc["ref"] === "string") made.push(["Catalog_Контрагенты", st.sc["ref"]]);
@@ -213,9 +215,10 @@ async function main(): Promise<number> {
       );
       check(
         "создание: потерянный ответ → сверка по Ref_Key",
-        c1.err &&
-          blocked &&
-          st.sc["status"] === "found_reconciled" &&
+        !c1.err &&
+          c1.sc.reconciled === true &&
+          st.sc["status"] === "succeeded" &&
+          c1.sc.ref === st.sc.ref &&
           c3.sc["replayed"] === true &&
           found.value.length === 1,
         `статус ${String(st.sc["status"])}, в 1С объектов: ${found.value.length}`,
@@ -299,16 +302,18 @@ async function main(): Promise<number> {
       p = await run("write.document.add_document_line", { ...add, confirm: false });
       operationId = p.sc["operationId"];
       lose("PATCH", "after");
-      await run("write.document.add_document_line", { ...add, confirm: true, operationId });
+      const added = await run("write.document.add_document_line", { ...add, confirm: true, operationId });
       restore();
-      const blocked = (await run("write.document.add_document_line", { ...add, confirm: true, operationId }))
-        .err;
       const st = await run("write.operation.status", { operationId });
       const r3 = await run("write.document.add_document_line", { ...add, confirm: true, operationId });
       const n2 = await count();
       check(
-        "строка: потерянный ответ → сверка по числу строк",
-        blocked && st.sc["status"] === "found_reconciled" && r3.sc["replayed"] === true && n2 === n1 + 1,
+        "строка: потерянный ответ → сверка версии и полей",
+        added.sc.outcome === "applied" &&
+          added.sc.reconciled === true &&
+          st.sc["status"] === "succeeded" &&
+          r3.sc["replayed"] === true &&
+          n2 === n1 + 1,
         `статус ${String(st.sc["status"])}, строк ${n1} → ${n2}`,
       );
 
@@ -316,16 +321,22 @@ async function main(): Promise<number> {
       p = await run("write.document.remove_document_line", { ...rem, confirm: false });
       operationId = p.sc["operationId"];
       lose("PATCH", "after");
-      await run("write.document.remove_document_line", { ...rem, confirm: true, operationId });
+      const removed = await run("write.document.remove_document_line", {
+        ...rem,
+        confirm: true,
+        operationId,
+      });
       restore();
-      const blockedRem = (
-        await run("write.document.remove_document_line", { ...rem, confirm: true, operationId })
-      ).err;
+      const replay = await run("write.document.remove_document_line", { ...rem, confirm: true, operationId });
       const stRem = await run("write.operation.status", { operationId });
       const n3 = await count();
       check(
         "строка: удаление, потерянный ответ",
-        blockedRem && stRem.sc["status"] === "found_reconciled" && n3 === n2 - 1,
+        removed.sc.outcome === "applied" &&
+          removed.sc.reconciled === true &&
+          replay.sc.replayed === true &&
+          stRem.sc["status"] === "succeeded" &&
+          n3 === n2 - 1,
         `статус ${String(stRem.sc["status"])}, строк ${n2} → ${n3}`,
       );
 
@@ -345,10 +356,10 @@ async function main(): Promise<number> {
           operationId,
         });
         check(
-          "строка: правка не дошла → not_applied",
-          early.sc["status"] === "not_found" &&
-            late.sc["status"] === "not_applied" &&
-            again.err &&
+          "строка: неподтверждённая правка не повторяется",
+          early.sc["status"] === "outcome_unknown" &&
+            late.sc["status"] === "outcome_unknown" &&
+            again.sc.outcome === "outcome_unknown" &&
             (await count()) === n3,
           `статус ${String(early.sc["status"])} → ${String(late.sc["status"])}`,
         );

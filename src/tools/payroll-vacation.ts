@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
-import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
+import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { and, buildQuery, cmp, contains, odataGuid } from "../odata/query.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
 import { createResultSchema } from "../schemas/output.js";
@@ -74,7 +74,7 @@ export async function vacationKinds(conn: Connection): Promise<KindRow[]> {
     throw new InputError(
       `План видов расчёта ${ACCRUAL_KINDS} не опубликован в OData — вид «Оплата отпуска» взять неоткуда.`,
     );
-  const { rows } = await fetchDuplicateCandidates(
+  const rows = await fetchMatches(
     conn.client,
     ACCRUAL_KINDS,
     {
@@ -82,24 +82,19 @@ export async function vacationKinds(conn: Connection): Promise<KindRow[]> {
       select: ["Ref_Key", "Description", "PredefinedDataName", "СпособРасчета"],
     },
     conn.behavior.pageSize,
-    1000,
+    (r) =>
+      r["СпособРасчета"] === VACATION_METHOD ||
+      Object.values(VACATION_KINDS).some((v) => v.predefined === r["PredefinedDataName"]),
   );
-  return (rows as ODataEntity[])
-    .map((r) => ({
-      ref: String(r["Ref_Key"]),
-      name: String(r["Description"] ?? ""),
-      predefined: String(r["PredefinedDataName"] ?? ""),
-      method: String(r["СпособРасчета"] ?? ""),
-    }))
-    .filter(
-      (k) =>
-        k.method === VACATION_METHOD ||
-        Object.values(VACATION_KINDS).some((v) => v.predefined === k.predefined),
-    );
+  return (rows as ODataEntity[]).map((r) => ({
+    ref: String(r["Ref_Key"]),
+    name: String(r["Description"] ?? ""),
+    predefined: String(r["PredefinedDataName"] ?? ""),
+    method: String(r["СпособРасчета"] ?? ""),
+  }));
 }
 
-async function pickKind(conn: Connection, kind: VacationKind, calculationTypeRef?: string): Promise<KindRow> {
-  const kinds = await vacationKinds(conn);
+function pickKind(kinds: KindRow[], kind: VacationKind, calculationTypeRef?: string): KindRow {
   if (calculationTypeRef) {
     const ref = guidOf(calculationTypeRef);
     const k = kinds.find((x) => sameRef(x.ref, ref));
@@ -239,9 +234,15 @@ export interface VacationLine {
 /** Строки отпуска (вид расчёта по среднему для отпуска) непомеченных начислений за окно месяцев регистрации. */
 async function vacationLines(
   conn: Connection,
-  opts: { orgRef?: string; fromMonth: string; toMonth: string; kinds: Map<string, string> },
+  opts: {
+    orgRef?: string;
+    fromMonth: string;
+    toMonth: string;
+    kinds: Map<string, string>;
+    employees?: Set<string>;
+  },
 ): Promise<VacationLine[]> {
-  const { rows } = await fetchDuplicateCandidates(
+  const rows = await fetchMatches(
     conn.client,
     ACCRUAL,
     {
@@ -254,7 +255,12 @@ async function vacationLines(
       select: ["Ref_Key", "Number", "Date", "Posted", "ПериодРегистрации", "Начисления"],
     },
     conn.behavior.pageSize,
-    conn.behavior.analyticsMaxRows,
+    (d) =>
+      ((d["Начисления"] as ODataEntity[] | undefined) ?? []).some(
+        (l) =>
+          opts.kinds.has(guidOf(String(l["ВидРасчета_Key"]))) &&
+          (!opts.employees || opts.employees.has(guidOf(String(l["Сотрудник_Key"])))),
+      ),
   );
   const out: VacationLine[] = [];
   for (const d of rows as ODataEntity[]) {
@@ -361,7 +367,8 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
             throw new InputError(
               `${e.employee}: последний день отпуска ${e.endDate} раньше первого ${e.startDate}.`,
             );
-        const kind = await pickKind(conn, a.kind ?? "vacation", a.calculationTypeRef);
+        const kinds = await vacationKinds(conn);
+        const kind = pickKind(kinds, a.kind ?? "vacation", a.calculationTypeRef);
         const month = monthStart(a.period ?? a.employees[0]!.startDate);
         const notes: string[] = [];
         const lines: Array<{ emp: Employee; start: string; end: string }> = [];
@@ -392,7 +399,8 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
           orgRef: org.ref,
           fromMonth: shiftMonth(minStart < month ? minStart : month, -3),
           toMonth: shiftMonth(maxEnd > month ? maxEnd : month, 3),
-          kinds: new Map((await vacationKinds(conn)).map((k) => [guidOf(k.ref), k.name])),
+          kinds: new Map(kinds.map((k) => [guidOf(k.ref), k.name])),
+          employees: new Set(lines.map((l) => guidOf(l.emp.ref))),
         });
         const clashes = existing.filter((x) =>
           lines.some(

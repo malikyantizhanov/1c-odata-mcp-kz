@@ -275,6 +275,102 @@ const text = (r: Res) => r.content.map((c) => c.text ?? "").join("\n");
 const notes = (r: Res) => ((r.structuredContent?.notes ?? []) as string[]).join("\n");
 const codes = (r: Res) => (r.structuredContent.issues as Array<{ code: string }>).map((i) => i.code);
 
+describe("Зарплатные проверки за пределами прежнего лимита", () => {
+  it("проверка месяца находит пересечение на следующей странице", async () => {
+    const { call, conn } = setup();
+    conn.behavior.maxRows = 1;
+    conn.behavior.pageSize = 1;
+    const result = (await call("read.payroll.check_month", { period: "2026-09", movements: false })) as Res;
+    expect(result.isError, text(result)).toBeFalsy();
+    expect(codes(result)).toContain("duplicate_period");
+  });
+
+  it.each([STATEMENT, EP_T])("проверяет %s по физлицу после тысячи документов", async (set) => {
+    const { store, call, posts } = setup();
+    const statement = set === STATEMENT;
+    const name = statement ? "write.payroll.create_payroll_statement" : "write.payroll.create_fund_transfer";
+    const args = { period: "2026-09", ...(statement ? {} : { fund: "ep" }) };
+    const row = (i: number, person: string) => ({
+      Ref_Key: id(2000 + i),
+      Number: String(i),
+      Date: "2026-09-30T00:00:00",
+      Posted: true,
+      DeletionMark: false,
+      Организация_Key: ORG,
+      ...(statement
+        ? { ПериодНачисленияЗарплаты: M, Зарплата: [{ Физлицо_Key: person }] }
+        : { ПериодРегистрации: M, ЕдиныеПлатежи: [{ ФизЛицо_Key: person }] }),
+    });
+    store[set]!.push(...Array.from({ length: 1001 }, (_, i) => row(i, id(8010))));
+    const preview = (await call(name, args)) as Res;
+    expect(preview.isError, text(preview)).toBeFalsy();
+    store[set]!.push(row(1800, P1));
+    const result = await call(name, {
+      ...args,
+      confirm: true,
+      operationId: preview.structuredContent.operationId,
+    });
+    expect(result.isError).toBe(true);
+    expect(posts).toHaveLength(0);
+    expect(text((await call(name, args)) as Res)).toContain("№ 1800");
+    const override = { ...args, allowDuplicate: true };
+    const retry = (await call(name, override)) as Res;
+    expect(notes(retry)).toContain("№ 1800");
+    const saved = (await call(name, {
+      ...override,
+      confirm: true,
+      operationId: retry.structuredContent.operationId,
+    })) as Res;
+    expect(saved.isError, text(saved)).toBeFalsy();
+    expect(posts).toHaveLength(1);
+  });
+
+  it.each([ACCRUAL, WITHHOLDING])("create_document сверяет %s после 200 чужих документов", async (set) => {
+    const store = baseStore();
+    const pay = set === ACCRUAL;
+    const table = pay ? "Начисления" : "ФизическиеЛица";
+    const person = pay ? "Сотрудник_Key" : "ФизическоеЛицо_Key";
+    const rows = Array.from({ length: 201 }, (_, i) =>
+      pay
+        ? accrual(2000 + i, true, 1, { Начисления: [{ Сотрудник_Key: EMP2 }] })
+        : ep(2000 + i, [{ ФизЛицо_Key: P2, СуммаПлатежа: 10 }]),
+    );
+    store[set] = [];
+    store[pay ? ACCRUAL : EP] = rows;
+    const meta = doc(set, ["ПериодРегистрации"], table, [person]);
+    for (const prop of meta[set]!.properties)
+      if (prop.name === "Date" || prop.name === "ПериодРегистрации") prop.type = "Edm.DateTime";
+    const f = fake1C({ store, entities: meta });
+    const name = "write.document.create_document";
+    const args = {
+      entitySet: set,
+      fields: { ПериодРегистрации: "2026-09-01", Организация_Key: ORG },
+      tables: { [table]: [{ [person]: pay ? EMP1 : P1 }] },
+    };
+    const pre = (await f.call(name, args)) as Res;
+    expect(pre.isError, text(pre)).toBeFalsy();
+    const warning = pay ? "уже есть начисление" : "уже проведён расчёт единого платежа";
+    expect(notes(pre)).not.toContain(warning);
+    rows.push(pay ? accrual(3000, true, 1) : ep(3000, [{ ФизЛицо_Key: P1, СуммаПлатежа: 10 }]));
+    const old = await f.call(name, {
+      ...args,
+      confirm: true,
+      operationId: pre.structuredContent.operationId,
+    });
+    expect(old.isError).toBe(true);
+    expect(f.posts).toHaveLength(0);
+    const fresh = (await f.call(name, args)) as Res;
+    expect(notes(fresh)).toContain(warning);
+    const saved = (await f.call(name, {
+      ...args,
+      confirm: true,
+      operationId: fresh.structuredContent.operationId,
+    })) as Res;
+    expect(saved.isError, text(saved)).toBeFalsy();
+    expect(f.posts).toHaveLength(1);
+  });
+});
+
 describe("payroll-data", () => {
   it("месяц и физлицо строки (в т. ч. составное ФизЛицо)", () => {
     expect(monthStart("2026-09")).toBe(M);

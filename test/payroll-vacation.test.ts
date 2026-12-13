@@ -230,21 +230,41 @@ describe("write.payroll.create_vacation_accrual", () => {
     expect(text(bad)).toContain("это не вид расчёта отпуска");
   });
 
-  it("не подтверждает отпуск при неполной проверке пересечений по сотруднику", async () => {
-    const { call, conn, posts } = setup();
-    const input = { employees: [{ employee: EMP1, startDate: "2026-12-25", endDate: "2026-12-29" }] };
-    const preview = await call(T, input);
-    expect(preview.isError).toBeFalsy();
-    conn.behavior.analyticsMaxRows = 1;
-    const result = await call(T, {
-      ...input,
-      operationId: preview.structuredContent!.operationId,
-      confirm: true,
-    });
-    expect(result.isError).toBe(true);
-    expect(text(result as Res)).toContain("Проверка дублей неполная");
-    expect(posts).toHaveLength(0);
-  });
+  it.each([false, true])(
+    "проверяет виды расчёта за первой тысячей и все страницы начислений, пересечение %s",
+    async (clash) => {
+      const { call, conn, store, posts } = setup();
+      const input = { employees: [{ employee: EMP1, startDate: "2026-12-25", endDate: "2026-12-29" }] };
+      store[KINDS]!.unshift(
+        ...Array.from({ length: 1001 }, (_, i) => kind(id(5000 + i), "Начисление " + i, "", "")),
+      );
+      conn.behavior.pageSize = 100;
+      conn.behavior.analyticsMaxRows = 1;
+      store[ACCRUAL]!.unshift(
+        ...Array.from({ length: 110 }, (_, i) =>
+          vacDoc(1000 + i, true, {
+            Сотрудник_Key: EMP2,
+            ДатаНачала: "2026-12-24",
+            ДатаОкончания: "2026-12-31",
+          }),
+        ),
+      );
+      const preview = await call(T, input);
+      expect(preview.isError, text(preview as Res)).toBeFalsy();
+      if (clash)
+        store[ACCRUAL]!.push(vacDoc(2000, true, { ДатаНачала: "2026-12-26", ДатаОкончания: "2026-12-28" }));
+      const result = await call(T, {
+        ...input,
+        operationId: preview.structuredContent!.operationId,
+        confirm: true,
+      });
+      if (clash) {
+        expect(result.isError).toBe(true);
+        expect(text((await call(T, input)) as Res)).toContain("отпуск уже начислен");
+      } else expect(result.isError, text(result as Res)).toBeFalsy();
+      expect(posts).toHaveLength(clash ? 0 : 1);
+    },
+  );
 
   it("формат ссылок сотрудника и вида расчёта не скрывает повторный отпуск", async () => {
     const { call, store } = setup();

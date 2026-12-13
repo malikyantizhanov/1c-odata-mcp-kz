@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
-import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
+import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { resolveNames } from "../odata/accounting.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
@@ -124,44 +124,41 @@ async function responsibleFields(
   return { Ответственный_Key: ref };
 }
 
-/** Документы того же вида за месяц по организации (не помеченные на удаление). */
-async function sameMonth(
+/** 1С отбирает организацию и месяц. Физлицо в табличной части проверяем на каждой странице. */
+async function duplicateGuard(
   conn: Connection,
-  entitySet: string,
-  periodField: string,
-  month: string,
-  orgKey: string,
-): Promise<ODataEntity[]> {
-  const { rows } = await fetchDuplicateCandidates(
-    conn.client,
-    entitySet,
-    {
-      filter: and(
-        cmp(periodField, "eq", `datetime'${month}'`),
-        cmp("Организация_Key", "eq", odataGuid(orgKey)),
-        cmp("DeletionMark", "eq", "false"),
-      ),
-    },
-    conn.behavior.pageSize,
-    conn.behavior.maxRows,
-  );
-  return rows as ODataEntity[];
-}
-
-/** Повтор по тем же физлицам — отказ (без allowDuplicate): документ сам остаток не уменьшает, суммы задвоятся. */
-function duplicateGuard(
-  existing: ODataEntity[],
-  table: string,
+  target: {
+    entitySet: string;
+    periodField: string;
+    month: string;
+    orgKey: string;
+    table: string;
+    kind?: string | undefined;
+  },
   persons: Set<string>,
   what: string,
   allowDuplicate: boolean | undefined,
   notes: string[],
-): void {
-  const hits = existing.filter((d) =>
-    ((d[table] as Array<Record<string, unknown>> | undefined) ?? []).some((r) => {
-      const p = personOf(r);
-      return !!p && persons.has(p);
-    }),
+): Promise<void> {
+  const { entitySet, periodField, month, orgKey, table, kind } = target;
+  const hits = await fetchMatches(
+    conn.client,
+    entitySet,
+    {
+      filter: and(
+        cmp(periodField, "eq", "datetime'" + month + "'"),
+        cmp("Организация_Key", "eq", odataGuid(orgKey)),
+        cmp("DeletionMark", "eq", "false"),
+      ),
+      select: ["Number", "Date", "Posted", table, ...(kind ? ["ВидОперации"] : [])],
+    },
+    conn.behavior.pageSize,
+    (d) =>
+      (!kind || d["ВидОперации"] === kind) &&
+      ((d[table] as ODataEntity[] | undefined) ?? []).some((r) => {
+        const p = personOf(r);
+        return !!p && persons.has(p);
+      }),
   );
   if (!hits.length) return;
   const list = hits
@@ -233,9 +230,15 @@ export function registerPayrollWriteTools(server: McpServer, ctx: ServerContext)
             `Нечего выплачивать за ${monthLabel(month)}: остаток к выплате в 1С (регистр «Взаиморасчёты с работниками организаций») равен 0 или отрицателен. Проверьте, проведены ли начисление и удержания/ЕП (read.payroll.check_month).`,
           );
         const notes: string[] = [];
-        duplicateGuard(
-          await sameMonth(conn, STATEMENT, "ПериодНачисленияЗарплаты", month, org.ref),
-          "Зарплата",
+        await duplicateGuard(
+          conn,
+          {
+            entitySet: STATEMENT,
+            periodField: "ПериодНачисленияЗарплаты",
+            month,
+            orgKey: org.ref,
+            table: "Зарплата",
+          },
           new Set(owed.map(([p]) => p)),
           "Ведомость",
           a.allowDuplicate,
@@ -420,11 +423,16 @@ export function registerPayrollWriteTools(server: McpServer, ctx: ServerContext)
           throw new InputError(
             `Нечего перечислять по ${fund.title} за ${monthLabel(month)}: ${source} — сумма 0 или переплата. Проверьте read.payroll.get_fund_debts.`,
           );
-        duplicateGuard(
-          (await sameMonth(conn, t.entitySet, "ПериодРегистрации", month, org.ref)).filter(
-            (d) => !t.kinds[kind] || d["ВидОперации"] === t.kinds[kind],
-          ),
-          t.table,
+        await duplicateGuard(
+          conn,
+          {
+            entitySet: t.entitySet,
+            periodField: "ПериодРегистрации",
+            month,
+            orgKey: org.ref,
+            table: t.table,
+            kind: t.kinds[kind],
+          },
           new Set(owed.map(([p]) => p)),
           `Перечисление ${fund.title}`,
           a.allowDuplicate,

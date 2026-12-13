@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { ensurePublished } from "../odata/publication.js";
-import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
+import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
@@ -157,7 +157,7 @@ async function sameMonthAccruals(conn: Connection, payload: Record<string, unkno
   );
   if (!people.size) return [];
   const org = payload["Организация_Key"];
-  const { rows } = await fetchDuplicateCandidates(
+  const rows = await fetchMatches(
     conn.client,
     ACCRUAL_DOC,
     {
@@ -168,19 +168,16 @@ async function sameMonthAccruals(conn: Connection, payload: Record<string, unkno
       ),
       select: ["Number", "Date", "Posted", "Начисления"],
     },
-    50,
-    200,
-  );
-  const found = rows
-    .filter((d) =>
+    conn.behavior.pageSize,
+    (d) =>
       ((d["Начисления"] as ODataEntity[] | undefined) ?? []).some(
         (r) => people.has(guidOf(String(r["Сотрудник_Key"]))) || people.has(guidOf(String(r["Физлицо_Key"]))),
       ),
-    )
-    .map(
-      (d) =>
-        `№ ${String(d["Number"])} от ${String(d["Date"]).slice(0, 10)}${d["Posted"] === true ? " (проведён)" : ""}`,
-    );
+  );
+  const found = rows.map(
+    (d) =>
+      `№ ${String(d["Number"])} от ${String(d["Date"]).slice(0, 10)}${d["Posted"] === true ? " (проведён)" : ""}`,
+  );
   return found.length
     ? [
         `У этих сотрудников уже есть начисление за этот месяц: ${found.join(", ")}. Оклад повторно не начисляйте — ` +
@@ -209,7 +206,7 @@ async function singlePaymentForMonth(conn: Connection, payload: Record<string, u
   );
   if (!people.size || !(await conn.available()).has(SINGLE_PAYMENT_DOC)) return [];
   const org = payload["Организация_Key"];
-  const { rows } = await fetchDuplicateCandidates(
+  const rows = await fetchMatches(
     conn.client,
     SINGLE_PAYMENT_DOC,
     {
@@ -220,17 +217,14 @@ async function singlePaymentForMonth(conn: Connection, payload: Record<string, u
       ),
       select: ["Number", "Date", "ИсчисленныйЕП"],
     },
-    50,
-    200,
-  );
-  // Пустой расчёт ЕП (сумма 0) налогов не содержит — его не считаем.
-  const found = rows
-    .filter((d) =>
+    conn.behavior.pageSize,
+    // Пустой расчёт ЕП (сумма 0) налогов не содержит — его не считаем.
+    (d) =>
       ((d["ИсчисленныйЕП"] as ODataEntity[] | undefined) ?? []).some(
         (r) => people.has(guidOf(String(r["ФизЛицо_Key"]))) && Number(r["СуммаПлатежа"] ?? 0) !== 0,
       ),
-    )
-    .map((d) => `№ ${String(d["Number"])} от ${String(d["Date"]).slice(0, 10)}`);
+  );
+  const found = rows.map((d) => `№ ${String(d["Number"])} от ${String(d["Date"]).slice(0, 10)}`);
   return found.length
     ? [
         `За этот месяц у сотрудника уже проведён расчёт единого платежа (${found.join(", ")}): ИПН, ОПВ, ВОСМС, СО, ` +

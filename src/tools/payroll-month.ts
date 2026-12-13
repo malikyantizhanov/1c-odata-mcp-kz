@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
-import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
+import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { and, cmp, odataGuid } from "../odata/query.js";
 import { recorderFilter, resolveNames } from "../odata/accounting.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
@@ -178,7 +178,7 @@ async function monthDocs(
   orgKey: string,
 ): Promise<Doc[] | undefined> {
   if (!(await conn.available()).has(entitySet)) return undefined;
-  const { rows } = await fetchDuplicateCandidates(
+  const rows = await fetchMatches(
     conn.client,
     entitySet,
     {
@@ -186,10 +186,9 @@ async function monthDocs(
         cmp(periodField, "eq", `datetime'${month}'`),
         cmp("Организация_Key", "eq", odataGuid(orgKey)),
       ),
-      orderby: "Date",
+      orderby: "Date,Ref_Key",
     },
     conn.behavior.pageSize,
-    conn.behavior.maxRows,
   );
   return rows as Doc[];
 }

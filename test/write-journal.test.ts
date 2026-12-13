@@ -117,7 +117,15 @@ describe("WriteOperationJournal", () => {
     const sameOperationArgs = { amount: 125, database, confirm: true, operationId };
     const fingerprint = fingerprintWriteInput("write.money.create_payment", args);
     const confirmationFingerprint = fingerprintWriteInput("write.money.create_payment", sameOperationArgs);
-    await journal.prepare(operationId, entitySet, { ...payload, Date: "2026-09-29T11:30:01" }, fingerprint);
+    await journal.prepare(
+      operationId,
+      entitySet,
+      { ...payload, Date: "2026-09-29T11:30:01" },
+      fingerprint,
+      undefined,
+      undefined,
+      ["Date"],
+    );
 
     const created = await journal.execute(
       operationId,
@@ -216,11 +224,19 @@ describe("ODataClient write guard vs journal", () => {
 });
 
 describe("journal payload hash", () => {
-  it("ignores time-of-day drift in any date field (Date and Дата)", async () => {
+  it("ignores time drift only for date fields declared by metadata", async () => {
     const dir = await mkdtemp(join(tmpdir(), "journal-date-"));
     const j = new WriteOperationJournal(dir, "db", "http://x/");
     const id = randomUUID();
-    await j.prepare(id, "Catalog_Договоры", { Дата: "2026-10-01T10:00:00", Номер: "1" }, "h");
+    await j.prepare(
+      id,
+      "Catalog_Договоры",
+      { Дата: "2026-10-01T10:00:00", Номер: "1" },
+      "h",
+      undefined,
+      undefined,
+      ["Дата"],
+    );
     // тот же день, другое время — не должно считаться расхождением
     await expect(
       j.execute(id, "Catalog_Договоры", { Дата: "2026-10-01T10:05:09", Номер: "1" }, "h", async () => ({
@@ -372,7 +388,7 @@ describe("uuidV1 и назначенный Ref_Key", () => {
     const res = await withWriteOperation(id, "h", () => client.create("Catalog_X", { Description: "A" }));
     const body = sent[0] as { Ref_Key: string; Description: string };
     expect(body.Description).toBe("A");
-    expect(body.Ref_Key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-1[0-9a-f]{3}-/);
+    expect(body.Ref_Key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-/);
     expect(res.Ref_Key).toBe(body.Ref_Key);
   });
 });

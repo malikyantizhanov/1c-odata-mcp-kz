@@ -570,7 +570,15 @@ export function fake1C(
   const props = (set: string) => ({
     entitySet: set.split("/")[0]!,
     class: docClass(set.split("/")[0]!),
-    properties: [...new Set((store[set] ?? []).flatMap((r) => Object.keys(r)))].map((name) => ({ name })),
+    properties: [
+      ...new Set([
+        ...(set.startsWith("Document_") && store.ChartOfAccounts_Хозрасчетный ? ["Date"] : []),
+        ...(store[set] ?? []).flatMap((r) => Object.keys(r)),
+      ]),
+    ].map((name) => ({
+      name,
+      ...(name === "Date" || name.startsWith("Дата") ? { type: "Edm.DateTime" } : {}),
+    })),
   });
   const fromFile = new Map<string, FakeEntityMeta>();
   if (opts.metadataFile) {

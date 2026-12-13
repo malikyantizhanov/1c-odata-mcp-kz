@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fromHttpStatus, isUniqueViolation } from "../src/odata/errors.js";
+import { ODataError, fromHttpStatus, isUniqueViolation } from "../src/odata/errors.js";
 import { withWriteOperation } from "../src/odata/write-operation-context.js";
 import { fake1C, type Row } from "./support/fake-1c.js";
 
@@ -105,6 +105,49 @@ describe("создание по ключу предпросмотра", () => {
       Ref_Key: key,
       _create_reconciled: true,
     });
+  });
+
+  it("тот же operationId во втором журнале не создаёт ещё одну папку", async () => {
+    const first = fake1C();
+    const other = fake1C({ store: first.store });
+    const tool = "write.entity.create_folder";
+    const args = { entitySet: "Catalog_Номенклатура", name: "test" };
+    const operationId = String((await first.call(tool, args)).structuredContent?.operationId);
+    const key = (await first.conn.client.operationEntry(operationId))!.refKey;
+    const confirm = { ...args, operationId, confirm: true };
+    const request = vi.mocked(first.conn.client.request);
+    const perform = request.getMockImplementation()!;
+    let offline = false;
+    request.mockImplementation(async (...params) => {
+      if (!offline) {
+        const result = await perform(...params);
+        if (params[1] !== "POST") return result;
+        offline = true;
+      }
+      throw new ODataError({ kind: "timeout", message: "offline" });
+    });
+    expect((await first.call(tool, confirm)).isError).toBe(true);
+    expect((await other.call(tool, confirm)).isError).toBe(true);
+    await other.call(tool, { ...args, operationId });
+    expect((await other.conn.client.operationEntry(operationId))?.refKey).toBe(key);
+    expect((await other.call(tool, confirm)).structuredContent).toMatchObject({ reconciled: true, ref: key });
+    expect(first.posts).toHaveLength(1);
+    expect(other.posts).toHaveLength(0);
+  });
+
+  it("копирование не обрезает время и продолжение комментария", async () => {
+    const source = { Ref_Key: randomUUID(), Posted: false, Комментарий: "2026-11-10T11:00 первая партия" };
+    const f = fake1C({ store: { [document]: [source] } });
+    const tool = "write.document.copy_document";
+    const args = { entitySet: document, ref: source.Ref_Key };
+    const preview = await f.call(tool, args);
+    expect(preview.structuredContent?.payload).toMatchObject({ Комментарий: source.Комментарий });
+    source.Комментарий = "2026-11-10T18:00 другая партия";
+    expect(
+      (await f.call(tool, { ...args, operationId: preview.structuredContent?.operationId, confirm: true }))
+        .isError,
+    ).toBe(true);
+    expect(f.posts).toHaveLength(0);
   });
 
   it("не выдаёт код -1 за успех без совпадающего объекта", async () => {

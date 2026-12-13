@@ -33,6 +33,7 @@ export interface JournalEntry {
   database: string;
   entitySet: string;
   payloadHash: string;
+  dateFields?: string[];
   requestHash: string;
   state: OperationState;
   createdAt: string;
@@ -88,6 +89,11 @@ export class WriteOperationJournal {
   }
 
   private readonly database: string;
+
+  /** UUIDv8 из SHA-256, общий для экземпляров одной базы независимо от каталога журнала. */
+  creationRef(operationId: string, entitySet: string) {
+    return naturalRef(keyHash(["create", this.namespace, entitySet, operationId.toLowerCase()]));
+  }
 
   // Запрос соседа может уйти уже после нашего предпросмотра. Завершённые записи неизменны.
   private async pending(): Promise<JournalEntry[]> {
@@ -216,7 +222,6 @@ export class WriteOperationJournal {
     // Одна ТОРГ-12 сохраняет ссылку и при замене помеченного поступления копией F9.
     let ref = naturalRef(sourceHash);
     const set = importEntities[identity[0]!];
-    const material = set && payload && this.payloadHash(set, payload);
     let previousRef: string | undefined;
     for (const e of await this.pending()) {
       if (e.entitySet !== set) continue;
@@ -226,7 +231,7 @@ export class WriteOperationJournal {
         e.sourceHash === sourceHash ||
         e.refKey === ref ||
         e.requestHash === requestHash ||
-        e.payloadHash === material;
+        (payload && e.payloadHash === this.payloadHash(e.entitySet, payload, e.dateFields));
       if (!match) continue;
       const checkedBefore = this.checkedMissing.has(e.operationId);
       const found = await reconcile(e);
@@ -278,6 +283,7 @@ export class WriteOperationJournal {
     requestHash: string,
     refKey?: string,
     edvsCatalog?: JournalEntry["edvsCatalog"],
+    dateFields: string[] = [],
   ): Promise<void> {
     this.validateOperationId(operationId);
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
@@ -290,7 +296,8 @@ export class WriteOperationJournal {
       operationId,
       database: this.database,
       entitySet,
-      payloadHash: this.payloadHash(entitySet, payload),
+      payloadHash: this.payloadHash(entitySet, payload, dateFields),
+      ...(dateFields.length ? { dateFields } : {}),
       requestHash,
       state: "prepared",
       ...agreedSeries(entitySet, payload),
@@ -673,7 +680,7 @@ export class WriteOperationJournal {
     }
     if (
       entry.entitySet !== entitySet ||
-      entry.payloadHash !== this.payloadHash(entitySet, payload) ||
+      entry.payloadHash !== this.payloadHash(entitySet, payload, entry.dateFields) ||
       entry.requestHash !== requestHash
     ) {
       throw new InputError(
@@ -843,9 +850,21 @@ export class WriteOperationJournal {
     return join(this.directory, `${operationId}.lock`);
   }
 
-  private payloadHash(entitySet: string, payload: Record<string, unknown>): string {
+  private payloadHash(
+    entitySet: string,
+    payload: Record<string, unknown>,
+    dateFields: string[] = [],
+  ): string {
+    // Автоматическое время шапки меняется между показом и отправкой. Произвольный текст,
+    // строки таблиц и аргументы пользователя всегда сравниваем целиком.
+    const normalized = { ...payload };
+    for (const field of dateFields) {
+      const value = normalized[field];
+      if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value))
+        normalized[field] = value.slice(0, 10);
+    }
     return createHash("sha256")
-      .update(JSON.stringify([entitySet, canonicalize(payload)]))
+      .update(JSON.stringify([entitySet, canonicalize(normalized)]))
       .digest("hex");
   }
 
@@ -917,12 +936,6 @@ function canonicalize(value: unknown): unknown {
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([key, nested]) => [key, canonicalize(nested)]),
     );
-  }
-  // Время суток по умолчанию («сейчас») пересчитывается между предпросмотром и подтверждением
-  // (поля Date / Дата / ДатаНачала … — по-разному в разных документах). Явный ввод вызывающего
-  // всё равно связан отпечатком аргументов (requestHash), поэтому здесь сравниваем только день.
-  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
-    return value.slice(0, 10);
   }
   return value;
 }

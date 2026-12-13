@@ -13,7 +13,7 @@ import {
   writeOutcomeUnknown,
 } from "./errors.js";
 import { notWritableMessage, readOnlyMessage } from "../write-status.js";
-import type { ODataCollection, ODataEntity } from "../types/odata.js";
+import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.js";
 import {
   currentCreateGuard,
   currentWriteOperationId,
@@ -60,6 +60,7 @@ export class ODataClient {
       basis: ODataEntity,
       actual: ODataEntity,
     ) => Promise<ImportBasisState>,
+    private readonly metadata?: () => Promise<MetadataMap>,
   ) {
     const token = Buffer.from(`${conn.username}:${conn.password}`).toString("base64");
     this.authHeader = `Basic ${token}`;
@@ -380,13 +381,18 @@ export class ODataClient {
     const requestHash = currentWriteRequestHash();
     if (!operationId || !requestHash)
       throw new Error("Для предпросмотра записи отсутствуют operationId и отпечаток запроса.");
+    const meta = withRefKey && this.metadata ? (await this.metadata()).entities.get(entitySet) : undefined;
+    const dateFields = meta?.properties
+      .filter((p) => p.type === "Edm.DateTime" && Object.hasOwn(payload, p.name))
+      .map((p) => p.name);
     await this.writeJournal.prepare(
       operationId,
       entitySet,
       payload,
       requestHash,
-      withRefKey ? (refKey ?? uuidV1()) : undefined,
+      withRefKey ? (refKey ?? this.writeJournal.creationRef(operationId, entitySet)) : undefined,
       edvsCatalog,
+      dateFields,
     );
   }
 

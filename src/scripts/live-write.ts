@@ -95,11 +95,11 @@ async function main(): Promise<number> {
     made.push([String(c1.sc["entitySet"]), ref]);
     const c2 = await run(name, { ...a, confirm: true, operationId });
     const replayOk = c2.sc["replayed"] === true && c2.sc["ref"] === ref;
-    const v1 = /^[0-9a-f]{8}-[0-9a-f]{4}-1[0-9a-f]{3}-/i.test(ref);
+    const stableKey = /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-/i.test(ref);
     check(
       label,
-      replayOk && v1,
-      `${c1.sc["entitySet"]} ${ref.slice(0, 8)}${replayOk ? "" : " ПОВТОР НЕ ИЗ ЖУРНАЛА"}${v1 ? "" : " Ref_Key не UUIDv1"}`,
+      replayOk && stableKey,
+      `${c1.sc["entitySet"]} ${ref.slice(0, 8)}${replayOk ? "" : " ПОВТОР НЕ ИЗ ЖУРНАЛА"}${stableKey ? "" : " Ref_Key не UUIDv8"}`,
     );
     return c1.sc;
   }

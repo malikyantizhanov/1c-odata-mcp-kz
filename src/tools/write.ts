@@ -39,7 +39,7 @@ import {
 } from "../odata/contracts.js";
 import { fuzzyCandidates } from "../odata/fuzzy.js";
 import { fetchAll, fetchMatches } from "../odata/pagination.js";
-import { and, buildQuery, cmp, contains, odataGuid, odataString } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 import {
   createResultSchema,
@@ -1416,6 +1416,35 @@ async function kzUpdateWithContacts(
   });
 }
 
+const compactIdentifier = (value: string) => value.replace(/\s+/gu, "").toUpperCase();
+
+/** Поиск по самому идентификатору во всём справочнике, включая номера с разделителями.
+ * При повторе карточка с назначенным ключом проходит полную сверку в клиенте. */
+async function otherCardsByIdentifier(
+  conn: Connection,
+  set: string,
+  field: string,
+  number: string,
+  details: string[] = [],
+) {
+  const rows = await fetchMatches(
+    conn.client,
+    set,
+    {
+      filter: and(
+        or(contains(field, number), contains(field, " "), contains(field, "\u00a0")),
+        cmp("DeletionMark", "eq", "false"),
+      ),
+      select: ["Ref_Key", field, ...details],
+      required: ["Ref_Key", field],
+    },
+    conn.behavior.pageSize,
+    (row) => compactIdentifier(String(row[field])) === number,
+  );
+  const assigned = rows.length ? await conn.client.currentCreationRef(set) : undefined;
+  return assigned ? rows.filter((row) => !sameRef(row.Ref_Key, assigned)) : rows;
+}
+
 /** Казахстанская база: создание контрагента, затем юр. адрес/телефон/email в регистр КонтактнаяИнформация. */
 async function kzCreateWithContacts(
   conn: Connection,
@@ -2172,6 +2201,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             email,
             address,
           });
+          const bin = inn?.trim();
+          if (bin && (confirm || checkingPreview())) {
+            const matches = await otherCardsByIdentifier(conn, set, "ИдентификационныйКодЛичности", bin);
+            if (matches.length)
+              throw new InputError(
+                "Контрагент с этим БИН/ИИН уже есть в 1С. Сверьте существующую карточку " +
+                  matches[0]!.Ref_Key +
+                  ".",
+              );
+          }
           return kzCreateWithContacts(
             conn,
             set,
@@ -4428,10 +4467,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       },
       outputSchema: createResultSchema,
     },
-    ({ database, ownerRef, ownerKind, accountNumber, bik, currency, label, makeMain, confirm }) =>
+    ({ database, ownerRef, ownerKind, accountNumber: rawNumber, bik, currency, label, makeMain, confirm }) =>
       guard("write.counterparty.create_bank_account", async () => {
         const conn = ctx.db(database);
         const set = await requireEntity(conn, CATALOGS.bankAccounts, "Справочник «Банковские счета»");
+        const accountNumber = compactIdentifier(rawNumber);
+        if (!accountNumber) throw new InputError("Укажите номер банковского счёта.");
         const bank = await resolveBankByBik(conn, bik);
         const kz = await isKazakhstan(conn);
         const cur = currency
@@ -4453,23 +4494,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ВалютаДенежныхСредств_Key: cur.ref,
         });
         if (confirm || checkingPreview()) {
-          const matches = await fetchMatches(
-            conn.client,
-            set,
-            {
-              filter: and(contains("НомерСчета", accountNumber), cmp("DeletionMark", "eq", "false")),
-              select: [
-                "Ref_Key",
-                "Owner",
-                "Owner_Type",
-                "НомерСчета",
-                "Банк_Key",
-                "ВалютаДенежныхСредств_Key",
-              ],
-            },
-            conn.behavior.pageSize,
-            (row) => row.НомерСчета === accountNumber,
-          );
+          const matches = await otherCardsByIdentifier(conn, set, "НомерСчета", accountNumber, [
+            "Owner",
+            "Owner_Type",
+            "Банк_Key",
+            "ВалютаДенежныхСредств_Key",
+          ]);
           if (matches.length > 1)
             throw new InputError("В 1С несколько карточек с этим номером счёта. Сверьте их до записи.");
           const row = matches[0];

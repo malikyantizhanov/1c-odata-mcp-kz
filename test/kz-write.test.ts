@@ -42,8 +42,14 @@ function kzConnection(kazakhstan = true) {
   const rows: Record<string, Array<Record<string, unknown>>> = {
     Catalog_Организации: [{ Ref_Key: ORG, Description: "ИП Тест" }],
     Catalog_Номенклатура: [
-      { Ref_Key: GOODS, Description: "Одежда", Услуга: false, БазоваяЕдиницаИзмерения_Key: UNIT },
-      { Ref_Key: SERVICE, Description: "Консультация", Услуга: true },
+      {
+        Ref_Key: GOODS,
+        Description: "Одежда",
+        НаименованиеПолное: "",
+        Услуга: false,
+        БазоваяЕдиницаИзмерения_Key: UNIT,
+      },
+      { Ref_Key: SERVICE, Description: "Консультация", НаименованиеПолное: "", Услуга: true },
     ],
     Catalog_СтавкиНДС: [
       { Ref_Key: VAT16, Description: "16%" },

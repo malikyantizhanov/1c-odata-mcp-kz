@@ -24,7 +24,8 @@ export type EntityClass =
 /** Ответ-коллекция OData в JSON (1С v3): значения в поле `value`. */
 export interface ODataCollection<T> {
   "odata.metadata"?: string;
-  "odata.count"?: string;
+  "odata.count"?: string | number;
+  "@odata.count"?: string | number;
   "odata.nextLink"?: string;
   "@odata.nextLink"?: string;
   value: T[];

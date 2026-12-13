@@ -15,6 +15,8 @@ const key = id(8000);
 const item = (i: number, fields: Row = {}) => ({
   Ref_Key: id(i),
   Description: "Кабель " + i,
+  Code: String(i),
+  НаименованиеПолное: "",
   Услуга: false,
   DeletionMark: false,
   БазоваяЕдиницаИзмерения_Key: UNIT,
@@ -327,7 +329,15 @@ describe.each(["quick_sale", "quick_invoice"])("Повтор новой услу
 describe("Ценные бумаги при большом числе похожих названий", () => {
   const tool = "write.catalog.create_security";
   const args = { name: "Кабель", code: "A1" };
-  const make = () => fake1C({ store: { ...baseStore(), [security]: many(201) } });
+  const make = () => {
+    const rows = many(201).map(({ Ref_Key, Code, Description, DeletionMark }) => ({
+      Ref_Key,
+      Code,
+      Description,
+      DeletionMark,
+    }));
+    return fake1C({ store: { ...baseStore(), [security]: rows } });
+  };
   it("ограничиваются только варианты после полной проверки", async () => {
     const f = make();
     const preview = await f.call(tool, args);

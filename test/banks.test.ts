@@ -193,9 +193,9 @@ describe("создание банка", () => {
     const conflict = await f.call(name, button);
     expect(JSON.stringify(conflict.content)).toContain("несколько карточек");
     expect(f.posts).toHaveLength(0);
-    expect(f.gets.some((q) => q.includes("substringof('" + input.accountNumber + "', НомерСчета)"))).toBe(
-      true,
-    );
+    expect(
+      f.gets.some((q) => q.includes("substringof('" + input.accountNumber.toUpperCase() + "', НомерСчета)")),
+    ).toBe(true);
     for (const r of rows) r.НомерСчета = input.accountNumber + "-other";
     const fresh = await f.call(name, input);
     const result = await f.call(name, { ...button, operationId: fresh.structuredContent!.operationId });

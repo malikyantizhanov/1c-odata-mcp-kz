@@ -369,6 +369,7 @@ export function baseStore(): Store {
         Ref_Key: id(11),
         Code: "00000000014",
         Description: "Разработка сайта",
+        НаименованиеПолное: "",
         Услуга: true,
         IsFolder: false,
         DeletionMark: false,

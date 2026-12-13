@@ -67,6 +67,7 @@ export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
       maxRows - rows.length + 1,
     );
     rows.push(...page.rows);
+    if (page.truncated && rows.length <= maxRows) return { rows, truncated: true };
     if (rows.length > maxRows) {
       rows.length = maxRows;
       return { rows, truncated: true };
@@ -93,28 +94,53 @@ export async function fetchAll<T extends ODataEntity = ODataEntity>(
   enough?: (batch: T[]) => boolean,
 ): Promise<{ rows: T[]; truncated: boolean }> {
   const rows: T[] = [];
-  let skip = opts.skip ?? 0;
-  let truncated = false;
-
-  for (;;) {
-    const remaining = maxRows - rows.length;
-    if (remaining <= 0) {
-      truncated = true;
-      break;
-    }
-    const top = Math.min(pageSize, remaining);
-    const query = buildQuery({ ...opts, top, skip });
-    const page = await client.getCollection<T>(`${entitySet}${query}`);
-    const batch = page.value ?? [];
+  const truncated = await scanPages<T>(client, entitySet, opts, pageSize, maxRows, (batch, last) => {
     rows.push(...batch);
-
-    // Конец данных: вернулось меньше, чем просили.
-    if (batch.length < top) break;
-    if (enough?.(batch)) return { rows, truncated: true };
-    skip += batch.length;
-  }
-
+    return !last && enough?.(batch);
+  });
   return { rows, truncated };
+}
+
+/** Продолжаем тем же запросом со сдвигом на число полученных строк.
+ * Не переходим по произвольным адресам из nextLink. Счётчик относится ко всей выборке. */
+async function scanPages<T extends ODataEntity>(
+  client: ODataClient,
+  set: string,
+  opts: QueryOptions,
+  pageSize: number,
+  maxRows: number,
+  collect: (batch: T[], last: boolean) => boolean | undefined,
+): Promise<boolean> {
+  let count: number | undefined;
+  let promised = false;
+  for (let read = 0; read < maxRows;) {
+    const top = Math.min(pageSize, maxRows - read);
+    const skip = (opts.skip ?? 0) + read;
+    const page = await client.getCollection<T>(set + buildQuery({ ...opts, top, skip }));
+    const batch = page?.value;
+    if (!Array.isArray(batch) || batch.length > top || (promised && !batch.length)) return true;
+    const end = skip + batch.length;
+    const next = page["odata.nextLink"] ?? page["@odata.nextLink"];
+    if (next) {
+      const offset = new URLSearchParams(next.split("?").at(-1)).get("$skip");
+      // Непрозрачное продолжение или пропуск строк нельзя заменить догадкой о сдвиге.
+      if (!offset || !/^\d+$/.test(offset) || Number(offset) !== end) return true;
+    }
+    const raw = page["odata.count"] ?? page["@odata.count"];
+    if (raw !== undefined) {
+      if (!/^\d+$/.test(String(raw)) || !Number.isSafeInteger(Number(raw))) return true;
+      if (count !== undefined && count !== Number(raw)) return true;
+      count = Number(raw);
+    }
+    if (count !== undefined && (end > count || (end === count && next))) return true;
+    promised = !!next || (count !== undefined && end < count);
+    if (promised && !batch.length) return true;
+    const last = !promised && batch.length < top;
+    if (collect(batch, last)) return true;
+    if (last) return false;
+    read += batch.length;
+  }
+  return true;
 }
 
 /**
@@ -124,17 +150,36 @@ export async function fetchAll<T extends ODataEntity = ODataEntity>(
 export async function fetchMatches(
   client: ODataClient,
   set: string,
-  opts: { filter: string; select?: string[]; orderby?: string },
+  opts: { filter: string; select?: string[]; orderby?: string; required?: string[] },
   pageSize = 100,
   matches?: (row: ODataEntity) => boolean,
 ): Promise<ODataEntity[]> {
   const rows: ODataEntity[] = [];
-  for (let skip = 0; ; skip += pageSize) {
-    const query = buildQuery({ orderby: "Ref_Key", ...opts, top: pageSize, skip });
-    const { value = [] } = await client.getCollection(set + query);
-    for (const row of value) if (!matches || matches(row)) rows.push(row);
-    if (!value.length || value.length < pageSize) return rows;
-  }
+  const { required, ...query } = opts;
+  const incomplete = await scanPages(
+    client,
+    set,
+    { orderby: "Ref_Key", ...query },
+    pageSize,
+    Infinity,
+    (batch) => {
+      for (const row of batch) {
+        if (required) requireComparisonFields(set, row, required);
+        if (!matches || matches(row)) rows.push(row);
+      }
+      return false;
+    },
+  );
+  if (incomplete) throw new IncompleteDuplicateCheck(set);
+  return rows;
+}
+
+export function requireComparisonFields(set: string, row: ODataEntity, fields: string[]) {
+  if (
+    !row ||
+    fields.some((key) => !Object.hasOwn(row, key) || row[key] == null || (key === "Ref_Key" && !row[key]))
+  )
+    throw new IncompleteDuplicateCheck(set);
 }
 
 /** Раскладываем длинное условие «или» по размеру закодированного запроса.
@@ -161,7 +206,10 @@ export async function fetchCatalogMatches(
           )
         ).rows
       : await fetchMatches(client, set, query(), pageSize);
-    for (const row of rows) matches.set(guidOf(String(row.Ref_Key)), row);
+    for (const row of rows) {
+      requireComparisonFields(set, row, ["Ref_Key"]);
+      matches.set(guidOf(String(row.Ref_Key)), row);
+    }
   };
   for (const term of terms) {
     chunk.push(term);
@@ -177,7 +225,10 @@ export async function fetchCatalogMatches(
 }
 
 export class IncompleteDuplicateCheck extends InputError {
-  constructor(set: string) {
+  constructor(
+    set: string,
+    readonly overLimit = false,
+  ) {
     super("Проверка дублей неполная. Не получены все кандидаты из «" + set + "». Запись остановлена.");
   }
 }
@@ -191,6 +242,7 @@ export async function fetchDuplicateCandidates(
   maxRows: number,
 ) {
   const page = await fetchAll(client, set, opts, pageSize, maxRows + 1);
-  if (page.truncated || page.rows.length > maxRows) throw new IncompleteDuplicateCheck(set);
+  if (page.truncated || page.rows.length > maxRows)
+    throw new IncompleteDuplicateCheck(set, page.rows.length > maxRows);
   return page;
 }

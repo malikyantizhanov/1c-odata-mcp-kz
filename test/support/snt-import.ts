@@ -166,6 +166,7 @@ export function importStore(): Record<string, Row[]> {
       Ref_Key: ref,
       Description: `${name} (${art})`,
       НаименованиеПолное: `${name} (${art})`,
+      Code: "ITEM-" + art,
       Артикул: art,
       КодТНВЭД: code,
       КодНацКаталога: `00${art}`,

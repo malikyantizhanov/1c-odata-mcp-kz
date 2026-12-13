@@ -2,7 +2,12 @@ import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
 import { guidOf, sameRef } from "./guid.js";
-import { fetchCatalogMatches, fetchDuplicateCandidates, IncompleteDuplicateCheck } from "./pagination.js";
+import {
+  fetchCatalogMatches,
+  fetchDuplicateCandidates,
+  IncompleteDuplicateCheck,
+  requireComparisonFields,
+} from "./pagination.js";
 import { and, contains, exactNameTerms, or, withTextFilter } from "./query.js";
 
 const NAME_CHECK_LIMIT = 20_000;
@@ -83,7 +88,7 @@ async function scanCatalogNames(
   if (article) terms.push(article);
   const page = conn.behavior.pageSize ?? 100;
   const overflow = (error: unknown): never => {
-    if (error instanceof IncompleteDuplicateCheck)
+    if (error instanceof IncompleteDuplicateCheck && error.overLimit)
       throw new InputError(
         "Проверка дублей неполная. В «" +
           set +
@@ -133,9 +138,17 @@ async function scanCatalogNames(
     page,
     NAME_CHECK_LIMIT,
   ).catch(overflow);
+  const required = [
+    "Ref_Key",
+    ...fields,
+    ...(code ? ["Code"] : []),
+    ...(article ? ["Артикул"] : []),
+    ...(opts.select !== "*" && opts.select?.includes("Услуга") ? ["Услуга"] : []),
+  ];
   const matches: ODataEntity[] = [];
   const similar: ODataEntity[] = [];
   for (const row of rows) {
+    requireComparisonFields(set, row, required);
     pending.delete(guidOf(String(row.Ref_Key)));
     if (opts.accept && !opts.accept(row)) continue;
     const values = fields.map((f) => catalogNameKey(String(row[f] ?? "")));

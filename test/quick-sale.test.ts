@@ -133,7 +133,7 @@ function saleStore(): Store {
 async function withSaleMeta(f: ReturnType<typeof fake1C>) {
   const meta = await f.conn.getMetadata();
   const entities = meta.entities as Map<string, unknown>;
-  const p = (name: string, type = "Edm.String") => ({ name, type });
+  const p = (name: string, type = name === "Date" ? "Edm.DateTime" : "Edm.String") => ({ name, type });
   entities.set(SALE_SET, {
     entitySet: SALE_SET,
     properties: [

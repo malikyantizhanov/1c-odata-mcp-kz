@@ -1791,7 +1791,12 @@ it
   async (mode) => {
     const f = importBase(true);
     const r = f.store[RECEIPT]![0]!;
-    r.DataVersion = "r1";
+    const version = (n: number) => {
+      const bytes = Buffer.alloc(8);
+      bytes.writeBigUInt64BE(BigInt(n));
+      return bytes.toString("base64");
+    };
+    r.DataVersion = version(1);
     const original = vi.mocked(f.conn.client.request).getMockImplementation()!.bind(f.conn.client);
     let rev = 1;
     const requests: string[] = [];
@@ -1799,10 +1804,10 @@ it
       const [path, method, , tag] = args;
       if (path.startsWith(RECEIPT + "(") && (method === "PATCH" || method === "POST")) {
         const action = method === "PATCH" ? "PATCH" : path.includes("/Unpost?") ? "Unpost" : "Post";
-        expect(tag).toBe('W/"r' + rev + '"');
+        expect(tag).toBe('W/"' + version(rev) + '"');
         const result = await original(...args);
         requests.push(action + ":r" + rev++);
-        r.DataVersion = "r" + rev;
+        expect(r.DataVersion).toBe(version(rev));
         if (mode === "lost" && action === "Unpost") {
           throw new Error(
             "Потерян ответ сервера при выполнении запроса. " +

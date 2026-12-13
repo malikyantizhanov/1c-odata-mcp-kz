@@ -6,7 +6,8 @@ const table = receipt + "_Услуги";
 const book = "ChartOfAccounts_Типовой";
 const tax = "ChartOfAccounts_Налоговый";
 const tool = "write.purchase.create_services_receipt";
-const columns = (...names: string[]) => names.map((name) => ({ name, type: "Edm.String" }));
+const columns = (...names: string[]) =>
+  names.map((name) => ({ name, type: name === "Date" ? "Edm.DateTime" : "Edm.String" }));
 
 it.each([false, true])("согласование и запись услуги с заполненной статьёй НУ: %s", async (filled) => {
   const store = baseStore();

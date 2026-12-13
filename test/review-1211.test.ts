@@ -123,7 +123,8 @@ async function changingSample(explicit: boolean) {
     СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
   };
   const store = { ...baseStore(), [entity]: [{ ...document(15), Ref_Key: ref, Услуги: [line] }] };
-  const props = (names: string[]) => names.map((name) => ({ name, type: "Edm.String" }));
+  const props = (names: string[]) =>
+    names.map((name) => ({ name, type: name === "Date" ? "Edm.DateTime" : "Edm.String" }));
   const f = fake1C({
     store,
     entities: {
@@ -343,7 +344,8 @@ describe("Аналитика поступления через MCP", () => {
         ВидУчетаНУ_Key: id(705),
       };
       const table = entity + "_Услуги";
-      const properties = (names: string[]) => names.map((name) => ({ name, type: "Edm.String" }));
+      const properties = (names: string[]) =>
+        names.map((name) => ({ name, type: name === "Date" ? "Edm.DateTime" : "Edm.String" }));
       const sample = {
         Ref_Key: ref,
         Number: "15",
@@ -474,7 +476,8 @@ async function receipt(publishedLayout = true, separateTaxArticle = false, withD
         }
       : {}),
   };
-  const fields = (names: string[]) => names.map((name) => ({ name, type: "Edm.String" }));
+  const fields = (names: string[]) =>
+    names.map((name) => ({ name, type: name === "Date" ? "Edm.DateTime" : "Edm.String" }));
   const sample = {
     Ref_Key: sampleRef,
     Number: "15",
@@ -1395,7 +1398,7 @@ print(json.dumps(asyncio.run(${call}), default=str))
   );
 }
 
-const property = (name: string) => ({ name, type: "Edm.String" });
+const property = (name: string) => ({ name, type: name === "Date" ? "Edm.DateTime" : "Edm.String" });
 const collection = (entity: string, name: string) => ({
   name,
   type: "Collection(StandardODATA." + entity + "_" + name + "_RowType)",

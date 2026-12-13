@@ -1,5 +1,6 @@
 import type { Connection } from "../context.js";
-import { ODataError, isUniqueViolation } from "../odata/errors.js";
+import { ODataError } from "../odata/errors.js";
+import { WriteReview, writeRegister } from "../odata/write-verification.js";
 import { contactKindsForCounterparties, type ContactKind } from "../odata/refdata.js";
 
 /**
@@ -41,15 +42,17 @@ function keyPath(objectRef: string, kind: ContactKind): string {
   );
 }
 
-async function current(conn: Connection, objectRef: string, kind: ContactKind): Promise<string | undefined> {
+async function currentRow(conn: Connection, objectRef: string, kind: ContactKind) {
   try {
-    const row = await conn.client.getEntity(keyPath(objectRef, kind));
-    const text = String(row["Представление"] ?? "").trim();
-    return text || undefined;
+    return await conn.client.getEntity(keyPath(objectRef, kind));
   } catch (e) {
     if (e instanceof ODataError && e.kind === "not_found") return undefined;
     throw e;
   }
+}
+
+async function current(conn: Connection, objectRef: string, kind: ContactKind) {
+  return String((await currentRow(conn, objectRef, kind))?.Представление ?? "").trim() || undefined;
 }
 
 /**
@@ -85,7 +88,7 @@ export async function kzContactPlan(
   return { items, notes };
 }
 
-/** Записывает план в регистр (upsert). Возвращает, что сделано по каждому полю; ошибки — в notes, не исключением. */
+/** Обычный отказ одного поля попадает в notes. При неопределённом результате останавливаем запись. */
 export async function kzContactApply(
   conn: Connection,
   objectRef: string,
@@ -99,31 +102,45 @@ export async function kzContactApply(
   for (const item of items) {
     const kind: ContactKind = { key: item.kind, тип: item.type };
     try {
-      const before = await current(conn, objectRef, kind);
-      if (before === item.after) {
+      const read = () => currentRow(conn, objectRef, kind);
+      const before = await read();
+      if (String(before?.Представление ?? "").trim() === item.after) {
         written.push({ field: item.field, value: item.after, action: "unchanged" });
         continue;
       }
-      if (before === undefined) {
-        try {
-          await conn.client.createRecord(KZ_CONTACT_REGISTER, {
-            Объект: guid(objectRef),
-            Объект_Type: OBJECT_TYPE,
-            Тип: kind.тип,
-            Вид: guid(kind.key),
-            Вид_Type: KIND_TYPE,
-            Представление: item.after,
-          });
-          written.push({ field: item.field, value: item.after, action: "created" });
-          continue;
-        } catch (e) {
-          // запись появилась между чтением и POST (или была с пустым «Представлением») — меняем её
-          if (!isUniqueViolation(e)) throw e;
-        }
+      const fields = { Представление: item.after };
+      const path = keyPath(objectRef, kind);
+      if (!before) {
+        const record = {
+          Объект: guid(objectRef),
+          Объект_Type: OBJECT_TYPE,
+          Тип: kind.тип,
+          Вид: guid(kind.key),
+          Вид_Type: KIND_TYPE,
+          ...fields,
+        };
+        await writeRegister(
+          KZ_CONTACT_REGISTER,
+          "POST",
+          record,
+          () => conn.client.createRecord(KZ_CONTACT_REGISTER, record),
+          read,
+        );
+      } else if (before.DataVersion) {
+        await conn.client.patch(path, fields, before);
+      } else {
+        await writeRegister(
+          KZ_CONTACT_REGISTER,
+          "PATCH",
+          fields,
+          () => conn.client.patchRecord(path, fields),
+          read,
+        );
       }
-      await conn.client.patchRecord(keyPath(objectRef, kind), { Представление: item.after });
-      written.push({ field: item.field, value: item.after, action: "updated" });
+      written.push({ field: item.field, value: item.after, action: before ? "updated" : "created" });
     } catch (e) {
+      if (e instanceof WriteReview)
+        throw new WriteReview(e.report, { ref: objectRef, contactInfo: written, field: item.field });
       notes.push(`${item.field} не записан: ${e instanceof Error ? e.message : String(e)}`);
     }
   }

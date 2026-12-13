@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ODataEntity as Row } from "../types/odata.js";
-import { isLostWriteResponse } from "./errors.js";
-import { noteWrite } from "./call-scope.js";
+import { isLostWriteResponse, isUniqueViolation } from "./errors.js";
+import { noteReconciliation, noteWrite } from "./call-scope.js";
 
 /** Токен карточки для прежних клиентов. Условия HTTP сервер может игнорировать. */
 export function entityTag(row: Row): string | undefined {
@@ -90,6 +90,36 @@ export async function withWriteDetails<T>(details: Row, work: () => Promise<T>):
   } catch (error) {
     if (error instanceof WriteReview) throw new WriteReview(error.report, { ...details, ...error.details });
     throw error;
+  }
+}
+
+/** Для регистра без Ref_Key и версии проверяем все отправленные поля по составному ключу. */
+export async function writeRegister<T extends Row>(
+  entitySet: string,
+  method: "POST" | "PATCH",
+  fields: object,
+  send: () => Promise<unknown>,
+  read: () => Promise<T | undefined>,
+): Promise<T | undefined> {
+  const expected = expectedFields(fields);
+  try {
+    await send();
+    return undefined;
+  } catch (e) {
+    if (!isLostWriteResponse(e) && !(method === "POST" && isUniqueViolation(e))) throw e;
+    const actual = await read().catch(() => undefined);
+    const changed = actual && differences(expected, actual);
+    if (actual && !changed?.length) {
+      noteReconciliation();
+      return actual;
+    }
+    throw new WriteReview({
+      entitySet,
+      outcome: "outcome_unknown",
+      differingFields: changed,
+      problem:
+        "Не удалось подтвердить запись регистра по составному ключу. Сверьте данные в 1С перед повтором.",
+    });
   }
 }
 

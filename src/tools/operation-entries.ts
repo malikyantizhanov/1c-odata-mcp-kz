@@ -5,6 +5,7 @@ import { InputError } from "../errors.js";
 import { REGISTERS } from "../config/mapping.js";
 import { resolveNames } from "../odata/accounting.js";
 import { ODataError } from "../odata/errors.js";
+import { withWriteDetails, writeRegister, WriteReview } from "../odata/write-verification.js";
 import { fetchAll } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
@@ -149,7 +150,7 @@ async function writeRecordSet(
   ref: string,
   rows: Array<Record<string, unknown>>,
   exists: boolean,
-): Promise<SetMethod> {
+) {
   const body = {
     Recorder: ref,
     Recorder_Type: `StandardODATA.${DOC}`,
@@ -164,8 +165,20 @@ async function writeRecordSet(
   const refused: string[] = [];
   for (const [method, path] of ways) {
     try {
-      await conn.client.request(path, method, body);
-      return method;
+      const observed = await withWriteDetails({ method }, () =>
+        writeRegister(
+          reg,
+          method,
+          { RecordSet: rows },
+          () => conn.client.request(path, method, body),
+          async () => ({
+            RecordSet: (await readRecordSet(conn, reg, ref)).sort(
+              (a, b) => Number(a.LineNumber) - Number(b.LineNumber),
+            ),
+          }),
+        ),
+      );
+      return { method, observed };
     } catch (e) {
       if (!(e instanceof ODataError) || (e.status !== 404 && e.status !== 405)) throw e;
       refused.push(`${method} — ${e.message}`);
@@ -286,6 +299,7 @@ export function registerOperationEntriesTools(server: McpServer, ctx: ServerCont
             `${set}(${odataGuid(ref)})${buildQuery({
               select: [
                 "Ref_Key",
+                "DataVersion",
                 "Number",
                 "Date",
                 "Posted",
@@ -677,16 +691,32 @@ export function registerOperationEntriesTools(server: McpServer, ctx: ServerCont
           });
         if (writeBlockedMessage(conn)) return fail(writeBlockedMessage(conn)!);
 
-        const method = await writeRecordSet(conn, reg, ref, rows, existing.length > 0);
+        const { method, observed } = await withWriteDetails(info, () =>
+          writeRecordSet(conn, reg, ref, rows, existing.length > 0),
+        );
 
-        // Проверка: перечитываем с субконто.
-        const after = await recordsWithSubconto(conn, reg, ref, day);
+        // После обрыва весь отправленный набор уже проверен по ключу регистратора.
+        const after =
+          observed?.RecordSet ??
+          (await recordsWithSubconto(conn, reg, ref, day).catch(() => {
+            throw new WriteReview(
+              {
+                entitySet: reg,
+                outcome: "outcome_unknown",
+                problem: "1С приняла проводки, но не удалось перечитать набор. Сверьте его в 1С.",
+              },
+              { ...info, method },
+            );
+          }));
         const problems: string[] = [];
         if (after.length !== rows.length)
           problems.push(`в регистре ${after.length} проводок вместо ${rows.length}`);
         rows.forEach((r, i) => {
           const a = after.find((x) => Number(x["LineNumber"]) === i + 1);
-          if (!a) return;
+          if (!a) {
+            problems.push(`нет строки ${i + 1}`);
+            return;
+          }
           for (const [k, v] of Object.entries(r)) {
             if (
               !/^(Account(Dr|Cr)_Key|Сумма|ExtDimension(Dr|Cr)\d(_Type)?|Валюта(Dr|Cr)_Key|ВалютнаяСумма(Dr|Cr)|Количество(Dr|Cr))$/.test(
@@ -739,7 +769,9 @@ export function registerOperationEntriesTools(server: McpServer, ctx: ServerCont
         }
         let amountUpdated = false;
         if (updateOperationAmount && Math.abs(docTotal - total) > 0.005) {
-          await conn.client.patch(`${set}(${odataGuid(ref)})?$format=json`, { СуммаОперации: total });
+          await withWriteDetails({ ...info, method }, () =>
+            conn.client.patch(`${set}(${odataGuid(ref)})?$format=json`, { СуммаОперации: total }, doc),
+          );
           amountUpdated = true;
         }
         return ok({

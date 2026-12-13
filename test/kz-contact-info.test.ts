@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор structuredContent в тестах */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ODataError } from "../src/odata/errors.js";
 import { BUYER, RU_BUYER, baseStore, fake1C, id, ruStore } from "./support/fake-1c.js";
 
 /**
@@ -54,6 +55,31 @@ const sc = (r: { structuredContent?: unknown; content?: unknown; isError?: boole
 const ADDR = "Казахстан, Алматы, Микрорайон Мамыр Бульвар Садовый, дом 5, кв/офис 34";
 
 describe("юр. адрес контрагента в казахстанской базе", () => {
+  it.each(["POST", "PATCH", "duplicate"])(
+    "сверяет запись регистра по составному ключу после %s",
+    async (mode) => {
+      const store = kzStore();
+      if (mode === "PATCH") store[REG] = [record(BUYER, PHONE, "Телефон", "old")];
+      const f = fake1C({ store });
+      const http = vi.mocked(f.conn.client.request);
+      const perform = http.getMockImplementation()!;
+      http.mockImplementation(async (...args) => {
+        const result = await perform(...args);
+        if (args[0].startsWith(REG) && (args[1] === "POST" || args[1] === "PATCH"))
+          throw mode === "duplicate"
+            ? new ODataError({ kind: "server", status: 500, odataCode: "-1", message: "duplicate" })
+            : new ODataError({ kind: "timeout", message: "timeout" });
+        return result;
+      });
+      const done = sc(
+        await f.call("write.counterparty.update_counterparty", { ref: BUYER, phone: "test", confirm: true }),
+      );
+      expect(done).toMatchObject({ updated: true, reconciled: true });
+      expect(store[REG]).toEqual([record(BUYER, PHONE, "Телефон", "test")]);
+      expect([...f.posts, ...f.patches]).toHaveLength(1);
+    },
+  );
+
   it("правка: без запроса IsFolder, предпросмотр «было → станет», запись в регистр", async () => {
     const f = fake1C({ store: kzStore() });
     const args = { ref: BUYER, address: ADDR };

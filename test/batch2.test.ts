@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор structuredContent в проверках */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ODataError } from "../src/odata/errors.js";
 import { odataTypeOf } from "../src/tools/chart.js";
 import { aggregateByCurrency } from "../src/tools/registers.js";
 import {
@@ -421,6 +422,43 @@ describe("write.accounting.set_operation_entries", () => {
     expect(sc(r)["note"]).toMatch(/без аналитики.*Заполните в 1С.*Кт 3310 — Контрагенты: ТОО "TRADESPACE"/s);
     expect(f.patches[0]!.body).toEqual({ СуммаОперации: 45000 });
   });
+
+  it.each(["POST", "PATCH", "mismatch"])(
+    "при обрыве %s сверяет весь набор регистратора без повтора и отката",
+    async (mode) => {
+      const f = make();
+      const entries = [{ debit: "3381", credit: "3381", amount: 10 }];
+      if (mode === "PATCH") await set(f, { entries, confirm: true, updateOperationAmount: false });
+      const http = vi.mocked(f.conn.client.request);
+      const perform = http.getMockImplementation()!;
+      http.mockImplementation(async (...args) => {
+        const result = await perform(...args);
+        if (args[0].startsWith("AccountingRegister_") && (args[1] === "POST" || args[1] === "PATCH")) {
+          if (mode === "mismatch")
+            f.store["AccountingRegister_Типовой/RecordsWithExtDimensions"]![0]!.Сумма = 1;
+          throw new ODataError({ kind: "timeout", message: "timeout" });
+        }
+        return result;
+      });
+      const res = await set(f, {
+        entries: [{ ...entries[0], amount: 20 }],
+        confirm: true,
+        replaceExisting: true,
+      });
+      expect(res.isError, text(res)).toBeFalsy();
+      if (mode === "mismatch") {
+        expect(sc(res)).toMatchObject({
+          outcome: "outcome_unknown",
+          verified: false,
+          differingFields: ["RecordSet[1].Сумма"],
+        });
+        expect(f.patches).toHaveLength(0);
+      } else {
+        expect(sc(res)).toMatchObject({ method: mode, verified: true, reconciled: true });
+      }
+      expect(f.sets).toHaveLength(mode === "PATCH" ? 2 : 1);
+    },
+  );
 
   it("проводка без аналитики записывается целиком и заполнять вручную нечего", async () => {
     const f = make();

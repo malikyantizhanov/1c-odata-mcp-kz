@@ -446,6 +446,12 @@ export class ODataClient {
     return (await this.writeJournal.command(entry))!;
   }
 
+  async checkPrepared(id: string, entitySet: string, payload: ODataEntity, requestHash: string) {
+    const entry = await this.operationEntry(id);
+    if (!entry) throw new InputError("Шаг отсутствует в исходном плане. Выполните новый предпросмотр.");
+    this.writeJournal.assertMatches(entry, entitySet, payload, requestHash);
+  }
+
   async readAssigned(entitySet: string, refKey: string): Promise<ODataEntity | undefined> {
     try {
       const row = await this.getEntity(entitySet + "(guid'" + refKey + "')?$format=json");

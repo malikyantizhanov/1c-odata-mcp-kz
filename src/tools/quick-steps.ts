@@ -1,7 +1,8 @@
 import type { Connection } from "../context.js";
 import type { JournalEntry } from "../odata/write-journal.js";
 import { WriteReview, type OperationStep, type WriteReport } from "../odata/write-verification.js";
-import { fingerprintWriteInput } from "../odata/write-operation-context.js";
+import { fingerprintWriteInput, newCreateId, withPreviewClock } from "../odata/write-operation-context.js";
+import { UncertainWrite } from "../odata/errors.js";
 import { InputError } from "../errors.js";
 
 type GroupResult = WriteReport & { status: string; operationSteps: OperationStep[] };
@@ -25,6 +26,17 @@ export async function groupStatus(
     if (reconcile && child.refKey && (child.state === "outcome_unknown" || child.state === "executing")) {
       const actual = await conn.client.readAssigned(child.entitySet, child.refKey).catch(() => undefined);
       if (actual) {
+        try {
+          await conn.client.checkAssigned(child, actual);
+        } catch (error) {
+          if (!(error instanceof WriteReview || error instanceof UncertainWrite)) throw error;
+          current.state =
+            error instanceof WriteReview && error.report.outcome === "creation_conflict"
+              ? "creation_conflict"
+              : "outcome_unknown";
+          operationSteps.push(current);
+          continue;
+        }
         await conn.client.reconcileOperation(child.operationId, actual);
         found = true;
         current.state = "succeeded";
@@ -41,6 +53,16 @@ export async function groupStatus(
       ref: savedRef,
       operationSteps,
       ...(found ? { reconciled: true } : {}),
+    };
+  const conflict = operationSteps.find((s) => s.state === "creation_conflict");
+  if (conflict)
+    return {
+      operationSteps,
+      status: "creation_conflict",
+      outcome: "creation_conflict",
+      incomplete: true,
+      savedRef,
+      problem: "Один из объектов плана не совпадает с согласованной командой. Проверьте записи в 1С.",
     };
   const unknown = operationSteps.find((s) => s.state === "executing" || s.state === "outcome_unknown");
   if (!savedRef && !unknown && operationSteps.some((s) => s.state === "rejected"))
@@ -65,16 +87,29 @@ export async function withGroupStatus<T>(
   input: { operationId?: string; confirm: boolean },
   work: () => Promise<T>,
 ): Promise<T> {
+  if (!input.confirm) {
+    if (
+      input.operationId &&
+      input.operationId[14] !== "8" &&
+      !(await conn.client.operationEntry(input.operationId))
+    )
+      throw new UncertainWrite(
+        input.operationId,
+        "Для старого operationId нужен исходный журнал. Сверьте ранее назначенные ссылки.",
+      );
+    input.operationId ??= newCreateId();
+    return withPreviewClock(input.operationId, work);
+  }
   const { operationId } = input;
-  if (!input.confirm || !operationId) return work();
+  if (!operationId) return work();
   const group = await conn.client.operationEntry(operationId);
-  if (!group?.operationSteps?.[0]?.operationId) return work();
+  if (!group?.operationSteps?.[0]?.operationId) return withPreviewClock(operationId, work);
   if (group.requestHash !== fingerprintWriteInput(name, input))
     throw new InputError("Параметры отличаются от предпросмотра. Сверьте операцию перед повтором.");
   const prior = await groupStatus(conn, group);
   if (prior.incomplete) throw new WriteReview(prior, { operationId, replayed: true });
   try {
-    return await work();
+    return await withPreviewClock(operationId, work);
   } catch (e) {
     const state = await groupStatus(conn, group, false);
     if (!state.incomplete) throw e;

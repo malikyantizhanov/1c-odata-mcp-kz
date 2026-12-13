@@ -83,7 +83,7 @@ export const normName = (s: string): string =>
     .trim();
 
 /** Сегодня и сейчас по Алматы (UTC+05:00, odata/kz-time) — независимо от часового пояса хоста. */
-export function almatyNow(now = new Date()): { date: string; dateTime: string } {
+export function almatyNow(now?: Date): { date: string; dateTime: string } {
   const { date, dateTime } = kzNow(now);
   return { date, dateTime };
 }
@@ -1256,6 +1256,11 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
       assigned.set(s.step, entry.refKey);
     }
     const steps = createSteps(plan, assigned, input); // счёт — с назначенными ссылками
+    if (steps.length > 1)
+      for (const s of steps) {
+        const { id, hash } = sub(s.step);
+        await conn.client.checkPrepared(id, s.entitySet, s.payload, hash);
+      }
     const created: Array<Record<string, unknown>> = [];
     let invoiceRef = "";
     for (const s of steps) {

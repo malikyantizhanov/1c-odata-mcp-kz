@@ -743,7 +743,7 @@ export class WriteOperationJournal {
     return undefined;
   }
 
-  private assertMatches(
+  assertMatches(
     entry: JournalEntry,
     entitySet: string,
     payload: Record<string, unknown>,

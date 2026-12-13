@@ -1055,6 +1055,11 @@ async function finish(
 }
 
 export async function quickSale(conn: Connection, input: QuickSaleInput): Promise<CallToolResult> {
+  const args = { ...input };
+  return withGroupStatus(conn, QUICK_SALE_TOOL, args, () => runQuickSale(conn, args));
+}
+
+async function runQuickSale(conn: Connection, input: QuickSaleInput): Promise<CallToolResult> {
   const started = Date.now();
   if (!(await isKazakhstan(conn)))
     throw new InputError("write.sales.quick_sale работает с казахстанской базой (БИН/ИИН, тенге, НДС РК).");
@@ -1105,9 +1110,16 @@ export async function quickSale(conn: Connection, input: QuickSaleInput): Promis
         );
       assigned.set(s.step, entry.refKey);
     }
+    const all = steps(plan, assigned);
+    // Сверяем весь план до первого POST, включая реквизиты последнего документа.
+    if (all.length > 1)
+      for (const s of all) {
+        const { id, hash } = sub(s.step);
+        await conn.client.checkPrepared(id, s.entitySet, s.payload, hash);
+      }
     const created: Array<Record<string, unknown>> = [];
     let saleRef = "";
-    for (const s of steps(plan, assigned)) {
+    for (const s of all) {
       const { id, hash } = sub(s.step);
       let entity: ODataEntity;
       try {
@@ -1191,12 +1203,14 @@ export async function quickSale(conn: Connection, input: QuickSaleInput): Promis
   if (!blocked) {
     const last = all[all.length - 1]!;
     await prepare(last);
-    await conn.client.prepareGroup(
-      opId,
-      requestHash,
-      last.entitySet,
-      all.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
-    );
+    // Для старого адаптера одного документа журнал шага уже хранит весь план.
+    if (all.length > 1 || conn.client.prepareGroup)
+      await conn.client.prepareGroup(
+        opId,
+        requestHash,
+        last.entitySet,
+        all.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
+      );
   }
   const forms =
     input.print === "none"
@@ -1269,7 +1283,7 @@ export function registerQuickSaleTool(server: McpServer, ctx: ServerContext): vo
         const input = z.object(quickSaleInput).parse(args) as QuickSaleInput;
         const conn = ctx.db(input.database);
         if (conn.behavior.printOnCreate === false) input.print = "none";
-        return withGroupStatus(conn, QUICK_SALE_TOOL, input, () => quickSale(conn, input));
+        return quickSale(conn, input);
       }),
   );
 }

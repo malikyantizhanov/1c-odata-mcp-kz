@@ -116,3 +116,33 @@ it.each(["short", "full", "lost", "same"])(
     }
   },
 );
+
+it("C replay through SDK, same connection, omitted default database", async () => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const { createServer } = await import("../src/mcp/server.js");
+  const f = source();
+  f.conn.behavior.legacyEditConfirm = true;
+  const [c, s] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-client", version: "1" });
+  const server = createServer({
+    db: () => f.conn,
+    defaultName: "default",
+    databases: () => [{ name: "default", isDefault: true }],
+  } as never);
+  await server.connect(s);
+  await client.connect(c);
+  try {
+    const input = { ...args, fields: { Комментарий: "approved" } };
+    const call = (values: Record<string, unknown>) => client.callTool({ name: update, arguments: values });
+    const plan = await call({ ...input, database: "default" });
+    expect(plan.isError, JSON.stringify(plan.content)).toBeFalsy();
+    const first = await call({ ...input, database: "default", confirm: true });
+    expect(first.isError, JSON.stringify(first.content)).toBeFalsy();
+    const retry = await call({ ...input, confirm: true });
+    expect(f.patches, JSON.stringify([first.structuredContent, retry.structuredContent])).toHaveLength(1);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});

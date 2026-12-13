@@ -202,6 +202,8 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         return args.operationId
           ? fail("Параметр repost отличается от согласованного. Выполните новый предпросмотр.")
           : cb(args, extra);
+      // Протокол C ищет последнюю карточку по аргументам в журнале выбранной базы.
+      if (LEGACY_CONFIRM_TOOLS.has(name) && !args.database) args = { ...args, database: ctx.defaultName };
       const operationId = typeof args.operationId === "string" ? args.operationId : undefined;
       if (args.confirm === true && !operationId) {
         if (LEGACY_CONFIRM_TOOLS.has(name)) {

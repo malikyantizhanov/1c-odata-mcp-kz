@@ -526,7 +526,17 @@ export class WriteOperationJournal {
       } catch (error) {
         if (!isNodeError(error, "EEXIST")) throw error;
         const first: JournalEntry = JSON.parse(await readFile(index, "utf8"));
-        matches &&= first.database === entry.database && first.payloadHash === entry.payloadHash;
+        // Идентичность первого согласования — только для повторного dry-run услуг.
+        // Явное время уже входит в receiptRequest, автоматически подставленное не меняет карточку.
+        const identity = async (record: JournalEntry) => {
+          const command = await this.command(record);
+          if (!command) return record.payloadHash;
+          return this.payloadHash(record.entitySet, {
+            ...command,
+            Date: typeof command.Date === "string" ? command.Date.slice(0, 10) : command.Date,
+          });
+        };
+        matches &&= first.database === entry.database && (await identity(first)) === (await identity(entry));
       }
       source = index;
     }
@@ -676,12 +686,7 @@ export class WriteOperationJournal {
    * сверки (исход неизвестен) — чтобы они не терялись. Каталог создаётся, если его нет.
    */
   async snapshotKeyOk() {
-    try {
-      await mkdir(this.directory, { recursive: true, mode: 0o700 });
-      return await this.snapshots.healthy();
-    } catch {
-      return false;
-    }
+    return (await this.summary()).snapshotKeyOk;
   }
 
   async summary(): Promise<{
@@ -706,10 +711,22 @@ export class WriteOperationJournal {
       };
     }
     const uncertain: string[] = [];
+    let readable = true;
     for (const file of await readdir(this.directory)) {
       if (!file.endsWith(".json")) continue;
       try {
         const entry = JSON.parse(await readFile(join(this.directory, file), "utf8")) as JournalEntry;
+        // После восстановления ключ и проба могут быть новыми, а часть записей — со старого тома.
+        // Сначала проверяем сами снимки. Не создаём новый ключ взамен утраченного при диагностике.
+        if (readable) {
+          try {
+            if (entry.command || entry.version === 2) await this.command(entry);
+            if (entry.catalogReceipt)
+              await this.snapshots.read(entry.operationId + "/catalog", entry.catalogReceipt);
+          } catch {
+            readable = false;
+          }
+        }
         if (
           entry.state === "executing" ||
           entry.state === "outcome_unknown" ||
@@ -721,7 +738,12 @@ export class WriteOperationJournal {
         uncertain.push(file.slice(0, -".json".length));
       }
     }
-    return { dir: this.directory, writable: true, snapshotKeyOk: await this.snapshotKeyOk(), uncertain };
+    return {
+      dir: this.directory,
+      writable: true,
+      snapshotKeyOk: readable && (await this.snapshots.healthy()),
+      uncertain,
+    };
   }
 
   // У записи без шага номенклатуры такой шаг позже появиться не может. Активные записи

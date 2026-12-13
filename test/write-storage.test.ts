@@ -1,3 +1,4 @@
+import { docDate } from "../src/odata/kz-time.js";
 import { cp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -30,6 +31,7 @@ it.each([
   "cipher",
   "invalid-json",
   "no-key",
+  "no-key-or-probe",
   "other-key",
   "short-key",
   "missing-command",
@@ -43,7 +45,8 @@ it.each([
   if (mode === "backup")
     await cp(f.conn.behavior.writeJournalDir, worker.conn.behavior.writeJournalDir, { recursive: true });
   else worker.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
-  if (mode === "no-key") await rm(key);
+  if (mode === "no-key" || mode === "no-key-or-probe") await rm(key);
+  if (mode === "no-key-or-probe") await rm(key + ".probe");
   if (mode === "other-key" || mode === "short-key")
     await writeFile(key, Buffer.alloc(mode === "other-key" ? 32 : 8));
   if (mode === "invalid-json") await writeFile(path, "{");
@@ -72,7 +75,7 @@ it.each([
   if (worker.posts.length) return;
   expect(JSON.stringify(result.content)).toMatch(/снимок|повреждена/);
   const health = await worker.conn.client.journalSummary();
-  expect(health?.snapshotKeyOk).toBe(!["no-key", "short-key", "other-key"].includes(mode));
+  expect(health?.snapshotKeyOk).toBe(mode === "invalid-json");
   if (mode === "invalid-json") expect(health?.uncertain).toContain(operationId);
   const next = await worker.call(folder, args);
   expect(next.isError, JSON.stringify(next.content)).toBeFalsy();
@@ -80,6 +83,8 @@ it.each([
   const ok = await worker.call(folder, { ...button, operationId: next.structuredContent!.operationId });
   expect(ok.isError, JSON.stringify(ok.content)).toBeFalsy();
   expect(worker.posts).toHaveLength(1);
+  if (mode === "no-key-or-probe")
+    expect((await worker.conn.client.journalSummary())?.snapshotKeyOk).toBe(false);
 });
 
 it("lost key restored without another preview allows original confirmation", async () => {
@@ -221,4 +226,26 @@ it.each(["refKey", "sourceHash", "importKey"])("проверяет привяз�
   const result = await f.call(tool, { ...receiptArgs, confirm: true, operationId });
   expect(result.isError).toBe(true);
   expect(f.posts).toHaveLength(0);
+});
+
+it.each([0, 1])("identical receipt sample on a newly generated Date, delay in seconds %i", async (delay) => {
+  const { WriteOperationJournal } = await import("../src/odata/write-journal.js");
+  const f = fake1C();
+  const j = new WriteOperationJournal(f.conn.behavior.writeJournalDir, f.conn.cfg.name, f.conn.cfg.baseUrl);
+  const set = "Document_ПоступлениеТоваровУслуг";
+  const key = "identical";
+  const start = Date.parse("2026-11-30T06:01:01.990Z");
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  try {
+    const command = { Date: docDate("2026-11-01"), Услуги: [{ ВидУчетаНУ_Key: id(705) }] };
+    await j.prepare(id(100), set, command, key, id(900));
+    expect(await j.matchesFirstReceiptPreview(id(100), key)).toBe(true);
+    vi.setSystemTime(start + 1000 * delay);
+    await j.prepare(id(101), set, { ...command, Date: docDate("2026-11-01") }, key, id(901));
+    expect(await j.matchesFirstReceiptPreview(id(101), key)).toBe(true);
+    const actual = await j.execute(id(100), set, command, key, async (_entry, saved) => saved);
+    expect(actual.Date).toBe(command.Date);
+  } finally {
+    vi.useRealTimers();
+  }
 });

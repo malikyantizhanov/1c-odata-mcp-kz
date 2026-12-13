@@ -4647,6 +4647,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -4676,6 +4677,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -4686,6 +4690,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -4751,6 +4756,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -4934,6 +4940,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -4963,6 +4970,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -4973,6 +4983,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -5038,6 +5049,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -5228,6 +5240,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -5257,6 +5270,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -5267,6 +5283,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -5332,6 +5349,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -6650,6 +6668,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -6679,6 +6698,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -6689,6 +6711,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -6754,6 +6777,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -6936,6 +6960,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -6965,6 +6990,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -6975,6 +7003,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -7040,6 +7069,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -7184,6 +7214,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -7213,6 +7244,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -7223,6 +7257,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -7288,6 +7323,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -7418,6 +7454,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -7447,6 +7484,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -7457,6 +7497,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -7522,6 +7563,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -7741,6 +7783,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -7770,6 +7813,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -7780,6 +7826,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -7845,6 +7892,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -8154,6 +8202,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -8183,6 +8232,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -8193,6 +8245,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -8258,6 +8311,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -8434,6 +8488,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -8463,6 +8518,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -8473,6 +8531,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -8538,6 +8597,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -8809,6 +8869,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -8838,6 +8899,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -8848,6 +8912,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -8913,6 +8978,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -9048,6 +9114,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -9077,6 +9144,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -9087,6 +9157,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -9152,6 +9223,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -9918,6 +9990,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -9947,6 +10020,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -9957,6 +10033,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -10022,6 +10099,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -10183,6 +10261,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -10212,6 +10291,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -10222,6 +10304,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -10287,6 +10370,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -10590,6 +10674,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -10619,6 +10704,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -10629,6 +10717,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -10694,6 +10783,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -11001,6 +11091,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -11030,6 +11121,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -11040,6 +11134,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -11105,6 +11200,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -11573,6 +11669,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -11602,6 +11699,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -11612,6 +11712,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -11677,6 +11778,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -12400,6 +12502,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -12429,6 +12532,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -12439,6 +12545,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -12504,6 +12611,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -12546,7 +12654,7 @@
     {
       "name": "write.operation.status",
       "title": "Статус операции записи",
-      "description": "Проверяет запись по operationId предпросмотра без повторной отправки. Создание сверяет по Ref_Key, правку по версии и ожидаемым полям, составную операцию по шагам. Числа строк для сверки недостаточно. При applied_with_conflict, outcome_unknown, incomplete или versionCheck=unavailable остановитесь и сверьте состояние в 1С. Сохраните исходный operationId.",
+      "description": "Проверяет запись по operationId предпросмотра без повторной отправки. Создание сверяет по Ref_Key, правку по версии и ожидаемым полям, составную операцию по шагам. Числа строк для сверки недостаточно. При applied_with_conflict, creation_conflict, outcome_unknown, incomplete или versionCheck=unavailable остановитесь и сверьте состояние в 1С. Сохраните исходный operationId.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -12574,6 +12682,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -12603,6 +12712,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -12613,6 +12725,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -12678,6 +12791,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -12719,6 +12833,7 @@
               "found_reconciled",
               "outcome_unknown",
               "applied_with_conflict",
+              "creation_conflict",
               "incomplete",
               "not_found",
               "not_applied",
@@ -12835,6 +12950,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -12864,6 +12980,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -12874,6 +12993,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -12939,6 +13059,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -13067,6 +13188,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -13096,6 +13218,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -13106,6 +13231,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -13171,6 +13297,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -13290,6 +13417,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -13319,6 +13447,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -13329,6 +13460,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -13394,6 +13526,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -13562,6 +13695,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -13591,6 +13725,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -13601,6 +13738,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -13666,6 +13804,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -13865,6 +14004,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -13894,6 +14034,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -13904,6 +14047,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -13969,6 +14113,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -14116,6 +14261,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -14145,6 +14291,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -14155,6 +14304,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -14220,6 +14370,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -14360,6 +14511,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -14389,6 +14541,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -14399,6 +14554,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -14464,6 +14620,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -14612,6 +14769,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -14641,6 +14799,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -14651,6 +14812,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -14716,6 +14878,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -14840,6 +15003,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -14869,6 +15033,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -14879,6 +15046,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -14944,6 +15112,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -15137,6 +15306,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -15166,6 +15336,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -15176,6 +15349,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -15241,6 +15415,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -15452,6 +15627,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -15481,6 +15657,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -15491,6 +15670,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -15556,6 +15736,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -15785,6 +15966,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -15814,6 +15996,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -15824,6 +16009,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -15889,6 +16075,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -16108,6 +16295,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -16137,6 +16325,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -16147,6 +16338,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -16212,6 +16404,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -16456,6 +16649,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -16485,6 +16679,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -16495,6 +16692,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -16560,6 +16758,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -16769,6 +16968,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -16798,6 +16998,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -16808,6 +17011,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -16873,6 +17077,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -17072,6 +17277,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -17101,6 +17307,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -17111,6 +17320,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -17176,6 +17386,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -17343,6 +17554,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -17372,6 +17584,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -17382,6 +17597,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -17447,6 +17663,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -17612,6 +17829,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -17641,6 +17859,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -17651,6 +17872,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -17716,6 +17938,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -17881,6 +18104,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -17910,6 +18134,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -17920,6 +18147,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -17985,6 +18213,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -18152,6 +18381,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -18181,6 +18411,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -18191,6 +18424,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -18256,6 +18490,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -18443,6 +18678,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -18472,6 +18708,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -18482,6 +18721,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -18547,6 +18787,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -18738,6 +18979,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -18767,6 +19009,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -18777,6 +19022,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -18842,6 +19088,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -18978,6 +19225,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -19007,6 +19255,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -19017,6 +19268,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -19082,6 +19334,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -19291,6 +19544,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -19320,6 +19574,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -19330,6 +19587,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -19395,6 +19653,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -19611,6 +19870,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -19640,6 +19900,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -19650,6 +19913,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -19715,6 +19979,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -19862,6 +20127,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -19891,6 +20157,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -19901,6 +20170,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -19966,6 +20236,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -20128,6 +20399,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -20157,6 +20429,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -20167,6 +20442,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -20232,6 +20508,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -20394,6 +20671,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -20423,6 +20701,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -20433,6 +20714,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -20498,6 +20780,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -20660,6 +20943,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -20689,6 +20973,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -20699,6 +20986,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -20764,6 +21052,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -20900,6 +21189,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -20929,6 +21219,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -20939,6 +21232,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -21004,6 +21298,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -21144,6 +21439,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -21173,6 +21469,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -21183,6 +21482,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -21248,6 +21548,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -21406,6 +21707,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -21435,6 +21737,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -21445,6 +21750,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -21510,6 +21816,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -21657,6 +21964,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -21686,6 +21994,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -21696,6 +22007,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -21761,6 +22073,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -21895,6 +22208,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -21924,6 +22238,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -21934,6 +22251,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -21999,6 +22317,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -22127,6 +22446,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -22156,6 +22476,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -22166,6 +22489,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -22231,6 +22555,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -22357,6 +22682,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -22386,6 +22712,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -22396,6 +22725,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -22461,6 +22791,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -22684,6 +23015,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -22713,6 +23045,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -22723,6 +23058,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -22788,6 +23124,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -23000,6 +23337,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -23029,6 +23367,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -23039,6 +23380,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -23104,6 +23446,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -23353,6 +23696,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -23382,6 +23726,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -23392,6 +23739,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -23457,6 +23805,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -23690,6 +24039,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -23719,6 +24069,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -23729,6 +24082,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -23794,6 +24148,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -23923,6 +24278,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -23952,6 +24308,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -23962,6 +24321,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -24027,6 +24387,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -24306,6 +24667,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -24335,6 +24697,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -24345,6 +24710,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -24410,6 +24776,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -24624,6 +24991,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -24653,6 +25021,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -24663,6 +25034,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -24728,6 +25100,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -24929,6 +25302,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -24958,6 +25332,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -24968,6 +25345,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -25033,6 +25411,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -25268,6 +25647,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -25297,6 +25677,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -25307,6 +25690,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -25372,6 +25756,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },
@@ -25594,6 +25979,7 @@
             "enum": [
               "applied",
               "applied_with_conflict",
+              "creation_conflict",
               "outcome_unknown",
               "incomplete"
             ]
@@ -25623,6 +26009,9 @@
           "problem": {
             "type": "string"
           },
+          "unknown": {
+            "type": "boolean"
+          },
           "writeChecks": {
             "type": "array",
             "items": {
@@ -25633,6 +26022,7 @@
                   "enum": [
                     "applied",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "outcome_unknown",
                     "incomplete"
                   ]
@@ -25698,6 +26088,7 @@
                     "rejected",
                     "outcome_unknown",
                     "applied_with_conflict",
+                    "creation_conflict",
                     "incomplete"
                   ]
                 },

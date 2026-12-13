@@ -88,36 +88,37 @@ export async function groupStatus(
   let found = false;
   let details: WriteReport | undefined;
   for (const step of group.operationSteps ?? []) {
-    const child = step.operationId && (await conn.client.operationEntry(step.operationId));
-    if (!child) {
-      operationSteps.push({ ...step, state: "outcome_unknown" });
-      continue;
-    }
-    if (child.state === "creation_conflict") details ??= child.review;
-    const current: OperationStep = { ...step, state: child.state };
-    if (child.state === "succeeded") current.savedRef = child.result?.Ref_Key;
-    if (reconcile && child.refKey && (child.state === "outcome_unknown" || child.state === "executing")) {
+    const id = step.operationId;
+    const current: OperationStep = { ...step, state: "outcome_unknown" };
+    operationSteps.push(current);
+    if (!id) continue;
+    // Исполнитель ждёт сверки по ID конкретного POST, в том числе когда статус
+    // запросили по ID всего плана. Внутри проверки остаются и GET, и фиксация исхода.
+    await conn.client.inspectOperation(id, async () => {
+      const child = await conn.client.operationEntry(id);
+      if (!child) return;
+      current.state = child.state;
+      if (child.state === "creation_conflict") details ??= child.review;
+      if (child.state === "succeeded") current.savedRef = child.result?.Ref_Key;
+      if (!reconcile || !child.refKey || (child.state !== "outcome_unknown" && child.state !== "executing"))
+        return;
       const actual = await conn.client.readAssigned(child.entitySet, child.refKey).catch(() => undefined);
-      if (actual) {
-        try {
-          await conn.client.checkAssigned(child, actual);
-        } catch (error) {
-          if (!(error instanceof WriteReview || error instanceof UncertainWrite)) throw error;
-          if (error instanceof WriteReview) details ??= error.report;
-          current.state =
-            error instanceof WriteReview && error.report.outcome === "creation_conflict"
-              ? "creation_conflict"
-              : "outcome_unknown";
-          operationSteps.push(current);
-          continue;
-        }
-        await conn.client.reconcileOperation(child.operationId, actual);
+      if (!actual) return;
+      try {
+        await conn.client.checkAssigned(child, actual);
+        await conn.client.reconcileOperation(id, actual);
         found = true;
         current.state = "succeeded";
         current.savedRef = actual.Ref_Key;
+      } catch (error) {
+        if (!(error instanceof WriteReview || error instanceof UncertainWrite)) throw error;
+        if (error instanceof WriteReview) details ??= error.report;
+        current.state =
+          error instanceof WriteReview && error.report.outcome === "creation_conflict"
+            ? "creation_conflict"
+            : "outcome_unknown";
       }
-    }
-    operationSteps.push(current);
+    });
   }
   if (operationSteps.every((s) => s.state === "prepared")) return { status: "prepared", operationSteps };
   const savedRef = [...operationSteps].reverse().find((s) => s.savedRef)?.savedRef;

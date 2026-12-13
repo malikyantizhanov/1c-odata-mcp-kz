@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { baseStore, BUYER, ORG, fake1C, id, type Row } from "./support/fake-1c.js";
+import { baseStore, BUYER, ORG, SERVICE_NAME, fake1C, id, type Row } from "./support/fake-1c.js";
 const set = "Document_СчетНаОплатуПокупателю";
 const status = "write.operation.status";
 const target = id(787);
@@ -116,5 +116,75 @@ it.each(
       );
       expect(r.structuredContent?.unknown).toBe(true);
     }
+  },
+);
+
+function pause() {
+  let resume!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  return { waiting, resume };
+}
+
+it.each(["contract", "invoice"].flatMap((step) => [true, false].map((shared) => ({ step, shared }))))(
+  "parent status holds the $step confirmation until its conflict is recorded, shared client $shared",
+  async ({ step, shared }) => {
+    const contracts = "Catalog_ДоговорыКонтрагентов";
+    const store = baseStore();
+    if (step === "contract") store[contracts] = [];
+    const f = fake1C({ store, printOnCreate: false });
+    const reader = shared ? f : fake1C({ store, printOnCreate: false });
+    reader.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
+    f.conn.behavior.legacyEditConfirm = reader.conn.behavior.legacyEditConfirm = false;
+    const args = {
+      buyer: BUYER,
+      date: "2026-10-08",
+      lines: [{ kind: "service", name: SERVICE_NAME, quantity: 1, price: 100 }],
+    };
+    const operationId = (await f.quick(args)).structuredContent!.operationId;
+    const submit = () => f.quick({ ...args, confirm: true, operationId });
+    const posted = pause(),
+      reply = pause(),
+      detected = pause(),
+      persist = pause();
+    const entity = step === "contract" ? contracts : set;
+    const request = vi.mocked(f.conn.client.request);
+    const send = request.getMockImplementation()!;
+    request.mockImplementation(async (...params) => {
+      const result = await send(...params);
+      if (params[1] !== "POST" || !params[0].startsWith(entity + "?")) return result;
+      const snapshot = structuredClone(result);
+      posted.resume();
+      await reply.waiting;
+      return snapshot;
+    });
+    const record = reader.conn.client.recordReview.bind(reader.conn.client);
+    vi.spyOn(reader.conn.client, "recordReview").mockImplementation(async (id, report) => {
+      detected.resume();
+      await persist.waiting;
+      return record(id, report);
+    });
+    const confirmation = submit();
+    await posted.waiting;
+    const field = step === "contract" ? "Owner_Key" : "СуммаДокумента";
+    store[entity]!.at(-1)![field] = step === "contract" ? id(891) : 110;
+    const inspection = reader.call(status, { operationId });
+    await detected.waiting;
+    reply.resume();
+    // Исполнитель получил обычный ответ 1С, но проверка уже увидела расхождение.
+    await Promise.race([confirmation, new Promise((resolve) => setTimeout(resolve, 50))]);
+    persist.resume();
+    for (const result of [
+      await inspection,
+      await confirmation,
+      await submit(),
+      await f.call(status, { operationId }),
+    ]) {
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent?.outcome).toBe("creation_conflict");
+      expect(result.structuredContent?.differingFields).toContain(field);
+    }
+    expect(f.posts.map((p) => p.set)).toEqual([entity]);
   },
 );

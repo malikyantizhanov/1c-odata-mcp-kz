@@ -27,6 +27,9 @@ function setup(set = payment, sample?: Row, table = section) {
     ...["Контрагент", "ДоговорКонтрагента", "Сотрудник", "ФизЛицо", accountField].map((name) =>
       field(name + "_Key", "Edm.Guid"),
     ),
+    field("Номенклатура_Key", "Edm.Guid"),
+    field("БанковскийСчетОрганизации_Key", "Edm.Guid"),
+    field("СчетПолучателя_Key", "Edm.Guid"),
     field("ДокументРасчетовСКонтрагентом"),
     field("ДокументРасчетовСКонтрагентом_Type"),
     ...[1, 2, 3, 4, 5, 6].flatMap((n) => [field(slot(n)), field(slot(n) + "_Type")]),
@@ -125,6 +128,44 @@ describe("Аналитика платёжного документа по обр
     expect(f.posts[0]!.body).toMatchObject(card.payload);
     for (const n of [801, 802, 803, 804, 805]) expect(JSON.stringify(f.posts)).not.toContain(id(n));
   });
+  it("подставляет текущую позицию и счёт стороны платежа, пропускает счёт без роли", async () => {
+    const f = setup(payment, {
+      БанковскийСчетОрганизации_Key: id(844),
+      СчетПолучателя_Key: id(845),
+      ...typed(1, "Catalog_БанковскиеСчета", id(844)),
+      ...typed(2, "Catalog_БанковскиеСчета", id(845)),
+      ...typed(3, "Catalog_БанковскиеСчета", id(846)),
+      [section]: [
+        {
+          ...typed(1, "Catalog_Номенклатура", id(847)),
+          ...typed(2, "Catalog_НоменклатурныеГруппы", id(848)),
+        },
+      ],
+    });
+    const a = inputs();
+    const card = await preview(f, {
+      ...a,
+      sampleRef,
+      fields: { ...a.fields, БанковскийСчетОрганизации_Key: id(850), СчетПолучателя_Key: id(851) },
+      tables: { [section]: [{ ...a.tables[section][0], Номенклатура_Key: id(852) }, a.tables[section][1]] },
+    });
+    expect(card.payload).toMatchObject({
+      ...typed(1, "Catalog_БанковскиеСчета", id(850)),
+      ...typed(2, "Catalog_БанковскиеСчета", id(851)),
+    });
+    expect(card.payload).not.toHaveProperty(slot(3));
+    const rows = card.payload[section] as Row[];
+    expect(rows[0]).toMatchObject({
+      ...typed(1, "Catalog_Номенклатура", id(852)),
+      ...typed(2, "Catalog_НоменклатурныеГруппы", id(848)),
+    });
+    expect(rows[1]).not.toHaveProperty(slot(1));
+    expect(card.notes).toContain(slot(3));
+    const saved = await card.confirm();
+    expect(saved.isError, JSON.stringify(saved.content)).toBeFalsy();
+    for (const n of [844, 845, 846, 847]) expect(JSON.stringify(f.posts)).not.toContain(id(n));
+  });
+
   it("при смене контрагента в строке не подставляет договор шапки и пропускает ссылку без типа", async () => {
     const f = setup(payment, {
       [section]: [{ ...typed(1, "Catalog_ДоговорыКонтрагентов", id(820)), [slot(2)]: id(821) }],

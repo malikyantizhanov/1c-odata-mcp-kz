@@ -1266,6 +1266,16 @@ function sampleRowFor(row: Record<string, unknown>, sampleRows: ODataEntity[]): 
 
 // Эти виды субконто описывают конкретную операцию. Образец задаёт только вид слота.
 const documentAnalytics: Record<string, string[]> = {
+  Catalog_Номенклатура: ["Номенклатура"],
+  Catalog_БанковскиеСчета: [
+    "БанковскийСчетОрганизации",
+    "СчетОрганизации",
+    "БанковскийСчетКонтрагента",
+    "СчетКонтрагента",
+    "СчетПолучателя",
+    "СчетПлательщика",
+    "БанковскийСчет",
+  ],
   Catalog_Контрагенты: ["Контрагент"],
   Catalog_ДоговорыКонтрагентов: ["ДоговорКонтрагента"],
   Catalog_ФизическиеЛица: ["ФизическоеЛицо", "ФизЛицо", "Физлицо"],
@@ -1290,7 +1300,9 @@ function currentAnalytics(type: string, names: string[], row: ODataEntity, heade
         );
       };
       if (
-        (type === "Catalog_ДоговорыКонтрагентов" || type.startsWith("Document_")) &&
+        (type === "Catalog_ДоговорыКонтрагентов" ||
+          type === "Catalog_БанковскиеСчета" ||
+          type.startsWith("Document_")) &&
         different("Контрагент")
       )
         return;
@@ -1349,7 +1361,16 @@ export function fillFromSample(
         ? ["ДокументРасчетовСКонтрагентом", "ДокументРасчетов", "ДокументВзаиморасчетов"]
         : documentAnalytics[type];
       if (names) {
-        const current = currentAnalytics(type, names, row, out);
+        // У платежа могут быть счета обеих сторон. Берём роль из образца только
+        // при однозначном совпадении, а саму ссылку — из текущего документа.
+        const roles =
+          type === "Catalog_БанковскиеСчета"
+            ? names.filter((name) => sameRef(source[f], source[name + "_Key"] ?? sample[name + "_Key"]))
+            : names;
+        const current =
+          type === "Catalog_БанковскиеСчета" && roles.length !== 1
+            ? undefined
+            : currentAnalytics(type, roles, row, out);
         if (current && !Object.hasOwn(row, f)) {
           row[f] = current.value;
           if (source[typeField] !== undefined) row[typeField] = "StandardODATA." + type;

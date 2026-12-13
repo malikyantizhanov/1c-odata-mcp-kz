@@ -290,7 +290,7 @@ describe("нумерация ЭСФ", () => {
   });
 
   it("номер ЭСФ после 201 совпадения в других годах — предупреждение, совпадение в этом году — отказ", async () => {
-    const number = "00000000570";
+    const number = "9".repeat(11);
     const name = "write.esf.create_draft";
     const args = { basisRef: INV, number, date: "2026-10-14" };
     const esf = Array.from({ length: 201 }, (_, i) =>

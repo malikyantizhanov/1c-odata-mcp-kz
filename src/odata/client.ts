@@ -228,7 +228,7 @@ export class ODataClient {
   ): Promise<T> {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
-    const send = async (body: object) => {
+    const send = async (refKey: string): Promise<ODataEntity> => {
       const guard = currentCreateGuard();
       if (guard) {
         try {
@@ -243,19 +243,25 @@ export class ODataClient {
           });
         }
       }
-      const created = await this.request<T>(`${entitySet}?$format=json`, "POST", body);
-      if (
-        !created ||
-        typeof created !== "object" ||
-        Array.isArray(created) ||
-        (operationId && !created.Ref_Key)
-      ) {
-        throw new ODataError({
-          kind: "unknown",
-          message: "1С ответила на создание без объекта; результат записи нужно сверить вручную.",
+      try {
+        // Назначенная ссылка важнее служебных полей скопированной карточки.
+        const created = await this.request<T>(`${entitySet}?$format=json`, "POST", {
+          ...payload,
+          Ref_Key: refKey,
         });
+        if (!created?.Ref_Key)
+          throw new ODataError({
+            kind: "unknown",
+            message: "1С ответила на создание без ссылки. Результат записи нужно сверить.",
+          });
+        return created;
+      } catch (error) {
+        if (!isUniqueViolation(error) && !isLostWriteResponse(error)) throw error;
+        const saved = await this.readAssigned(entitySet, refKey);
+        if (!saved) throw error;
+        noteReconciliation();
+        return { ...saved, _create_reconciled: true };
       }
-      return created;
     };
     const operationId = currentWriteOperationId();
     if (operationId) {
@@ -302,20 +308,9 @@ export class ODataClient {
               throw new WriteNotSent("Предзаписная сверка не пройдена", { cause });
             }
           }
-          let created: ODataEntity;
-          let reconciled = false;
-          try {
-            // Назначенная ссылка важнее служебных полей скопированной карточки.
-            created = found ?? (await send({ ...payload, Ref_Key: refKey }));
-          } catch (error) {
-            if (!isUniqueViolation(error) && !isLostWriteResponse(error)) throw error;
-            const saved = await this.readAssigned(entitySet, refKey);
-            if (!saved) throw error;
-            created = saved;
-            reconciled = true;
-            noteReconciliation();
-          }
-          if (!entry.importKey) return reconciled ? { ...created, _create_reconciled: true } : created;
+          const created = found ?? (await send(refKey));
+          if (!entry.importKey) return created;
+          const reconciled = created._create_reconciled === true;
           const existing = !!found || reconciled;
           const savedRef = created.Ref_Key ?? refKey;
           const actual = reconciled ? created : await this.readAssigned(entitySet, savedRef);
@@ -349,7 +344,8 @@ export class ODataClient {
         retryRefKey,
       ) as Promise<T>;
     }
-    return send(payload);
+    // Прямой вызов клиента вне MCP. Между вызовами ключ может сохранить только вызывающая сторона.
+    return send(payload.Ref_Key || uuidV1()) as Promise<T>;
   }
 
   /** Только совпавший ключ доказывает создание. Ошибка чтения не означает отказ в записи. */
@@ -722,7 +718,7 @@ export class ODataClient {
     }
     const entry = await this.operationEntry(operationId);
     if (
-      entry?.state === "outcome_unknown" &&
+      (entry?.state === "outcome_unknown" || entry?.state === "executing") &&
       entry.refKey &&
       !entry.importKey &&
       !entry.importClaim &&
@@ -731,8 +727,14 @@ export class ODataClient {
       entry.requestHash === requestHash
     ) {
       const actual = await this.readAssigned(entry.entitySet, entry.refKey);
-      if (!actual) return undefined; // Явное подтверждение может повторить POST с тем же ключом.
+      if (!actual) {
+        // Активная отправка остаётся заблокирована. После обрыва возможен только тот же ключ.
+        return entry.state === "executing"
+          ? this.writeJournal.settled(operationId, requestHash, entry)
+          : undefined;
+      }
       await this.reconcileOperation(operationId, actual);
+      noteReconciliation();
       return { entitySet: entry.entitySet, result: resultSummary(actual), reconciled: true };
     }
     return this.writeJournal.settled(operationId, requestHash, entry);

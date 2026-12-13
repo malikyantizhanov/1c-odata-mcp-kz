@@ -94,6 +94,19 @@ describe("создание по ключу предпросмотра", () => {
     },
   );
 
+  it("прямой вызов клиента тоже сверяет POST по переданной ссылке", async () => {
+    const key = randomUUID();
+    const { client } = transport((path, init) => {
+      if (init.method === "POST") return duplicate("-1", "");
+      expect(path).toContain(catalog + "(guid'" + key + "')");
+      return Response.json({ Ref_Key: key });
+    });
+    expect(await client.create(catalog, { Ref_Key: key })).toMatchObject({
+      Ref_Key: key,
+      _create_reconciled: true,
+    });
+  });
+
   it("не выдаёт код -1 за успех без совпадающего объекта", async () => {
     expect(isUniqueViolation(fromHttpStatus(500, "", "unrelated"))).toBe(false);
     const { client } = transport((_path, init) =>

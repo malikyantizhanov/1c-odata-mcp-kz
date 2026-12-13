@@ -121,7 +121,7 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
                   note: !journal.writable
                     ? "Каталог журнала недоступен для записи — подтверждение создания и правки строк не пройдёт. Проверьте ODATA_WRITE_JOURNAL_DIR (в Docker — том)."
                     : journal.uncertain.length
-                      ? "Есть операции с неизвестным исходом: проверьте их write.operation.status — повтор по ним заблокирован до сверки."
+                      ? "Есть операции с неизвестным исходом. Проверьте их через write.operation.status перед повтором."
                       : "Журнал в порядке.",
                 },
               }

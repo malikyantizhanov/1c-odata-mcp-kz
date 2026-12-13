@@ -1415,6 +1415,19 @@ async function kzCreateWithContacts(
   return ok({ ...sc, contactInfo: applied.written, ...(done.length ? { notes: done } : {}) });
 }
 
+function creationDetails(created: ODataEntity) {
+  const replayed = created._operation_replayed === true;
+  const existing = created._create_reconciled === true;
+  return {
+    ...(existing ? { existing: true, reconciled: true } : {}),
+    ...(replayed
+      ? { replayed: true, note: "Операция с этим operationId уже выполнена. Повторного POST не было." }
+      : existing && !created._import_problem
+        ? { note: "Объект с назначенной ссылкой уже создан. Запись сверена по Ref_Key." }
+        : {}),
+  };
+}
+
 export async function createOrPreview(
   conn: Connection,
   entitySet: string,
@@ -1472,13 +1485,7 @@ export async function createOrPreview(
         }
       : {}),
     ...(created._import_problem ? { problem: created._import_problem } : {}),
-    ...(created._create_reconciled ? { existing: true, reconciled: true } : {}),
-    ...(created["_operation_replayed"] === true
-      ? {
-          replayed: true,
-          note: "Эта запись уже была создана с данным operationId; повторный POST не выполнялся.",
-        }
-      : {}),
+    ...creationDetails(created),
     database: conn.cfg.name,
     entitySet,
     ref: created["Ref_Key"],
@@ -1603,13 +1610,7 @@ async function createSubordinate(
   }
   return ok({
     created: true,
-    ...(created._create_reconciled ? { existing: true, reconciled: true } : {}),
-    ...(created["_operation_replayed"] === true
-      ? {
-          replayed: true,
-          note: "Эта запись уже была создана с данным operationId; повторный POST не выполнялся.",
-        }
-      : {}),
+    ...creationDetails(created),
     database: conn.cfg.name,
     entitySet: set,
     ref,
@@ -1735,8 +1736,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "документа). Если результат неизвестен (таймаут, сбой сети, 5xx), сверяет с 1С: созданный объект " +
         "ищет по назначенному Ref_Key (операции 0.5.0 — по метке «[op:…]» в комментарии), правку строк — " +
         "по версии и ожидаемым полям (для старых записей по числу строк). При совпадении фиксирует " +
-        "успех, и повторное подтверждение вернёт результат без второго запроса; правка не дошла — закрывает " +
-        "операцию, нужен новый предпросмотр. " +
+        "успех, и повторное подтверждение вернёт результат без второй записи. При конфликте или неизвестном " +
+        "исходе правку не повторяет. " +
         "Ничего не создаёт в 1С. Если объект пока не найден, повторите сверку по этому id. Новый предпросмотр ввоза сверяет накладную, основание или артикул в самой 1С. Предпросмотр без отправки и явный отказ шлюза допускают повтор сразу.",
       inputSchema: {
         database: databaseField,

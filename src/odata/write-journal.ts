@@ -865,7 +865,7 @@ export class WriteOperationJournal {
     return new ODataError({
       kind: "unknown",
       message:
-        `Результат записи operationId ${operationId} неизвестен${reason}. Повторная отправка заблокирована. ` +
+        `Результат записи operationId ${operationId} неизвестен${reason}. Автоматического повтора нет. ` +
         "Уточните исход через write.operation.status по указанному operationId.",
       cause,
     });

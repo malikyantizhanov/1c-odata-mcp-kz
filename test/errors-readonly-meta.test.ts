@@ -167,7 +167,7 @@ describe("(9) распознавание недоступности 1cfresh", ()
 
   it("запись: 503 и страница недоступности — без повтора, «исход записи неизвестен»", async () => {
     for (const make of [() => new Response("", { status: 503 }), () => html(UNAVAILABLE_PAGE)]) {
-      const calls = stubFetch(make);
+      const calls = stubFetch(make, () => new Response(null, { status: 404 }));
       const c = new ODataClient(conn(), behavior({ retries: 3 }));
       const e = await errOf(c.create("Catalog_Контрагенты", { Description: "ZZ-TEST" }));
       expect(e.kind).toBe("unavailable");
@@ -175,7 +175,7 @@ describe("(9) распознавание недоступности 1cfresh", ()
       expect(e.message).toMatch(
         /^1cfresh\.kz временно недоступен; исход записи неизвестен — проверьте write\.operation\.status \/ документ перед повтором/,
       );
-      expect(calls).toHaveLength(1);
+      expect(calls.map((c) => c.method)).toEqual(["POST", "GET"]);
       vi.unstubAllGlobals();
     }
   });

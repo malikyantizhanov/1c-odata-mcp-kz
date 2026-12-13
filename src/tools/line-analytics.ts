@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Connection } from "../context.js";
+import { isEmptyReferenceValue, sameRef } from "../odata/guid.js";
 import { InputError } from "../errors.js";
 import { resolveCatalogItem } from "./catalog-lookup.js";
 import { resolveAccountCodes } from "./kz-flow.js";
@@ -152,7 +153,7 @@ export async function applyLineAnalytics(
     for (const stage of STAGES) {
       const nu = resolved[i]?.[`СчетЗатрат${stage}_Key`];
       if (typeof nu === "string" && nu) {
-        if (String(out[`СчетЗатрат${stage}_Key`] ?? "").toLowerCase() !== nu.toLowerCase()) {
+        if (!sameRef(out[`СчетЗатрат${stage}_Key`], nu)) {
           out[`СчетЗатрат${stage}_Key`] = nu;
           for (const n of [1, 2, 3]) {
             out[`СубконтоЗатрат${stage}${n}`] = EMPTY;
@@ -242,8 +243,8 @@ export async function applyLineAnalytics(
       if (!isGuid(value))
         throw new InputError(`${where}: ${field} — ожидается Ref_Key (GUID), получено «${value}».`);
       row[field] = value.replace(/[{}']/g, "");
-      // Тип прежнего значения не годится для нового — fillSubcontoTypes допишет по виду субконто счёта.
-      delete row[`${field}_Type`];
+      // Очистка сохраняет тип слота. При смене счёта он уже сброшен в Undefined выше.
+      if (!isEmptyReferenceValue(row[field])) delete row[`${field}_Type`];
     }
   }
 

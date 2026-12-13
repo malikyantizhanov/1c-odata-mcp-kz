@@ -1,4 +1,5 @@
 import type { Connection } from "../context.js";
+import { isEmptyReferenceValue, isReferenceType, sameReferenceValue } from "../odata/guid.js";
 import { InputError } from "../errors.js";
 import { catalogOfRef, OWNER_CATALOGS } from "../odata/owner.js";
 import { fetchAll } from "../odata/pagination.js";
@@ -324,6 +325,25 @@ const subcontoAccount = (field: string): { account: string; stage: Stage; index:
   if (!m) return undefined;
   return { account: `Счет${m[1]}_Key`, stage: m[1]!.endsWith("НУ") ? "НУ" : "БУ", index: Number(m[2]) };
 };
+
+/** При очистке слота его вид нельзя определить по пустой ссылке. Берём тип из того же
+ * снимка документа, пока счёт не изменился. Явный выбор типа всегда важнее. */
+export function retainEmptyTypes(before: ODataEntity, patch: ODataEntity): void {
+  for (const [field, value] of Object.entries(patch)) {
+    if (!isEmptyReferenceValue(value)) continue;
+    const key = field + "_Type";
+    const type = before[key];
+    if (Object.hasOwn(patch, key) || typeof type !== "string" || !isReferenceType(type)) continue;
+    const slot = subcontoAccount(field);
+    if (
+      slot &&
+      Object.hasOwn(patch, slot.account) &&
+      !sameReferenceValue(before[slot.account], patch[slot.account])
+    )
+      continue;
+    if (slot || isEmptyReferenceValue(before[field])) patch[key] = type;
+  }
+}
 
 /**
  * Составные поля (СубконтоДоходовБУ1..3, СубконтоРасходов…, СубконтоДт/Кт и др.): 1С требует рядом <Имя>_Type, а агент

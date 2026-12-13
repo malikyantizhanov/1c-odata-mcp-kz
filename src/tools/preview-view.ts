@@ -1,5 +1,6 @@
+import { referenceField } from "../odata/write-verification.js";
 import { documentAmounts } from "../odata/document-totals.js";
-import { guidOf, guidValue, sameRef } from "../odata/guid.js";
+import { guidOf, guidValue, isEmptyReferenceValue, sameRef } from "../odata/guid.js";
 import type { Connection } from "../context.js";
 import { readPreviewReferences } from "./preview-references.js";
 import { buildQuery } from "../odata/query.js";
@@ -118,7 +119,7 @@ function rowEntitySet(type: unknown): string | undefined {
 }
 
 const sameValue = (a: unknown, b: unknown): boolean =>
-  sameRef(a, b) || String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
+  sameRef(a, b) || (a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase());
 
 /**
  * Строит читаемый вид полезной нагрузки записи. Обычные ссылки и составные ссылки строк с полем `*_Type`
@@ -156,7 +157,9 @@ export async function buildPreviewView(
         rows: rows.map((r) => cols.map((c) => r[c])),
       });
     } else {
-      if (name.endsWith("_Key") && !isGuid(value)) continue; // пустая ссылка — без строки
+      // Пустую ссылку показываем, если пользователь очищает заполненное поле.
+      const clearing = isEmptyReferenceValue(value) && isGuid(opts.before?.[name]);
+      if (name.endsWith("_Key") && !isGuid(value) && !clearing) continue;
       fieldEntries.push([name, value]);
     }
   }
@@ -289,7 +292,14 @@ export async function buildPreviewView(
   if (before) {
     const changes: PreviewChange[] = [];
     for (const [name, value] of fieldEntries) {
-      const was = (before as Record<string, unknown>)[name];
+      const was = before[name];
+      if (
+        isEmptyReferenceValue(value) &&
+        isEmptyReferenceValue(was) &&
+        referenceField(name, data, em?.properties) &&
+        referenceField(name, before, em?.properties)
+      )
+        continue;
       if (
         name.endsWith("_Type")
           ? sameValue(

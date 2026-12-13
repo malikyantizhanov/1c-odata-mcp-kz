@@ -167,6 +167,27 @@ it.each(["", EMPTY_GUID])("PATCH передаёт вариант Edm.String бу
   expect(f.patches[0]!.body).toMatchObject(fields);
 });
 
+it.each([null, "", EMPTY_GUID])(
+  "показывает очистку ссылки %j и восстанавливает Undefined шапки",
+  async (empty) => {
+    const f = source();
+    const owner = { Владелец: "", Владелец_Type: "StandardODATA.Undefined" };
+    Object.assign(f.store[invoice]![0]!, owner, { Склад_Key: id(710) });
+    const input = { ...args, fields: { Склад_Key: empty, Владелец: null } };
+    const pre = await f.call(update, input);
+    expect(pre.structuredContent?.view).toMatchObject({
+      changes: [{ name: "Склад_Key", from: { value: id(710) }, to: { value: empty } }],
+    });
+    const result = await f.call(update, {
+      ...input,
+      confirm: true,
+      operationId: pre.structuredContent!.operationId,
+    });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    expect(f.patches[0]!.body).toMatchObject({ ...owner, Склад_Key: empty });
+  },
+);
+
 it("после потери PATCH статус сверяет пустые ссылки по журналу без повторной записи", async () => {
   const f = source();
   const fields = { Склад_Key: null, Владелец: null, Владелец_Type: "StandardODATA.Undefined" };

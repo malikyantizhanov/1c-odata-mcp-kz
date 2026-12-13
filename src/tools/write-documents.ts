@@ -1,4 +1,4 @@
-import { guidOf, isEmptyReferenceValue, sameRef } from "../odata/guid.js";
+import { guidOf, sameReferenceValue, sameRef } from "../odata/guid.js";
 import { checkingPreview } from "../odata/write-operation-context.js";
 import { fromReadable, type Loose } from "./readable-write.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -14,7 +14,7 @@ import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { confirmField, createOrPreview, patchLinesOrPreview, resolveOrg } from "./write.js";
 import { isKazakhstan } from "./write-kz.js";
-import { fillCompositeTypes, fillSubcontoTypes } from "./subconto.js";
+import { fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
 import { fillSettlementRates } from "./settlement-rate.js";
 import { fillLineUnits } from "./line-units.js";
 import { payrollSumNotes } from "./payroll-sums.js";
@@ -429,7 +429,7 @@ function keepRowColumns(
       if (!prev) return;
       const nom = row["Номенклатура_Key"];
       const was = prev["Номенклатура_Key"];
-      if (nom !== undefined && was !== undefined && !sameRef(nom, was)) return;
+      if (nom !== undefined && was !== undefined && !sameReferenceValue(nom, was)) return;
       const recalculate = Object.keys(row).some(
         (k) =>
           /Цена|Количество|СтавкаНДС|Скидк|Наценк|Коэффициент|^Сумма/.test(k) &&
@@ -437,6 +437,7 @@ function keepRowColumns(
       );
       const names: string[] = [];
       // Значение и его тип переносим вместе, независимо от порядка ключей в ответе 1С.
+      retainEmptyTypes(prev, row);
       const supplied = new Set(Object.keys(row));
       for (const [k, v] of Object.entries(prev)) {
         if (
@@ -447,15 +448,7 @@ function keepRowColumns(
           supplied.has(k)
         )
           continue;
-        if (k.endsWith("_Type")) {
-          const base = k.slice(0, -5);
-          // Для нового значения тип определится заново. Пустой слот сохраняет Undefined.
-          const sameEmpty =
-            v === "StandardODATA.Undefined" &&
-            isEmptyReferenceValue(prev[base]) &&
-            isEmptyReferenceValue(row[base]);
-          if (supplied.has(base) && !sameEmpty) continue;
-        }
+        if (k.endsWith("_Type") && supplied.has(k.slice(0, -5))) continue;
         row[k] = v;
         if (!k.endsWith("_Type") && !emptyValue(v)) names.push(k);
       }
@@ -497,6 +490,7 @@ export async function prepareDocumentPatch(
     );
   }
   const notes: string[] = [];
+  retainEmptyTypes(doc, patch);
   notes.push(...keepRowColumns(em, doc, patch, tables));
   // единица и «К» строк по номенклатуре — после переноса прежних колонок (там могли быть пустая единица и К = 0)
   const units = await fillLineUnits(conn, em, patch);

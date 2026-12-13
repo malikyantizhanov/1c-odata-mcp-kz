@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createServer } from "../src/mcp/server.js";
 import { executorSignature } from "../src/print/invoice-pdf.js";
+import { EMPTY_GUID } from "../src/odata/guid.js";
 import { isNoNumberQuery, matchContracts } from "../src/odata/contracts.js";
 import { shortList } from "../src/tools/_shared.js";
 import {
@@ -577,6 +578,45 @@ describe("5. составные поля: _Type дописывается сам"
       },
     });
   };
+
+  it.each(["перенос", "очистка", "analytics"])(
+    "пустая номенклатура и тип субконто при правке строки (%s)",
+    async (mode) => {
+      const settings = {
+        СчетДоходовБУ_Key: ACC_6010,
+        СубконтоДоходовБУ2_Type: "StandardODATA.Catalog_НоменклатурныеГруппы",
+      };
+      const f = setup({ ...settings, Номенклатура_Key: EMPTY_GUID, СубконтоДоходовБУ2: GROUP });
+      const doc = f.store[SALE]![0]!;
+      doc.DataVersion = "AAAAAAAAAAA=";
+      const clear = { СубконтоДоходовБУ2: EMPTY_GUID };
+      const target = { entitySet: SALE, ref: SALE_DOC };
+      const analytics = mode === "analytics";
+      const tool = analytics ? "write.document.update_document_lines" : "write.document.update_document";
+      const input = analytics
+        ? { ...target, analytics: [{ lineNumber: 1, subconto: clear }] }
+        : {
+            ...target,
+            tables: {
+              Услуги: [{ LineNumber: 1, Номенклатура_Key: null, ...(mode === "очистка" ? clear : {}) }],
+            },
+          };
+      const pre = await f.call(tool, input);
+      expect(pre.isError, text(pre)).toBeFalsy();
+      const result = await f.call(tool, { ...input, operationId: sc(pre).operationId, confirm: true });
+      expect(result.isError, text(result)).toBeFalsy();
+      const expected = {
+        ...settings,
+        Количество: 1,
+        Цена: 1000,
+        Сумма: 1000,
+        Номенклатура_Key: analytics ? EMPTY_GUID : null,
+        СубконтоДоходовБУ2: mode === "перенос" ? GROUP : EMPTY_GUID,
+      };
+      for (const command of [sc(pre).fields, f.patches[0]!.body, doc])
+        expect(command.Услуги).toMatchObject([expected]);
+    },
+  );
 
   it.each(["полная строка", "только изменения", "пустые поля без типа"])(
     "Unpost → PATCH → Post с пустыми субконто (%s)",

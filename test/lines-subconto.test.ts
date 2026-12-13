@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { EMPTY_GUID } from "../src/odata/guid.js";
 import { baseStore, BUYER, fake1C, id, ORG, SERVICE, type Row } from "./support/fake-1c.js";
 
 /**
@@ -368,6 +369,23 @@ describe("update_document_lines: analytics (точечная правка сущ
       СубконтоЗатратНУ1: ART_LOAN,
       СубконтоЗатратНУ1_Type: TYPE("Catalog_СтатьиЗатрат"),
     });
+  });
+
+  it.each([false, true])("при очистке тип субконто зависит от смены счёта (%s)", async (change) => {
+    const f = setup();
+    const slot = { СубконтоЗатратБУ2: EMPTY_GUID };
+    const input = {
+      entitySet: ES,
+      ref: DOC,
+      analytics: [{ lineNumber: 1, ...(change ? { costAccount: "7210" } : {}), subconto: slot }],
+    };
+    const pre = await f.call(UPD, input);
+    expect(pre.isError, text(pre)).toBeFalsy();
+    const saved = await f.call(UPD, { ...input, operationId: plan(pre).operationId, confirm: true });
+    expect(saved.isError, text(saved)).toBeFalsy();
+    expect(f.patches[0]!.body.Услуги).toMatchObject([
+      { ...slot, СубконтоЗатратБУ2_Type: TYPE(change ? "Undefined" : "Catalog_Контрагенты") },
+    ]);
   });
 
   it("смена счёта затрат: прежние субконто очищаются, пустой слот статьи даёт предупреждение", async () => {

@@ -1,6 +1,6 @@
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
-import { fetchAll, fetchDuplicateCandidates } from "./pagination.js";
+import { fetchAll, fetchSuggestions } from "./pagination.js";
 import { and, cmp, contains, odataString, or } from "./query.js";
 
 /**
@@ -341,16 +341,16 @@ export async function fuzzyCandidates(
     limit?: number;
     /** Сколько строк-кандидатов читать с сервера (по умолчанию 300). */
     scan?: number;
-    /** Полнота поиска обязательна перед созданием новой позиции. */
-    checkDuplicates?: boolean;
+    /** Для карточки создания важно отметить неполный список подсказок. */
+    onTruncated?: () => void;
   },
 ): Promise<FuzzyHit[]> {
   const parts = probes(query);
   if (!parts.length) return [];
   // Подстроки ищем только в основном наименовании — короче URL; полное наименование участвует в оценке.
   const field = opts.nameFields[0]!;
-  const load = opts.checkDuplicates ? fetchDuplicateCandidates : fetchAll;
-  const { rows } = await load(
+  const load = opts.onTruncated ? fetchSuggestions : fetchAll;
+  const { rows, truncated } = await load(
     conn.client,
     set,
     {
@@ -360,6 +360,7 @@ export async function fuzzyCandidates(
     100,
     opts.scan ?? 300,
   );
+  if (truncated) opts.onTruncated?.();
   return rows
     .map((row) => ({
       row,

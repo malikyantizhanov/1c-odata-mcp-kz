@@ -10,9 +10,9 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { CATALOGS, DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
-import { IncompleteDuplicateCheck, fetchDuplicateCandidates, fetchAll } from "../odata/pagination.js";
+import { IncompleteDuplicateCheck, fetchMatches, fetchSuggestions, fetchAll } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { and, buildQuery, cmp, contains, odataString } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, exactNameFilter, odataString, or } from "../odata/query.js";
 import {
   contractOption,
   counterpartyContracts,
@@ -645,21 +645,55 @@ async function resolveLine(
     };
   }
   const name = l.name!.trim();
-  const { rows } = await fetchDuplicateCandidates(
+  const fields = ["Description", "НаименованиеПолное"];
+  const live = cmp("DeletionMark", "eq", "false");
+  const normalized = normName(name);
+  const matches = (r: ODataEntity) =>
+    r["IsFolder"] !== true && fields.some((k) => normName(str(r[k])) === normalized);
+  const exact = await fetchMatches(
     conn.client,
     nomSet,
-    { filter: and(contains("Description", name), cmp("DeletionMark", "eq", "false")), select },
+    {
+      filter: and(live, exactNameFilter(fields, name)),
+      select,
+    },
     conn.behavior.pageSize,
-    conn.behavior.maxRows,
+    matches,
   );
-  const items = rows.filter((r) => r["IsFolder"] !== true);
-  const exact = items.filter(
-    (r) =>
-      normName(str(r["Description"])) === normName(name) ||
-      normName(str(r["НаименованиеПолное"])) === normName(name),
-  );
+  const limit = conn.behavior.maxRows;
+  const proposed = () => ({
+    name,
+    create: true,
+    notes: [
+      "Для «" +
+        name +
+        "» найдено больше " +
+        limit +
+        " кандидатов. Список похожих позиций неполный. " +
+        "Точного совпадения по краткому и полному наименованию не найдено. Будет создана новая позиция. Проверьте её перед подтверждением.",
+    ],
+  });
+  let items = exact;
+  if (!exact.length) {
+    const part = name.replace(/\s+/g, " ");
+    const suggestions = await fetchSuggestions(
+      conn.client,
+      nomSet,
+      {
+        filter: and(live, or(...fields.map((k) => contains(k, part)))),
+        select,
+      },
+      conn.behavior.pageSize,
+      limit,
+    );
+    items = suggestions.rows.filter((r) => r["IsFolder"] !== true);
+    // Публикация может различать пробелы и варианты кавычек при eq.
+    exact.push(...items.filter(matches));
+    if (suggestions.truncated && !exact.length) return proposed();
+  }
   if (!items.length && !l.createNew) {
     // Вхождения нет — похожие по написанию (ё/е, кавычки, латиница ↔ кириллица, опечатки), чтобы не завести дубль.
+    let truncated = false;
     const hits = (
       await fuzzyCandidates(conn, nomSet, name, {
         nameFields: ["Description", "НаименованиеПолное"],
@@ -667,12 +701,12 @@ async function resolveLine(
         filter: cmp("DeletionMark", "eq", "false"),
         limit: OPTIONS_LIMIT,
         scan: conn.behavior.maxRows,
-        checkDuplicates: true,
-      }).catch((error: unknown) => {
-        if (error instanceof IncompleteDuplicateCheck) throw error;
-        return [];
-      })
+        onTruncated: () => {
+          truncated = true;
+        },
+      }).catch(() => [])
     ).filter((h) => h.row["IsFolder"] !== true);
+    if (truncated) return proposed();
     const same = hits.filter(
       (h) =>
         (h.row["Услуга"] === true) === wantService &&

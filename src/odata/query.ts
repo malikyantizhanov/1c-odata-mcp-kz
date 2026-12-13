@@ -43,6 +43,20 @@ export function or(...parts: Array<string | undefined>): string {
   return items.length > 1 ? `(${items.join(" or ")})` : items.join(" or ");
 }
 
+/** Точное наименование в публикациях с разными правилами сравнения регистра. */
+export function exactNameFilter(fields: string[], name: string): string {
+  const collapsed = name.trim().replace(/\s+/g, " ");
+  const lower = collapsed.toLowerCase();
+  const variants = new Set([
+    name.trim(),
+    collapsed,
+    lower,
+    collapsed.toUpperCase(),
+    lower.charAt(0).toUpperCase() + lower.slice(1),
+  ]);
+  return or(...fields.flatMap((field) => [...variants].map((v) => cmp(field, "eq", odataString(v)))));
+}
+
 /** Опции OData-запроса. */
 export interface QueryOptions {
   select?: string[];

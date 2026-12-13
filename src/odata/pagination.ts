@@ -117,6 +117,39 @@ export async function fetchAll<T extends ODataEntity = ODataEntity>(
   return { rows, truncated };
 }
 
+/**
+ * Полная проверка по ключу или периоду. В отличие от списка подсказок,
+ * здесь последняя страница так же важна, как первая. Отбор по строкам
+ * табличной части делаем на каждой странице, сохраняя только совпадения.
+ */
+export async function fetchMatches(
+  client: ODataClient,
+  set: string,
+  opts: { filter: string; select?: string[]; orderby?: string },
+  pageSize: number,
+  matches?: (row: ODataEntity) => boolean,
+): Promise<ODataEntity[]> {
+  const rows: ODataEntity[] = [];
+  for (let skip = 0; ; skip += pageSize) {
+    const query = buildQuery({ orderby: "Ref_Key", ...opts, top: pageSize, skip });
+    const { value = [] } = await client.getCollection(set + query);
+    for (const row of value) if (!matches || matches(row)) rows.push(row);
+    if (value.length < pageSize) return rows;
+  }
+}
+
+/** Похожие названия показываем в пределах лимита. Дополнительная строка отличает точное попадание в лимит. */
+export async function fetchSuggestions(
+  client: ODataClient,
+  set: string,
+  opts: QueryOptions,
+  pageSize: number,
+  limit: number,
+) {
+  const { rows } = await fetchAll(client, set, { orderby: "Ref_Key", ...opts }, pageSize, limit + 1);
+  return { rows: rows.slice(0, limit), truncated: rows.length > limit };
+}
+
 export class IncompleteDuplicateCheck extends InputError {
   constructor(set: string) {
     super("Проверка дублей неполная. Не получены все кандидаты из «" + set + "». Запись остановлена.");

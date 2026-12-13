@@ -4,9 +4,9 @@ import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { CHART_CANDIDATES } from "../odata/accounting.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
+import { fetchAll, fetchMatches, fetchSuggestions } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
+import { buildQuery, cmp, contains, exactNameFilter, odataGuid, odataString, or } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok } from "./_shared.js";
@@ -369,35 +369,46 @@ export function registerChartTools(server: McpServer, ctx: ServerContext): void 
       guard("write.catalog.create_security", async () => {
         const conn = ctx.db(database);
         const set = await requireEntity(conn, ["Catalog_ЦенныеБумаги"], "Справочник «Ценные бумаги»");
-        const dupFilter = or(
-          contains("Description", name.replace(/\s+/g, " ")),
+        const select = ["Ref_Key", "Code", "Description", "DeletionMark"];
+        const filter = or(
+          exactNameFilter(["Description"], name),
           code ? cmp("Code", "eq", odataString(code)) : undefined,
         );
-        const { rows } = await fetchDuplicateCandidates(
-          conn.client,
-          set,
-          { filter: dupFilter, select: ["Ref_Key", "Code", "Description", "DeletionMark"] },
-          50,
-          200,
-        );
+        const exact = await fetchMatches(conn.client, set, { filter, select }, 50);
         const norm = (v: unknown) =>
           String(v ?? "")
             .trim()
             .toLowerCase()
             .replace(/\s+/g, " ");
-        const dup = rows.find(
-          (r) => norm(r["Description"]) === norm(name) || (code && String(r["Code"] ?? "").trim() === code),
-        );
+        const matches = (r: ODataEntity) =>
+          norm(r["Description"]) === norm(name) || (!!code && String(r["Code"] ?? "").trim() === code);
+        const { rows, truncated } = exact.some(matches)
+          ? { rows: exact, truncated: false }
+          : await fetchSuggestions(
+              conn.client,
+              set,
+              {
+                filter: contains("Description", name.replace(/\s+/g, " ")),
+                select,
+              },
+              50,
+              200,
+            );
+        const dup = rows.find(matches);
         if (dup)
           throw new InputError(
             `В справочнике «Ценные бумаги» уже есть «${String(dup["Description"])}» (код ${String(dup["Code"] ?? "")}, ` +
               `Ref_Key ${String(dup["Ref_Key"])}${dup["DeletionMark"] === true ? ", помечен на удаление" : ""}). Дубль не создаём.`,
           );
-        const notes = rows.length
+        const notes = truncated
           ? [
-              `Похожие элементы (не совпадают точно): ${rows.map((r) => String(r["Description"])).join("; ")}.`,
+              "Больше 200 похожих наименований ценных бумаг. Точное наименование и указанный код проверены. Список подсказок неполный.",
             ]
-          : [];
+          : rows.length
+            ? [
+                `Похожие элементы (не совпадают точно): ${rows.map((r) => String(r["Description"])).join("; ")}.`,
+              ]
+            : [];
         return createOrPreview(conn, set, clean({ Description: name, Code: code }), confirm, notes);
       }),
   );

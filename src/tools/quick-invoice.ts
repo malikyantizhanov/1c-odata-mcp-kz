@@ -10,14 +10,10 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { CATALOGS, DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
-import {
-  IncompleteDuplicateCheck,
-  fetchCatalogMatches,
-  fetchSuggestions,
-  fetchAll,
-} from "../odata/pagination.js";
+import { IncompleteDuplicateCheck, fetchAll } from "../odata/pagination.js";
+import { checkCatalogNames, normName } from "../odata/catalog-names.js";
 import { requireEntity } from "../odata/publication.js";
-import { and, buildQuery, cmp, contains, exactNameTerms, odataString } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, odataString } from "../odata/query.js";
 import {
   contractOption,
   counterpartyContracts,
@@ -29,7 +25,6 @@ import {
   counterpartyMatchNote,
   fuzzyCandidates,
   nameScore,
-  normalizeName,
   soleStrong,
   type CounterpartyMatch,
 } from "../odata/fuzzy.js";
@@ -79,14 +74,7 @@ const refOf = (v: unknown): string | undefined =>
 const roundMoney = (n: number): number => Math.round(n * 100) / 100;
 const OPTIONS_LIMIT = 10;
 
-/** Сравнение наименований: регистр, «ё», кавычки-ёлочки и лишние пробелы не важны. */
-export const normName = (s: string): string =>
-  s
-    .toLowerCase()
-    .replace(/ё/g, "е")
-    .replace(/[«»“”„"']/g, '"')
-    .replace(/\s+/g, " ")
-    .trim();
+export { normName };
 
 /** Сегодня и сейчас по Алматы (UTC+05:00, odata/kz-time) — независимо от часового пояса хоста. */
 export function almatyNow(now?: Date): { date: string; dateTime: string } {
@@ -650,112 +638,22 @@ async function resolveLine(
     };
   }
   const name = l.name!.trim();
-  const fields = ["Description", "НаименованиеПолное"];
   const live = cmp("DeletionMark", "eq", "false");
-  const normalized = normName(name);
-  const matches = (r: ODataEntity) =>
-    r["IsFolder"] !== true && fields.some((k) => normName(str(r[k])) === normalized);
-  const exact = (
-    await fetchCatalogMatches(
-      conn.client,
-      nomSet,
-      {
-        filter: live,
-        terms: fields.flatMap((k) => [
-          ...new Set([...exactNameTerms(k, name), ...exactNameTerms(k, normalized)]),
-        ]),
-        select,
-      },
-      conn.behavior.pageSize,
-    )
-  ).filter(matches);
-  const limit = conn.behavior.maxRows;
-  const proposed = () => ({
-    name,
-    create: true,
-    notes: [
-      "Для «" +
-        name +
-        "» найдено больше " +
-        limit +
-        " кандидатов. Список похожих позиций неполный. " +
-        "Точного совпадения по краткому и полному наименованию не найдено. Будет создана новая позиция. Проверьте её перед подтверждением.",
-    ],
+  const { matches: exact, similar } = await checkCatalogNames(conn, nomSet, [name], {
+    fullName: true,
+    filter: live,
+    select,
+    accept: (r) => r.IsFolder !== true,
   });
-  let items = exact;
-  if (!exact.length) {
-    const part = name.replace(/\s+/g, " ");
-    const suggestions = await fetchSuggestions(
-      conn.client,
-      nomSet,
-      {
-        filter: and(live, contains("Description", part)),
-        select,
-      },
-      conn.behavior.pageSize,
-      limit,
-    );
-    items = suggestions.rows.filter((r) => r["IsFolder"] !== true);
-    // Среди подсказок может встретиться ещё один вариант написания. Автовыбор по части справочника опасен.
-    const variants = items.filter((r) => matches(r) && (r["Услуга"] === true) === wantService);
-    if (variants.length)
-      return {
-        name,
-        notes: [],
-        choice: {
-          field,
-          reason: "В подсказках есть позиции с тем же наименованием. Уточните ссылку.",
-          options: variants.slice(0, OPTIONS_LIMIT).map(option),
-          howTo: "Передайте " + field + ".ref нужной позиции.",
-        },
-      };
-    if (suggestions.truncated) return proposed();
-  }
-  if (!items.length && !l.createNew) {
-    // Вхождения нет — похожие по написанию (ё/е, кавычки, латиница ↔ кириллица, опечатки), чтобы не завести дубль.
-    let truncated = false;
-    const hits = (
-      await fuzzyCandidates(conn, nomSet, name, {
-        nameFields: ["Description", "НаименованиеПолное"],
-        select,
-        filter: cmp("DeletionMark", "eq", "false"),
-        limit: OPTIONS_LIMIT,
-        scan: conn.behavior.maxRows,
-        onTruncated: () => {
-          truncated = true;
-        },
-      }).catch(() => [])
-    ).filter((h) => h.row["IsFolder"] !== true);
-    if (truncated) return proposed();
-    const same = hits.filter(
-      (h) =>
-        (h.row["Услуга"] === true) === wantService &&
-        (normalizeName(str(h.row["Description"])) === normalizeName(name) ||
-          normalizeName(str(h.row["НаименованиеПолное"])) === normalizeName(name)),
-    );
-    if (same.length === 1) {
-      const r = same[0]!.row;
-      return {
-        ref: str(r["Ref_Key"]),
-        name: str(r["Description"]),
-        unitRef: refOf(r["БазоваяЕдиницаИзмерения_Key"]),
-        notes: [],
-      };
-    }
-    if (hits.length)
-      return {
-        name,
-        notes: [],
-        choice: {
-          field,
-          reason: `Точного совпадения «${name}» нет, есть похожие по написанию позиции (score 0..1).`,
-          options: hits.map((h) => ({ ...option(h.row), score: h.score })),
-          howTo: `Передайте ${field}.ref подходящей позиции или ${field}.createNew=true, чтобы завести новую.`,
-        },
-      };
-  }
+  const items = exact.length ? exact : similar;
   const exactKind = exact.filter((r) => (r["Услуга"] === true) === wantService);
-  if (exactKind.length === 1) {
+  // Если совпадение получилось только после исправления написания в базе, показываем вариант.
+  const spellings = [name.toLowerCase(), name.toLowerCase().replace(/\s+/g, " "), normName(name)];
+  const literal = (v: unknown) => typeof v === "string" && spellings.includes(v.toLowerCase());
+  if (
+    exactKind.length === 1 &&
+    (literal(exactKind[0]!.Description) || literal(exactKind[0]!.НаименованиеПолное))
+  ) {
     const r = exactKind[0]!;
     return {
       ref: str(r["Ref_Key"]),
@@ -764,13 +662,16 @@ async function resolveLine(
       notes: [],
     };
   }
-  if (exactKind.length > 1)
+  if (exactKind.length)
     return {
       name,
       notes: [],
       choice: {
         field,
-        reason: `«${name}»: в справочнике несколько позиций с таким наименованием.`,
+        reason:
+          exactKind.length > 1
+            ? "В справочнике несколько позиций с таким наименованием."
+            : "Найден другой вариант написания того же наименования. Уточните ссылку.",
         options: exactKind.slice(0, OPTIONS_LIMIT).map(option),
         howTo: `Передайте ${field}.ref нужной позиции.`,
       },
@@ -788,7 +689,20 @@ async function resolveLine(
         howTo: `Передайте ${field}.ref подходящей позиции или ${field}.createNew=true, чтобы завести новую.`,
       },
     };
-  return { name, notes: [], create: true };
+  // Нечёткий поиск даёт только подсказки. Он не назначает ссылку и не решает, есть ли дубль.
+  const notes: string[] = [];
+  if (!l.createNew) {
+    const hints = await fuzzyCandidates(conn, nomSet, name, {
+      nameFields: ["Description", "НаименованиеПолное"],
+      select,
+      filter: live,
+      limit: OPTIONS_LIMIT,
+    }).catch(() => []);
+    const names = hints.filter((h) => h.row.IsFolder !== true).map((h) => str(h.row.Description));
+    if (names.length)
+      notes.push(field + ". Похожие позиции для выбора по ссылке — " + names.join(", ") + ".");
+  }
+  return { name, notes, create: true };
 }
 
 /** Строит план: всё нужное читается параллельно; ничего не пишет. */

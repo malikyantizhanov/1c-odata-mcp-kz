@@ -1,0 +1,112 @@
+import type { Connection } from "../context.js";
+import { InputError } from "../errors.js";
+import type { ODataEntity } from "../types/odata.js";
+import { guidOf } from "./guid.js";
+import { fetchCatalogMatches, fetchDuplicateCandidates, IncompleteDuplicateCheck } from "./pagination.js";
+import { and, cmp, contains, exactNameTerms, odataString, or } from "./query.js";
+
+const NAME_CHECK_LIMIT = 20_000;
+
+export const normName = (s: string): string =>
+  s
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/[«»“”„"']/g, '"')
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Каждый фрагмент сохраняется при нормализации пробелов и кавычек. В нём
+ * не больше одной «е», поэтому обе формы проверяем в одном запросе. */
+function candidateFilter(field: string, name: string): string {
+  const parts = [...new Set(name.match(/[^"\sе]*е[^"\sе]*|[^"\sе]+/gu) ?? [])]
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 3);
+  if (!parts.length) return or(...[..."«»“”„\"'"].map((quote) => contains(field, quote)));
+  return and(
+    ...parts.map((part) => {
+      const piece = [...part].slice(0, 32).join("");
+      return or(
+        contains(field, piece),
+        piece.includes("е") ? contains(field, piece.replace("е", "ё")) : undefined,
+      );
+    }),
+  );
+}
+
+/** Быстрый поиск даёт ссылки с буквальным совпадением. Окончательное решение
+ * принимаем по единому постраничному отбору обоих названий после всех частей eq. */
+export async function checkCatalogNames(
+  conn: Connection,
+  set: string,
+  names: string[],
+  opts: {
+    fullName: boolean;
+    code?: string | undefined;
+    filter?: string;
+    select?: string[];
+    accept?: (row: ODataEntity) => boolean;
+  },
+) {
+  const normalized = new Set(names.map(normName).filter(Boolean));
+  const keys = [...normalized];
+  if (!normalized.size) throw new InputError("Укажите непустое наименование.");
+  const fields = opts.fullName ? ["Description", "НаименованиеПолное"] : ["Description"];
+  const code = opts.code ? cmp("Code", "eq", odataString(opts.code)) : undefined;
+  const terms = fields.flatMap((field) => [
+    ...new Set([...names, ...keys].flatMap((s) => exactNameTerms(field, s))),
+  ]);
+  if (code) terms.push(code);
+  const page = conn.behavior.pageSize ?? 100;
+  const overflow = (error: unknown): never => {
+    if (error instanceof IncompleteDuplicateCheck)
+      throw new InputError(
+        "Проверка дублей неполная. В «" +
+          set +
+          "» больше " +
+          NAME_CHECK_LIMIT +
+          " кандидатов. Уточните наименование или укажите ссылку.",
+      );
+    throw error;
+  };
+  const exact = await fetchCatalogMatches(
+    conn.client,
+    set,
+    {
+      terms,
+      maxRows: NAME_CHECK_LIMIT,
+      select: ["Ref_Key"],
+      ...(opts.filter ? { filter: opts.filter } : {}),
+    },
+    page,
+  ).catch(overflow);
+  const pending = new Set(exact.map((r) => guidOf(String(r.Ref_Key))));
+  const candidates = or(...fields.flatMap((field) => keys.map((n) => candidateFilter(field, n))), code);
+  const select = [...new Set(["Ref_Key", ...fields, ...(opts.select ?? []), ...(code ? ["Code"] : [])])];
+  const { rows } = await fetchDuplicateCandidates(
+    conn.client,
+    set,
+    {
+      filter: and(opts.filter, candidates),
+      select,
+      orderby: "Ref_Key",
+    },
+    page,
+    NAME_CHECK_LIMIT,
+  ).catch(overflow);
+  const matches: ODataEntity[] = [];
+  const similar: ODataEntity[] = [];
+  for (const row of rows) {
+    pending.delete(guidOf(String(row.Ref_Key)));
+    if (opts.accept && !opts.accept(row)) continue;
+    const values = fields.map((f) => normName(String(row[f] ?? "")));
+    if (values.some((v) => normalized.has(v)) || (opts.code && String(row.Code ?? "").trim() === opts.code))
+      matches.push(row);
+    else if (values.some((v) => keys.some((n) => v.includes(n)))) similar.push(row);
+  }
+  // Если ссылка из eq исчезла из окончательной выборки, мы уже видели изменение справочника.
+  if (pending.size)
+    throw new InputError(
+      "Во время проверки изменились совпадения в «" + set + "». Выполните новый предпросмотр.",
+    );
+  return { matches, similar };
+}

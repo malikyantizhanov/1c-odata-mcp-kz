@@ -142,7 +142,7 @@ export async function fetchMatches(
 export async function fetchCatalogMatches(
   client: ODataClient,
   set: string,
-  opts: { terms: string[]; select: string[]; filter?: string },
+  opts: { terms: string[]; select: string[]; filter?: string; maxRows?: number },
   pageSize: number,
 ) {
   const { terms, select, filter } = opts;
@@ -150,8 +150,18 @@ export async function fetchCatalogMatches(
   let chunk: string[] = [];
   const query = () => ({ filter: and(filter, or(...chunk)), select });
   const read = async () => {
-    for (const row of await fetchMatches(client, set, query(), pageSize))
-      matches.set(guidOf(String(row.Ref_Key)), row);
+    const rows = opts.maxRows
+      ? (
+          await fetchDuplicateCandidates(
+            client,
+            set,
+            { ...query(), orderby: "Ref_Key" },
+            pageSize,
+            opts.maxRows,
+          )
+        ).rows
+      : await fetchMatches(client, set, query(), pageSize);
+    for (const row of rows) matches.set(guidOf(String(row.Ref_Key)), row);
   };
   for (const term of terms) {
     chunk.push(term);
@@ -164,18 +174,6 @@ export async function fetchCatalogMatches(
   }
   if (chunk.length) await read();
   return [...matches.values()];
-}
-
-/** Похожие названия показываем в пределах лимита. Дополнительная строка отличает точное попадание в лимит. */
-export async function fetchSuggestions(
-  client: ODataClient,
-  set: string,
-  opts: QueryOptions,
-  pageSize: number,
-  limit: number,
-) {
-  const { rows } = await fetchAll(client, set, { orderby: "Ref_Key", ...opts }, pageSize, limit + 1);
-  return { rows: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
 export class IncompleteDuplicateCheck extends InputError {

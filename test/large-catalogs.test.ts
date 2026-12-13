@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { withDefaultContract } from "../src/tools/write.js";
 import { BUYER, ORG, UNIT, baseStore, fake1C, id, type Row } from "./support/fake-1c.js";
 
@@ -44,7 +44,7 @@ describe("Номенклатура за первой тысячей подска
     expect(f.posts.map((p) => p.set)).toEqual(["Document_СчетНаОплатуПокупателю"]);
   });
 
-  it("не выбирает позицию автоматически из неполных подсказок", async () => {
+  it("вариант написания из полного списка требует явной ссылки", async () => {
     const f = setup([item(1500, { Description: " Кабель " }), ...many()]);
     const preview = await f.quick(invoice);
     expect(preview.structuredContent, text(preview)).toMatchObject({ ready: false });
@@ -72,65 +72,103 @@ describe("Номенклатура за первой тысячей подска
     expect(r.structuredContent, text(r)).toMatchObject({ ready: true, lines: [{ ref: key }] });
   });
 
-  it.each(["Кабель", "Кабина"])("больше 1000 подсказок для «%s» — согласованное создание", async (name) => {
-    const f = setup(many());
+  it.each(["quick_sale", "quick_invoice"])(
+    "%s создаёт после проверки 1001 похожей позиции, не повторяя новую услугу",
+    async (suffix) => {
+      const f = fake1C({
+        store: { ...baseStore(), [catalog]: many(), Document_РеализацияТоваровУслуг: [] },
+        printOnCreate: false,
+      });
+      const line = { name: "Кабель", price: 100, quantity: 1, kind: "service", createNew: true };
+      const tool = "write.sales." + suffix;
+      const args = { ...invoice, lines: [line, { ...line, price: 500 }] };
+      const pre = await f.call(tool, args);
+      expect(pre.structuredContent, text(pre)).toMatchObject({ ready: true });
+      expect(text(pre)).not.toContain("неполный");
+      expect((await f.call(tool, { ...args, confirm: true })).isError).toBe(true);
+      expect(f.posts).toHaveLength(0);
+      const saved = await f.call(tool, {
+        ...args,
+        confirm: true,
+        operationId: pre.structuredContent!.operationId,
+      });
+      expect(saved.isError, text(saved)).toBeFalsy();
+      expect(f.posts.filter((p) => p.set === catalog)).toHaveLength(1);
+      const refs = (f.posts.at(-1)!.body.Услуги as Row[]).map((row) => row.Номенклатура_Key);
+      expect(refs).toEqual([f.posts[0]!.body.Ref_Key, f.posts[0]!.body.Ref_Key]);
+    },
+  );
+
+  it.each([
+    ["Кабель", "кАБеЛЬ"],
+    ["Расчет", "Расчёт"],
+    ["Кабель питания", "Кабель   питания"],
+    ['Кабель "А"', "Кабель «А»"],
+  ])("новое полное название за первой тысячей — %s", async (name, variant) => {
+    const rows = many().map((r) => ({ ...r, Description: name + " " + r.Ref_Key }));
+    const f = setup(rows);
+    const args = { ...invoice, lines: [{ ...invoice.lines[0], name, createNew: true }] };
+    const pre = await f.quick(args);
+    expect(pre.structuredContent, text(pre)).toMatchObject({ ready: true });
+    f.store[catalog]!.push(item(8000, { НаименованиеПолное: variant }));
+    const saved = await f.quick({ ...args, confirm: true, operationId: pre.structuredContent!.operationId });
+    expect(saved.isError, text(saved)).toBe(true);
+    expect(f.posts).toHaveLength(0);
+  });
+
+  it("проверяет обе ссылки одного вида, даже если вторая за пределами десяти вариантов", async () => {
+    const f = setup(
+      Array.from({ length: 11 }, (_, i) =>
+        item(2000 + i, { НаименованиеПолное: "Кабель  питания", Услуга: i > 0 && i < 10 }),
+      ),
+    );
+    f.conn.behavior.maxRows = 1;
+    f.conn.behavior.pageSize = 2;
+    const r = await f.quick({ ...invoice, lines: [{ ...invoice.lines[0], name: "Кабель питания" }] });
+    expect(r.structuredContent).toMatchObject({
+      ready: false,
+      choices: [{ options: [{ ref: id(2000) }, { ref: id(2010) }] }],
+    });
+  });
+
+  it("при смене кавычек между частями eq итоговое чтение находит полное название", async () => {
+    const name = "Услуга «" + "сопровождение ".repeat(30) + "системы»";
+    const f = setup([]);
     const args = { ...invoice, lines: [{ ...invoice.lines[0], name }] };
     const pre = await f.quick(args);
-    expect(pre.structuredContent, text(pre)).toMatchObject({ ready: true, lines: [{ action: "создать" }] });
-    expect(pre.structuredContent?.notes).toEqual(
-      expect.arrayContaining([expect.stringMatching(/больше 1000.*неполный.*Точного совпадения/)]),
-    );
-    expect((await f.quick({ ...args, confirm: true })).isError).toBe(true);
-    expect(f.posts).toHaveLength(0);
-    const result = await f.quick({ ...args, confirm: true, operationId: pre.structuredContent!.operationId });
-    expect(result.isError, text(result)).toBeFalsy();
-    expect(f.posts.map((p) => p.set)).toEqual([catalog, "Document_СчетНаОплатуПокупателю"]);
-  });
-
-  it("быстрая реализация показывает неполноту подсказок и при явном создании услуги", async () => {
-    const sale = "Document_РеализацияТоваровУслуг";
-    const tool = "write.sales.quick_sale";
-    const f = fake1C({ store: { ...baseStore(), [catalog]: many(), [sale]: [] }, printOnCreate: false });
-    const args = { ...invoice, lines: [{ ...invoice.lines[0], kind: "service", createNew: true }] };
-    const preview = await f.call(tool, args);
-    expect(preview.structuredContent, text(preview)).toMatchObject({ ready: true });
-    expect(text(preview)).toContain("Список похожих позиций неполный");
-    const saved = await f.call(tool, {
-      ...args,
-      confirm: true,
-      operationId: preview.structuredContent!.operationId,
+    expect(pre.structuredContent?.ready).toBe(true);
+    const hit: Row = item(8000, { НаименованиеПолное: name.replace(/[«»]/g, '"') });
+    f.store[catalog]!.push(hit);
+    const request = vi.mocked(f.conn.client.request);
+    const send = request.getMockImplementation()!;
+    let changed = false;
+    request.mockImplementation(async (...p) => {
+      const result = await send(...p);
+      const q = decodeURIComponent(p[0]);
+      if (!changed && q.includes("НаименованиеПолное eq '" + name + "'")) {
+        expect(q).not.toContain("НаименованиеПолное eq '" + String(hit.НаименованиеПолное) + "'");
+        hit.НаименованиеПолное = name;
+        changed = true;
+      }
+      return result;
     });
-    expect(saved.isError, text(saved)).toBeFalsy();
-    expect(f.posts.map((p) => p.set)).toEqual([catalog, sale]);
+    const saved = await f.quick({ ...args, operationId: pre.structuredContent!.operationId, confirm: true });
+    expect(changed).toBe(true);
+    expect(saved.isError).toBe(true);
+    expect(f.posts).toHaveLength(0);
   });
 
-  it("на границе лимита подсказки полны, новое предупреждение требует новой карточки", async () => {
-    const f = setup(many(1000));
+  it("20 000 кандидатов проверены полностью, ещё один до подтверждения останавливает запись", async () => {
+    const f = setup(many(20_000));
+    f.conn.behavior.pageSize = 5000;
+    f.conn.behavior.maxRows = 10;
     const args = { ...invoice, lines: [{ ...invoice.lines[0], createNew: true }] };
-    const preview = await f.quick(args);
-    expect(preview.structuredContent, text(preview)).toMatchObject({ ready: true });
-    expect(text(preview)).not.toContain("Список похожих позиций неполный");
-    f.store[catalog]!.push(item(7000));
-    const result = await f.quick({
-      ...args,
-      confirm: true,
-      operationId: preview.structuredContent!.operationId,
-    });
-    expect(result.isError, text(result)).toBe(true);
-    expect(f.posts).toHaveLength(0);
-  });
-
-  it("точная позиция появилась после показа предупреждения — ни одного POST", async () => {
-    const f = setup(many());
-    const pre = await f.quick(invoice);
-    expect(pre.structuredContent?.operationId).toBeTruthy();
-    f.store[catalog]!.push(item(8000, { Description: "Кабель" }));
-    const result = await f.quick({
-      ...invoice,
-      confirm: true,
-      operationId: pre.structuredContent!.operationId,
-    });
-    expect(result.isError, text(result)).toBe(true);
+    const pre = await f.quick(args);
+    expect(pre.structuredContent, text(pre)).toMatchObject({ ready: true });
+    f.store[catalog]!.push(item(30000));
+    const saved = await f.quick({ ...args, operationId: pre.structuredContent!.operationId, confirm: true });
+    expect(saved.isError).toBe(true);
+    expect(text(saved)).toMatch(/Проверка дублей неполная.*20000/);
     expect(f.posts).toHaveLength(0);
   });
 });
@@ -171,10 +209,12 @@ describe("Ценные бумаги при большом числе похож�
   const tool = "write.catalog.create_security";
   const args = { name: "Кабель", code: "A1" };
   const make = () => fake1C({ store: { ...baseStore(), [security]: many(201) } });
-  it("подсказки ограничены, предупреждение входит в подтверждаемую карточку", async () => {
+  it("ограничиваются только варианты после полной проверки", async () => {
     const f = make();
     const preview = await f.call(tool, args);
-    expect(text(preview)).toContain("Больше 200 похожих");
+    expect(text(preview)).not.toContain("неполный");
+    expect(text(preview)).toContain("Кабель 2009");
+    expect(text(preview)).not.toContain("Кабель 2010");
     expect((await f.call(tool, { ...args, confirm: true })).isError).toBe(true);
     expect(f.posts).toHaveLength(0);
     const saved = await f.call(tool, {
@@ -185,6 +225,26 @@ describe("Ценные бумаги при большом числе похож�
     expect(saved.isError, text(saved)).toBeFalsy();
     expect(f.posts).toHaveLength(1);
   });
+  it("смена полного наименования после предпросмотра за первыми 200 подсказками", async () => {
+    const name = 'Счет "А"';
+    const rows = many(201).map((r) => ({
+      ...r,
+      Description: name + " " + r.Ref_Key,
+      НаименованиеПолное: "",
+    }));
+    const f = fake1C({ store: { ...baseStore(), [security]: rows }, honorSelect: true });
+    const pre = await f.call(tool, { name });
+    expect(pre.isError, text(pre)).toBeFalsy();
+    rows[200]!.НаименованиеПолное = " сЧЁт   «А» ";
+    const saved = await f.call(tool, {
+      name,
+      confirm: true,
+      operationId: pre.structuredContent!.operationId,
+    });
+    expect(text(saved)).toContain("Дубль не создаём");
+    expect(f.posts).toHaveLength(0);
+  });
+
   it.each([{ Code: "A1" }, { Description: "КАБЕЛЬ" }])(
     "дубль %o найден после 201 похожей записи",
     async (fields) => {

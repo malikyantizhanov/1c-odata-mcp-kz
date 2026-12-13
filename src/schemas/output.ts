@@ -135,6 +135,21 @@ export const createResultSchema = z
   })
   .passthrough();
 
+export const createDocumentResultSchema = createResultSchema.extend({
+  notCompared: z.array(z.string()).optional(),
+  verified: z
+    .union([
+      z.boolean(),
+      z.object({
+        ok: z.boolean(),
+        compared: z.array(z.string()),
+        notCompared: z.array(z.string()),
+        mismatch: z.array(z.string()),
+      }),
+    ])
+    .optional(),
+});
+
 /** update_* через patchOrPreview(): dry-run ИЛИ updated. */
 export const patchResultSchema = z
   .object({

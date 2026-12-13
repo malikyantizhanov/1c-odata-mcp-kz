@@ -8,7 +8,7 @@ import { InputError } from "../errors.js";
 import { ensurePublished } from "../odata/publication.js";
 import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
-import { createResultSchema, patchResultSchema } from "../schemas/output.js";
+import { createDocumentResultSchema, patchResultSchema } from "../schemas/output.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { confirmField, createOrPreview, patchLinesOrPreview, resolveOrg } from "./write.js";
@@ -572,7 +572,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
           ),
         confirm: confirmField,
       },
-      outputSchema: createResultSchema,
+      outputSchema: createDocumentResultSchema,
     },
     ({
       database,
@@ -602,7 +602,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
         if (!confirm && entitySet === "Document_ПоступлениеТоваровУслуг" && missingArticles.length)
           return ok({ dryRun: true, ready: false, payload: payload, notes, questions: missingArticles });
         notes.push(...payrollSumNotes(entitySet, payload));
-        return createOrPreview(conn, entitySet, payload, confirm, notes);
+        return createOrPreview(conn, entitySet, payload, confirm, notes, { documentReceipt: true });
       }),
   );
 

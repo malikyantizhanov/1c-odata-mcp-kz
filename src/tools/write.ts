@@ -51,6 +51,7 @@ import {
 import { currentWriteOperationId, fingerprintWriteInput } from "../odata/write-operation-context.js";
 import {
   byLineNumber,
+  type CreationCheck,
   normalizeEntity,
   verifiedWrite,
   verifyObservation,
@@ -74,7 +75,7 @@ import { resolveCurrency } from "./currency-kz.js";
 import { getDocumentMovements } from "../odata/movements.js";
 import { getDocumentPostings } from "./registers.js";
 import { PAYROLL_SUM_SETS, payrollPostRefusal } from "./payroll-sums.js";
-import { buildPreviewView, readDocumentCard } from "./preview-view.js";
+import { buildPreviewView, documentCard, readDocumentCard } from "./preview-view.js";
 import { findDocumentByNumber } from "./print.js";
 import { notWritableMessage } from "../write-status.js";
 import { docDate, kzNow } from "../odata/kz-time.js";
@@ -1478,6 +1479,7 @@ export async function createOrPreview(
     steps?: string[];
     copySource?: string;
     verifiedContract?: boolean;
+    documentReceipt?: boolean;
     findExisting?: () => Promise<ODataEntity | undefined>;
   } = {},
 ) {
@@ -1493,17 +1495,30 @@ export async function createOrPreview(
   };
   const execute = async () => {
     let created: ODataEntity;
+    let verified: CreationCheck | undefined;
     try {
-      created = await conn.client.create<ODataEntity>(entitySet, payload, options.findExisting);
+      created = await conn.client.create<ODataEntity>(
+        entitySet,
+        payload,
+        options.findExisting,
+        undefined,
+        options.documentReceipt
+          ? (check) => {
+              verified = check;
+            }
+          : undefined,
+      );
     } catch (e) {
       throw await withEnumValues(conn, e);
     }
     // Карточка документа после записи: одно чтение — дата, сумма и признак проведения.
-    const card = created._import_fact
-      ? importFactFields(created)
-      : entitySet.startsWith("Document_") && typeof created["Ref_Key"] === "string"
-        ? await readDocumentCard(conn, entitySet, created["Ref_Key"] as string)
-        : {};
+    const card = verified
+      ? documentCard(created)
+      : created._import_fact
+        ? importFactFields(created)
+        : entitySet.startsWith("Document_") && typeof created["Ref_Key"] === "string"
+          ? await readDocumentCard(conn, entitySet, created["Ref_Key"] as string)
+          : {};
     return ok({
       created: !created._import_existing,
       ...(created._import_existing
@@ -1514,6 +1529,7 @@ export async function createOrPreview(
         : {}),
       ...(created._import_problem ? { problem: created._import_problem } : {}),
       ...creationDetails(created),
+      ...(verified ? { verified } : {}),
       database: conn.cfg.name,
       entitySet,
       ref: created["Ref_Key"],

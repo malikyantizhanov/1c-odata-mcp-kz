@@ -123,6 +123,12 @@
   },
   "confirm": {
     "created": true,
+    "verified": {
+      "ok": true,
+      "compared": ["Комментарий", "Date", "Posted", "Организация_Key", "Услуги", "Ref_Key"],
+      "notCompared": [],
+      "mismatch": []
+    },
     "database": "default",
     "entitySet": "Document_СчетНаОплатуПокупателю",
     "ref": "b2af62f0-cebf-11f1-804e-af2b1178604a",

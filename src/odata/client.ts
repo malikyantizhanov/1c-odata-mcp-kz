@@ -59,6 +59,7 @@ import {
   missingFields,
   normalizeEntity,
   verifyCreated,
+  type CreationCheck,
   verifiedWrite,
   WriteReview,
   type WriteReport,
@@ -279,6 +280,7 @@ export class ODataClient {
     payload: ODataEntity,
     findExisting?: () => Promise<ODataEntity | undefined>,
     comparisonFields: (command: ODataEntity) => ODataEntity = (command) => command,
+    onVerified?: (check: CreationCheck) => void,
   ): Promise<T> {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
@@ -314,10 +316,21 @@ export class ODataClient {
           const expected = comparisonFields(command);
           const metadata = await this.metadata?.().catch(() => undefined);
           const short = missingFields(expected, created);
-          if (short) verifyCreated(entitySet, refKey, {}, created, metadata);
-          const actual = short ? await this.readAssigned(entitySet, refKey).catch(() => undefined) : created;
-          if (!actual) throw new UnconfirmedCreate(entitySet, refKey, undefined);
-          verifyCreated(entitySet, refKey, expected, actual, metadata);
+          const post = verifyCreated(entitySet, refKey, short ? {} : expected, created, metadata);
+          // Для квитанции create_document читаем всю карточку здесь, до успеха в журнале.
+          // Полный POST остаётся доказательством, если дополнительное чтение недоступно.
+          if (short || onVerified) {
+            const actual = await this.readAssigned(entitySet, refKey).catch(() =>
+              short ? undefined : created,
+            );
+            if (!actual) throw new UnconfirmedCreate(entitySet, refKey, undefined);
+            const check =
+              actual === created ? post : verifyCreated(entitySet, refKey, expected, actual, metadata);
+            if (onVerified) {
+              onVerified(check);
+              return actual;
+            }
+          }
         }
         return created;
       } catch (error) {
@@ -332,13 +345,14 @@ export class ODataClient {
             throw new UnconfirmedCreate(entitySet, refKey, error);
           throw error;
         }
-        verifyCreated(
+        const check = verifyCreated(
           entitySet,
           refKey,
           comparisonFields(command),
           saved,
           await this.metadata?.().catch(() => undefined),
         );
+        onVerified?.(check);
         noteReconciliation();
         return { ...saved, _create_reconciled: true };
       }
@@ -379,13 +393,14 @@ export class ODataClient {
             if (retryRefKey) {
               const actual = await this.readAssigned(entitySet, refKey);
               if (actual) {
-                verifyCreated(
+                const check = verifyCreated(
                   entitySet,
                   refKey,
                   comparisonFields(command),
                   actual,
                   await this.metadata?.().catch(() => undefined),
                 );
+                onVerified?.(check);
                 noteReconciliation();
                 return { ...actual, _create_reconciled: true, _operation_replayed: true };
               }

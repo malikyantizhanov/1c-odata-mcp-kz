@@ -1,4 +1,5 @@
 import { InputError } from "../errors.js";
+import { confirmedCreation } from "../odata/write-verification.js";
 import { canRetryUnsent, importFactFields } from "../odata/write-journal.js";
 import { importEntities } from "../tools/import-state.js";
 import { randomUUID } from "node:crypto";
@@ -7,7 +8,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { preflightTool } from "../tools/capabilities.js";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
-import { createResultSchema } from "../schemas/output.js";
+import { createDocumentResultSchema, createResultSchema } from "../schemas/output.js";
 import {
   currentWriteOperationId,
   fingerprintWriteInput,
@@ -187,7 +188,9 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
           };
         return asReadable(ctx, title, args, result);
       };
-    const isCreateTool = name.startsWith("write.") && config.outputSchema === createResultSchema;
+    const isCreateTool =
+      name.startsWith("write.") &&
+      (config.outputSchema === createResultSchema || config.outputSchema === createDocumentResultSchema);
     if (!isCreateTool && !EDIT_OPERATION_TOOLS.has(name))
       return original(name, annotatedConfig, readable(normalized(cb)));
 
@@ -278,6 +281,18 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
                   name === "write.snt.create_import_draft",
                 );
                 card = Object.fromEntries(Object.entries(read).filter(([, v]) => v !== undefined));
+                if (name === "write.document.create_document") {
+                  const entry = await conn.client.operationEntry(operationId);
+                  if (
+                    entry?.state === "succeeded" &&
+                    entry.version === 2 &&
+                    entry.derivedRef &&
+                    !entry.importKey
+                  ) {
+                    const command = await conn.client.preparedCommand(entry).catch(() => undefined);
+                    if (command) card.verified = confirmedCreation(command);
+                  }
+                }
               }
             }
             replay = ok({

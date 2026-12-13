@@ -34,21 +34,24 @@ function digest(value: unknown) {
     .digest("hex");
 }
 
-export function expectedFields(fields: object): ExpectedFields {
-  return Object.fromEntries(
-    Object.entries(fields)
-      .filter(
-        ([k, v]) => v !== undefined && k !== "DataVersion" && !k.startsWith("odata.") && !k.includes("@"),
-      )
-      .map(([k, v]) => [k, Array.isArray(v) ? v.map(expectedFields) : digest(v)]),
+function comparisonEntries(fields: object) {
+  return Object.entries(fields).filter(
+    ([k, v]) => v !== undefined && k !== "DataVersion" && !k.startsWith("odata.") && !k.includes("@"),
   );
 }
 
-function differences(expected: ExpectedFields, actual: Row, prefix = ""): string[] {
+export function expectedFields(fields: object): ExpectedFields {
+  return Object.fromEntries(
+    comparisonEntries(fields).map(([k, v]) => [k, Array.isArray(v) ? v.map(expectedFields) : digest(v)]),
+  );
+}
+
+function differences(expected: ExpectedFields, actual: Row, prefix = "", missing?: string[]): string[] {
   const changed: string[] = [];
   for (const [name, value] of Object.entries(expected)) {
     const key = prefix + name;
     const got = actual[name];
+    if (!Object.hasOwn(actual, name)) missing?.push(key);
     if (Array.isArray(value)) {
       if (!Array.isArray(got) || value.length !== got.length) changed.push(key);
       if (Array.isArray(got)) {
@@ -68,7 +71,7 @@ function differences(expected: ExpectedFields, actual: Row, prefix = ""): string
           const item = numbered ? positions.get(String(row.LineNumber)) : got[i];
           const path = key + "[" + (i + 1) + "]";
           if (!item || typeof item !== "object") changed.push(path);
-          else changed.push(...differences(row, item, path + "."));
+          else changed.push(...differences(row, item, path + ".", missing));
         });
       }
     } else if (!Object.hasOwn(actual, name) || digest(got) !== value) changed.push(key);
@@ -103,6 +106,7 @@ export interface WriteReport {
   reconciled?: boolean;
   differingFields?: string[];
   notVerified?: string[];
+  notCompared?: string[];
   comparisonIncomplete?: boolean;
   problem?: string;
   ref?: string;
@@ -204,10 +208,16 @@ export function normalizeEntity(
   return normalize(data, entitySet, properties, !!options.submitted, options.shape ?? {});
 }
 
-export function commandDifferences(entitySet: string, command: Row, actual: Row, metadata?: MetadataMap) {
+export function commandDifferences(
+  entitySet: string,
+  command: Row,
+  actual: Row,
+  metadata?: MetadataMap,
+  missing?: string[],
+) {
   const sent = normalizeEntity(entitySet, command, metadata, { submitted: true, shape: command });
   const read = normalizeEntity(entitySet, actual, metadata, { shape: command });
-  return differences(expectedFields(sent), read);
+  return differences(expectedFields(sent), read, "", missing);
 }
 
 /** Даже при наличии самой таблицы ответ может содержать лишь ключи строк. */
@@ -226,6 +236,62 @@ export function missingFields(expected: Row, actual: Row): boolean {
   });
 }
 
+/** В квитанции достаточно имён. Поля строк проверены вместе с соответствующей таблицей. */
+export interface CreationCheck {
+  ok: boolean;
+  compared: string[];
+  notCompared: string[];
+  mismatch: string[];
+}
+
+// При повторе возвращаем состав первоначальной сверки по снимку успешной операции.
+// Текущая карточка могла законно измениться уже после создания, например при проведении.
+export function confirmedCreation(command: Row): CreationCheck {
+  const compared = comparisonEntries({ ...command, Ref_Key: true }).map(([name]) => name);
+  return { ok: true, compared, notCompared: [], mismatch: [] };
+}
+
+// Складываем уже округлённые 1С денежные суммы без погрешности двоичной арифметики.
+function minorUnits(value: unknown): bigint | undefined {
+  const m = /^([+-]?\d+)(?:\.(\d{1,2})0*)?$/.exec(String(value));
+  return m ? BigInt(m[1]! + (m[2] ?? "").padEnd(2, "0")) : undefined;
+}
+
+// Расшифровка платежа не определяет итог кассового или банковского документа.
+// У товарных документов сверяем пересчитанную шапку с фактом, а сами строки — с командой.
+function checkLineTotals(command: Row, actual: Row, changed: Set<string>) {
+  if (
+    command.СуммаДокумента === undefined &&
+    command.СуммаНДС === undefined &&
+    command.СуммаСНДС === undefined
+  )
+    return;
+  const sections = ["Товары", "Услуги", "ОсновныеСредства", "НематериальныеАктивы"];
+  if (!sections.some((name) => Array.isArray(command[name]) && command[name].length)) return;
+  let total = 0n;
+  let vat = 0n;
+  for (const name of sections) {
+    const sent = command[name];
+    const rows = actual[name];
+    if (!Array.isArray(sent) && !Array.isArray(rows)) continue;
+    if (!Array.isArray(rows) || rows.length !== (Array.isArray(sent) ? sent.length : 0)) return;
+    for (const row of rows) {
+      const amount = minorUnits(row?.Сумма);
+      const tax = minorUnits(row?.СуммаНДС ?? 0);
+      if (tax === undefined || amount === undefined) return;
+      const gross = minorUnits(row.СуммаСНДС);
+      if (gross === undefined && tax && typeof actual.СуммаВключаетНДС !== "boolean") return;
+      total += gross ?? amount + (actual.СуммаВключаетНДС ? 0n : tax);
+      vat += tax;
+    }
+  }
+  for (const [field, sum] of Object.entries({ СуммаДокумента: total, СуммаСНДС: total, СуммаНДС: vat })) {
+    if (command[field] === undefined || !Object.hasOwn(actual, field)) continue;
+    if (minorUnits(actual[field]) === sum) changed.delete(field);
+    else changed.add(field);
+  }
+}
+
 /** В ответе GET допустимы вычисленные поля 1С, но должны совпадать все переданные значения. */
 export function verifyCreated(
   entitySet: string,
@@ -233,18 +299,24 @@ export function verifyCreated(
   command: Row,
   actual: Row,
   metadata?: MetadataMap,
-) {
-  const changed = commandDifferences(entitySet, { ...command, Ref_Key: ref }, actual, metadata);
-  if (actual.DeletionMark === true && !changed.includes("DeletionMark")) changed.push("DeletionMark");
-  if (changed.length)
+): CreationCheck {
+  const expected = { ...command, Ref_Key: ref };
+  const notCompared: string[] = [];
+  const changed = new Set(commandDifferences(entitySet, expected, actual, metadata, notCompared));
+  if (entitySet.startsWith("Document_")) checkLineTotals(command, actual, changed);
+  if (actual.DeletionMark === true) changed.add("DeletionMark");
+  if (changed.size)
     throw new WriteReview({
       outcome: "creation_conflict",
       entitySet,
       ref,
-      differingFields: changed,
-      problem:
-        "По назначенной ссылке найден объект с другими реквизитами. Зависимые записи остановлены. Сверьте объект в 1С.",
+      differingFields: [...changed],
+      ...(notCompared.length ? { notCompared, comparisonIncomplete: true } : {}),
+      problem: notCompared.length
+        ? "1С вернула не все реквизиты для сверки. Зависимые записи остановлены. Проверьте документ в 1С."
+        : "По назначенной ссылке найден объект с другими реквизитами. Зависимые записи остановлены. Сверьте объект в 1С.",
     });
+  return confirmedCreation(command);
 }
 
 /** Оставляем в ответе инструмента карточку и реквизиты уже выполненных шагов. */

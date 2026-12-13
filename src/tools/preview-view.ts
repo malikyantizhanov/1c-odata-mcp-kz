@@ -321,6 +321,26 @@ export async function buildPreviewView(
 /** Поле суммы документа: у большинства — СуммаДокумента, у ЭАВР/ЭСФ — итог с налогами, у операции — СуммаОперации. */
 const TOTAL_FIELDS = ["СуммаДокумента", "ИтогоСтоимостьСУчетомКосвенныхНалогов", "СуммаОперации"];
 
+export function documentCard(
+  doc: ODataEntity,
+  includeSntNumber = false,
+  totalField = TOTAL_FIELDS.find((f) => doc[f] != null) ?? "СуммаДокумента",
+) {
+  const out: {
+    sntNumber?: string;
+    date?: string | undefined;
+    total?: number | undefined;
+    posted?: boolean | undefined;
+  } = {};
+  if (includeSntNumber && str(doc.НомерСНТ)) out.sntNumber = str(doc.НомерСНТ);
+  const date = str(doc["Date"]).slice(0, 10);
+  if (date) out.date = date;
+  const total = doc[totalField] == null ? NaN : Number(doc[totalField]);
+  if (Number.isFinite(total)) out.total = total;
+  if (typeof doc["Posted"] === "boolean") out.posted = doc["Posted"] as boolean;
+  return out;
+}
+
 /** Одна карточка документа после записи: дата, сумма и признак проведения.
  *  $select — только поля, которые есть у документа: у ЭАВР нет Posted и СуммаДокумента, у ОперацияБух — СуммаДокумента;
  *  с ними 1С отвечает 400, карточка оставалась пустой (прод, 5 раз). */
@@ -345,19 +365,7 @@ export async function readDocumentCard(
     const doc = await conn.client.getEntity(
       `${entitySet}(guid'${ref.replace(/[{}]/g, "")}')${buildQuery({ select })}`,
     );
-    const out: {
-      sntNumber?: string;
-      date?: string | undefined;
-      total?: number | undefined;
-      posted?: boolean | undefined;
-    } = {};
-    if (includeSntNumber && str(doc.НомерСНТ)) out.sntNumber = str(doc.НомерСНТ);
-    const date = str(doc["Date"]).slice(0, 10);
-    if (date) out.date = date;
-    const total = doc[totalField] == null ? NaN : Number(doc[totalField]);
-    if (Number.isFinite(total)) out.total = total;
-    if (typeof doc["Posted"] === "boolean") out.posted = doc["Posted"] as boolean;
-    return out;
+    return documentCard(doc, includeSntNumber, totalField);
   } catch {
     return {};
   }

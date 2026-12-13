@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { baseStore, BUYER, CONTRACT, fake1C, id, ORG, type Row } from "./support/fake-1c.js";
 
 const create = "write.document.create_document";
@@ -14,7 +14,7 @@ const typed = (n: number, type: string, ref: string) => ({
 });
 const field = (name: string, type = "Edm.String") => ({ name, type });
 const date = "2026-09-07";
-function setup(set = payment, sample?: Row) {
+function setup(set = payment, sample?: Row, table = section) {
   const store = baseStore();
   store[set] = sample ? [{ ...sample, Ref_Key: sampleRef, Posted: true, DeletionMark: false }] : [];
   store.ChartOfAccounts_Типовой = [{ Ref_Key: account, Code: "1210", Description: "Счёт расчётов" }];
@@ -23,7 +23,7 @@ function setup(set = payment, sample?: Row) {
     { name: accountField, toType: "ChartOfAccounts_Типовой", collection: false },
   ];
   const properties = [
-    ...["СуммаДокумента", "СуммаНДС", "СуммаПлатежа"].map((name) => field(name, "Edm.Decimal")),
+    ...["СуммаДокумента", "СуммаНДС", "СуммаПлатежа", "Сумма"].map((name) => field(name, "Edm.Decimal")),
     ...["Контрагент", "ДоговорКонтрагента", "Сотрудник", "ФизЛицо", accountField].map((name) =>
       field(name + "_Key", "Edm.Guid"),
     ),
@@ -31,7 +31,7 @@ function setup(set = payment, sample?: Row) {
     field("ДокументРасчетовСКонтрагентом_Type"),
     ...[1, 2, 3, 4, 5, 6].flatMap((n) => [field(slot(n)), field(slot(n) + "_Type")]),
   ];
-  return fake1C({
+  const f = fake1C({
     store,
     honorSelect: true,
     entities: {
@@ -43,16 +43,19 @@ function setup(set = payment, sample?: Row) {
           ...properties,
           field("Date", "Edm.DateTime"),
           field("Организация_Key", "Edm.Guid"),
-          field(section, "Collection(StandardODATA." + set + "_" + section + "_RowType)"),
+          field("СуммаВключаетНДС", "Edm.Boolean"),
+          field(table, "Collection(StandardODATA." + set + "_" + table + "_RowType)"),
         ],
       },
-      [set + "_" + section]: {
-        entitySet: set + "_" + section,
+      [set + "_" + table]: {
+        entitySet: set + "_" + table,
         properties: [...properties, field("LineNumber", "Edm.Int64")],
         navigations,
       },
     },
   });
+  f.conn.behavior.legacyEditConfirm = false;
+  return f;
 }
 const inputs = (set = payment) => ({
   entitySet: set,
@@ -68,6 +71,7 @@ const preview = async (f: ReturnType<typeof setup>, args: Row) => {
   return {
     payload: data.payload as Row,
     notes: String(data.notes),
+    operationId: data.operationId,
     confirm: () => f.call(create, { ...args, confirm: true, operationId: data.operationId }),
   };
 };
@@ -151,5 +155,230 @@ describe("Аналитика платёжного документа по обр
     expect(card.payload).toMatchObject(explicit);
     expect(card.payload).not.toHaveProperty(slot(2));
     expect(card.notes).toContain(slot(2));
+  });
+});
+
+// Ответ POST бывает сокращённым. Фактические значения и порядок строк видны в GET.
+function savedDocument(f: ReturnType<typeof setup>, change: (doc: Row) => void, fullPost = false) {
+  const request = vi.mocked(f.conn.client.request);
+  const send = request.getMockImplementation()!;
+  request.mockImplementation(async (...args) => {
+    const response = await send(...args);
+    if (args[1] !== "POST") return response;
+    const saved = f.store[args[0].split("?")[0]!]!;
+    const doc = structuredClone(saved.at(-1)!);
+    saved[saved.length - 1] = doc;
+    change(doc);
+    return fullPost ? response : { Ref_Key: doc.Ref_Key, Number: doc.Number };
+  });
+}
+
+describe("Сверка фактической команды создания", () => {
+  it.each([
+    "Document_ПриходныйКассовыйОрдер",
+    "Document_РасходныйКассовыйОрдер",
+    payment,
+    "Document_ПлатежноеПоручениеВходящее",
+  ])("%s сверяет итоги и строки по LineNumber", async (set) => {
+    const f = setup(set);
+    const card = await preview(f, inputs(set));
+    savedDocument(f, (doc) => {
+      doc.СуммаДокумента = "10000.00";
+      doc.СуммаНДС = "0.00";
+      doc[section] = (doc[section] as Row[])
+        .map((r) => ({
+          ...r,
+          LineNumber: String(r.LineNumber),
+          СуммаПлатежа: r.СуммаПлатежа + ".00",
+          Дополнение: "1С",
+        }))
+        .reverse();
+    });
+    for (const r of [await card.confirm(), await card.confirm()]) {
+      expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+      expect(r.structuredContent?.verified).toMatchObject({
+        ok: true,
+        compared: expect.arrayContaining(["СуммаДокумента", "СуммаНДС", section]),
+        notCompared: [],
+        mismatch: [],
+      });
+    }
+    expect(f.posts).toHaveLength(1);
+  });
+
+  it.each(["СуммаДокумента", "СуммаНДС", section + "[2].СуммаПлатежа"])(
+    "не скрывает изменение %s",
+    async (path) => {
+      const f = setup();
+      const card = await preview(f, inputs());
+      savedDocument(f, (doc) => {
+        if (path.startsWith(section)) (doc[section] as Row[]).reverse()[0]!.СуммаПлатежа = 5000;
+        else doc[path] = 123;
+      });
+      for (const r of [
+        await card.confirm(),
+        await f.call("write.operation.status", { operationId: card.operationId }),
+        await card.confirm(),
+      ]) {
+        expect(r.structuredContent).toMatchObject({
+          outcome: "creation_conflict",
+          differingFields: expect.arrayContaining([path]),
+        });
+      }
+      expect(f.posts).toHaveLength(1);
+    },
+  );
+
+  it("сверяет ссылки счёта и контрагента и значение перечисления после разрешения", async () => {
+    const f = setup();
+    const party = f.store.Catalog_Контрагенты!.find((r) => r.Ref_Key === BUYER)!;
+    party.Description = "Покупатель для проверки";
+    vi.spyOn(f.conn.client, "getText").mockResolvedValue(
+      '<EnumType Name="ВидыПлатежей"><Member Name="Налог"/></EnumType>',
+    );
+    const a = inputs();
+    const card = await preview(f, {
+      ...a,
+      fields: {
+        Организация_Key: ORG,
+        counterparty: party.Description,
+        [accountField + "_Key"]: "1210",
+        СубконтоДтБУ2: { name: "налог", type: "ВидыПлатежей" },
+      },
+      tables: { [section]: [{ СуммаПлатежа: 100, [accountField + "_Key"]: "1210" }] },
+    });
+    const resolved = { [accountField + "_Key"]: account };
+    const expected = {
+      ...resolved,
+      Контрагент_Key: BUYER,
+      СубконтоДтБУ2: "Налог",
+      СубконтоДтБУ2_Type: "StandardODATA.ВидыПлатежей",
+      [section]: [resolved],
+    };
+    expect(card.payload).toMatchObject(expected);
+    const result = await card.confirm();
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    expect(f.posts[0]!.body).toMatchObject(expected);
+    expect(result.structuredContent?.verified).toMatchObject({
+      ok: true,
+      compared: expect.arrayContaining(Object.keys(expected)),
+      notCompared: [],
+      mismatch: [],
+    });
+  });
+  it("сверяет прочитанную карточку до фиксации успеха, даже если POST вернул все поля", async () => {
+    const f = setup();
+    const card = await preview(f, inputs());
+    savedDocument(
+      f,
+      (doc) => {
+        doc.СуммаДокумента = 11000;
+      },
+      true,
+    );
+    for (const result of [await card.confirm(), await card.confirm()]) {
+      expect(result.structuredContent).toMatchObject({
+        outcome: "creation_conflict",
+        differingFields: ["СуммаДокумента"],
+      });
+    }
+    expect(f.posts).toHaveLength(1);
+  });
+
+  it("при отсутствии реквизита строки называет его в notCompared", async () => {
+    const f = setup();
+    const card = await preview(f, inputs());
+    savedDocument(f, (doc) => {
+      delete (doc[section] as Row[]).reverse()[0]!.СуммаПлатежа;
+    });
+    for (const result of [await card.confirm(), await card.confirm()]) {
+      expect(result.structuredContent).toMatchObject({
+        verified: false,
+        comparisonIncomplete: true,
+        notCompared: [section + "[2].СуммаПлатежа"],
+      });
+    }
+  });
+
+  it("при другом счёте в 1С не объявляет успех", async () => {
+    const f = setup();
+    const a = inputs();
+    const card = await preview(f, { ...a, fields: { ...a.fields, [accountField + "_Key"]: "1210" } });
+    savedDocument(f, (doc) => {
+      doc[accountField + "_Key"] = id(810);
+    });
+    const result = await card.confirm();
+    expect(result.structuredContent).toMatchObject({
+      outcome: "creation_conflict",
+      differingFields: [accountField + "_Key"],
+    });
+  });
+});
+
+describe("Итоги по строкам, возвращённым 1С", () => {
+  const set = "Document_СчетНаОплатуПокупателю";
+  function invoice(included: boolean) {
+    return {
+      entitySet: set,
+      date,
+      fields: { Организация_Key: ORG, СуммаВключаетНДС: included, СуммаНДС: 0, СуммаДокумента: 1 },
+      tables: {
+        Услуги: [
+          { Сумма: 100.11, СуммаНДС: 16.02 },
+          { Сумма: 200.22, СуммаНДС: 32.04 },
+        ],
+      },
+    };
+  }
+  it.each([true, false])("сверяет итог и НДС после пересчёта, НДС включён в сумму %s", async (included) => {
+    const f = setup(set, undefined, "Услуги");
+    const card = await preview(f, invoice(included));
+    savedDocument(f, (doc) => {
+      doc.СуммаДокумента = included ? "300.33" : "348.39";
+      doc.СуммаНДС = "48.06";
+      (doc.Услуги as Row[]).reverse();
+    });
+    const saved = await card.confirm();
+    expect(saved.isError, JSON.stringify(saved.content)).toBeFalsy();
+    expect(saved.structuredContent?.verified).toMatchObject({
+      ok: true,
+      notCompared: [],
+      compared: expect.arrayContaining(["Услуги", "СуммаДокумента", "СуммаНДС"]),
+    });
+    expect(f.posts[0]!.body.СуммаДокумента).toBe(1);
+  });
+  it.each(["СуммаДокумента", "СуммаНДС", "Услуги[1].Сумма"])(
+    "реальное расхождение %s сохраняется",
+    async (field) => {
+      const f = setup(set, undefined, "Услуги");
+      const card = await preview(f, invoice(true));
+      savedDocument(f, (doc) => {
+        doc.СуммаДокумента = field === "СуммаДокумента" ? "300.34" : "300.33";
+        doc.СуммаНДС = field === "СуммаНДС" ? "48.07" : "48.06";
+        if (field.startsWith("Услуги")) {
+          (doc.Услуги as Row[])[0]!.Сумма = "100.12";
+          doc.СуммаДокумента = "300.34";
+        }
+      });
+      const saved = await card.confirm();
+      expect(saved.structuredContent).toMatchObject({
+        outcome: "creation_conflict",
+        differingFields: [field],
+      });
+    },
+  );
+  it("если и в GET нет суммы, явно указывает непроверенное поле", async () => {
+    const f = setup();
+    const card = await preview(f, inputs());
+    savedDocument(f, (doc) => {
+      delete doc.СуммаДокумента;
+    });
+    const saved = await card.confirm();
+    expect(saved.isError).toBe(true);
+    expect(saved.structuredContent).toMatchObject({
+      verified: false,
+      comparisonIncomplete: true,
+      notCompared: ["СуммаДокумента"],
+    });
   });
 });

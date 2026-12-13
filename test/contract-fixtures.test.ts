@@ -210,7 +210,7 @@ function invoiceRow(ref: string): Row {
   };
 }
 
-const p = (name: string, type = "Edm.String") => ({ name, type });
+const p = (name: string, type = name === "Date" ? "Edm.DateTime" : "Edm.String") => ({ name, type });
 const INVOICE_SET = "Document_СчетНаОплатуПокупателю";
 const invoiceEntities = {
   [INVOICE_SET]: {

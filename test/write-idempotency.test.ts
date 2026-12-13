@@ -297,7 +297,7 @@ describe("line operations (add/remove document line) and journal replay", () => 
   });
 
   describe("write.operation.status by line count", () => {
-    const status = async (lines: number, ageMs: number) => {
+    const status = async (lines: number, ageMs: number, removing = false) => {
       const reconcileOperation = vi.fn(async () => undefined);
       const markOperationNotApplied = vi.fn(async () => undefined);
       const connection = {
@@ -307,7 +307,13 @@ describe("line operations (add/remove document line) and journal replay", () => 
             state: "outcome_unknown",
             entitySet: DOC,
             updatedAt: new Date(Date.now() - ageMs).toISOString(),
-            check: { kind: "lineCount", ref, section: "Товары", before: 2, expected: 3 },
+            check: {
+              kind: "lineCount",
+              ref,
+              section: "Товары",
+              before: removing ? 3 : 2,
+              expected: removing ? 2 : 3,
+            },
           }),
           getEntity: async () => docWith(lines),
           reconcileOperation,
@@ -320,6 +326,15 @@ describe("line operations (add/remove document line) and journal replay", () => 
       );
       return { sc: res.structuredContent as { status: string }, reconcileOperation, markOperationNotApplied };
     };
+
+    it("does not confirm a legacy removal when a different line disappeared", async () => {
+      // Сохранились строки 1 и 2, хотя удалить хотели вторую. Старый журнал знает только их число.
+      const r = await status(2, 5 * 60_000, true);
+      expect(r.sc.status).toBe("unverifiable");
+      expect(r.sc).not.toHaveProperty("ref");
+      expect(r.reconcileOperation).not.toHaveBeenCalled();
+      expect(r.markOperationNotApplied).not.toHaveBeenCalled();
+    });
 
     it.each([2, 3, 5])("legacy count %i cannot establish the effect", async (lines) => {
       const r = await status(lines, 5 * 60_000);

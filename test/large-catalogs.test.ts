@@ -135,6 +135,38 @@ describe("Номенклатура за первой тысячей подска
   });
 });
 
+describe.each(["quick_sale", "quick_invoice"])("Повтор новой услуги в %s", (suffix) => {
+  it("одна карточка и две разные строки с общей ссылкой, в том числе при повторе", async () => {
+    const f = fake1C({
+      store: { ...baseStore(), [catalog]: [], Document_РеализацияТоваровУслуг: [] },
+      printOnCreate: false,
+    });
+    const tool = "write.sales." + suffix;
+    const args = {
+      ...invoice,
+      lines: [
+        { name: "Настройка «Ёлка»", price: 100, quantity: 1, kind: "service" },
+        { name: 'настройка   "елка"', price: 500, quantity: 2, kind: "service" },
+      ],
+    };
+    const pre = await f.call(tool, args);
+    expect(pre.structuredContent, text(pre)).toMatchObject({ ready: true });
+    expect(pre.structuredContent!.willCreate).toHaveLength(2);
+    const button = { ...args, confirm: true, operationId: pre.structuredContent!.operationId };
+    const saved = await f.call(tool, button);
+    expect(saved.structuredContent, text(saved)).toMatchObject({ created: true });
+    expect((await f.call(tool, button)).isError).toBeFalsy();
+    expect(f.posts).toHaveLength(2);
+    const ref = f.posts[0]!.body.Ref_Key;
+    expect(f.posts[0]!.set).toBe(catalog);
+    expect(ref).toBeTruthy();
+    expect(f.posts[1]!.body.Услуги).toMatchObject([
+      { Номенклатура_Key: ref, Цена: 100, Количество: 1 },
+      { Номенклатура_Key: ref, Цена: 500, Количество: 2 },
+    ]);
+  });
+});
+
 describe("Ценные бумаги при большом числе похожих названий", () => {
   const tool = "write.catalog.create_security";
   const args = { name: "Кабель", code: "A1" };

@@ -269,7 +269,7 @@ export interface QuickPlan {
   totals: { sum: number; vat: number; total: number };
   invoiceSet: string;
   contractSet?: string | undefined;
-  nomSet: string;
+  nomenclature: { steps: CreateStep[]; byLine: Map<number, string> };
   currencyRef?: string | undefined;
   /** Валюта документа (из входа, договора или тенге) и курс взаиморасчётов на дату документа. */
   currency?: CurrencyInfo | undefined;
@@ -1007,7 +1007,7 @@ export async function planQuickInvoice(
     totals: { sum, vat, total },
     invoiceSet,
     contractSet,
-    nomSet,
+    nomenclature: planNomenclature(nomSet, lines),
     currencyRef: currency?.ref ?? currencyRef,
     currency,
     rate,
@@ -1038,6 +1038,28 @@ export function nomenclaturePayload(l: PlannedLine): Record<string, unknown> {
     ...(l.kind === "service" ? { Услуга: true } : {}),
     БазоваяЕдиницаИзмерения_Key: l.unitRef,
   });
+}
+
+/** У повторных строк одного вида общий шаг и одна назначенная журналом ссылка. */
+function planNomenclature(entitySet: string, lines: PlannedLine[]): QuickPlan["nomenclature"] {
+  const byName = new Map<string, CreateStep>();
+  const byLine = new Map<number, string>();
+  for (const line of lines) {
+    if (line.action !== "create") continue;
+    const key = line.kind + ":" + normName(line.name);
+    let item = byName.get(key);
+    if (!item) {
+      item = {
+        step: "nomenclature:" + line.index,
+        entitySet,
+        payload: nomenclaturePayload(line),
+        label: (line.kind === "service" ? "Услуга" : "Товар") + " «" + line.name + "»",
+      };
+      byName.set(key, item);
+    }
+    byLine.set(line.index, item.step);
+  }
+  return { steps: [...byName.values()], byLine };
 }
 
 /** Payload счёта — как write.sales.create_invoice в казахстанской базе; ссылки — найденные или назначенные шагам. */
@@ -1109,18 +1131,13 @@ function createSteps(
       payload: contractPayload(plan),
       label: `Договор «${plan.contract.name}»`,
     });
-  plan.lines.forEach((l) => {
-    if (l.action === "create")
-      steps.push({
-        step: `nomenclature:${l.index}`,
-        entitySet: plan.nomSet,
-        payload: nomenclaturePayload(l),
-        label: `${l.kind === "service" ? "Услуга" : "Товар"} «${l.name}»`,
-      });
-  });
+  steps.push(...plan.nomenclature.steps);
   const refs = {
     contract: plan.contract?.action === "create" ? assigned.get("contract") : plan.contract?.ref,
-    lines: plan.lines.map((l) => (l.action === "create" ? assigned.get(`nomenclature:${l.index}`) : l.ref)),
+    lines: plan.lines.map((l) => {
+      const step = plan.nomenclature.byLine.get(l.index);
+      return step ? assigned.get(step) : l.ref;
+    }),
   };
   steps.push({
     step: "invoice",

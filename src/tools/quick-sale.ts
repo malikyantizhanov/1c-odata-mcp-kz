@@ -36,7 +36,6 @@ import {
   contractPayload,
   docNumber,
   lineSchema,
-  nomenclaturePayload,
   planQuickInvoice,
   subOperationId,
   subRequestHash,
@@ -713,7 +712,8 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
         l.kind === "service"
           ? { LineNumber: services.length + 1, Содержание: l.content, ...common }
           : { LineNumber: goods.length + 1, ...common, ЕдиницаИзмерения_Key: l.unitRef, Коэффициент: 1 };
-      if (l.action === "create") createdNom.set(row, `nomenclature:${l.index}`);
+      const step = p.nomenclature.byLine.get(l.index);
+      if (step) createdNom.set(row, step);
       (l.kind === "service" ? services : goods).push(row);
     });
     total = p.totals.total;
@@ -945,16 +945,7 @@ function steps(plan: SalePlan, assigned: Map<string, string | undefined>): Step[
       payload: contractPayload(ip),
       label: `Договор «${plan.contract.name}»`,
     });
-  if (ip)
-    ip.lines.forEach((l) => {
-      if (l.action === "create")
-        out.push({
-          step: `nomenclature:${l.index}`,
-          entitySet: ip.nomSet,
-          payload: nomenclaturePayload(l),
-          label: `${l.kind === "service" ? "Услуга" : "Товар"} «${l.name}»`,
-        });
-    });
+  if (ip) out.push(...ip.nomenclature.steps);
   out.push({
     step: "sale",
     entitySet: plan.saleSet,

@@ -329,7 +329,9 @@ export async function patchAndRepost(
     kind: "fields" as const,
     ref,
     version: typeof row.DataVersion === "string" ? row.DataVersion : undefined,
-    fields: expectedFields(normalizeEntity(set, stepFields(row, expected), meta, { submitted: true })),
+    fields: expectedFields(
+      normalizeEntity(set, stepFields(row, expected), meta, { submitted: true, datesFrom: expected }),
+    ),
     previous: expectedFields(normalizeEntity(set, row, meta)),
   });
   const unposted = await conn.client.writeStep(

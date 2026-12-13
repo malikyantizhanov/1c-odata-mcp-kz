@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { ODataError } from "../src/odata/errors.js";
+import { withWriteOperation } from "../src/odata/write-operation-context.js";
 
 import { baseStore, BUYER, ORG, SERVICE_NAME, fake1C, id } from "./support/fake-1c.js";
 
@@ -28,6 +29,7 @@ function source() {
         properties: [
           { name: "СуммаДокумента", type: "Edm.Decimal" },
           { name: "Комментарий", type: "Edm.String" },
+          { name: "ДатаОплаты", type: "Edm.DateTime" },
         ],
         navigations: [],
       },
@@ -87,6 +89,107 @@ it.each(["lost", "late", "normal", "same", "short"])("PATCH Decimal comparison %
     });
     expect(status.structuredContent).toMatchObject({ incomplete: true, comparisonIncomplete: true });
   } else expect(result.structuredContent?.outcome, JSON.stringify(result.structuredContent)).toBe("applied");
+});
+
+it("сравнивает пересобранную команду с точностью сохранённой даты", async () => {
+  const f = source();
+  const midnight = "2026-10-08T00:00:00";
+  const fields = { ДатаОплаты: midnight, Комментарий: midnight };
+  const pre = await f.call(update, { ...args, fields });
+  const operationId = String(pre.structuredContent!.operationId);
+  const fresh = { ...fields, ДатаОплаты: "2026-10-08T12:00:00" };
+  const compare = (row: typeof fields) =>
+    withWriteOperation(operationId, "review", () => f.conn.client.previewCommand(invoice, row));
+  expect(await compare(fresh)).toEqual(fields);
+  const next = { ...fields, ДатаОплаты: "2026-10-09T00:00:00" };
+  expect(await compare(next)).toEqual(next);
+  const text = { ...fresh, Комментарий: fresh.ДатаОплаты };
+  expect(await compare(text)).toEqual(text);
+});
+
+it("сверяет точное время снимка, когда командой дата не передавалась", async () => {
+  const f = source();
+  const doc = f.store[invoice]![0]!;
+  const before = { ...doc, ДатаОплаты: "2026-10-08T00:00:00" };
+  doc.ДатаОплаты = "2026-10-08T12:34:56";
+  await expect(
+    f.conn.client.action(invoice + "(guid'" + sourceRef + "')/Post", before),
+  ).rejects.toMatchObject({ report: { differingFields: ["ДатаОплаты"], incomplete: true } });
+});
+
+it.each(["normal", "lost", "late"])("сверяет день PATCH при ответе %s", async (mode) => {
+  const f = source();
+  const input = { ...args, fields: { ДатаОплаты: "2026-10-08T00:00:00" } };
+  const operationId = (await f.call(update, input)).structuredContent!.operationId;
+  const request = vi.mocked(f.conn.client.request);
+  const send = request.getMockImplementation()!;
+  const timeout = new ODataError({ kind: "timeout", message: "lost" });
+  let unavailable = false;
+  request.mockImplementation(async (...req) => {
+    if (unavailable) throw timeout;
+    const out = await send(...req);
+    if (req[1] !== "PATCH") return out;
+    const row = f.store[invoice]![0]!;
+    row.ДатаОплаты = "2026-10-08T23:59:59";
+    unavailable = mode === "late";
+    if (mode !== "normal") throw timeout;
+    return { ...row };
+  });
+  let result = await f.call(update, { ...input, confirm: true, operationId });
+  if (mode === "late") {
+    expect(result.structuredContent?.outcome).toBe("outcome_unknown");
+    unavailable = false;
+    result = await f.call("write.operation.status", { operationId });
+  }
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+  expect(result.structuredContent?.outcome).toBe("applied");
+  expect(f.patches).toHaveLength(1);
+});
+
+it("quick_invoice сверяет день нового договора и счёта при создании в полночь", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-07T19:00:00Z") });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const store = baseStore();
+  store.Catalog_ДоговорыКонтрагентов = [];
+  const set = "Catalog_ДоговорыКонтрагентов";
+  const db = fake1C({
+    store,
+    printOnCreate: false,
+    entities: {
+      [set]: { properties: [{ name: "ДатаДоговора", type: "Edm.DateTime" }] },
+      [invoice]: { properties: [{ name: "Date", type: "Edm.DateTime" }] },
+    },
+  });
+  const input = {
+    buyer: BUYER,
+    date: "2026-10-08",
+    lines: [{ name: SERVICE_NAME, quantity: 1, price: 42, kind: "service" }],
+  };
+  const operationId = (await db.quick(input)).structuredContent!.operationId;
+  const request = vi.mocked(db.conn.client.request);
+  const send = request.getMockImplementation()!;
+  request.mockImplementation(async (...req) => {
+    const out = await send(...req);
+    if (req[1] === "POST") {
+      const contract = req[0].startsWith(set);
+      const saved = store[contract ? set : invoice]!.at(-1)!;
+      saved[contract ? "ДатаДоговора" : "Date"] = "2026-10-08T13:14:15";
+      return saved;
+    }
+    return out;
+  });
+  const result = await db.quick({ ...input, confirm: true, operationId });
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+  expect(db.posts.map((p) => p.set)).toEqual([set, invoice]);
+  expect(db.posts[0]!.body.ДатаДоговора).toBe("2026-10-08T00:00:00");
+  expect(db.posts[1]!.body).toMatchObject({
+    Date: "2026-10-08T00:00:00",
+    ДоговорКонтрагента_Key: store[set]![0]!.Ref_Key,
+  });
 });
 
 it.each(["short", "unavailable", "full", "lost", "same"])(

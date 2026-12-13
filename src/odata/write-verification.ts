@@ -27,7 +27,25 @@ export interface ExpectedFields {
   [name: string]: string | ExpectedFields[];
 }
 
-function digest(value: unknown) {
+// Сравниваем день в представлении 1С без пересчёта в часовой пояс хоста.
+// Режим задаёт только отправленная дата. Время, явно заданное в команде, сохраняет точность.
+const midnight = /^\d{4}-\d\d-\d\d(?:T00:00:00(?:\.0+)?(?:Z|[+-]\d\d:\d\d)?)?$/;
+const timestamp = /^\d{4}-\d\d-\d\d(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?)?$/;
+
+const dateTypes = new Set(["Edm.Date", "Edm.DateTime", "Edm.DateTimeOffset"]);
+
+class CalendarDay {
+  private constructor(readonly day: string) {}
+
+  static from(value: unknown) {
+    return typeof value === "string" && timestamp.test(value) ? new CalendarDay(value.slice(0, 10)) : value;
+  }
+}
+
+function digest(value: unknown, expected?: string): string {
+  // При отложенной сверке PATCH доступен только отпечаток. Старые отпечатки остаются точными.
+  if (expected?.startsWith("day:")) value = CalendarDay.from(value);
+  if (value instanceof CalendarDay) return "day:" + digest(value.day);
   const text = value !== null && typeof value === "object" ? JSON.stringify(value) : String(value);
   const normalized = guidOf(text);
   return createHash("sha256")
@@ -75,7 +93,7 @@ function differences(expected: ExpectedFields, actual: Row, prefix = "", missing
           else changed.push(...differences(row, item, path + ".", missing));
         });
       }
-    } else if (!Object.hasOwn(actual, name) || digest(got) !== value) changed.push(key);
+    } else if (!Object.hasOwn(actual, name) || digest(got, value) !== value) changed.push(key);
   }
   return changed;
 }
@@ -161,7 +179,10 @@ export function normalizeEntity(
   metadata?: MetadataMap,
   options: {
     submitted?: boolean;
+    /** Реально переданные поля, включая образцы чисел при неполных метаданных. */
     shape?: Row;
+    /** Для сравнения снимков и отложенной сверки берём из команды только точность дат. */
+    datesFrom?: Row;
   } = {},
 ) {
   const normalize = (
@@ -196,17 +217,28 @@ export function normalizeEntity(
             ),
           ];
         }
+        if (property?.type && dateTypes.has(property.type)) {
+          const reference = shape[name];
+          if (typeof reference === "string" && midnight.test(reference))
+            return [name, CalendarDay.from(value)];
+        }
         if (name === "LineNumber" && value != null) return [name, String(value)];
         if (
           property?.type === "Edm.Decimal" ||
-          (!property?.type && typeof shape[name] === "number" && name !== "LineNumber")
+          (!property?.type && options.shape && typeof shape[name] === "number" && name !== "LineNumber")
         )
           return [name, decimal(value, submitted ? property?.scale : undefined)];
         return [name, value];
       }),
     );
   const properties = metadata?.entities.get(entitySet)?.properties ?? [];
-  return normalize(data, entitySet, properties, !!options.submitted, options.shape ?? {});
+  return normalize(
+    data,
+    entitySet,
+    properties,
+    !!options.submitted,
+    options.shape ?? options.datesFrom ?? (options.submitted ? data : {}),
+  );
 }
 
 export function commandDifferences(
@@ -215,9 +247,10 @@ export function commandDifferences(
   actual: Row,
   metadata?: MetadataMap,
   missing?: string[],
+  submitted: Row = command,
 ) {
-  const sent = normalizeEntity(entitySet, command, metadata, { submitted: true, shape: command });
-  const read = normalizeEntity(entitySet, actual, metadata, { shape: command });
+  const sent = normalizeEntity(entitySet, command, metadata, { submitted: true, shape: submitted });
+  const read = normalizeEntity(entitySet, actual, metadata, { shape: submitted });
   return differences(expectedFields(sent), read, "", missing);
 }
 
@@ -475,14 +508,15 @@ export async function verifiedWrite<T>({
     };
     const presentFields = (row: Row) =>
       Object.fromEntries(Object.entries(agreed).filter(([key]) => Object.hasOwn(row, key)));
-    const changed = commandDifferences(set, presentFields(actual), actual, meta);
+    const compare = (expected: Row, read: Row) =>
+      commandDifferences(set, expected, read, meta, undefined, shape);
+    const changed = compare(presentFields(actual), actual);
     // Даже если пришлось дочитать часть полей, не теряем уже увиденное в самом PATCH расхождение.
     if (returned && returned !== actual && verification) {
       const present = Object.fromEntries(
         Object.entries(agreed).filter(([k, v]) => !missingFields({ [k]: v }, returned)),
       );
-      for (const field of commandDifferences(set, present, returned, meta))
-        if (!changed.includes(field)) changed.push(field);
+      for (const field of compare(present, returned)) if (!changed.includes(field)) changed.push(field);
     }
     const partial =
       missingFields(agreed, actual) ||

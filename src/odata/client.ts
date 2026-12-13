@@ -506,7 +506,8 @@ export class ODataClient {
     if (!entry || entry.version !== 2 || entry.entitySet !== set) return fresh;
     const saved = await this.preparedCommand(entry);
     const meta = await this.metadata?.().catch(() => undefined);
-    const hash = (row: ODataEntity) => fingerprintWriteInput(set, { row: normalizeEntity(set, row, meta) });
+    const hash = (row: ODataEntity) =>
+      fingerprintWriteInput(set, { row: normalizeEntity(set, row, meta, { datesFrom: saved }) });
     return hash(saved) === hash(fresh) ? saved : fresh;
   }
 
@@ -1019,7 +1020,9 @@ export class ODataClient {
       normalized: !!meta,
       ...(check ?? { kind: "fields", ref: String(key.ref) }),
       ...(typeof snapshot.DataVersion === "string" ? { version: snapshot.DataVersion } : {}),
-      fields: expectedFields(normalizeEntity(entitySet, expected, meta, { submitted: true })),
+      fields: expectedFields(
+        normalizeEntity(entitySet, expected, meta, { submitted: true, datesFrom: payload as ODataEntity }),
+      ),
       previous: expectedFields(
         Object.fromEntries(
           Object.entries(normalizeEntity(entitySet, snapshot, meta)).filter(

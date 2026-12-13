@@ -29,6 +29,8 @@ function setup(set = payment, sample?: Row, table = section) {
       field(name + "_Key", "Edm.Guid"),
     ),
     field("УчитыватьНДС", "Edm.Boolean"),
+    field("ДатаОплаты", "Edm.DateTime"),
+    field("Комментарий"),
     field("СуммаСНДС", "Edm.Decimal"),
     field("Номенклатура_Key", "Edm.Guid"),
     field("БанковскийСчетОрганизации_Key", "Edm.Guid"),
@@ -48,6 +50,8 @@ function setup(set = payment, sample?: Row, table = section) {
         properties: [
           ...properties,
           field("Date", "Edm.DateTime"),
+          field("ДатаПодписанияГЗ", "Edm.DateTime"),
+          field("СпособВыпискиАктовВыполненныхРабот"),
           field("Организация_Key", "Edm.Guid"),
           field("СуммаВключаетНДС", "Edm.Boolean"),
           field(table, "Collection(StandardODATA." + set + "_" + table + "_RowType)"),
@@ -222,6 +226,89 @@ function savedDocument(
     return responseMode === "full" ? response : { Ref_Key: doc.Ref_Key, Number: doc.Number };
   });
 }
+
+describe("Календарный день в команде создания", () => {
+  const when = date + "T12:34:56";
+  it("при явно переданном дне подписания 1С подставляет время реализации", async () => {
+    const entitySet = "Document_РеализацияТоваровУслуг";
+    const f = setup(entitySet);
+    const card = await preview(f, {
+      entitySet,
+      date: when,
+      fields: { СпособВыпискиАктовВыполненныхРабот: "ВБумажномВиде", ДатаПодписанияГЗ: date },
+    });
+    const result = await card.confirm();
+    expect(f.posts[0]!.body.ДатаПодписанияГЗ).toBe(date + "T00:00:00");
+    expect(f.store[entitySet]![0]!.ДатаПодписанияГЗ).toBe(when);
+    expect(result.structuredContent?.verified).toMatchObject({
+      ok: true,
+      compared: expect.arrayContaining(["ДатаПодписанияГЗ"]),
+    });
+  });
+
+  it.each([
+    ["Document_ПриходныйКассовыйОрдер", "short", section, "СуммаПлатежа"],
+    ["Document_СчетНаОплатуПокупателю", "lost", "Услуги", "Сумма"],
+  ] as const)("%s сверяет шапку и строки после GET (%s)", async (set, mode, table, amount) => {
+    const f = setup(set, undefined, table);
+    const a = inputs(set);
+    const card = await preview(f, {
+      ...a,
+      date: when,
+      fields: { ...a.fields, ДатаОплаты: date },
+      tables: {
+        [table]: [
+          { [amount]: 4000, ДатаОплаты: date + "T00:00:00.000" },
+          { [amount]: 6000, ДатаОплаты: date + "T01:02:03" },
+        ],
+      },
+    });
+    savedDocument(
+      f,
+      (doc) => {
+        doc.ДатаОплаты = doc.Date;
+        const rows = doc[table] as Row[];
+        rows[0]!.ДатаОплаты = doc.Date;
+        rows.reverse();
+      },
+      mode,
+    );
+    for (const result of [await card.confirm(), await card.confirm()]) {
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+      expect(result.structuredContent?.verified).toMatchObject({
+        ok: true,
+        compared: expect.arrayContaining(["ДатаОплаты", table]),
+        notCompared: [],
+      });
+    }
+    expect(f.posts).toHaveLength(1);
+  });
+
+  it.each([
+    ["ДатаОплаты", date, "2026-09-08T00:00:01"],
+    ["ДатаОплаты", when, date + "T00:00:00"],
+    ["ДатаОплаты", date + "T00:00:00.001", when],
+    ["Комментарий", date + "T00:00:00", when],
+  ])("сохраняет конфликт по %s при замене %s на %s", async (field, sent, saved) => {
+    const f = setup();
+    const a = inputs();
+    const card = await preview(f, { ...a, fields: { ...a.fields, [field]: sent } });
+    savedDocument(f, (doc) => {
+      doc[field] = saved;
+    });
+    for (const result of [
+      await card.confirm(),
+      await f.call("write.operation.status", { operationId: card.operationId }),
+      await card.confirm(),
+    ]) {
+      expect(result.structuredContent).toMatchObject({
+        outcome: "creation_conflict",
+        differingFields: [field],
+      });
+    }
+    expect(f.posts).toHaveLength(1);
+  });
+});
 
 describe("Сверка фактической команды создания", () => {
   it.each([

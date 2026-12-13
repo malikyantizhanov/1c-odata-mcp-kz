@@ -1,6 +1,6 @@
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
-import { fetchAll } from "./pagination.js";
+import { fetchAll, fetchDuplicateCandidates } from "./pagination.js";
 import { and, cmp, contains, odataString, or } from "./query.js";
 
 /**
@@ -341,13 +341,16 @@ export async function fuzzyCandidates(
     limit?: number;
     /** Сколько строк-кандидатов читать с сервера (по умолчанию 300). */
     scan?: number;
+    /** Полнота поиска обязательна перед созданием новой позиции. */
+    checkDuplicates?: boolean;
   },
 ): Promise<FuzzyHit[]> {
   const parts = probes(query);
   if (!parts.length) return [];
   // Подстроки ищем только в основном наименовании — короче URL; полное наименование участвует в оценке.
   const field = opts.nameFields[0]!;
-  const { rows } = await fetchAll(
+  const load = opts.checkDuplicates ? fetchDuplicateCandidates : fetchAll;
+  const { rows } = await load(
     conn.client,
     set,
     {

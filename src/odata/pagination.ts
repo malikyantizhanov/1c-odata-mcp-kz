@@ -1,3 +1,4 @@
+import { InputError } from "../errors.js";
 import type { ODataClient } from "./client.js";
 import { and, buildQuery, cmp, odataGuid, or, type QueryOptions } from "./query.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -99,4 +100,23 @@ export async function fetchAll<T extends ODataEntity = ODataEntity>(
   }
 
   return { rows, truncated };
+}
+
+export class IncompleteDuplicateCheck extends InputError {
+  constructor(set: string) {
+    super("Проверка дублей неполная. Не получены все кандидаты из «" + set + "». Запись остановлена.");
+  }
+}
+
+/** Одной дополнительной строкой отличаем точное попадание в лимит от неполной проверки. */
+export async function fetchDuplicateCandidates(
+  client: ODataClient,
+  set: string,
+  opts: QueryOptions,
+  pageSize: number,
+  maxRows: number,
+) {
+  const page = await fetchAll(client, set, opts, pageSize, maxRows + 1);
+  if (page.truncated || page.rows.length > maxRows) throw new IncompleteDuplicateCheck(set);
+  return page;
 }

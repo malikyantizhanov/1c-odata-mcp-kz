@@ -1,4 +1,4 @@
-import { orderedCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
+import { buyerCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
@@ -9,9 +9,9 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { CATALOGS, DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
-import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import { IncompleteDuplicateCheck, fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { and, buildQuery, cmp, contains, odataGuid } from "../odata/query.js";
+import { and, buildQuery, cmp, contains } from "../odata/query.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
 import { WriteReview } from "../odata/write-verification.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -304,7 +304,7 @@ export function pickSample(
 
 /**
  * Возможные дубли среди реализаций покупателя: на основании того же счёта (любая дата) или тот же день и та же
- * сумма. Помеченные на удаление не считаются (упоминаются в notes). Ошибка поиска не мешает плану.
+ * сумма. Помеченные на удаление не считаются (упоминаются в notes). При неполной выборке запись останавливается.
  */
 export async function findDuplicateSales(
   conn: Connection,
@@ -312,41 +312,11 @@ export async function findDuplicateSales(
   q: { buyerRef: string; orgRef: string; date: string; total: number; basisRef?: string | undefined },
 ): Promise<{ duplicates: DuplicateSale[]; notes: string[] }> {
   try {
-    const { rows: candidates } = await fetchAll(
-      conn.client,
-      saleSet,
-      {
-        filter: and(
-          cmp("Контрагент_Key", "eq", odataGuid(q.buyerRef)),
-          cmp("Организация_Key", "eq", odataGuid(q.orgRef)),
-        ),
-        // Для исключения своей записи из предупреждения сверяем и строки документа.
-        select: batchPlan()
-          ? undefined
-          : [
-              "Ref_Key",
-              "Number",
-              "Date",
-              "Posted",
-              "DeletionMark",
-              "СуммаДокумента",
-              "ДокументОснование",
-              "ДокументОснование_Type",
-            ],
-        orderby: "Date desc",
-      },
-      100,
-      500,
-    );
+    const rows = await buyerCandidates(conn, saleSet, q, BASIS_TYPE);
     const sameBasis = (r: ODataEntity) =>
       !!q.basisRef && r["ДокументОснование"] === q.basisRef && r["ДокументОснование_Type"] === BASIS_TYPE;
     const sameDay = (r: ODataEntity) => str(r["Date"]).slice(0, 10) === q.date;
     const sameSum = (r: ODataEntity) => Math.abs(Number(r["СуммаДокумента"] ?? 0) - q.total) < 0.005;
-    const rows = await orderedCandidates(
-      conn,
-      saleSet,
-      candidates.filter((r) => sameBasis(r) || sameDay(r)),
-    );
     const hits = rows.filter((r) => sameBasis(r) || (sameDay(r) && sameSum(r)));
     const live = hits.filter((r) => r["DeletionMark"] !== true);
     const marked = hits.length - live.length;
@@ -391,6 +361,7 @@ export async function findDuplicateSales(
       );
     return { duplicates, notes };
   } catch (e) {
+    if (e instanceof IncompleteDuplicateCheck) throw e;
     return { duplicates: [], notes: [`Проверка на дубли не выполнена: ${(e as Error).message}`] };
   }
 }

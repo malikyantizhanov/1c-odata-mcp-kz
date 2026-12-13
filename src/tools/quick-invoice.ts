@@ -1,4 +1,4 @@
-import { orderedCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
+import { buyerCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { subOperationId, subRequestHash, withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
@@ -9,9 +9,9 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { CATALOGS, DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { IncompleteDuplicateCheck, fetchDuplicateCandidates, fetchAll } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { and, buildQuery, cmp, contains, odataGuid, odataString } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, odataString } from "../odata/query.js";
 import {
   contractOption,
   counterpartyContracts,
@@ -294,7 +294,7 @@ const lineKey = (ref: string | undefined, quantity: unknown, price: unknown, sum
 /**
  * Возможные дубли: счета на оплату того же покупателя от той же организации за тот же календарный день с той же
  * суммой документа — проведённые и нет. Помеченные на удаление не считаются (их уже «отменили»), но упоминаются
- * в notes. Счета того дня на другие суммы — только счётчиком в notes. Ошибка поиска не мешает плану.
+ * в notes. Счета того дня на другие суммы — только счётчиком в notes. При неполной выборке запись останавливается.
  */
 export async function findDuplicateInvoices(
   conn: Connection,
@@ -302,23 +302,7 @@ export async function findDuplicateInvoices(
   q: { buyerRef: string; orgRef: string; date: string; total: number; lineKeys: string[] },
 ): Promise<{ duplicates: DuplicateInvoice[]; notes: string[] }> {
   try {
-    const { rows: candidates } = await fetchAll(
-      conn.client,
-      invoiceSet,
-      {
-        filter: and(
-          cmp("Контрагент_Key", "eq", odataGuid(q.buyerRef)),
-          cmp("Организация_Key", "eq", odataGuid(q.orgRef)),
-          cmp("Date", "ge", `datetime'${q.date}T00:00:00'`),
-          cmp("Date", "le", `datetime'${q.date}T23:59:59'`),
-        ),
-        // Табличные части нужны для сравнения строк; $select их не берём — 1С отдаёт их в составе документа.
-        orderby: "Date",
-      },
-      50,
-      50,
-    );
-    const rows = await orderedCandidates(conn, invoiceSet, candidates);
+    const rows = await buyerCandidates(conn, invoiceSet, q);
     const sameTotal = rows.filter((r) => Math.abs(Number(r["СуммаДокумента"] ?? 0) - q.total) < 0.005);
     const live = sameTotal.filter((r) => r["DeletionMark"] !== true);
     const marked = sameTotal.length - live.length;
@@ -354,6 +338,7 @@ export async function findDuplicateInvoices(
     if (other) notes.push(`У покупателя за ${q.date} есть ещё ${other} счёт(а) на другие суммы.`);
     return { duplicates, notes };
   } catch (e) {
+    if (e instanceof IncompleteDuplicateCheck) throw e;
     return { duplicates: [], notes: [`Проверка на дубли не выполнена: ${(e as Error).message}`] };
   }
 }
@@ -658,12 +643,12 @@ async function resolveLine(
     };
   }
   const name = l.name!.trim();
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     nomSet,
     { filter: and(contains("Description", name), cmp("DeletionMark", "eq", "false")), select },
-    20,
-    20,
+    conn.behavior.pageSize,
+    conn.behavior.maxRows,
   );
   const items = rows.filter((r) => r["IsFolder"] !== true);
   const exact = items.filter(
@@ -679,7 +664,12 @@ async function resolveLine(
         select,
         filter: cmp("DeletionMark", "eq", "false"),
         limit: OPTIONS_LIMIT,
-      }).catch(() => [])
+        scan: conn.behavior.maxRows,
+        checkDuplicates: true,
+      }).catch((error: unknown) => {
+        if (error instanceof IncompleteDuplicateCheck) throw error;
+        return [];
+      })
     ).filter((h) => h.row["IsFolder"] !== true);
     const same = hits.filter(
       (h) =>

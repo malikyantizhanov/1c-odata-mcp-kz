@@ -3,7 +3,7 @@ import { CATALOGS } from "../config/mapping.js";
 import type { ODataEntity } from "../types/odata.js";
 import { nameScore, normalizeName } from "./fuzzy.js";
 import { ownerFilter, sameOwner } from "./owner.js";
-import { fetchAll } from "./pagination.js";
+import { fetchDuplicateCandidates } from "./pagination.js";
 import { and, cmp, odataGuid } from "./query.js";
 
 /**
@@ -102,7 +102,7 @@ export async function counterpartyContracts(
   );
   const owner = await ownerFilter(conn, contracts, counterparty, "Catalog_Контрагенты");
   const select = CONTRACT_SELECT.filter((f) => props.size === 0 || props.has(f));
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     contracts,
     {

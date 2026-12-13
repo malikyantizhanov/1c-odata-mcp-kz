@@ -4,7 +4,9 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { keyHash, type BatchPlan } from "../odata/write-journal.js";
-import { wrapExecution } from "../odata/write-operation-context.js";
+import { fetchDuplicateCandidates, IncompleteDuplicateCheck } from "../odata/pagination.js";
+import { and, cmp, odataGuid, odataString, or } from "../odata/query.js";
+import { checkingPreview, wrapExecution } from "../odata/write-operation-context.js";
 import { InputError } from "../errors.js";
 
 export const batchKeyField = z
@@ -105,8 +107,55 @@ async function visibleRows(conn: Connection, set: string, candidates: ODataEntit
   return visible;
 }
 
-/** Дата без дополнительных ключей не задаёт порядок нескольких документов за день. */
-export async function orderedCandidates(conn: Connection, set: string, candidates: ODataEntity[]) {
+/** Дубли по сумме и основанию, а также прочие документы дня для предупреждений.
+ * Ограничение числа строк применяем после отбора в 1С. В пачке для сверки нужны и строки. */
+export async function buyerCandidates(
+  conn: Connection,
+  set: string,
+  q: { buyerRef: string; orgRef: string; date: string; total: number; basisRef?: string | undefined },
+  basisType?: string,
+) {
+  const day = and(
+    cmp("Date", "ge", "datetime'" + q.date + "T00:00:00'"),
+    cmp("Date", "le", "datetime'" + q.date + "T23:59:59'"),
+  );
+  const basis =
+    basisType && q.basisRef
+      ? cmp(
+          "ДокументОснование",
+          "eq",
+          `cast(${odataGuid(q.basisRef)}, ${odataString(basisType.replace(/^StandardODATA\./, ""))})`,
+        )
+      : undefined;
+  const filter = and(
+    cmp("Контрагент_Key", "eq", odataGuid(q.buyerRef)),
+    cmp("Организация_Key", "eq", odataGuid(q.orgRef)),
+    or(day, basis),
+  );
+  const header = ["Ref_Key", "Number", "Date", "Posted", "DeletionMark", "СуммаДокумента"];
+  if (basisType) header.push("ДокументОснование", "ДокументОснование_Type");
+  const candidates: ODataEntity[] = [];
+  const decimal = (await conn.getMetadata()).entities
+    .get(set)
+    ?.properties.some((p) => p.name === "СуммаДокумента" && p.type === "Edm.Decimal");
+  const amounts = decimal ? (["ne", "eq"] as const) : [undefined];
+  for (const op of amounts) {
+    const { rows } = await fetchDuplicateCandidates(
+      conn.client,
+      set,
+      {
+        filter: and(filter, op && cmp("СуммаДокумента", op, String(q.total))),
+        ...(!batchPlan() && (basisType || op === "ne") ? { select: header } : {}),
+        orderby: "Date,Ref_Key",
+      },
+      conn.behavior.pageSize,
+      conn.behavior.maxRows,
+    ).catch((e: unknown) => {
+      if (checkingPreview()) throw new IncompleteDuplicateCheck(set);
+      throw e;
+    });
+    candidates.push(...rows);
+  }
   const rows = await visibleRows(conn, set, candidates);
   return [...rows].sort(
     (a, b) =>

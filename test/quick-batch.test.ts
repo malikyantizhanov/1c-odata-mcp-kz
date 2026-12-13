@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { baseStore, fake1C, BUYER, SERVICE_NAME, id, ORG, type Row } from "./support/fake-1c.js";
+import { findDuplicateSales } from "../src/tools/quick-sale.js";
+import { baseStore, fake1C, BUYER, SERVICE, SERVICE_NAME, id, ORG, type Row } from "./support/fake-1c.js";
 const batchKey = "test-run";
 const date = "2026-10-08";
 
@@ -7,6 +8,19 @@ describe.each(["quick_invoice", "quick_sale"])("пачка %s", (suffix) => {
   const name = "write.sales." + suffix;
   const set =
     suffix === "quick_invoice" ? "Document_СчетНаОплатуПокупателю" : "Document_РеализацияТоваровУслуг";
+  function candidate(i: number, sum: number, day = date): Row {
+    return {
+      Ref_Key: id(5000 + i),
+      Number: String(i),
+      Date: day + "T10:30:00",
+      Контрагент_Key: BUYER,
+      Организация_Key: ORG,
+      СуммаДокумента: sum,
+      DeletionMark: false,
+      Posted: false,
+      Услуги: [{ LineNumber: 1, Номенклатура_Key: SERVICE, Количество: 1, Цена: sum, Сумма: sum }],
+    };
+  }
   function fixture() {
     const store = baseStore();
     store[set] = [];
@@ -24,6 +38,41 @@ describe.each(["quick_invoice", "quick_sale"])("пачка %s", (suffix) => {
     };
     return { f, store, preview };
   }
+  it.each([true, false])("находит внешний дубль за прежним пределом выдачи, пачка %s", async (useKey) => {
+    const { f, store, preview } = fixture();
+    const invoice = suffix === "quick_invoice";
+    const count = invoice ? 50 : 500;
+    for (let i = 0; i < count; i++) store[set]!.push(candidate(i, 10, invoice ? date : "2026-10-09"));
+    f.conn.behavior.maxRows = 60;
+    const button = await preview(200, useKey ? batchKey : undefined);
+    store[set]!.push(candidate(count, 200));
+    const result = await f.call(name, button);
+    expect(result.isError).toBe(true);
+    expect(f.posts).toHaveLength(0);
+    const fresh = await f.call(name, { ...button, confirm: false, operationId: undefined });
+    expect(fresh.structuredContent?.possibleDuplicates).toEqual([
+      expect.objectContaining({
+        ref: id(5000 + count),
+        ...(invoice ? { linesMatch: true } : { reason: "same_day_sum" }),
+      }),
+    ]);
+  });
+  it("разделяет суммы по метаданным и останавливает запись при неполной проверке дублей", async () => {
+    const { f, store, preview } = fixture();
+    const meta = (await f.conn.getMetadata()).entities.get(set)!;
+    meta.properties.push({ name: "СуммаДокумента", type: "Edm.Decimal" } as (typeof meta.properties)[number]);
+    f.conn.behavior.maxRows = 2;
+    store[set]!.push(candidate(1, 200), candidate(2, 200), candidate(3, 100));
+    const button = await preview(200);
+    expect(
+      f.gets.some((q) => decodeURIComponent(q).replaceAll("+", " ").includes("СуммаДокумента eq 200")),
+    ).toBe(true);
+    store[set]!.push(candidate(4, 200));
+    const stopped = await f.call(name, button);
+    expect(stopped.isError).toBe(true);
+    expect(JSON.stringify(stopped.content)).toContain("Проверка дублей неполная");
+    expect(f.posts).toHaveLength(0);
+  });
   it("десять карточек до первой записи, общий покупатель и день", async () => {
     const { f, preview } = fixture();
     const batch = [];
@@ -124,4 +173,30 @@ describe.each(["quick_invoice", "quick_sale"])("пачка %s", (suffix) => {
       vi.useRealTimers();
     }
   });
+});
+
+it("для реализации сверяет основание даже за другую дату и на другую сумму", async () => {
+  const set = "Document_РеализацияТоваровУслуг";
+  const basisRef = id(480);
+  const store = baseStore();
+  store[set] = Array.from({ length: 510 }, (_, i) => ({
+    Ref_Key: id(5100 + i),
+    Date: "2026-10-09T10:30:00",
+    Number: String(i),
+    Организация_Key: ORG,
+    Контрагент_Key: BUYER,
+    СуммаДокумента: 100,
+    ДокументОснование: i === 509 ? basisRef : id(481),
+    ДокументОснование_Type: "StandardODATA.Document_СчетНаОплатуПокупателю",
+  }));
+  const f = fake1C({ store, honorSelect: true });
+  f.conn.behavior.maxRows = 1;
+  const result = await findDuplicateSales(f.conn, set, {
+    buyerRef: BUYER,
+    orgRef: ORG,
+    date,
+    total: 200,
+    basisRef,
+  });
+  expect(result.duplicates).toEqual([expect.objectContaining({ ref: id(5609), reason: "same_basis" })]);
 });

@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
 import { and, cmp, odataGuid, or } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -333,7 +333,7 @@ async function receiptBalances(conn: Connection, org: string): Promise<ReceiptBa
 /** Следующий номер извещения в году даты: максимум среди извещений базы за год + 1 (формат — как у них). */
 async function planNoticeNumber(conn: Connection, set: string, date: string) {
   const y = date.slice(0, 4);
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     set,
     {
@@ -430,7 +430,7 @@ export function registerVatNoticeDraftTools(server: McpServer, ctx: ServerContex
           );
         if (rec.truncated)
           throw new InputError(
-            "ЭСФ за квартал больше лимита выборки — укажите поставщика (counterpartyRef) или esfRefs.",
+            "Проверка дублей неполная. Выборка ЭСФ или извещений превысила лимит строк. Запись остановлена.",
           );
         const wanted = esfRefs ? new Set(esfRefs.map(guidOf)) : undefined;
         const skipped: SkippedEsf[] = [];

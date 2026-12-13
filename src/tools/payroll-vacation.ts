@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
 import { and, buildQuery, cmp, contains, odataGuid } from "../odata/query.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
 import { createResultSchema } from "../schemas/output.js";
@@ -74,7 +74,7 @@ export async function vacationKinds(conn: Connection): Promise<KindRow[]> {
     throw new InputError(
       `План видов расчёта ${ACCRUAL_KINDS} не опубликован в OData — вид «Оплата отпуска» взять неоткуда.`,
     );
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     ACCRUAL_KINDS,
     {
@@ -241,7 +241,7 @@ async function vacationLines(
   conn: Connection,
   opts: { orgRef?: string; fromMonth: string; toMonth: string; kinds: Map<string, string> },
 ): Promise<VacationLine[]> {
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     ACCRUAL,
     {

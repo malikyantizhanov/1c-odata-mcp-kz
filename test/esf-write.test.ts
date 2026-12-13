@@ -142,6 +142,23 @@ const link = async (f: ReturnType<typeof make>, args: Row = {}) => {
 const setBasis = (f: ReturnType<typeof make>, args: Row = {}) =>
   f.call("write.avr.set_basis", { avrRef: AVR, basisRef: BASIS, ...args });
 
+it.each(["Document_ЭСФ", "InformationRegister_АктуальныеЭСФ"])(
+  "не продолжает привязку при обрезанной проверке дублей в %s",
+  async (set) => {
+    const f = make();
+    const preview = await link(f);
+    const operationId = preview.structuredContent?.operationId;
+    expect(operationId).toBeTruthy();
+    f.conn.behavior.maxRows = 1;
+    f.store[set]!.push(esfRow({ Ref_Key: ESF2 }), esfRow({ Ref_Key: id(306) }));
+    const result = await link(f, { confirm: true, operationId });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("Проверка дублей неполная");
+    expect(f.actions).toHaveLength(0);
+    expect(f.patches).toHaveLength(0);
+  },
+);
+
 describe.each(["write.avr.set_basis", "write.esf.link_invoice"])("%s без перепроведения", (name) => {
   const avr = name === "write.avr.set_basis";
   const args = avr

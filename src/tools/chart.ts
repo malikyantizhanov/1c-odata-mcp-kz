@@ -4,7 +4,7 @@ import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { CHART_CANDIDATES } from "../odata/accounting.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
@@ -373,7 +373,7 @@ export function registerChartTools(server: McpServer, ctx: ServerContext): void 
           contains("Description", name.replace(/\s+/g, " ")),
           code ? cmp("Code", "eq", odataString(code)) : undefined,
         );
-        const { rows } = await fetchAll(
+        const { rows } = await fetchDuplicateCandidates(
           conn.client,
           set,
           { filter: dupFilter, select: ["Ref_Key", "Code", "Description", "DeletionMark"] },

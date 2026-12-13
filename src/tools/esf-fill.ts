@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Connection } from "../context.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchDuplicateCandidates } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 
@@ -173,7 +173,7 @@ export async function checkEsfNumber(
   selfRef?: string,
 ): Promise<{ refuse?: string; warnings: string[] }> {
   const warnings: string[] = [];
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     set,
     {

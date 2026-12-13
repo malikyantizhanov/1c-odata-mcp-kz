@@ -4,7 +4,7 @@ import type { ServerContext } from "../context.js";
 import { CATALOGS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import { requireEntity } from "../odata/publication.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchDuplicateCandidates } from "../odata/pagination.js";
 import { and, or, cmp, odataString } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, guard } from "./_shared.js";
@@ -53,7 +53,7 @@ export function registerBankTools(server: McpServer, ctx: ServerContext): void {
           );
         // Проверяем обе схемы хранения, в том числе удалённые записи; не снимаем пометку автоматически.
         const keys = [bikField, ...(bikField !== "Code" && fields.has("Code") ? ["Code"] : [])];
-        const matches = await fetchAll(
+        const matches = await fetchDuplicateCandidates(
           conn.client,
           set,
           {

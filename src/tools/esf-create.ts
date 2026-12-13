@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, cmp } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
@@ -235,16 +235,14 @@ async function documentLines(
 
 const docText = (label: string, r: ODataEntity) => `${label} № ${num(r)} от ${day(r["Date"])}`;
 
-async function scanDocs(conn: Connection, set: string, select: string[], warnings: string[], label: string) {
-  const { rows, truncated } = await fetchAll(
+async function scanDocs(conn: Connection, set: string, select: string[]) {
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     set,
     { filter: cmp("DeletionMark", "eq", "false"), select },
     conn.behavior.pageSize,
     conn.behavior.maxRows,
   );
-  if (truncated)
-    warnings.push(`«${label}» больше лимита строк — проверка на дубль неполная, проверьте вручную в 1С.`);
   return rows;
 }
 
@@ -297,13 +295,13 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
           const sale = await getOptional(conn, SALE, basisRef, ["Ref_Key", "Number", "Date"]);
           if (!sale) throw new InputError(`${basisRef}: не найден ни счёт-фактура выданный, ни реализация.`);
           const invs = (
-            await scanDocs(
-              conn,
-              invSet,
-              ["Ref_Key", "Number", "Date", "ДокументОснование", "ДокументОснование_Type"],
-              warnings,
-              "Счета-фактуры выданные",
-            )
+            await scanDocs(conn, invSet, [
+              "Ref_Key",
+              "Number",
+              "Date",
+              "ДокументОснование",
+              "ДокументОснование_Type",
+            ])
           ).filter(
             (r) => same(r["ДокументОснование"], basisRef) && typeOf(r["ДокументОснование_Type"]) === SALE,
           );
@@ -342,13 +340,15 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
 
         // Дубль: ЭСФ по этой СФ уже есть.
         const dups = (
-          await scanDocs(
-            conn,
-            set,
-            ["Ref_Key", "Number", "Date", "СчетФактура", "СчетФактура_Type", "Статус", "Вид"],
-            warnings,
-            "ЭСФ",
-          )
+          await scanDocs(conn, set, [
+            "Ref_Key",
+            "Number",
+            "Date",
+            "СчетФактура",
+            "СчетФактура_Type",
+            "Статус",
+            "Вид",
+          ])
         ).filter((r) => same(r["СчетФактура"], invRef) && typeOf(r["СчетФактура_Type"]) === INVOICE_OUT);
         if (dups.length)
           refuse.push(
@@ -554,21 +554,15 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
         if (!lines.length) refuse.push("В реализации нет строк услуг — ЭАВР не из чего заполнить.");
 
         const dups = (
-          await scanDocs(
-            conn,
-            set,
-            [
-              "Ref_Key",
-              "Number",
-              "Date",
-              "ДокументОснование",
-              "ДокументОснование_Type",
-              "Статус",
-              "Направление",
-            ],
-            warnings,
-            "ЭАВР",
-          )
+          await scanDocs(conn, set, [
+            "Ref_Key",
+            "Number",
+            "Date",
+            "ДокументОснование",
+            "ДокументОснование_Type",
+            "Статус",
+            "Направление",
+          ])
         ).filter(
           (r) => same(r["ДокументОснование"], basisRef) && typeOf(r["ДокументОснование_Type"]) === SALE,
         );

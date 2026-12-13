@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { ODataError } from "../odata/errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchDuplicateCandidates, IncompleteDuplicateCheck } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { databaseField, fail, guard, ok } from "./_shared.js";
@@ -131,6 +131,7 @@ async function readOptional(
   try {
     return await fn();
   } catch (e) {
+    if (e instanceof IncompleteDuplicateCheck) throw e;
     const why = e instanceof ODataError ? e.kind : "ошибка";
     warnings.push(`Не удалось проверить регистр «${label}» (${why}) — проверьте вручную в 1С.`);
     return undefined;
@@ -152,29 +153,23 @@ async function registerRows(
 /**
  * Полный просмотр набора с отбором на стороне MCP: 1С не умеет отбирать по полям составного типа
  * (СчетФактура, ДокументОснование, ПервичныеДокументыЭАВР) — фильтр молча возвращает пусто, поэтому дубль
- * ищем сами. Если набор больше лимита строк, предупреждаем, что проверка неполная.
+ * ищем сами. Неполная проверка останавливает запись в том числе для доступных регистров.
  */
 async function scanAll(
   conn: Connection,
   set: string,
   filter: string | undefined,
   select: string[],
-  label: string,
-  warnings: string[],
 ): Promise<Row[]> {
   if (!(await conn.available()).has(set))
     throw new ODataError({ kind: "not_found", message: `${set} не опубликован` });
-  const { rows, truncated } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     set,
     { ...(filter ? { filter } : {}), select },
     conn.behavior.pageSize,
     conn.behavior.maxRows,
   );
-  if (truncated)
-    warnings.push(
-      `«${label}» больше лимита строк (${conn.behavior.maxRows}) — проверка на дубль неполная, проверьте вручную в 1С.`,
-    );
   return rows;
 }
 
@@ -661,14 +656,13 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
 
         // Дубль: основание уже занято другим ЭАВР.
         const taken = new Set<string>();
-        const dupDocs = await scanAll(
-          conn,
-          set,
-          cmp("DeletionMark", "eq", "false"),
-          ["Ref_Key", "Number", "Date", "ДокументОснование", "ДокументОснование_Type"],
-          "ЭАВР",
-          warnings,
-        );
+        const dupDocs = await scanAll(conn, set, cmp("DeletionMark", "eq", "false"), [
+          "Ref_Key",
+          "Number",
+          "Date",
+          "ДокументОснование",
+          "ДокументОснование_Type",
+        ]);
         for (const d of dupDocs)
           if (
             !sameValue(d["Ref_Key"], avrRef) &&
@@ -680,14 +674,11 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           "АктуальныеЭАВР",
           async () => {
             const rows = (
-              await scanAll(
-                conn,
-                REG_AVR_ACTUAL,
-                undefined,
-                ["ПервичныеДокументыЭАВР", "ПервичныеДокументыЭАВР_Type", "ЭАВР_Key"],
-                "АктуальныеЭАВР",
-                warnings,
-              )
+              await scanAll(conn, REG_AVR_ACTUAL, undefined, [
+                "ПервичныеДокументыЭАВР",
+                "ПервичныеДокументыЭАВР_Type",
+                "ЭАВР_Key",
+              ])
             ).filter((r) => sameValue(r["ПервичныеДокументыЭАВР"], basisRef));
             for (const r of rows)
               if (!sameValue(r["ЭАВР_Key"], avrRef))
@@ -997,14 +988,13 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
 
         // Дубль: СФ уже привязана к другому ЭСФ.
         const takenBy = new Set<string>();
-        const dup = await scanAll(
-          conn,
-          set,
-          cmp("DeletionMark", "eq", "false"),
-          ["Ref_Key", "Number", "Date", "СчетФактура", "СчетФактура_Type"],
-          "ЭСФ",
-          warnings,
-        );
+        const dup = await scanAll(conn, set, cmp("DeletionMark", "eq", "false"), [
+          "Ref_Key",
+          "Number",
+          "Date",
+          "СчетФактура",
+          "СчетФактура_Type",
+        ]);
         for (const d of dup)
           if (
             !sameValue(d["Ref_Key"], esfRef) &&
@@ -1016,14 +1006,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           "АктуальныеЭСФ",
           async () => {
             const rows = (
-              await scanAll(
-                conn,
-                REG_ESF_ACTUAL,
-                undefined,
-                ["СчетФактура", "СчетФактура_Type", "ЭСФ_Key"],
-                "АктуальныеЭСФ",
-                warnings,
-              )
+              await scanAll(conn, REG_ESF_ACTUAL, undefined, ["СчетФактура", "СчетФактура_Type", "ЭСФ_Key"])
             ).filter((r) => sameValue(r["СчетФактура"], invoiceRef));
             for (const r of rows)
               if (!sameValue(r["ЭСФ_Key"], esfRef))
@@ -1036,14 +1019,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           "АктуальныеЭСФПоПервичнымДокументам",
           async () => {
             const rows = (
-              await scanAll(
-                conn,
-                REG_ESF_BY_PRIMARY,
-                undefined,
-                ["ЭСФ_Key", "СчетФактура"],
-                "АктуальныеЭСФПоПервичнымДокументам",
-                warnings,
-              )
+              await scanAll(conn, REG_ESF_BY_PRIMARY, undefined, ["ЭСФ_Key", "СчетФактура"])
             ).filter((r) => sameValue(r["СчетФактура"], invoiceRef));
             for (const r of rows)
               if (!sameValue(r["ЭСФ_Key"], esfRef))

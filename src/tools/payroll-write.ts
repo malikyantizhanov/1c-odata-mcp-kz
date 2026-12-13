@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { resolveNames } from "../odata/accounting.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
@@ -132,7 +132,7 @@ async function sameMonth(
   month: string,
   orgKey: string,
 ): Promise<ODataEntity[]> {
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     entitySet,
     {

@@ -230,6 +230,22 @@ describe("write.payroll.create_vacation_accrual", () => {
     expect(text(bad)).toContain("это не вид расчёта отпуска");
   });
 
+  it("не подтверждает отпуск при неполной проверке пересечений по сотруднику", async () => {
+    const { call, conn, posts } = setup();
+    const input = { employees: [{ employee: EMP1, startDate: "2026-12-25", endDate: "2026-12-29" }] };
+    const preview = await call(T, input);
+    expect(preview.isError).toBeFalsy();
+    conn.behavior.analyticsMaxRows = 1;
+    const result = await call(T, {
+      ...input,
+      operationId: preview.structuredContent!.operationId,
+      confirm: true,
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result as Res)).toContain("Проверка дублей неполная");
+    expect(posts).toHaveLength(0);
+  });
+
   it("пересечение с начисленным отпуском — отказ; allowDuplicate — предупреждение; помеченный не мешает", async () => {
     const { call } = setup();
     const dup = (await call(T, {

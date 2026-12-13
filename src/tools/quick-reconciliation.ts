@@ -7,7 +7,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
@@ -478,12 +478,13 @@ async function planReconciliation(conn: Connection, input: QuickInput): Promise<
   if (!rows.length && !reg.opening)
     notes.push("За период нет движений по расчётам с контрагентом и нет сальдо на начало.");
   // Дубли: акт с тем же контрагентом, договором и концом периода (не помеченный на удаление).
-  const { rows: existing } = await fetchAll(
+  const { rows: existing } = await fetchDuplicateCandidates(
     conn.client,
     RECONCILIATION_SET,
     {
       filter: and(
         cmp("Контрагент_Key", "eq", odataGuid(counterparty.ref)),
+        contract ? cmp("ДоговорКонтрагента_Key", "eq", odataGuid(contract.ref)) : undefined,
         cmp("ДатаОкончания", "eq", `datetime'${to}T00:00:00'`),
         cmp("DeletionMark", "eq", "false"),
       ),

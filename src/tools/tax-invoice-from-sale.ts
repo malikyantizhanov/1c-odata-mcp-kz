@@ -1,4 +1,4 @@
-import { stageExecution } from "../odata/write-operation-context.js";
+import { checkingPreview, stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
 import { writeReportFields } from "../schemas/output.js";
 import { randomUUID } from "node:crypto";
@@ -9,7 +9,12 @@ import type { Connection, ServerContext } from "../context.js";
 import { DOCUMENTS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 
-import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import {
+  fetchAll,
+  fetchDuplicateCandidates,
+  IncompleteDuplicateCheck,
+  fetchByKeys,
+} from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
@@ -296,7 +301,7 @@ export async function planTaxInvoiceFromSale(
     readOpt(conn, "Catalog_ДоговорыКонтрагентов", contractRef, ["Description", "ВалютаВзаиморасчетов_Key"]),
     currencyByRef(conn, refOf(sale["ВалютаДокумента_Key"])),
     orgBankAccountsWithCurrency(conn, orgRef),
-    fetchAll(
+    fetchDuplicateCandidates(
       conn.client,
       INVOICE_OUT,
       {
@@ -310,8 +315,12 @@ export async function planTaxInvoiceFromSale(
       20,
     )
       .then((r) => r.rows as ODataEntity[] | null)
-      // не прочитали — не «дублей нет», а «не проверено»: предупреждение ниже
-      .catch(() => null),
+      // Ошибку чтения показываем в плане. Подтвердить неполную сверку нельзя.
+      .catch((e: unknown) => {
+        if (e instanceof IncompleteDuplicateCheck || checkingPreview())
+          throw new IncompleteDuplicateCheck(INVOICE_OUT);
+        return null;
+      }),
   ]);
 
   // Валюта и курс.

@@ -5,7 +5,7 @@ import { InputError } from "../errors.js";
 import { catalogFields } from "../odata/catalog-fields.js";
 import { resolveNames } from "../odata/accounting.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
 import { databaseField, dateField, guard, ok, organizationField } from "./_shared.js";
@@ -236,7 +236,7 @@ const avrCounterparty = (r: Record<string, unknown>): string | undefined =>
 
 /** Занятые основания: все документы, на которые уже ссылаются ЭАВР (кроме исключённого). */
 async function takenBases(conn: Connection, set: string, except?: string): Promise<Set<string>> {
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     set,
     {
@@ -686,7 +686,7 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
         const rows = esfRef
           ? [await conn.client.getEntity(`${set}(guid'${guidOf(esfRef)}')${buildQuery({ select })}`)]
           : (
-              await fetchAll(
+              await fetchDuplicateCandidates(
                 conn.client,
                 set,
                 {
@@ -708,7 +708,7 @@ export function registerEsfAvrTools(server: McpServer, ctx: ServerContext): void
         const takenByType = new Map<string, Set<string>>();
         const all = esfRef
           ? (
-              await fetchAll(
+              await fetchDuplicateCandidates(
                 conn.client,
                 set,
                 {

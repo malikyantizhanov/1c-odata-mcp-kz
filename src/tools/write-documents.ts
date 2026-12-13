@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { ensurePublished } from "../odata/publication.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchDuplicateCandidates } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
@@ -155,7 +155,7 @@ async function sameMonthAccruals(conn: Connection, payload: Record<string, unkno
   );
   if (!people.size) return [];
   const org = payload["Организация_Key"];
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     ACCRUAL_DOC,
     {
@@ -206,7 +206,7 @@ async function singlePaymentForMonth(conn: Connection, payload: Record<string, u
   );
   if (!people.size || !(await conn.available()).has(SINGLE_PAYMENT_DOC)) return [];
   const org = payload["Организация_Key"];
-  const { rows } = await fetchAll(
+  const { rows } = await fetchDuplicateCandidates(
     conn.client,
     SINGLE_PAYMENT_DOC,
     {

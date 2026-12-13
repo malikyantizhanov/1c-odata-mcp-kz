@@ -467,7 +467,7 @@ export async function reconcileIncomingEsf(
     (r) => !deleted(r["DeletionMark"]) && String(r["Направление"] ?? "Входящий") === "Входящий",
   );
   // Исправленные входящие ЭСФ (за любой период): исходный ЭСФ, на который они ссылаются, в зачёт не идёт.
-  const { rows: corrected } = await fetchAll(
+  const { rows: corrected, truncated: correctedTruncated } = await fetchAll(
     conn.client,
     ESF,
     {
@@ -500,7 +500,7 @@ export async function reconcileIncomingEsf(
     const reg = str(c["СвязанныйЭСФРегистрационныйНомер"]);
     if (reg) supersededReg.set(reg, label);
   }
-  const { rows: notices } = await fetchAll(
+  const { rows: notices, truncated: noticesTruncated } = await fetchAll(
     conn.client,
     set,
     {
@@ -564,7 +564,13 @@ export async function reconcileIncomingEsf(
     });
     items.push({ esf, row: r, verdict, reason, uses, balance: bal });
   }
-  return { items, notices, registerKnown, registerError, truncated };
+  return {
+    items,
+    notices,
+    registerKnown,
+    registerError,
+    truncated: truncated || correctedTruncated || noticesTruncated,
+  };
 }
 
 export function registerVatNoticeTools(server: McpServer, ctx: ServerContext): void {
@@ -912,7 +918,8 @@ export function registerVatNoticeTools(server: McpServer, ctx: ServerContext): v
             `Регистр ${REG_BY_ESF} не опубликован: «не отнесены» — все ЭСФ без извещения, включая ЭСФ без НДС; сумма НДС не показана.`,
           );
         if (registerError) notes.push(`Остатки регистра обязательств не прочитаны: ${registerError}`);
-        if (truncated) notes.push("ЭСФ за период больше лимита выборки — сузьте период или поставщика.");
+        if (truncated)
+          notes.push("Проверка дублей неполная. Выборка ЭСФ или извещений превысила лимит строк.");
         const cut = (a: Array<Record<string, unknown>>) => a.slice(0, limit);
         return ok({
           database: conn.cfg.name,

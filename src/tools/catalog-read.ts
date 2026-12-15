@@ -9,6 +9,7 @@ import { ensurePublished } from "../odata/publication.js";
 import { fuzzyCandidates } from "../odata/fuzzy.js";
 import { OWNER_CATALOGS, ownerFieldOf, ownerFilter, sameOwner, type OwnerFilter } from "../odata/owner.js";
 import { and, buildQuery, cmp, contains, or, odataString } from "../odata/query.js";
+import { parseSort } from "../odata/arg-grammar.js";
 import { databaseField, guard, ok } from "./_shared.js";
 
 /**
@@ -109,6 +110,7 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
         offset: z.number().int().min(0).max(1000000).default(0),
         includeFolders: z.boolean().default(false).describe("Показывать группы (IsFolder=true)"),
         includeDeleted: z.boolean().default(false).describe("Показывать помеченные на удаление"),
+        sort: z.string().max(50).optional().describe("Сортировка: name (по умолчанию), -name, code, -code"),
       },
       outputSchema: z
         .object({
@@ -146,6 +148,7 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
       offset = 0,
       includeFolders = false,
       includeDeleted = false,
+      sort,
     }) =>
       guard("read.catalog.list_catalog", async () => {
         const conn = ctx.db(database);
@@ -225,6 +228,16 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
               `У ${entitySet} нет владельца — отбор owner невозможен (есть владельцы у договоров, банковских счетов и контактных лиц).`,
             );
         }
+        // Сортировка — whitelist (§4 плана): name/code; тай-брейк по ссылке.
+        const order = parseSort(
+          sort,
+          {
+            name: { field: fields.name, aliases: ["наименование", "Description"] },
+            ...(fields.code ? { code: { field: fields.code, aliases: ["код"] } } : {}),
+          },
+          "name",
+          fields.ref,
+        );
         const ownerServer = ownerSel?.filter;
         const ownerClientField = ownerSel?.clientField;
         const filter = and(
@@ -253,7 +266,7 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
                 ownerClientField ?? "",
               ].filter(Boolean),
               filter: filter || undefined,
-              orderby: `${fields.name},${fields.ref}`,
+              orderby: order.orderby,
               skip: offset,
             },
             conn.behavior.pageSize,

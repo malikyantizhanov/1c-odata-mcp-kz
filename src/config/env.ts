@@ -108,6 +108,21 @@ export interface RuntimeConfig {
 
 const normalizeUrl = (u: string): string => (u.endsWith("/") ? u : `${u}/`);
 
+/**
+ * В адресе базы нет логина и пароля (https://user:pass@host/…): учётка — только отдельными полями. Иначе пароль
+ * уезжает в логи вместе с URL запроса (идея upstream, план §8). Текст без значений.
+ */
+export function noUrlCredentials(u: string): boolean {
+  try {
+    const url = new URL(u);
+    return !url.username && !url.password;
+  } catch {
+    return true; // формат проверяет .url()
+  }
+}
+export const URL_CREDENTIALS_MESSAGE =
+  "логин и пароль в адресе базы запрещены — укажите их отдельно (username / password)";
+
 const BehaviorSchema = z.object({
   ODATA_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   ODATA_WRITE_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
@@ -133,7 +148,11 @@ const BehaviorSchema = z.object({
 const ConnSchema = z.object({
   name: z.string().min(1),
   label: z.string().min(1).optional(),
-  baseUrl: z.string().url("должен быть валидным URL").transform(normalizeUrl),
+  baseUrl: z
+    .string()
+    .url("должен быть валидным URL")
+    .refine(noUrlCredentials, URL_CREDENTIALS_MESSAGE)
+    .transform(normalizeUrl),
   username: z.string().min(1, "обязателен"),
   password: z.string().min(1, "обязателен"),
   writable: z.preprocess((v) => v === true || v === "true", z.boolean()).default(false),

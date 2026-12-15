@@ -13,3 +13,45 @@ export class InputError extends Error {
     this.name = "InputError";
   }
 }
+
+/** Шаг подсказки: какой инструмент (и с какими аргументами) вызвать, чтобы продолжить. */
+export interface ProblemStep {
+  tool: string;
+  args?: Record<string, unknown>;
+  note?: string;
+}
+
+/**
+ * Единый структурный формат ошибки (этап 1 плана REST, §5). В MCP он лежит в structuredContent.error, в REST
+ * (этап 3+) станет телом application/problem+json. Текст для модели — what и hint.
+ */
+export interface Problem {
+  /** Машинный код: unknown_filter, document_posted, resource_unknown, … */
+  code: string;
+  /** Что случилось — по-русски, для модели и человека. */
+  what: string;
+  /** Как исправить. */
+  hint?: string;
+  /** Каким инструментом продолжить. */
+  useTool?: string;
+  /** Параметр запроса, к которому относится ошибка. */
+  param?: string;
+  /** Допустимые значения параметра. */
+  allowedValues?: readonly string[];
+  /** Готовое исправление (напр. правильное имя объекта). */
+  suggestion?: unknown;
+  /** Последовательность шагов (правка проведённого: распровести → изменить → провести). */
+  steps?: readonly ProblemStep[];
+  /** HTTP-статус будущего REST-ответа (§5 плана). */
+  status?: number;
+}
+
+/** Ошибка входных данных со структурой Problem. Наследует InputError: прежние проверки instanceof работают. */
+export class ProblemError extends InputError {
+  readonly problem: Problem;
+  constructor(problem: Problem) {
+    super(problem.hint ? `${problem.what} ${problem.hint}` : problem.what);
+    this.name = "ProblemError";
+    this.problem = { status: 422, ...problem };
+  }
+}

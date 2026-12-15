@@ -1,5 +1,7 @@
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
+import { noteCallWarning } from "../tools/call-log.js";
+import { correctEntityName } from "./resource-names.js";
 
 /**
  * Имена объектов 1С в параметрах инструментов. Агенты и люди часто пишут тип документа без префикса OData
@@ -106,6 +108,39 @@ export const ANY_ENTITY_PARAMS: Readonly<Record<string, string>> = {
   "read.files.list_attachments": "entitySet",
 };
 
+/**
+ * Неопубликованное имя → опубликованное по каталогу алиасов (odata/resource-names.ts). Исправление попадает в ответ
+ * предупреждением autocorrected (warnings[]). Не удалось прочитать состав базы — имя как есть: отказ даст инструмент.
+ */
+async function autocorrect(
+  tool: string,
+  param: string,
+  value: string,
+  conn: () => Connection,
+  sameClass: boolean,
+): Promise<string> {
+  let available: ReadonlySet<string>;
+  try {
+    available = await conn().available();
+  } catch {
+    return value;
+  }
+  if (!available?.has || available.has(value)) return value;
+  const hit = correctEntityName(value, available, { sameClass, allowFuzzy: tool.startsWith("read.") });
+  if (!hit) return value;
+  noteCallWarning({
+    code: "autocorrected",
+    param,
+    from: value,
+    to: hit.name,
+    detail:
+      hit.match === "fuzzy"
+        ? `«${value}» не опубликован — взят похожий «${hit.name}» (похожесть ${hit.score}). Проверьте, что это нужный объект.`
+        : `«${value}» не опубликован — это ${hit.match === "alias" ? "известный алиас" : "то же имя в другом регистре"} объекта «${hit.name}».`,
+  });
+  return hit.name;
+}
+
 /** Приводит имя объекта в аргументах инструмента (новый объект; исходный не меняется). */
 export async function normalizeToolArgs(
   name: string,
@@ -113,10 +148,14 @@ export async function normalizeToolArgs(
   conn: () => Connection,
 ): Promise<Record<string, unknown>> {
   const docParam = DOCUMENT_ENTITY_PARAMS[name];
-  if (docParam && typeof args[docParam] === "string" && args[docParam])
-    return { ...args, [docParam]: normalizeDocumentEntity(args[docParam]) };
+  if (docParam && typeof args[docParam] === "string" && args[docParam]) {
+    const doc = normalizeDocumentEntity(args[docParam]);
+    return { ...args, [docParam]: await autocorrect(name, docParam, doc, conn, true) };
+  }
   const anyParam = ANY_ENTITY_PARAMS[name];
-  if (anyParam && typeof args[anyParam] === "string" && args[anyParam])
-    return { ...args, [anyParam]: await resolveEntityName(conn(), args[anyParam]) };
+  if (anyParam && typeof args[anyParam] === "string" && args[anyParam]) {
+    const resolved = await resolveEntityName(conn(), args[anyParam]);
+    return { ...args, [anyParam]: await autocorrect(name, anyParam, resolved, conn, false) };
+  }
   return args;
 }

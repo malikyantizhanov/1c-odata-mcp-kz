@@ -73,6 +73,7 @@ import { buildPreviewView, documentCard, readDocumentCard } from "./preview-view
 import { findDocumentByNumber } from "./print.js";
 import { notWritableMessage } from "../write-status.js";
 import { docDate, kzNow } from "../odata/kz-time.js";
+import { documentPostedProblem } from "./problem.js";
 
 const COUNTERPARTY_TYPE = "StandardODATA.Catalog_Контрагенты";
 const ORGANIZATION_TYPE = "StandardODATA.Catalog_Организации";
@@ -2275,11 +2276,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             `Документ ${entitySet} не входит в список казахстанских документов (read.system.capabilities → kazakhstanDocuments).`,
           );
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
-        if (info.posted && (confirm || checkingPreview())) {
-          return fail(
-            "Документ проведён. Сначала отмените проведение (post_document с post=false), затем меняйте строки.",
-          );
-        }
+        if (info.posted && (confirm || checkingPreview()))
+          throw documentPostedProblem({
+            entitySet,
+            ref: ref.replace(/[{}']/g, ""),
+            tool: "write.document.update_document_lines",
+            what: "Документ проведён. Сначала отмените проведение (post_document с post=false), затем меняйте строки.",
+          });
         const notes: string[] = [];
         if (info.posted)
           notes.push(

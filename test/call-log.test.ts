@@ -117,7 +117,7 @@ describe("журнал вызовов", () => {
     });
     expect(r.isError).toBe(true);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({ outcome: "error", errorCode: "onec_not_found", errorKind: "onec" });
+    expect(lines[0]).toMatchObject({ outcome: "error", errorCode: "object_not_found", errorKind: "onec" });
   });
 
   it("запись: режим preview/confirm виден в строке", async () => {

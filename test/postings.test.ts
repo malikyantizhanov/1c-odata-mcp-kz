@@ -392,7 +392,9 @@ describe("read.accounting.get_document_postings", () => {
     const { ctx } = setup({ records: [broken] });
     const r = await callTool(ctx, { documentEntity: DOC, documentRef: DOC_REF });
     expect(r.isError).toBe(true);
-    expect(r.structuredContent).toBeUndefined();
+    // Этап 1 REST: у ошибки только структурный error, никаких данных проводок.
+    expect(Object.keys(r.structuredContent ?? {})).toEqual(["error"]);
+    expect(JSON.stringify(r.structuredContent)).not.toContain("555.55");
     expect(text(r)).toMatch(/нет полей Сумма/);
     expect(text(r)).toContain("СуммаНУDr"); // фактические имена полей
     expect(text(r)).not.toContain("555.55");
@@ -440,7 +442,8 @@ describe("read.accounting.get_document_postings", () => {
     await expect(getDocumentPostings(conn, DOC, DOC_REF)).rejects.toBeInstanceOf(AggregateOverflowError);
     const r = await callTool(ctx, { documentEntity: DOC, documentRef: DOC_REF });
     expect(r.isError).toBe(true);
-    expect(r.structuredContent).toBeUndefined();
+    // Этап 1 REST: только структурный error (aggregate_overflow), частичного набора нет.
+    expect(r.structuredContent).toEqual({ error: expect.objectContaining({ code: "aggregate_overflow" }) });
   });
 
   it("никаких пишущих HTTP-методов — только GET (даже при разрешённой записи)", async () => {

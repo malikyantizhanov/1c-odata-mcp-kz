@@ -1,5 +1,7 @@
 import { trackWrite } from "../odata/write-dispatch.js";
-import { InputError } from "../errors.js";
+import { InputError, ProblemError } from "../errors.js";
+import { applyAliases, TOOL_GRAMMARS, unknownParamsProblem } from "../odata/arg-grammar.js";
+import { noteCallWarning, type CallWarning } from "../tools/call-log.js";
 import { confirmedCreation } from "../odata/write-verification.js";
 import { canRetryUnsent, importFactFields } from "../odata/write-journal.js";
 import { importEntities } from "../tools/import-state.js";
@@ -68,7 +70,17 @@ import { META_LIST, registerGatewayTools, registerKnownWriteTool } from "../tool
 import { serverVersion as readVersion } from "../version.js";
 import { completePreview, readableResult } from "../tools/readable-result.js";
 import { unwrapRefs } from "../tools/readable-input.js";
-import { READ_HINTS, WRITE_HINTS, DESTRUCTIVE_HINTS, fail, guard, loggedCall, ok } from "../tools/_shared.js";
+import {
+  READ_HINTS,
+  WRITE_HINTS,
+  DESTRUCTIVE_HINTS,
+  fail,
+  failProblem,
+  guard,
+  loggedCall,
+  ok,
+  withCallWarnings,
+} from "../tools/_shared.js";
 
 const INSTRUCTIONS =
   "Доступ к данным 1С:Предприятие через OData. По умолчанию только чтение " +
@@ -145,6 +157,11 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     cb: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
   ) => unknown;
   const invalidWrite = new WeakMap<object, string>();
+  // Разобранные аргументы → применённые синонимы параметров, отказ unknown_filter и исходные аргументы (для журнала).
+  const inputNotes = new WeakMap<
+    object,
+    { warnings: CallWarning[]; problem?: ProblemError; original?: Record<string, unknown> }
+  >();
   const registerTool = (
     name: string,
     config: Record<string, unknown>,
@@ -188,10 +205,13 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
       async (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
         const invalid = args && invalidWrite.get(args);
         if (invalid) return { ...fail(invalid), structuredContent: { writeAttempted: false } };
-        const result =
+        const rejected = args && inputNotes.get(args)?.problem;
+        if (rejected) return failProblem(rejected);
+        const result = withCallWarnings(
           name.startsWith("write.") && args?.confirm === true
             ? await trackWrite(() => handler(args, extra))
-            : await handler(args, extra);
+            : await handler(args, extra),
+        );
         const issue = result?.structuredContent?.problem;
         if (!result.isError && name in importEntities && args.confirm === true && typeof issue === "string")
           return {
@@ -206,8 +226,14 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     // Журнал вызовов: одна строка на вызов с аргументами, исходом и длительностью (tools/call-log.ts).
     const logged =
       (handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>) =>
-      (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> =>
-        loggedCall(name, args, () => handler(args, extra));
+      (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
+        // Синонимы параметров (validateToolInput) — предупреждениями этого вызова; в журнал — исходные аргументы.
+        const note = args ? inputNotes.get(args) : undefined;
+        return loggedCall(name, note?.original ?? args, () => {
+          for (const w of note?.warnings ?? []) noteCallWarning(w);
+          return handler(args, extra);
+        });
+      };
     const isCreateTool =
       name.startsWith("write.") &&
       (config.outputSchema === createResultSchema || config.outputSchema === createDocumentResultSchema);
@@ -391,8 +417,32 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     toolName: string,
   ) => Promise<unknown>;
   Reflect.set(server, "validateToolInput", async (tool: unknown, args: unknown, toolName: string) => {
+    // Грамматика списков (odata/arg-grammar.ts): синонимы параметров → канонические, неизвестный — unknown_filter.
+    const grammar = TOOL_GRAMMARS[toolName] && args && typeof args === "object" && !Array.isArray(args);
+    let warnings: CallWarning[] = [];
+    const original = args as Record<string, unknown>;
+    if (grammar) {
+      const known = schemaKeys(tool);
+      try {
+        ({ args, warnings } = applyAliases(toolName, original, known));
+      } catch (error) {
+        if (!(error instanceof ProblemError)) throw error;
+        const rejected = {};
+        inputNotes.set(rejected, { warnings: [], problem: error, original });
+        return rejected;
+      }
+    }
     try {
       const parsed = await validate.call(server, tool, unwrapRefs(toolName, args), toolName);
+      if (grammar && parsed && typeof parsed === "object") {
+        const problem = unknownParamsProblem(
+          toolName,
+          args as Record<string, unknown>,
+          parsed as Record<string, unknown>,
+          schemaKeys(tool),
+        );
+        inputNotes.set(parsed, { warnings, original, ...(problem ? { problem } : {}) });
+      }
       if (
         EXACT_INPUT.has(toolName) &&
         args &&
@@ -478,6 +528,14 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     registerGatewayTools(server, original, readVersion(), ctx.shared);
 
   return server;
+}
+
+/** Параметры инструмента — ключи его входной схемы (zod-объект, зарегистрированный в SDK). */
+function schemaKeys(tool: unknown): ReadonlySet<string> {
+  const schema = (tool as { inputSchema?: unknown } | undefined)?.inputSchema as
+    { shape?: Record<string, unknown>; _zod?: { def?: { shape?: Record<string, unknown> } } } | undefined;
+  const shape = schema?.shape ?? schema?._zod?.def?.shape ?? {};
+  return new Set(Object.keys(shape));
 }
 
 /**

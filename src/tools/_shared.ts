@@ -1,13 +1,14 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ODataError, UncertainWrite } from "../odata/errors.js";
-import { NotPublishedError, publicationHelp } from "../odata/publication.js";
+import { NotPublishedError } from "../odata/publication.js";
 import { AggregateOverflowError } from "../odata/aggregate.js";
-import { InputError } from "../errors.js";
+import { InputError, ProblemError, type Problem } from "../errors.js";
 import { logger } from "../logger.js";
 import { WriteReview } from "../odata/write-verification.js";
 import { scopeConnections, withCallScope, writeReport } from "../odata/call-scope.js";
-import { currentTraceId, noteCallError, withToolCall } from "./call-log.js";
+import { callWarnings, currentTraceId, noteCallError, withToolCall } from "./call-log.js";
+import { problemOf, type ToolError } from "./problem.js";
 
 /** Общее поле выбора базы — добавляется во все инструменты. */
 export const databaseField = z
@@ -175,23 +176,67 @@ function reviewResult(data: Record<string, unknown>): CallToolResult {
   };
 }
 
-/** Код и класс ошибки для журнала вызовов (метрики: доля ошибок по классам). */
-export function errorClass(e: unknown): { code: string; kind: string } {
-  if (e instanceof WriteReview) return { code: "write_review", kind: "write" };
-  if (e instanceof NotPublishedError)
+/**
+ * Ошибка в едином формате (этап 1): текст — как раньше (старые клиенты читают его), structuredContent.error —
+ * {code, what, hint, useTool, param, allowedValues, retryable, traceId} (src/tools/problem.ts).
+ */
+export function failWith(text: string, error: ToolError): CallToolResult {
+  // traceId — только в журнале вызовов: ответ одного и того же отказа должен быть одинаковым (шлюз ≡ прямой вызов).
+  const warnings = callWarnings();
+  return {
+    content: [{ type: "text", text }],
+    isError: true,
+    structuredContent: { error, ...(warnings.length ? { warnings } : {}) },
+  };
+}
+
+/**
+ * Предупреждения вызова (автоисправление имени объекта, применённый синоним параметра…) — в ответ: в
+ * structuredContent.warnings ([{code, param, from, to, detail}]) и строкой текста. Модель видит, что запрос
+ * исполнен не буквально, и в следующий раз пишет правильно.
+ */
+export function withCallWarnings(result: CallToolResult): CallToolResult {
+  const warnings = callWarnings();
+  if (!warnings.length || !result) return result;
+  const data = result.structuredContent;
+  if (result.isError) {
+    if (data && typeof data === "object" && data.warnings === undefined)
+      return { ...result, structuredContent: { ...data, warnings } };
+    return result;
+  }
+  const note =
+    "Внимание: " +
+    warnings.map((w) => w.detail ?? `${w.param ?? ""}: ${String(w.from)} → ${String(w.to)}`).join(" ");
+  if (data && typeof data === "object" && data.warnings === undefined) {
+    const structuredContent = { ...data, warnings };
+    const json = JSON.stringify(data);
+    let replaced = false;
+    const content = result.content.map((item) => {
+      if (item.type !== "text" || item.text !== json) return item;
+      replaced = true;
+      return { ...item, text: JSON.stringify(structuredContent) };
+    });
     return {
-      code: e.missing.every((m) => m.similar?.length) ? "resource_unknown" : "not_published",
-      kind: "publication",
+      ...result,
+      structuredContent,
+      content: replaced ? content : [...content, { type: "text", text: note }],
     };
-  if (e instanceof InputError) return { code: "invalid_input", kind: "input" };
-  if (e instanceof AggregateOverflowError) return { code: "aggregate_overflow", kind: "limit" };
-  if (e instanceof UncertainWrite) return { code: "outcome_unknown", kind: "write" };
-  if (e instanceof ODataError) return { code: `onec_${e.kind}`, kind: "onec" };
-  return { code: "internal_error", kind: "internal" };
+  }
+  return { ...result, content: [...result.content, { type: "text", text: note }] };
+}
+
+/** Отказ со структурой Problem без исключения (код, подсказка, инструмент). */
+export function failProblem(problem: Problem | ProblemError): CallToolResult {
+  return failure("", problem instanceof ProblemError ? problem : new ProblemError(problem));
 }
 
 function failure(toolName: string, e: unknown): CallToolResult {
-  noteCallError({ ...errorClass(e), message: e instanceof Error ? e.message : String(e) });
+  const problem = problemOf(e);
+  noteCallError({
+    code: problem.code,
+    kind: problem.kind,
+    message: e instanceof Error ? e.message : String(e),
+  });
   if (e instanceof WriteReview) {
     const [conn] = scopeConnections();
     return reviewResult({
@@ -204,25 +249,24 @@ function failure(toolName: string, e: unknown): CallToolResult {
       note: e.message,
     });
   }
-  if (e instanceof NotPublishedError) {
-    return fail(publicationHelp(e.missing));
-  }
-  if (e instanceof InputError) {
-    // Неверные аргументы вызова — отдаём текст как есть: это чинится уточнением
-    // запроса, а не разбирательством с сервером. В лог её пишет журнал вызовов (call-log.ts).
-    return fail(e.message);
-  }
-  if (e instanceof AggregateOverflowError) {
-    // Громкий, но аккуратный отказ — лучше явная ошибка, чем неполная сумма.
-    return fail(e.message);
-  }
   if (e instanceof UncertainWrite)
     return reviewResult({ operationId: e.operationId, outcome: "outcome_unknown", problem: e.message });
-  if (e instanceof ODataError) return fail(`[${e.kind}] ${e.message}`);
+  // Неверные аргументы (InputError/ProblemError), «не опубликовано», переполнение агрегата — текст как есть:
+  // это чинится уточнением запроса. ODataError — «[kind] текст». В лог всё пишет журнал вызовов (call-log.ts).
+  if (
+    e instanceof NotPublishedError ||
+    e instanceof InputError ||
+    e instanceof AggregateOverflowError ||
+    e instanceof ODataError
+  )
+    return failWith(
+      e instanceof NotPublishedError || e instanceof ODataError ? problem.what : e.message,
+      problem,
+    );
   const msg = e instanceof Error ? e.message : String(e);
   // Сбой самого сервера: стек — отдельной строкой, исход вызова — в журнале вызовов.
   logger.error({ tool: toolName, traceId: currentTraceId(), stack: (e as Error)?.stack }, msg);
-  return fail(`Внутренняя ошибка инструмента ${toolName}: ${msg}`);
+  return failWith(`Внутренняя ошибка инструмента ${toolName}: ${msg}`, problem);
 }
 
 /** Помечает усечённый по лимиту результат, чтобы модель это видела. */

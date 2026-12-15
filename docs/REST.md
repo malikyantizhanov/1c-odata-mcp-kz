@@ -72,7 +72,7 @@
 | `database`, `organization?` | база вызова (по `ServerContext.db` или аргументу), организация из аргументов |
 | `durationMs`, `outcome` | длительность и исход `ok` / `error` |
 | `mode?`, `operationId?` | для `write.*`: `preview` / `confirm` и operationId |
-| `errorCode`, `errorKind`, `errorMessage` | код (`invalid_input`, `not_published`, `onec_not_found`, `internal_error`, …), класс и текст (обрезан до 300) |
+| `errorCode`, `errorKind`, `errorMessage` | код из единого формата ошибки (`invalid_input`, `not_published`, `object_not_found`, `document_posted`, `internal_error`, …; этап 1), класс и текст (обрезан до 300) |
 | `rows?`, `truncated?` | сколько строк отдано и было ли усечение |
 | `warnings?` | коды предупреждений (`autocorrected:entitySet` и т.п.) |
 | `argsHash`, `argKeys`, `args` | хеш аргументов (sha256/16, без секретов), имена ключей, санитизированные значения |
@@ -93,11 +93,107 @@
 - `test/startup.test.ts` изолирован от машины: `HOME`/`USERPROFILE` — временный каталог, `ODATA_CONFIG` пуст
   (раньше подхватывался реальный `~/.1c-odata/databases.json`).
 
+### Этап 1 — исправления текущего MCP (без REST)
+
+**Единый формат ошибки** (`src/errors.ts` `ProblemError`, `src/tools/problem.ts`). У любого `isError`-ответа
+`guard()` теперь есть `structuredContent.error`:
+
+```json
+{"error": {"code": "unknown_filter", "what": "…", "hint": "…", "useTool": "read.schema.describe_entity",
+           "param": "vatRate", "allowedValues": ["…"], "suggestion": "…", "steps": [{"tool": "…", "args": {}}],
+           "status": 422, "kind": "input", "retryable": false},
+ "warnings": [{"code": "autocorrected", "param": "entitySet", "from": "…", "to": "…", "detail": "…"}]}
+```
+
+Текст ответа (`content[0].text`) прежний — старые клиенты не замечают изменений. Коды: `invalid_input`,
+`unknown_filter`, `unknown_sort`, `unknown_field`, `conflicting_params`, `resource_unknown`, `not_published` (424),
+`document_not_supported`, `document_posted` (409, со `steps`), `deletion_marked` (409), `object_not_found` (404),
+`version_mismatch` (412, бывший «412 → bad_request»), `database_read_only` (403), `onec_rejected` (422 —
+детерминированный отказ 1С), `onec_forbidden`, `onec_error`, `onec_unavailable`, `onec_timeout`, `onec_bad_response`,
+`too_many_requests`, `aggregate_overflow`, `outcome_unknown`, `internal_error`. Те же коды пишет журнал вызовов.
+
+**Автоисправление имён объектов** (`src/odata/resource-names.ts` — зачаток registry). Неопубликованное имя
+EntitySet заменяется на опубликованное, в ответе `warnings[]` с `code: "autocorrected"`:
+- точный алиас из каталога (`Document_СчетНаОплатуПокупателя`, `Catalog_Договоры`, `Catalog_Сотрудники`,
+  `Catalog_ВидыПоступленияНДС`/`Catalog_НДСВидыПоступления` → `ChartOfCharacteristicTypes_НДСВидыПоступления`,
+  `Catalog_ДоходыИРасходы`, `Catalog_ТипыЦен`, `Document_ЭАВР`, `…ТоваровИУслуг`, `ВидыПлатежейВБюджетИФонды` в обе
+  стороны) и то же имя без учёта регистра/«ё» — на чтении и записи;
+- нечёткое совпадение (похожесть ≥ 0,9) — только на чтении; на записи — ошибка `resource_unknown` с `suggestion`.
+- Параметр-документ никогда не превращается в справочник.
+
+**Грамматика списков** (`src/odata/arg-grammar.ts`) для `read.document.search_documents` и
+`read.catalog.list_catalog`:
+- синонимы параметров из прода (`counterparty`, `Контрагент_Key` → `counterpartyRef`; `amount` → точная сумма;
+  `date` → `from=to`; `dateFrom/dateTo`, `с/по`; `postedOnly`/`проведен`; `purpose`, `comment`; `per_page`, `top`,
+  `skip`; `Owner_Key`, `deleted=include`, `search`/`q`…) применяются с предупреждением; синоним и канонический параметр
+  с разными значениями — `conflicting_params`;
+- **неизвестный параметр — `unknown_filter`** (`allowedValues` — параметры инструмента), запрос в 1С не уходит;
+- сортировка `sort` — whitelist: документы `-date` (по умолчанию), `date`, `±number`, `±amount`; справочники `name`
+  (по умолчанию), `±code`; принимаются и 1С-формы (`Date desc`, `СуммаДокумента asc`); тай-брейк `Ref_Key`;
+- `search_documents` получил `posted=true|false|any` (раньше только «проведённые»);
+- `search_documents` ходит в 1С с `$select` (только нужная шапка: Ref_Key, Number, Date, Posted, DeletionMark,
+  СуммаДокумента + поля для отборов и `fields`) — табличные части больше не тянутся (таймауты > 30 с на проде);
+- неприменимый к виду документа отбор не применяется, но не молча: `warnings[]` `filter_not_applied` +
+  `unsupportedFilters` (см. отклонение 1);
+- `get_document` принимает `fields` → `$select` (неизвестное поле — `unknown_field`).
+
+**Запись.**
+- `update_document`: проведён ли документ, проверяется до разбора полей и поиска ссылок → `document_posted` (409) со
+  шагами `post_document post=false` → `update_document` → `post_document post=true` (каждый шаг — своё согласие).
+  Так же `update_document_lines` и общий `prepareDocumentPatch` (доверенность, комплектация).
+- Имена полей записи: кроме словаря читаемого вида — camelCase (`vatRate` → `vat_rate`), синонимы (`content` →
+  Содержание, `qty`/`count` → Количество, `unitPrice` → Цена, `amount` → Сумма/СуммаДокумента, `item`/`product` →
+  Номенклатура…) и регистр/«ё» реквизита 1С; каждое исправление — в `warnings[]`. Синоним применяется, только если у
+  объекта есть такой реквизит. Неизвестное поле — `unknown_field` с `allowedValues` и `suggestion` (ближайшее имя).
+
+**Прочее.**
+- Детерминированные 500 1С («Неверное значение…», XDTO, «нельзя сравнивать», «не найден реквизит», нарушение прав,
+  синтаксис) не повторяются (`odata/errors.ts`, `deterministic`); прочие 5xx чтения — как раньше.
+- Логин и пароль в адресе базы запрещены: файл баз/env и заголовок `X-OneC-Connection` с `https://user:pass@…` —
+  ошибка конфигурации без значений.
+- Пустой регистр контактной информации: запись по ключу читается `client.findEntity` — нет записи = `undefined`,
+  404 пишется в лог на уровне debug, не как «odata error» (168 ложных «404» на проде).
+- `get_document` при 404 проверяет, не лежит ли Ref_Key в частых справочниках/документах (по 5 запросов `$top=1`,
+  только после 404) → `object_not_found` с `suggestion` и `useTool`.
+
+**Не сделано в этапе 1 (перенесено, см. раздел 8):** `nextCursor`/курсор во всех списках, разбиение периода при
+таймауте, `ODATA_MAX_RESPONSE_CHARS` и итоги первыми, дедлайн вызова и лимит параллельности на базу вне HTTP-пула,
+постраничные табличные части `get_document`, подсказки субсчетов для «счёт не найден», проверка покрытия Posted/
+идемпотентности у `copy_document` и сценариев.
+
 ## 6. Отклонения от плана
 
-_(пока нет)_
+1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
+   `unsupportedFilters`». В MCP `search_documents` сохранено прежнее поведение (выборка без этого отбора +
+   `unsupportedFilters`), но с явным `warnings[]` `filter_not_applied`: этого требует обратная совместимость 103
+   инструментов и существующий тест `search-documents-fields.test.ts`. Неизвестный параметр (не известный инструменту
+   вообще) — ошибка `unknown_filter`, как в плане. В REST `/v1` неприменимый фильтр будет `422 unknown_filter`.
+2. **traceId не возвращается в MCP-ответе об ошибке** (только в журнале вызовов): ответ шлюза `meta.call_tool` должен
+   совпадать с прямым вызовом (`gateway.test.ts`). В REST traceId будет в problem+json.
+3. **Три существующих теста уточнены, а не ослаблены**: `postings.test.ts` (2) и `turnover.test.ts` (1) проверяли
+   `structuredContent === undefined` у ошибки — смысл «никаких данных при ошибке». Теперь у ошибки есть
+   `structuredContent.error`; тесты проверяют, что кроме `error` там ничего нет.
+4. **`get_document` по умолчанию возвращает документ целиком**, как раньше (на `structuredContent` опираются сценарии и
+   rag-buh); компактный вид — по `fields`. Компактность по умолчанию — в REST (`GET /{id}` со сводкой таблиц).
+5. **Строгая проверка параметров** включена только для `search_documents` и `list_catalog` (там 7,5 % тихих пропусков);
+   остальные инструменты принимают аргументы как раньше (SDK отбрасывает незнакомые ключи).
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
 - Журнал вызовов: строки `msg = "tool call"` в логе контейнера `rag-onec-connector` (JSON pino) — забирать в
   rag-postgres для метрик §12. Поля — раздел 4; аргументы без секретов, но с бизнес-данными — хранить как логи.
+- Ошибки инструментов: читать `structuredContent.error.code` вместо разбора текста; `useTool`/`steps` — что
+  предложить агенту; `retryable` — можно ли повторить. `warnings[]` с `autocorrected` — показывать агенту, чтобы он
+  запоминал правильные имена.
+- Правка проведённого: на `document_posted` бэкенд может предложить пользователю карточку из трёх шагов (`steps`), до
+  появления `postedPolicy=repost` в REST (этап 4, DECISIONS #6).
+- Этап 5: инструмент агента `onec.request(method, path, query, body)` / `onec.schema(path)` (DECISIONS #2); confirm
+  записи — только бэкенд с `ODATA_REST_CONFIRM_TOKEN` (DECISIONS #3).
+
+## 8. Что осталось
+
+- Этап 1 (хвост): курсоры и продолжение во всех списках, разбиение периода при таймауте, `ODATA_MAX_RESPONSE_CHARS`,
+  дедлайн вызова, лимит параллельности на базу в stdio-режиме, постраничные табличные части, подсказки субсчетов.
+- Этап 2: `src/core/*`, registry всех ресурсов В1 (из `resource-names.ts`, `KZ_FLOW`, `$metadata`), OpenAPI 3.1.
+- Этапы 3–4: `/v1/*` за `ODATA_REST_ENABLED`, запись с `/v1/operations/{id}/confirm` только по
+  `ODATA_REST_CONFIRM_TOKEN`, `postedPolicy=repost`, `onec.request`/`onec.schema` (confirm через шлюз запрещён).

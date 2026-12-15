@@ -3,7 +3,7 @@
  *   npm run build && node --env-file=.env dist/scripts/probe-metadata.js
  *
  * Печатает в stdout: версию OData, число объектов по классам, сверку
- * ожидаемых имён БП 3.0 с фактическими и пробу виртуальных таблиц регистров.
+ * ожидаемых имён БК Казахстана с фактическими и пробу виртуальных таблиц регистров.
  * Секреты не печатаются.
  */
 import { loadConfig } from "../config/env.js";
@@ -33,7 +33,7 @@ async function main(): Promise<void> {
     line(`  ${cls}: ${n}`);
   }
 
-  line("\n=== Сверка ожидаемых имён БП 3.0 ===");
+  line("\n=== Сверка ожидаемых имён БК Казахстана ===");
   const groups: Record<string, Record<string, readonly string[]>> = {
     Справочники: CATALOGS,
     Документы: DOCUMENTS,

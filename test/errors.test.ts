@@ -45,11 +45,11 @@ describe("fromHttpStatus — классификация HTTP-ошибок OData"
 
 describe("guard — ошибка ввода отделена от сбоя сервера", () => {
   it("InputError отдаётся текстом как есть, без «Внутренняя ошибка инструмента»", async () => {
-    const r = await guard("write.sales.create_act", () => {
-      throw new InputError("Счёт «90.01.9» не найден в плане счетов «Хозрасчётный».");
+    const r = await guard("write.sales.quick_sale", () => {
+      throw new InputError("Счёт «6010.9» не найден в плане счетов «Типовой».");
     });
     expect(r.isError).toBe(true);
-    expect(textOf(r)).toBe("Счёт «90.01.9» не найден в плане счетов «Хозрасчётный».");
+    expect(textOf(r)).toBe("Счёт «6010.9» не найден в плане счетов «Типовой».");
     expect(textOf(r)).not.toContain("Внутренняя ошибка");
   });
 

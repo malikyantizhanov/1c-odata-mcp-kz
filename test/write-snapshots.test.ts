@@ -11,7 +11,7 @@ import {
   withPreviewClock,
   fingerprintWriteInput,
 } from "../src/odata/write-operation-context.js";
-import { baseStore, BUYER, fake1C, id, ruStore, RU_SALE_BASE, type Row } from "./support/fake-1c.js";
+import { baseStore, BUYER, fake1C, id, SERVICE, type Row } from "./support/fake-1c.js";
 
 async function legacyFile(f: ReturnType<typeof fake1C>, id: string) {
   const root = f.conn.behavior.writeJournalDir;
@@ -31,30 +31,29 @@ async function legacyFile(f: ReturnType<typeof fake1C>, id: string) {
   await writeFile(path, JSON.stringify(entry));
 }
 
-const issued = "write.sales.create_issued_invoice";
-const set = "Document_СчетФактураВыданный";
+const invoice = "write.sales.create_invoice";
 const folder = "write.entity.create_folder";
 const folderSet = "Catalog_Номенклатура";
 const start = Date.parse("2026-11-30T18:59:59.950Z");
 afterEach(() => vi.useRealTimers());
 
-it.each([1, 60])("время шапки и выставления берётся из снимка через %i с, включая полночь", async (delay) => {
+it.each([1, 60])("время счёта покупателю берётся из снимка через %i с, включая полночь", async (delay) => {
   vi.useFakeTimers({ toFake: ["Date"], now: start });
-  const f = fake1C({ store: ruStore() });
-  const meta = (await f.conn.getMetadata()).entities.get(set)!;
-  expect(meta.properties).toEqual(
-    expect.arrayContaining(["Date", "ДатаВыставления"].map((name) => ({ name, type: "Edm.DateTime" }))),
-  );
-  if (delay === 60) meta.properties.length = 0;
-  const input = { baseDocumentRef: RU_SALE_BASE, ...(delay === 1 ? { date: "2026-11-02" } : {}) };
-  const preview = await f.call(issued, input);
+  const f = fake1C({ store: baseStore() });
+  const input = {
+    counterpartyRef: BUYER,
+    lines: [{ nomenclatureRef: SERVICE, quantity: 1, price: 100, vatRate: "без НДС" }],
+    sumIncludesVat: false,
+    ...(delay === 1 ? { date: "2026-11-02" } : {}),
+  };
+  const preview = await f.call(invoice, input);
   const { operationId, payload } = preview.structuredContent!;
   const shown = delay === 1 ? "2026-11-02T23:59:59" : "2026-11-30T23:59:59";
-  expect(payload).toMatchObject({ Date: shown, ДатаВыставления: shown });
+  expect(payload).toMatchObject({ Date: shown, Контрагент_Key: BUYER });
   vi.setSystemTime(start + delay * 1000);
   const worker = fake1C({ store: f.store });
   worker.conn.behavior.writeJournalDir = f.conn.behavior.writeJournalDir;
-  const result = await worker.call(issued, { ...input, operationId, confirm: true });
+  const result = await worker.call(invoice, { ...input, operationId, confirm: true });
   expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
   expect(worker.posts[0]!.body).toEqual({ ...(payload as Row), Ref_Key: result.structuredContent!.ref });
 });

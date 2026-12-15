@@ -115,8 +115,11 @@ describe("WriteOperationJournal", () => {
     const operationId = randomUUID();
     const args = { database, amount: 125, confirm: false };
     const sameOperationArgs = { amount: 125, database, confirm: true, operationId };
-    const fingerprint = fingerprintWriteInput("write.money.create_payment", args);
-    const confirmationFingerprint = fingerprintWriteInput("write.money.create_payment", sameOperationArgs);
+    const fingerprint = fingerprintWriteInput("write.document.create_document", args);
+    const confirmationFingerprint = fingerprintWriteInput(
+      "write.document.create_document",
+      sameOperationArgs,
+    );
     await journal.prepare(
       operationId,
       entitySet,
@@ -137,7 +140,7 @@ describe("WriteOperationJournal", () => {
       ),
     ).rejects.toThrow(/не совпадают/);
     expect(
-      fingerprintWriteInput("write.money.create_payment", { ...sameOperationArgs, amount: 250 }),
+      fingerprintWriteInput("write.document.create_document", { ...sameOperationArgs, amount: 250 }),
     ).not.toBe(fingerprint);
   });
 

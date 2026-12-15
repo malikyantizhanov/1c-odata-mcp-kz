@@ -6,7 +6,12 @@ import { and, cmp, odataGuid } from "../odata/query.js";
 import { CATALOGS, DOC_FIELDS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { resolveNames, num } from "../odata/accounting.js";
-import { counterpartyRefsByKind, type CounterpartyKind } from "../odata/refilters.js";
+import {
+  COUNTERPARTY_KINDS,
+  COUNTERPARTY_KIND_HINT,
+  counterpartyRefsByKind,
+  type CounterpartyKind,
+} from "../odata/refilters.js";
 import { collectDocuments } from "../odata/aggregate.js";
 import { salesBreakdownResultSchema } from "../schemas/output.js";
 
@@ -16,7 +21,6 @@ import { salesBreakdownResultSchema } from "../schemas/output.js";
  */
 
 const SALES_GROUP_BY = ["counterparty", "month", "contract", "total"] as const;
-const CP_KIND = ["ИП", "ЮрЛицо", "ФизЛицо", "Нерезидент", "Госорган"] as const;
 
 interface Bucket {
   key: string;
@@ -24,7 +28,7 @@ interface Bucket {
   cents: number;
 }
 
-// Деньги — в целых копейках (float-сложение тысяч сумм даёт дрейф).
+// Деньги — в целых тиынах (float-сложение тысяч сумм даёт дрейф).
 const toCents = (v: unknown): number => Math.round(num(v) * 100);
 const fromCents = (c: number): number => Math.round(c) / 100;
 
@@ -64,6 +68,7 @@ async function aggregate(
     and(
       org ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.ref)) : undefined,
       cmp(DOC_FIELDS.posted, "eq", "true"),
+      cmp(DOC_FIELDS.deletionMark, "eq", "false"),
       args.counterpartyRef ? cmp(DOC_FIELDS.counterparty, "eq", odataGuid(args.counterpartyRef)) : undefined,
       args.contractRef ? cmp("ДоговорКонтрагента_Key", "eq", odataGuid(args.contractRef)) : undefined,
     ) || undefined;
@@ -155,10 +160,7 @@ export function registerSalesTools(server: McpServer, ctx: ServerContext): void 
     from: dateField("Дата начала периода"),
     to: dateField("Дата конца периода"),
     counterpartyRef: z.string().optional().describe("Ref_Key контрагента (точечный фильтр)"),
-    counterpartyKind: z
-      .enum(CP_KIND)
-      .optional()
-      .describe("Категория контрагента: ИП, ЮрЛицо, ФизЛицо (без ИП), Нерезидент, Госорган"),
+    counterpartyKind: z.enum(COUNTERPARTY_KINDS).optional().describe(COUNTERPARTY_KIND_HINT),
     contractRef: z.string().optional().describe("Ref_Key договора (точечный фильтр)"),
     groupBy: z
       .enum(SALES_GROUP_BY)

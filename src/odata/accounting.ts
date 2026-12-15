@@ -17,24 +17,24 @@ import { InputError } from "../errors.js";
 import { ODataError } from "./errors.js";
 
 /**
- * Аналитика для 1С:Бухгалтерия 3.0 строится на регистре бухгалтерии
- * «Хозрасчетный» и его виртуальной таблице Balance. И дебиторка (сч. 62),
- * и остатки товаров (сч. 41) — это сальдо по соответствующему счёту,
+ * Аналитика в БК Казахстана строится на регистре бухгалтерии
+ * «Типовой» и его виртуальной таблице Balance. И дебиторка (сч. 1210),
+ * и остатки товаров (сч. 1330) — это сальдо по соответствующему счёту,
  * с контрагентом/номенклатурой в ExtDimension1.
  */
 
-export const CHART_CANDIDATES = ["ChartOfAccounts_Хозрасчетный", "ChartOfAccounts_Типовой"] as const;
+export const CHART_CANDIDATES = ["ChartOfAccounts_Типовой"] as const;
 
-/** Счета расчётов с покупателями: 62 в российском плане счетов, 1210 в казахстанском «Типовом». */
+/** Счета расчётов с покупателями. */
 export async function receivablePrefixes(conn: Connection): Promise<readonly string[]> {
-  const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов");
-  return chart === "ChartOfAccounts_Типовой" ? ["1210"] : ACCOUNT_PREFIX.receivables;
+  await requireEntity(conn, CHART_CANDIDATES, "План счетов «Типовой»");
+  return ACCOUNT_PREFIX.receivables;
 }
 
-/** Счета запасов: 41/10/43 в российском плане счетов; в «Типовом» — 1310 сырьё, 1320 продукция, 1330 товары, 1350 прочие. */
+/** Счета запасов по Типовому плану счетов. */
 export async function inventoryPrefixes(conn: Connection): Promise<readonly string[]> {
-  const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов");
-  return chart === "ChartOfAccounts_Типовой" ? ["1310", "1320", "1330", "1350"] : ACCOUNT_PREFIX.inventory;
+  await requireEntity(conn, CHART_CANDIDATES, "План счетов «Типовой»");
+  return ACCOUNT_PREFIX.inventory;
 }
 
 export interface Account {
@@ -43,9 +43,9 @@ export interface Account {
   description: string;
 }
 
-/** Возвращает счета, код которых начинается с одного из префиксов (напр. "62", "41"). */
+/** Возвращает счета, код которых начинается с одного из префиксов (напр. "1210", "1330"). */
 export async function resolveAccounts(conn: Connection, prefixes: readonly string[]): Promise<Account[]> {
-  const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов «Хозрасчётный»");
+  const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов «Типовой»");
   const filter = or(...prefixes.map((p) => `startswith(Code, ${odataString(p)})`));
   const { rows } = await fetchAllForAggregation(conn, chart, {
     filter,
@@ -61,7 +61,7 @@ export async function resolveAccounts(conn: Connection, prefixes: readonly strin
 
 /**
  * Возвращает карту «код счёта → Ref_Key» для заданных точных кодов
- * (напр. ["41.01","60.01","90.01.1"]). Нужно для заполнения счетов учёта
+ * (напр. ["1330","3310","6010"]). Нужно для заполнения счетов учёта
  * в документах — через OData автозаполнение 1С не срабатывает.
  */
 export async function accountsByCode(
@@ -70,7 +70,7 @@ export async function accountsByCode(
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
   if (codes.length === 0) return result;
-  const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов «Хозрасчётный»");
+  const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов «Типовой»");
   const filter = or(...codes.map((c) => cmp("Code", "eq", odataString(c))));
   const { rows } = await fetchAll(
     conn.client,
@@ -85,22 +85,14 @@ export async function accountsByCode(
 
 /** Счета учёта номенклатуры (Ref_Key каждого; undefined если не задан). */
 export interface NomAccounts {
-  goods?: string; // СчетУчета (41.xx)
-  incomingVat?: string; // НДС по приобретённым ценностям (19.xx)
-  outgoingVat?: string; // НДС по реализации (90.03)
-  income?: string; // доходы от реализации (90.01.x)
-  expense?: string; // расходы от реализации / себестоимость (90.02.x)
+  goods?: string; // СчетУчета
+  incomingVat?: string; // НДС по приобретённым ценностям
+  outgoingVat?: string; // НДС по реализации
+  income?: string; // доходы от реализации
+  expense?: string; // расходы от реализации / себестоимость
 }
 
 const NOM_ACCOUNTS_REG = ["InformationRegister_СчетаУчетаНоменклатуры"] as const;
-/** Поля регистра «Счета учёта номенклатуры»: российская конфигурация (БП 3.0). */
-const RU_NOM_ACCOUNT_FIELDS: Record<keyof NomAccounts, string> = {
-  goods: "СчетУчета_Key",
-  incomingVat: "СчетУчетаНДСПоПриобретеннымЦенностям_Key",
-  outgoingVat: "СчетУчетаНДСПоРеализации_Key",
-  income: "СчетДоходовОтРеализации_Key",
-  expense: "СчетРасходовОтРеализации_Key",
-};
 /** Казахстанская конфигурация: счета БУ (НУ — отдельные поля, здесь не нужны), себестоимость — расход от реализации. */
 const KZ_NOM_ACCOUNT_FIELDS: Record<keyof NomAccounts, string> = {
   goods: "СчетУчетаБУ_Key",
@@ -128,11 +120,9 @@ export async function nomenclatureAccounts(
   const available = await conn.available();
   const reg = resolveEntity(NOM_ACCOUNTS_REG, available);
   if (!reg) return undefined;
-  // Поля регистра — по $metadata: в казахстанской конфигурации счета БУ/НУ раздельные (СчетУчетаБУ_Key,
-  // СчетДоходовОтРеализацииБУ_Key …) и измерения «Вид номенклатуры» нет; в российской — СчетУчета_Key и вид.
   const props = new Set((await conn.getMetadata()).entities.get(reg)?.properties.map((p) => p.name) ?? []);
-  const fields = props.has("СчетУчетаБУ_Key") ? KZ_NOM_ACCOUNT_FIELDS : RU_NOM_ACCOUNT_FIELDS;
-  const hasKind = props.size === 0 || props.has("ВидНоменклатуры_Key");
+  const fields = KZ_NOM_ACCOUNT_FIELDS;
+  const hasKind = props.has("ВидНоменклатуры_Key");
 
   // Вид номенклатуры нужен для матчинга измерения ВидНоменклатуры в регистре.
   let vidRef: string | undefined;
@@ -156,7 +146,7 @@ export async function nomenclatureAccounts(
         "Организация_Key",
         "Номенклатура_Key",
         ...(hasKind ? ["ВидНоменклатуры_Key"] : []),
-        ...Object.values(fields),
+        ...Object.values(fields).filter((f) => props.has(f)),
       ],
     },
     conn.behavior.pageSize,
@@ -188,7 +178,7 @@ export async function nomenclatureAccounts(
 }
 
 /**
- * Тянет строки сальдо регистра Хозрасчетный, отфильтрованные по набору счетов
+ * Тянет строки сальдо регистра Типовой, отфильтрованные по набору счетов
  * и (необязательно) по организации.
  */
 export async function balanceByAccounts(
@@ -198,9 +188,9 @@ export async function balanceByAccounts(
   asOf?: string,
 ): Promise<ODataEntity[]> {
   if (accountKeys.length === 0) return [];
-  const reg = await requireEntity(conn, REGISTERS.accounting, "Регистр бухгалтерии «Хозрасчётный»");
+  const reg = await requireEntity(conn, REGISTERS.accounting, "Регистр бухгалтерии «Типовой»");
   // Параметр Period — НЕ через $filter, а path-параметром у виртуальной таблицы:
-  // .../AccountingRegister_Хозрасчетный/Balance(Period=datetime'<следующий день>T00:00:00') — сальдо на конец asOf
+  // .../AccountingRegister_Типовой/Balance(Period=datetime'<следующий день>T00:00:00') — сальдо на конец asOf
   // (см. endOfDayBalancePeriod). Без него виртуальная таблица возвращает текущее сальдо.
   const balancePath = asOf ? `${reg}/Balance(Period=${endOfDayBalancePeriod(asOf)})` : `${reg}/Balance`;
   // Через безопасную выборку: сальдо берём ПОЛНОСТЬЮ (иначе дебиторка/остатки
@@ -275,7 +265,7 @@ export function nextDay(ymd: string): string {
  * Параметры — path-параметрами (как Period у Balance), а не через $filter.
  * EndPeriod — начало СЛЕДУЮЩЕГО дня после `to` (а не to 23:59:59), чтобы не терять
  * движения последней секунды дня:
- *   AccountingRegister_Хозрасчетный/BalanceAndTurnovers(StartPeriod=datetime'2026-08-01T00:00:00',EndPeriod=datetime'2026-09-01T00:00:00')
+ *   AccountingRegister_Типовой/BalanceAndTurnovers(StartPeriod=datetime'2026-08-01T00:00:00',EndPeriod=datetime'2026-09-01T00:00:00')
  */
 export function balanceAndTurnoversPath(reg: string, from: string, to: string): string {
   const vt = BALANCE_AND_TURNOVERS;
@@ -324,7 +314,7 @@ export function accountsOrgFilter(accountKeys: readonly string[], orgKey?: strin
 export const ACCOUNT_FILTER_BATCH = 40;
 
 /**
- * Строки «Остатков и оборотов» Хозрасчетного за период по набору счетов (+орг).
+ * Строки «Остатков и оборотов» регистра «Типовой» за период по набору счетов (+орг).
  *
  * Безопасность итога: каждая пачка счетов — через fetchAllForAggregation (громкое
  * переполнение), и суммарное число строк по всем пачкам тоже сверяется с тем же
@@ -338,7 +328,7 @@ export async function turnoversByAccounts(
   orgKey?: string,
 ): Promise<{ rows: ODataEntity[]; meta: ScanMeta }> {
   if (accountKeys.length === 0) return { rows: [], meta: emptyMeta() };
-  const reg = await requireEntity(conn, REGISTERS.accounting, "Регистр бухгалтерии «Хозрасчётный»");
+  const reg = await requireEntity(conn, REGISTERS.accounting, "Регистр бухгалтерии «Типовой»");
   const path = balanceAndTurnoversPath(reg, from, to);
   const cap = conn.behavior.analyticsMaxRows;
   const period = `${from}..${to}`;
@@ -430,7 +420,7 @@ export const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
  * ЗАПИСИ регистра бухгалтерии (не виртуальные таблицы) — то, как их публикует 1С.
  *
  * ⚠ НЕ ПРОВЕРЕНО НА ЖИВОЙ 1С (LIVE-UNVERIFIED). Это ПРЕДПОЛОЖЕНИЕ, а не факт:
- *   - что записи регистра опубликованы как EntitySet «AccountingRegister_Хозрасчетный_RecordType»;
+ *   - что записи регистра опубликованы как EntitySet «AccountingRegister_Типовой_RecordType»;
  *   - что в нём есть поля Recorder / Recorder_Type / Period / AccountDr_Key / AccountCr_Key / Сумма.
  * Юнит-тесты (test/postings.test.ts) ЭМУЛИРУЮТ именно эту ожидаемую структуру и
  * поэтому совместимость с реальной 1С НЕ подтверждают. Реальное представление
@@ -484,7 +474,7 @@ export const REGISTER_RECORDS = {
  * ⚠ НЕ ПРОВЕРЕНО НА ЖИВОЙ 1С (LIVE-UNVERIFIED). Синтаксис
  *     Recorder eq cast(guid'…', 'Document_…')
  * — ПРЕДПОЛОЖЕНИЕ по аналогии с прочими полями составного типа стандартного
- * интерфейса OData 1С (регистратор Хозрасчетного — составного типа). Фейковая 1С
+ * интерфейса OData 1С (регистратор «Типовой» — составного типа). Фейковая 1С
  * в юнит-тестах разбирает ровно этот синтаксис, поэтому тесты его совместимость
  * с реальной 1С НЕ подтверждают.
  *
@@ -520,7 +510,7 @@ const propNames = (e: EntityMeta | undefined): Set<string> =>
  * не нашлось — ошибка с ИМЕНАМИ полей кандидатов (значений в ней нет).
  */
 export async function resolvePostingsSource(conn: Connection): Promise<PostingsSource> {
-  const reg = await requireEntity(conn, REGISTERS.accounting, "Регистр бухгалтерии «Хозрасчётный»");
+  const reg = await requireEntity(conn, REGISTERS.accounting, "Регистр бухгалтерии «Типовой»");
   const meta = await conn.getMetadata();
   const needed = [REGISTER_RECORDS.recorder, ...Object.values(REGISTER_RECORDS.required)];
   const report: string[] = [];
@@ -685,7 +675,7 @@ export function assertPostingRows(
 }
 
 /**
- * Все записи регистра Хозрасчетный по одному регистратору — отбор на стороне 1С.
+ * Все записи регистра Типовой по одному регистратору — отбор на стороне 1С.
  * Через fetchAllForAggregation: полная выборка с громким переполнением
  * (AggregateOverflowError) вместо частичного набора. Никакого «плана Б» с
  * выкачкой всего регистра: ошибка серверного отбора всплывает как есть.
@@ -713,14 +703,14 @@ export async function fetchRegistrarPostings(
 }
 
 /**
- * Счета плана «Хозрасчётный» по Ref_Key — пачками (один запрос на ACCOUNT_FILTER_BATCH
+ * Счета плана «Типовой» по Ref_Key — пачками (один запрос на ACCOUNT_FILTER_BATCH
  * счетов), а не запросом на каждую проводку. Несопоставленный счёт — ошибка.
  */
 export async function accountsByRef(conn: Connection, keys: Iterable<string>): Promise<Map<string, Account>> {
   const unique = [...new Set([...keys].filter((k) => k && k !== EMPTY_GUID))];
   const result = new Map<string, Account>();
   if (unique.length === 0) return result;
-  const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов «Хозрасчётный»");
+  const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов «Типовой»");
   for (let i = 0; i < unique.length; i += ACCOUNT_FILTER_BATCH) {
     const batch = unique.slice(i, i + ACCOUNT_FILTER_BATCH);
     const { rows } = await fetchAll(
@@ -744,7 +734,7 @@ export async function accountsByRef(conn: Connection, keys: Iterable<string>): P
   }
   const missing = unique.filter((k) => !result.has(normGuid(k)));
   if (missing.length > 0) {
-    throw new Error(`Счета не найдены в плане счетов «Хозрасчётный» по Ref_Key: ${missing.join(", ")}.`);
+    throw new Error(`Счета не найдены в плане счетов «Типовой» по Ref_Key: ${missing.join(", ")}.`);
   }
   return result;
 }

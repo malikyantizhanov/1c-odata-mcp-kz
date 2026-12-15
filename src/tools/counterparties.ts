@@ -16,7 +16,6 @@ import {
 } from "../config/mapping.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { kzContactsOf } from "./contact-info-kz.js";
-import { isKazakhstan } from "./write-kz.js";
 import { requireEntity } from "../odata/publication.js";
 import type { Counterparty, DocumentSummary } from "../types/domain.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -28,7 +27,6 @@ function toCounterparty(r: ODataEntity, fields: Record<keyof typeof CF, string> 
     name: String(r[fields.name] ?? ""),
     code: r[fields.code] ? String(r[fields.code]) : undefined,
     inn: r[fields.inn] ? String(r[fields.inn]) : undefined,
-    kpp: r[fields.kpp] ? String(r[fields.kpp]) : undefined,
     fullName: r[fields.fullName] ? String(r[fields.fullName]) : undefined,
     isFolder: typeof r[fields.isFolder] === "boolean" ? (r[fields.isFolder] as boolean) : undefined,
   };
@@ -43,17 +41,17 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
     {
       title: "Поиск контрагента",
       description:
-        "Ищет контрагентов по части названия (наименование и полное наименование) или по БИН/ИИН/ИНН (целиком или " +
+        "Ищет контрагентов по части названия (наименование и полное наименование) или по БИН/ИИН (целиком или " +
         "от 4 цифр). Нет точного вхождения — возвращает похожих с оценкой score (ё/е, кавычки, ТОО/ИП/АО/LLP, " +
         "латиница↔кириллица, опечатки: «Schneider»/«Шнайдер» найдут «Шнейдер Электрик ТОО») — подтвердите выбор у пользователя. " +
         "Ref_Key используйте в get_counterparty, истории взаиморасчётов и write-инструментах. " +
-        "Пример: «найди контрагента Ромашка» или «контрагент с ИНН 7701234567».",
+        "Пример: «найди контрагента Ромашка» или «контрагент с БИН 123456789012».",
       inputSchema: {
         database: databaseField,
         query: z
           .string()
           .default("")
-          .describe("Часть названия или ИНН/БИН/ИИН; пустая строка — список контрагентов"),
+          .describe("Часть названия или БИН/ИИН; пустая строка — список контрагентов"),
         limit: z.number().int().positive().max(100).default(20).describe("Сколько вернуть"),
       },
       outputSchema: truncatedList(counterpartySchema),
@@ -65,9 +63,9 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         const fields = await catalogFields(conn, set);
         const q = query.trim();
         const digits = q.replace(/\s+/g, "");
-        const isInn = /^\d{10,12}$/.test(digits);
-        if (isInn && !fields.inn) throw new InputError("В справочнике не опубликовано поле ИНН/БИН/ИИН.");
-        // Часть БИН/ИИН (от 4 цифр) — подстрокой по налоговому номеру; 10–12 цифр — точно.
+        const isInn = /^\d{12}$/.test(digits);
+        if (isInn && !fields.inn) throw new InputError("В справочнике не опубликовано поле БИН/ИИН.");
+        // Часть БИН/ИИН (от 4 цифр) — подстрокой по налоговому номеру; 12 цифр — точно.
         const byTaxId = fields.inn
           ? isInn
             ? cmp(fields.inn, "eq", odataString(digits))
@@ -78,9 +76,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
           : byTaxId
             ? byTaxId
             : or(contains(fields.name, q), fields.fullName ? contains(fields.fullName, q) : undefined);
-        const select = [fields.ref, fields.name, fields.code, fields.inn, fields.kpp, fields.isFolder].filter(
-          Boolean,
-        );
+        const select = [fields.ref, fields.name, fields.code, fields.inn, fields.isFolder].filter(Boolean);
 
         const { rows, truncated } = await fetchAll(
           conn.client,
@@ -126,7 +122,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
     {
       title: "Карточка контрагента",
       description:
-        "Возвращает полную карточку контрагента по его Ref_Key: реквизиты (ИНН/КПП), " +
+        "Возвращает полную карточку контрагента по его Ref_Key: реквизиты (БИН/ИИН), " +
         "наименования, код. Ref_Key берётся из find_counterparty.",
       inputSchema: {
         database: databaseField,
@@ -142,7 +138,6 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         const entity = await conn.client.getEntity(path);
         const card = toCounterparty(entity, await catalogFields(conn, set));
         // Казахстанская БП: юр. адрес / телефон / email — в регистре КонтактнаяИнформация, не в карточке.
-        if (!(await isKazakhstan(conn))) return ok(card);
         const contacts = await kzContactsOf(conn, String(entity["Ref_Key"] ?? ref));
         return ok(Object.keys(contacts).length ? { ...card, contacts } : card);
       }),

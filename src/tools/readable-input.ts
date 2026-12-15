@@ -1,3 +1,5 @@
+import { KZ_VAT_RATES, vatKey } from "./write-kz.js";
+
 /**
  * Ссылки из читаемого ответа — обратно во вход любого инструмента как есть: объект {guid, name, type?} → guid,
  * КНП {code, name} → код. Интеграция берёт поле из ответа чтения и передаёт его в запись, не выковыривая guid.
@@ -45,5 +47,16 @@ export function unwrapRefs(toolName: string, args: unknown): unknown {
     }
     return changed ? out : args;
   }
-  return unwrap(args, "");
+  const input = unwrap(args, "") as Record<string, unknown>;
+  // Старые клиенты передают «БезНДС» и «НДС0». Принимаем только
+  // эквивалентные ставки из действующей схемы казахстанского счёта.
+  if (toolName === "write.sales.create_invoice" && Array.isArray(input.lines)) {
+    for (const row of input.lines) {
+      const rate = row?.vatRate;
+      if (typeof rate === "string" && /^(?:БезНДС|НДС(?:0|5|10|12|16))$/iu.test(rate)) {
+        row.vatRate = KZ_VAT_RATES.find((candidate) => vatKey(candidate) === vatKey(rate)) ?? rate;
+      }
+    }
+  }
+  return input;
 }

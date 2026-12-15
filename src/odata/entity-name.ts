@@ -94,8 +94,6 @@ export const DOCUMENT_ENTITY_PARAMS: Readonly<Record<string, string>> = {
   "write.document.update_document": "entitySet",
   "write.document.post_document": "entitySet",
   "write.document.update_document_lines": "entitySet",
-  "write.document.add_document_line": "entitySet",
-  "write.document.remove_document_line": "entitySet",
   "write.document.copy_document": "entitySet",
 };
 

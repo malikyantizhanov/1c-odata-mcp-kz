@@ -19,7 +19,6 @@ export const counterpartySchema = z
     name: z.string(),
     code: z.string().optional(),
     inn: z.string().optional(),
-    kpp: z.string().optional(),
     fullName: z.string().optional(),
     isFolder: z.boolean().optional(),
   })
@@ -390,7 +389,7 @@ export const getInventoryResultSchema = z
   })
   .passthrough();
 
-/** Сальдо/обороты ОСВ в рублях (Dr/Cr раздельно, развёрнуто по аналитике). */
+/** Сальдо/обороты ОСВ в тенге (Dr/Cr раздельно, развёрнуто по аналитике). */
 const turnoverSumsSchema = z
   .object({
     openingDebit: z.number(),
@@ -446,7 +445,7 @@ const postingSideSchema = z
   .passthrough()
   .nullable();
 
-/** get_document_postings: проводки одного регистратора из регистра Хозрасчетный. */
+/** get_document_postings: проводки одного регистратора из регистра Типовой. */
 export const getDocumentPostingsResultSchema = z
   .object({
     database: z.string(),
@@ -630,21 +629,6 @@ export const dealHistoryResultSchema = z
   })
   .passthrough();
 
-/** get_taxes_paid: уплаченные налоги/взносы за период. */
-export const taxesPaidResultSchema = z
-  .object({
-    database: z.string(),
-    organization: z.string().optional(),
-    period: z.object({ from: z.string(), to: z.string() }),
-    filters: z.record(z.string(), z.unknown()),
-    groupBy: z.string(),
-    documents: z.number(),
-    total: z.number(),
-    groups: z.array(breakdownGroupSchema),
-    scan: scanSchema,
-  })
-  .passthrough();
-
 /** get_sales_breakdown/get_purchases_breakdown: общий aggregate() в sales.ts. */
 export const salesBreakdownResultSchema = z
   .object({
@@ -671,10 +655,8 @@ export const organizationCardResultSchema = z
     shortName: z.string().optional(),
     legalType: z.string().optional(),
     inn: z.string().optional(),
-    kpp: z.string().optional(),
-    ogrn: z.string().optional(),
     registrationDate: z.string().optional(),
-    okved: z.object({ code: z.string(), name: z.string().optional() }).passthrough().optional(),
+    oked: z.object({ code: z.string(), name: z.string().optional() }).passthrough().optional(),
     taxAuthority: z
       .object({ code: z.string().optional(), name: z.string().optional() })
       .passthrough()

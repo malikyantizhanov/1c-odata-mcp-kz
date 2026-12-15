@@ -535,7 +535,6 @@ it("prefers the current tax registration to history and refuses a contradictory 
     party = f.store.Catalog_Контрагенты![0]!,
     sample = f.store[SNT]![0]!;
   party.ИдентификационныйКодЛичности = "";
-  party.ИНН = "";
   party.НомерНалоговойРегистрацииВСтранеРезидентства = "2".repeat(10);
   expect(data(await f.call(DRAFT, draftArgs)).payload).toMatchObject({
     ПоставщикИдентификатор: "2".repeat(10),
@@ -4764,7 +4763,11 @@ describe("Исправление согласуемой СНТ и повторн
       agreement = id(8302),
       pack = id(8303);
     sample.НомерТС = "";
-    store.Catalog_Контрагенты!.push({ Ref_Key: consignee, Description: "Получатель Б", ИНН: "2".repeat(10) });
+    store.Catalog_Контрагенты!.push({
+      Ref_Key: consignee,
+      Description: "Получатель Б",
+      НомерНалоговойРегистрацииВСтранеРезидентства: "2".repeat(10),
+    });
     store.Catalog_ДоговорыКонтрагентов!.push({
       ...store.Catalog_ДоговорыКонтрагентов![0],
       Ref_Key: agreement,
@@ -5173,7 +5176,11 @@ describe("Реквизиты текущей отгрузки и первички
     const buyer = id(9110),
       pack = id(9111),
       agreement = id(9112);
-    f.store.Catalog_Контрагенты!.push({ Ref_Key: buyer, Description: "Получатель Б", ИНН: "2".repeat(10) });
+    f.store.Catalog_Контрагенты!.push({
+      Ref_Key: buyer,
+      Description: "Получатель Б",
+      НомерНалоговойРегистрацииВСтранеРезидентства: "2".repeat(10),
+    });
     f.store.Catalog_КлассификаторЕдиницИзмерения!.push({ Ref_Key: pack, Code: "778", Description: "упак" });
     f.store.Catalog_ДоговорыКонтрагентов!.push({
       ...f.store.Catalog_ДоговорыКонтрагентов![0],

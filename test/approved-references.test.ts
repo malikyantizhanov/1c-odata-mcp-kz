@@ -1,56 +1,58 @@
 import { expect, it, vi } from "vitest";
 import { completePreview } from "../src/tools/readable-result.js";
 import { readPreviewReferences } from "../src/tools/preview-references.js";
-import {
-  ruStore,
-  fake1C,
-  id,
-  RU_SUPPLIER,
-  RU_BANK_ACC,
-  RU_SUP_CONTRACT,
-  baseStore,
-  BUYER,
-  type Row,
-} from "./support/fake-1c.js";
-const payout = "write.money.create_payout_order";
-const paymentSet = "Document_ПлатежноеПоручение";
+import { fake1C, id, BANK_ACC, baseStore, BUYER, type Row } from "./support/fake-1c.js";
+
+const payout = "write.document.create_document";
+const paymentSet = "Document_ПлатежноеПоручениеИсходящее";
 const supplierBank = id(891);
 const input = {
-  counterpartyRef: RU_SUPPLIER,
-  contractRef: RU_SUP_CONTRACT,
-  counterpartyAccountRef: supplierBank,
-  orgBankAccount: RU_BANK_ACC,
-  amount: 15000,
-  number: "77",
+  entitySet: paymentSet,
   date: "2026-10-08",
-  recipientText: "Поставщик",
-  purposeText: "Назначение",
-  operationKind: "ОплатаПоставщику",
-  vatRate: "БезНДС",
-  priority: 5,
+  fields: {
+    СуммаДокумента: 15000,
+    Контрагент_Key: BUYER,
+    СчетОрганизации_Key: BANK_ACC,
+    СчетКонтрагента_Key: supplierBank,
+  },
 };
-function payment(store = ruStore()) {
-  const cols = ["СчетОрганизации", "СчетКонтрагента"].map((name) => ({
+function payment(store = baseStore()) {
+  store[paymentSet] = [];
+  const cols = ["СчетОрганизации", "СчетКонтрагента", "Контрагент", "Организация"].map((name) => ({
     name,
-    toType: "Catalog_БанковскиеСчета",
+    toType:
+      name === "Контрагент"
+        ? "Catalog_Контрагенты"
+        : name === "Организация"
+          ? "Catalog_Организации"
+          : "Catalog_БанковскиеСчета",
     collection: false,
   }));
-  const f = fake1C({
+  return fake1C({
     store,
     honorSelect: true,
-    entities: { [paymentSet]: { class: "document", properties: [], navigations: cols } },
+    entities: {
+      [paymentSet]: {
+        class: "document",
+        properties: [
+          ...cols.map((c) => ({ name: c.name + "_Key", type: "Edm.Guid" })),
+          { name: "СуммаДокумента", type: "Edm.Decimal" },
+          { name: "Date", type: "Edm.DateTime" },
+        ],
+        navigations: cols,
+      },
+    },
   });
-  return f;
 }
 it.each(["supplier", "supplier-account-number", "own-account-number", "same", "description", "order"])(
   "payout checks what was displayed %s",
   async (mode) => {
-    const store = ruStore();
-    const supplier = store.Catalog_Контрагенты!.find((r) => r.Ref_Key === RU_SUPPLIER)!;
+    const store = baseStore();
+    const supplier = store.Catalog_Контрагенты!.find((r) => r.Ref_Key === BUYER)!;
     supplier.НаименованиеПолное = "SupplierOriginal";
     const account = {
       ...store.Catalog_БанковскиеСчета![0]!,
-      Owner: RU_SUPPLIER,
+      Owner: BUYER,
       Owner_Type: "StandardODATA.Catalog_Контрагенты",
       Ref_Key: supplierBank,
       Description: "Payment account",
@@ -94,14 +96,14 @@ it("payout supplier change through MCP SDK after name cache expires", async () =
   const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
   const { createServer } = await import("../src/mcp/server.js");
   const f = payment();
-  const supplier = f.store.Catalog_Контрагенты!.find((row) => row.Ref_Key === RU_SUPPLIER)!;
+  const supplier = f.store.Catalog_Контрагенты!.find((row) => row.Ref_Key === BUYER)!;
   supplier.НаименованиеПолное = "BeforeSDK";
   f.store.Catalog_БанковскиеСчета!.push({
     ...f.store.Catalog_БанковскиеСчета![0]!,
     Ref_Key: supplierBank,
     Description: "Supplier account",
     НомерСчета: "TEST-02",
-    Owner: RU_SUPPLIER,
+    Owner: BUYER,
     Owner_Type: "StandardODATA.Catalog_Контрагенты",
   });
   const [c, s] = InMemoryTransport.createLinkedPair();
@@ -221,21 +223,21 @@ it.each(["same", "name", "account", "owner", "bin"])(
 it("uses full reads once per preview and rejects inconsistent reads before approval", async () => {
   const f = payment();
   const set = "Catalog_Контрагенты";
-  const supplier = f.store[set]!.find((r) => r.Ref_Key === RU_SUPPLIER)!;
+  const supplier = f.store[set]!.find((r) => r.Ref_Key === BUYER)!;
   supplier.НаименованиеПолное = "Original";
-  const read = () => f.conn.client.getEntity(set + "(guid'" + RU_SUPPLIER + "')?$format=json");
+  const read = () => f.conn.client.getEntity(set + "(guid'" + BUYER + "')?$format=json");
   const calls = vi.mocked(f.conn.client.request);
   const preview = (change: boolean) =>
     completePreview(f.conn, async () => {
       await read();
-      const references = await readPreviewReferences(f.conn, new Map([[set, new Set([RU_SUPPLIER])]]));
+      const references = await readPreviewReferences(f.conn, new Map([[set, new Set([BUYER])]]));
       if (change) {
         supplier.НаименованиеПолное = "Changed";
         await read();
       }
       return {
         content: [],
-        structuredContent: { dryRun: true, name: references.get(set + "/" + RU_SUPPLIER)?.name },
+        structuredContent: { dryRun: true, name: references.get(set + "/" + BUYER)?.name },
       };
     });
   calls.mockClear();

@@ -239,7 +239,7 @@ async function singlePaymentForMonth(conn: Connection, payload: Record<string, u
 async function documentMeta(conn: Connection, entitySet: string): Promise<EntityMeta> {
   if (!(await isKazakhstan(conn))) {
     throw new InputError(
-      "Общая запись документов — для казахстанской базы. В этой базе используйте профильные инструменты write.*.",
+      "Запись доступна для 1С:Бухгалтерии для Казахстана. Проверьте профиль в read.system.capabilities.",
     );
   }
   ensurePublished(await conn.available(), entitySet);
@@ -657,7 +657,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
           tables: plain.tables,
         });
         notes.push(...payrollSumNotes(entitySet, patch, true));
-        return patchLinesOrPreview(conn, entitySet, guid, patch, confirm, undefined, snapshot, notes, [
+        return patchLinesOrPreview(conn, entitySet, guid, patch, confirm, snapshot, notes, [
           "Передайте operationId из этого предпросмотра. Если документ изменится, потребуется новый предпросмотр.",
         ]);
       }),

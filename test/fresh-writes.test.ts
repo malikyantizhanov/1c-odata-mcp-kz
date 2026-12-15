@@ -17,7 +17,25 @@ const document = "Document_СчетНаОплатуПокупателю";
 
 // Оставляем настоящими клиент, разбор HTTP и журнал. Подменяем только транспорт.
 function transport(handler: (path: string, init: RequestInit) => Response | Promise<Response>) {
-  const f = fake1C({ store: { [catalog]: [], [document]: [], ChartOfAccounts_Хозрасчетный: [] } });
+  const f = fake1C({
+    store: { [catalog]: [], [document]: [], ChartOfAccounts_Типовой: [] },
+    entities: {
+      [document]: {
+        properties: [
+          { name: "Date", type: "Edm.DateTime" },
+          { name: "СуммаДокумента", type: "Edm.Decimal" },
+          { name: "Товары", type: "Collection(StandardODATA." + document + "_Товары_RowType)" },
+        ],
+      },
+      [document + "_Товары"]: {
+        properties: [
+          { name: "Содержание", type: "Edm.String" },
+          { name: "Номенклатура", type: "Edm.String" },
+          ...["Цена", "Количество", "Сумма"].map((name) => ({ name, type: "Edm.Decimal" })),
+        ],
+      },
+    },
+  });
   const client = f.conn.client;
   vi.mocked(client.request).mockRestore();
   vi.mocked(Reflect.get(client, "send")).mockRestore();
@@ -595,8 +613,14 @@ describe("PATCH заменяет табличную часть целиком", 
       СчетУчета_Key: randomUUID(),
     })),
   });
-  const remove = "write.document.remove_document_line";
-  const args = { entitySet: document, ref, lineNumber: 2, raw: true };
+  const remove = "write.document.update_document";
+  const args = {
+    entitySet: document,
+    ref,
+    fields: { СуммаДокумента: 18 },
+    tables: { Товары: [{ LineNumber: 1 }, { LineNumber: 3 }] },
+    raw: true,
+  };
 
   it.each(["opaque", "missing", "conflict", "offline"])(
     "MCP останавливает клиента и сохраняет исход %s",
@@ -707,13 +731,21 @@ describe("PATCH заменяет табличную часть целиком", 
       }
       return Response.json(doc);
     });
-    const tool = mode === "add" ? "write.document.add_document_line" : remove;
+    const tool = remove;
     const input =
       mode === "add"
         ? {
             entitySet: document,
             ref,
-            line: { nomenclatureRef: randomUUID(), quantity: 1, price: 10, vatRate: "БезНДС" },
+            fields: { СуммаДокумента: 37 },
+            tables: {
+              Товары: [
+                { LineNumber: 1 },
+                { LineNumber: 2 },
+                { LineNumber: 3 },
+                { Номенклатура: randomUUID(), Количество: 1, Цена: 10, Сумма: 10 },
+              ],
+            },
             raw: true,
           }
         : args;

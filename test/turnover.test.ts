@@ -15,7 +15,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ServerContext } from "../src/context.js";
 import { aggregateAccountTurnover, registerRegisterTools } from "../src/tools/registers.js";
 
-const REG = "AccountingRegister_Хозрасчетный";
+const REG = "AccountingRegister_Типовой";
 const guid = (n: number): string => `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 const ORG = "11111111-2222-3333-4444-555555555555";
 
@@ -258,7 +258,7 @@ describe("aggregateAccountTurnover", () => {
 
 // ─── Инструмент целиком: через MCP-клиент в памяти (валидирует и outputSchema) ───
 
-const CHART = "ChartOfAccounts_Хозрасчетный";
+const CHART = "ChartOfAccounts_Типовой";
 const ORGS = "Catalog_Организации";
 
 function fakeCtx(regRows: Array<Record<string, unknown>>) {

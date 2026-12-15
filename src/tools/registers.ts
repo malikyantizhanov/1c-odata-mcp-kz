@@ -39,7 +39,7 @@ import { fetchAll } from "../odata/pagination.js";
 import { getDocumentMovements } from "../odata/movements.js";
 import type { ODataEntity } from "../types/odata.js";
 
-// Деньги копим в целых копейках (float-сложение тысяч сумм даёт дрейф).
+// Деньги копим в целых тиынах (float-сложение тысяч сумм даёт дрейф).
 const toCents = (v: unknown): number => Math.round(num(v) * 100);
 const fromCents = (c: number): number => Math.round(c) / 100;
 
@@ -60,6 +60,7 @@ async function sumDocuments(
     and(
       orgKey ? cmp(DOC_FIELDS.organization, "eq", odataGuid(orgKey)) : undefined,
       cmp(DOC_FIELDS.posted, "eq", "true"),
+      cmp(DOC_FIELDS.deletionMark, "eq", "false"),
     ) || undefined;
   const perSet: Record<string, number> = {};
   const usedSets: string[] = [];
@@ -85,10 +86,10 @@ async function sumDocuments(
   return { totalCents, perSet, usedSets, meta };
 }
 
-/** Код счёта или префикс: «51», «60», «90.01», «90.01.1», забалансовые «МЦ.04», «001». */
+/** Код счёта или префикс: «1030», «1210», «31», «33». */
 const ACCOUNT_CODE_RE = /^[0-9A-Za-zА-Яа-яЁё]+(\.[0-9A-Za-zА-Яа-яЁё]+)*$/;
 
-/** Сальдо/обороты ОСВ в целых копейках. */
+/** Сальдо/обороты ОСВ в целых тиынах. */
 export interface TurnoverCents {
   openingDr: number;
   openingCr: number;
@@ -120,7 +121,7 @@ const turnoverToRub = (t: TurnoverCents) => ({
  * Сворачивает строки «Остатков и оборотов» в ОСВ: итог и разбивка по субсчетам.
  * Dr и Cr копятся РАЗДЕЛЬНО по строкам (строка = счёт × измерения × субконто) —
  * это развёрнутое сальдо, как в стандартной ОСВ по счёту с аналитикой.
- * Всё в целых копейках — без float-дрейфа.
+ * Всё в целых тиынах — без float-дрейфа.
  */
 export function aggregateAccountTurnover(
   rows: readonly ODataEntity[],
@@ -153,7 +154,7 @@ export function aggregateAccountTurnover(
   const byAccount = accounts
     .filter((a) => per.has(a.key))
     .map((a) => ({ account: a, sums: per.get(a.key)! }));
-  // Контроль: Сн + ОбДт − ОбКт = Ск (в копейках, по сальдо «Дт − Кт»).
+  // Контроль: Сн + ОбДт − ОбКт = Ск (в тиынах, по сальдо «Дт − Кт»).
   const consistent =
     total.openingDr - total.openingCr + total.turnoverDr - total.turnoverCr ===
     total.closingDr - total.closingCr;
@@ -307,7 +308,7 @@ function dimensionsOf(r: ODataEntity, source: PostingsSource, side: "Dr" | "Cr")
 
 /**
  * Сворачивает записи регистра одного регистратора в проводки, итоги и
- * корреспонденции. Деньги — в целых копейках. Итоги и byCorrespondence — только
+ * корреспонденции. Деньги — в целых тиынах. Итоги и byCorrespondence — только
  * по активным записям (неактивные в 1С не влияют на обороты); в postings — все.
  * Сторона с пустым счётом (забалансовые проводки) — null и не идёт в итог стороны.
  */
@@ -471,10 +472,10 @@ export async function getDocumentPostings(conn: Connection, documentEntity: stri
 
   const posted = bool(doc["Posted"]);
   const note =
-    // Причину пустого набора по Posted НЕ выводим: в БП 3.0 бывает Posted=false при
+    // Причину пустого набора по Posted НЕ выводим: в 1С бывает Posted=false при
     // существующих движениях (напр. РегламентнаяОперация закрытия месяца, Состояние=Выполнено).
     rows.length === 0
-      ? "У документа нет записей в регистре Хозрасчетный."
+      ? "У документа нет записей в регистре Типовой."
       : agg.inactiveCount > 0
         ? `Неактивных записей: ${agg.inactiveCount} — показаны в postings (active=false), в итоги не входят.`
         : undefined;
@@ -610,8 +611,8 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
     {
       title: "Дебиторская задолженность",
       description:
-        "Кто и сколько должен компании: сальдо счёта расчётов с покупателями (62; в Казахстане 1210) из регистра " +
-        "бухгалтерии Хозрасчетный, сгруппированное по контрагентам. Дебетовое сальдо = долг клиента, " +
+        "Кто и сколько должен компании: сальдо счёта расчётов с покупателями (1210) из регистра " +
+        "бухгалтерии Типовой, сгруппированное по контрагентам. Дебетовое сальдо = долг клиента, " +
         "кредитовое = полученные авансы (вычитается). Можно ограничить организацией. По умолчанию " +
         "берётся текущее сальдо; параметром asOf=YYYY-MM-DD можно получить дебиторку на конец " +
         "указанной даты (для аудита/исторических отчётов). Возвращает только долг > 0.",
@@ -637,7 +638,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           asOf,
         );
 
-        // Сальдо копим в копейках (целые) — без float-дрейфа на тысячах строк.
+        // Сальдо копим в тиынах (целые) — без float-дрейфа на тысячах строк.
         const byCp = new Map<string, number>();
         for (const r of rows) {
           const cp = String(r["ExtDimension1"] ?? "");
@@ -678,10 +679,10 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
     {
       title: "ОСВ по счёту",
       description:
-        "Оборотно-сальдовая ведомость по бухгалтерскому счёту (регистр бухгалтерии Хозрасчетный, " +
+        "Оборотно-сальдовая ведомость по бухгалтерскому счёту (регистр бухгалтерии Типовой, " +
         "виртуальная таблица «Остатки и обороты») за период: сальдо на начало Дт/Кт, обороты Дт/Кт, " +
         "сальдо на конец Дт/Кт — итогом и по субсчетам. account — код счёта или префикс " +
-        "(«51», «60», «62», «90.01»): берутся все субсчета, код которых начинается с него. " +
+        "(«1030», «1210», «3310», «31»): берутся все субсчета, код которых начинается с него. " +
         "Сальдо развёрнутое по аналитике (измерения и субконто), как в стандартной ОСВ по счёту. " +
         "Можно ограничить организацией. Период — даты YYYY-MM-DD включительно. " +
         "Казахстан (план счетов «Типовой»): 1210 — покупатели и заказчики, 3310 — поставщики, " +
@@ -696,8 +697,8 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           .trim()
           .min(1)
           .max(20)
-          .regex(ACCOUNT_CODE_RE, "Код счёта: цифры/буквы через точку, напр. 51, 60.01, 90.01.1")
-          .describe("Код счёта или префикс субсчетов, напр. 51, 60, 62, 90.01"),
+          .regex(ACCOUNT_CODE_RE, "Код счёта: цифры/буквы через точку, напр. 1030, 1210, 3310")
+          .describe("Код счёта или префикс субсчетов, напр. 1030, 1210, 3310, 31"),
         from: dateField("Дата начала периода"),
         to: dateField("Дата конца периода"),
         offset: reportOffset,
@@ -819,7 +820,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
       title: "Проводки документа",
       description:
         "Бухгалтерские проводки, сформированные одним документом (регистратором), из регистра " +
-        "бухгалтерии Хозрасчетный: Дт/Кт (код, наименование, Ref_Key счёта, субконто), сумма, " +
+        "бухгалтерии Типовой: Дт/Кт (код, наименование, Ref_Key счёта, субконто), сумма, " +
         "количество/валютная сумма, итоги Дт/Кт и свод по корреспонденциям счетов. Подходит для " +
         "любого вида документа (Document_*). Только чтение. documentEntity — имя документа из " +
         "list_entities (class=document), documentRef — его Ref_Key (из search_documents).",
@@ -902,12 +903,11 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
     {
       title: "Остатки товаров",
       description:
-        "Остатки товаров/материалов на складах: сальдо счетов 41/10/43 регистра Хозрасчетный " +
-        "(в Казахстане — 1310/1320/1330/1350 регистра «Типовой»), " +
+        "Остатки товаров/материалов на складах: сальдо счетов 1310/1320/1330/1350 регистра «Типовой», " +
         "сгруппированное по номенклатуре. Возвращает количество и сумму остатка. Можно ограничить " +
         "организацией. По умолчанию — текущие остатки; параметром asOf=YYYY-MM-DD можно получить " +
         "остатки на конец указанной даты (для инвентаризации/аудита). " +
-        "(В БП 3.0 учёт ведётся на счетах бухучёта, а не в отдельном регистре остатков.)",
+        "Источник — регистр бухгалтерии «Типовой».",
       inputSchema: {
         database: databaseField,
         organization: organizationField,
@@ -930,7 +930,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           asOf,
         );
 
-        // Сумма — в копейках (целые), количество — float (округляем до 3 знаков).
+        // Сумма — в тиынах (целые), количество — float (округляем до 3 знаков).
         const byItem = new Map<string, { qty: number; cents: number }>();
         for (const r of rows) {
           const item = String(r["ExtDimension1"] ?? "");

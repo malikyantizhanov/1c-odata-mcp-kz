@@ -157,6 +157,7 @@ describe("ЭСФ, цены, банк", () => {
       ...conn,
       getMetadata: async () => ({
         entities: new Map([
+          ["ChartOfAccounts_Типовой", { properties: [] }],
           [journal, fields("СчетФактура", "СчетФактура_Type")],
           [sf, fields("ДокументОснование", "ДокументОснование_Type", "ДокументыОснования")],
           [receipt, fields("Posted")],
@@ -219,7 +220,8 @@ describe("ЭСФ, цены, банк", () => {
   it("банк Казахстана входит в документы движения денег", () => {
     expect(DOCUMENTS.bankIn).toContain("Document_ПлатежноеПоручениеВходящее");
     expect(DOCUMENTS.bankOut).toContain("Document_ПлатежноеПоручениеИсходящее");
-    expect(DOCUMENTS.bankIn[0]).toBe("Document_ПоступлениеНаРасчетныйСчет");
+    expect(DOCUMENTS.bankIn).toContain("Document_ПлатежныйОрдерПоступлениеДенежныхСредств");
+    expect(DOCUMENTS.bankOut).toContain("Document_ПлатежныйОрдерСписаниеДенежныхСредств");
   });
 });
 

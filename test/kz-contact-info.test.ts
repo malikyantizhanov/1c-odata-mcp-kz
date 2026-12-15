@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор structuredContent в тестах */
 import { describe, expect, it, vi } from "vitest";
 import { ODataError } from "../src/odata/errors.js";
-import { BUYER, RU_BUYER, baseStore, fake1C, id, ruStore } from "./support/fake-1c.js";
+import { BUYER, baseStore, fake1C, id } from "./support/fake-1c.js";
 
 /**
  * Юр. адрес / телефон / email контрагента в казахстанской БП (прод 26.11.2026, база Business Education: правка адреса
@@ -230,62 +230,19 @@ describe("юр. адрес контрагента в казахстанской 
     expect(card["contacts"]).toEqual({ address: ADDR });
   });
 
-  it("сохраняет прочие дополнительные реквизиты и проверяет версию исходной карточки", async () => {
-    const store = ruStore();
-    const set = "Catalog_Контрагенты";
-    const card = store[set]!.find((row) => row.Ref_Key === RU_BUYER)!;
-    const prop = id(714);
-    store.ChartOfCharacteristicTypes_ДополнительныеРеквизитыИСведения = [
-      { Ref_Key: prop, Description: "ОГРН" },
-    ];
+  it("изменение КБЕ оставляет прочие реквизиты контрагента нетронутыми", async () => {
+    const store = kzStore();
+    const card = store.Catalog_Контрагенты![0]!;
     const other = { Свойство_Key: id(712), Значение: "other", LineNumber: 1 };
-    card.ДополнительныеРеквизиты = [other, { Свойство_Key: prop, Значение: "old", LineNumber: 2 }];
-    card.DataVersion = "AAAAAAAAAAA=";
+    card.ДополнительныеРеквизиты = [other];
     const f = fake1C({ store });
-    const http = vi.mocked(f.conn.client.request);
-    const perform = http.getMockImplementation()!;
-    http.mockImplementation(async (...args) => {
-      const result = await perform(...args);
-      if (args[0].includes("ChartOfCharacteristicTypes_")) card.DataVersion = "AAAAAAAAAAE=";
-      return result;
-    });
     const result = await f.call("write.counterparty.update_counterparty", {
-      ref: RU_BUYER,
-      ogrn: "new",
+      ref: BUYER,
+      kbe: "17",
       confirm: true,
     });
-    expect(result.isError).toBe(true);
-    expect(result.structuredContent?.outcome).toBe("applied_with_conflict");
-    expect(f.patches[0]!.body.ДополнительныеРеквизиты).toEqual([
-      other,
-      { Свойство_Key: prop, Значение: "new", LineNumber: 2 },
-    ]);
-  });
-
-  it("российская база: контакты — по-прежнему в табличную часть карточки", async () => {
-    const store = ruStore();
-    store[KIND_SET] = [
-      {
-        Ref_Key: id(710),
-        Description: "Контрагенты",
-        IsFolder: true,
-        Parent_Key: id(0),
-        DeletionMark: false,
-      },
-      {
-        Ref_Key: id(711),
-        Description: "Юридический адрес",
-        Тип: "Адрес",
-        IsFolder: false,
-        Parent_Key: id(710),
-        DeletionMark: false,
-      },
-    ];
-    const f = fake1C({ store });
-    const plan = sc(await f.call("write.counterparty.update_counterparty", { ref: RU_BUYER, address: ADDR }));
-    expect(plan["fields"]["КонтактнаяИнформация"]).toEqual([
-      { Тип: "Адрес", Вид_Key: id(711), Представление: ADDR, LineNumber: 1 },
-    ]);
-    expect(plan).not.toHaveProperty("contactInfo");
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    expect(f.patches[0]!.body).toEqual({ КБЕ: "17" });
+    expect(card.ДополнительныеРеквизиты).toEqual([other]);
   });
 });

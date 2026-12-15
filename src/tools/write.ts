@@ -21,14 +21,8 @@ import { ok, fail, guard, databaseField, organizationField, shortList } from "./
 import { CATALOGS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
 import { ensurePublished, requireEntity } from "../odata/publication.js";
-import { accountsByCode, nomenclatureAccounts, type NomAccounts } from "../odata/accounting.js";
 import { KZ_FLOW_BY_SET, kzFlowPostingWarnings } from "./kz-flow.js";
-import {
-  contactKindsForCounterparties,
-  resolveBankByBik,
-  resolveAdditionalProperty,
-  type ContactKinds,
-} from "../odata/refdata.js";
+import { resolveBankByBik } from "../odata/refdata.js";
 import {
   contractActiveOn,
   contractOption,
@@ -62,7 +56,6 @@ import { entityTag, receiptFingerprint } from "./import-state.js";
 import { InputError } from "../errors.js";
 import { kzContactApply, kzContactPlan, kzContactPreview, type KzContactInput } from "./contact-info-kz.js";
 import {
-  isKazakhstan,
   KZ_DOCUMENTS,
   kzCounterpartyPayload,
   kzPostingWarnings,
@@ -81,8 +74,6 @@ import { findDocumentByNumber } from "./print.js";
 import { notWritableMessage } from "../write-status.js";
 import { docDate, kzNow } from "../odata/kz-time.js";
 
-/** Тип ссылки на номенклатуру в табличной части (полиморфная ссылка 1С). */
-const NOMENCLATURE_TYPE = "StandardODATA.Catalog_Номенклатура";
 const COUNTERPARTY_TYPE = "StandardODATA.Catalog_Контрагенты";
 const ORGANIZATION_TYPE = "StandardODATA.Catalog_Организации";
 /** Платёжки, которые 1С (KZ) проводит только с «Оплачено» — для подсказки post_document. */
@@ -91,76 +82,8 @@ const PAYMENT_ORDER_SETS = new Set([
   "Document_ПлатежноеПоручениеВходящее",
 ]);
 
-/** Строит строки табличной части «КонтактнаяИнформация» из телефона/email/адреса. */
-function buildContactRows(
-  kinds: ContactKinds,
-  data: { phone?: string | undefined; email?: string | undefined; address?: string | undefined },
-): Array<Record<string, unknown>> {
-  const rows: Array<Record<string, unknown>> = [];
-  if (data.phone && kinds.phone)
-    rows.push({
-      Тип: kinds.phone.тип,
-      Вид_Key: kinds.phone.key,
-      Представление: data.phone,
-      НомерТелефона: data.phone,
-    });
-  if (data.email && kinds.email)
-    rows.push({
-      Тип: kinds.email.тип,
-      Вид_Key: kinds.email.key,
-      Представление: data.email,
-      АдресЭП: data.email,
-    });
-  if (data.address && kinds.address)
-    rows.push({ Тип: kinds.address.тип, Вид_Key: kinds.address.key, Представление: data.address });
-  return rows.map((r, i) => ({ LineNumber: i + 1, ...r }));
-}
-
-/** Дополнительные поля карточки контрагента: контактная информация + ОГРН (доп.реквизит). */
-async function counterpartyExtras(
-  conn: Connection,
-  data: {
-    phone?: string | undefined;
-    email?: string | undefined;
-    address?: string | undefined;
-    ogrn?: string | undefined;
-  },
-): Promise<{ fields: Record<string, unknown>; notes: string[] }> {
-  const fields: Record<string, unknown> = {};
-  const notes: string[] = [];
-  if (data.phone || data.email || data.address) {
-    const kinds = await contactKindsForCounterparties(conn);
-    const rows = buildContactRows(kinds, data);
-    if (rows.length) fields["КонтактнаяИнформация"] = rows;
-    if (data.phone && !kinds.phone) notes.push("Вид «Телефон» не найден — телефон не записан.");
-    if (data.email && !kinds.email) notes.push("Вид «Email» не найден — email не записан.");
-    if (data.address && !kinds.address) notes.push("Вид «Адрес» не найден — адрес не записан.");
-  }
-  if (data.ogrn) {
-    const prop = await resolveAdditionalProperty(conn, "ОГРН");
-    if (prop)
-      fields["ДополнительныеРеквизиты"] = [{ LineNumber: 1, Свойство_Key: prop, Значение: data.ogrn }];
-    else
-      notes.push(
-        "ОГРН не записан: в этой базе нет дополнительного реквизита «ОГРН» для контрагентов. Заведите его в 1С (Администрирование → Дополнительные реквизиты), либо вносите ОГРН вручную.",
-      );
-  }
-  return { fields, notes };
-}
-
 /** Виды договоров (Enum_ВидыДоговоровКонтрагентов). */
 const CONTRACT_KINDS = ["СПокупателем", "СПоставщиком", "Прочее", "СКомиссионером", "СКомитентом"] as const;
-
-/** Ставки НДС (Enum_СтавкиНДС), подмножество ходовых. */
-const RU_VAT_RATES = ["БезНДС", "НДС0", "НДС5", "НДС7", "НДС10", "НДС20", "НДС22"] as const;
-/** Российские ставки — значения перечисления; казахстанские — наименования справочника «Ставки НДС». */
-const VAT_RATES = [...RU_VAT_RATES, ...KZ_VAT_RATES] as const;
-
-/** Ставка для российской базы: казахстанская («16%») сюда не подходит — говорим об этом, а не шлём в 1С. */
-function ruVatRate(rate: string): string {
-  if ((RU_VAT_RATES as readonly string[]).includes(rate)) return rate;
-  throw new InputError(`Ставка «${rate}» — для казахстанской базы. В этой базе: ${RU_VAT_RATES.join(", ")}.`);
-}
 
 /**
  * Дата → формат 1С Edm.DateTime ('YYYY-MM-DDTHH:mm:ss', без зоны).
@@ -179,26 +102,6 @@ export async function resolveOrg(
 ): Promise<{ key: string; name: string }> {
   const o = await resolveOrgOrDefault(conn, organization);
   return { key: o.ref, name: o.name };
-}
-
-/** Резолвит склад по названию; если не задан и склад один — берёт его; иначе undefined. */
-async function resolveWarehouse(conn: Connection, name: string | undefined): Promise<string | undefined> {
-  const set = resolveEntity(CATALOGS.warehouses, await conn.available());
-  if (!set) return undefined;
-  if (name) {
-    const { rows } = await fetchAll(
-      conn.client,
-      set,
-      { filter: contains("Description", name), select: ["Ref_Key", "Description"] },
-      5,
-      5,
-    );
-    const first = rows[0];
-    if (!first) throw new InputError(`Склад "${name}" не найден (см. list_entities / справочник Склады).`);
-    return String(first["Ref_Key"]);
-  }
-  const { rows } = await fetchAll(conn.client, set, { select: ["Ref_Key"] }, 2, 2);
-  return rows.length === 1 ? String((rows[0] as ODataEntity)["Ref_Key"]) : undefined;
 }
 
 /**
@@ -290,346 +193,13 @@ export async function folderRefOf(
     : (await resolveFolder(conn, entitySet, folder)).ref;
 }
 
-export interface GoodsLine {
-  nomenclatureRef: string;
-  quantity: number;
-  price: number;
-  vatRate: string;
-  /** Содержание строки — печатается в счёте/УПД (для услуг обязательно по смыслу). */
-  content?: string | undefined;
-  /** Счёт доходов: код плана счетов («90.01.2») или готовый Ref_Key. */
-  incomeAccount?: string | undefined;
-  /** Счёт расходов/себестоимости: код («90.02.2») или Ref_Key. */
-  expenseAccount?: string | undefined;
-  /** Исходная строка документа (при правке существующего) — чтобы не терять её поля. */
-  source?: Record<string, unknown> | undefined;
-}
-type LineAccountsFor = (line: GoodsLine) => Record<string, string>;
-
-/** Счета в строке не заполняются (счёт поставщика, счёт покупателю — проводок нет). */
-const noAccounts: LineAccountsFor = () => ({});
-
-/** Округление денег до копеек — суммы складываем только через него. */
 const roundMoney = (n: number): number => Math.round(n * 100) / 100;
-const lineSum = (l: GoodsLine): number => roundMoney(l.quantity * l.price);
-const rowsTotal = (rows: Array<Record<string, unknown>>): number =>
-  Math.round(rows.reduce((s, r) => s + (r["Сумма"] as number), 0) * 100) / 100;
-
-/**
- * Поля исходной строки, которые НЕ переносим: считаем заново (иначе после смены
- * количества/цены останется старая сумма НДС) либо это служебная ссылка.
- */
-const NOT_CARRIED_ROW_FIELDS = ["LineNumber", "Сумма", "СуммаНДС", "СуммаСНДС", "Ref_Key"] as const;
-
-/**
- * Слагаемые суммы НДС строки не изменились — значит прежняя сумма налога верна.
- * Пересчитать её мы не можем: формула зависит от СуммаВключаетНДС документа и
- * процента ставки, и угадывать тут нельзя. Но и терять нельзя — иначе у документа
- * с НДС строка уезжает в 1С с нулевым налогом.
- */
-function vatInputsUnchanged(l: GoodsLine): boolean {
-  const s = l.source;
-  if (!s) return false;
-  return (
-    Number(s["Количество"]) === l.quantity &&
-    Number(s["Цена"]) === l.price &&
-    String(s["СтавкаНДС"] ?? "БезНДС") === l.vatRate &&
-    // Сумму строки мы считаем как количество×цену. Если в исходной строке она была
-    // другой (ручная скидка в 1С), то и прежний налог посчитан не от нашей суммы.
-    Number(s["Сумма"]) === lineSum(l)
-  );
-}
-
-/**
- * Прочие поля исходной строки (номенклатурная группа, ГТД, страна происхождения,
- * субконто) — переносим как есть: мы ими не управляем, но терять их нельзя.
- * СуммаНДС переносится только при неизменных количестве/цене/ставке.
- */
-export function carriedRowFields(l: GoodsLine): Record<string, unknown> {
-  if (!l.source) return {};
-  const out: Record<string, unknown> = { ...l.source };
-  for (const f of NOT_CARRIED_ROW_FIELDS) delete out[f];
-  if (vatInputsUnchanged(l)) out["СуммаНДС"] = l.source["СуммаНДС"];
-  return out;
-}
-
-/** Строки табличной части «Товары»/«Услуги» для поступления/реализации (Номенклатура_Key + счета). */
-export function buildGoodsRows(
-  lines: GoodsLine[],
-  lineAccountsFor: LineAccountsFor,
-): Array<Record<string, unknown>> {
-  return lines.map((l, i) =>
-    clean({
-      ...carriedRowFields(l),
-      LineNumber: i + 1,
-      Номенклатура_Key: l.nomenclatureRef,
-      // Только когда задано: иначе затёрли бы содержание, перенесённое из исходной строки.
-      ...(l.content === undefined ? {} : { Содержание: l.content }),
-      Количество: l.quantity,
-      Цена: l.price,
-      Сумма: lineSum(l),
-      СтавкаНДС: ruVatRate(l.vatRate),
-      ...lineAccountsFor(l),
-    }),
-  );
-}
-
-/** Строки «Товары» для счёта покупателю (полиморфная ссылка Номенклатура+_Type). */
-export function buildInvoiceRows(lines: GoodsLine[]): Array<Record<string, unknown>> {
-  return lines.map((l, i) =>
-    clean({
-      ...carriedRowFields(l),
-      LineNumber: i + 1,
-      Номенклатура: l.nomenclatureRef,
-      Номенклатура_Type: NOMENCLATURE_TYPE,
-      // Только когда задано: иначе затёрли бы содержание, перенесённое из исходной строки.
-      ...(l.content === undefined ? {} : { Содержание: l.content }),
-      Количество: l.quantity,
-      Цена: l.price,
-      Сумма: lineSum(l),
-      СтавкаНДС: ruVatRate(l.vatRate),
-    }),
-  );
-}
-
-/** Строит и создаёт/предпросматривает товарный документ (поступление/реализация). */
-async function createGoodsDoc(
-  conn: Connection,
-  entitySet: string,
-  p: {
-    orgKey: string;
-    counterpartyRef: string;
-    contractRef?: string | undefined;
-    warehouseKey?: string | undefined;
-    date?: string | undefined;
-    sumIncludesVat: boolean;
-    lines: GoodsLine[];
-    settlement?: string | undefined; // СчетУчетаРасчетовСКонтрагентом_Key (шапка)
-    bankAccountKey?: string | undefined; // БанковскийСчетОрганизации_Key (есть у реализации)
-    lineAccountsFor: LineAccountsFor; // счета строки
-  },
-  confirm: boolean,
-) {
-  const rows = buildGoodsRows(p.lines, p.lineAccountsFor);
-  const payload = clean({
-    Date: docDate(p.date),
-    Posted: false,
-    Организация_Key: p.orgKey,
-    Контрагент_Key: p.counterpartyRef,
-    ДоговорКонтрагента_Key: p.contractRef,
-    Склад_Key: p.warehouseKey,
-    СчетУчетаРасчетовСКонтрагентом_Key: p.settlement,
-    БанковскийСчетОрганизации_Key: p.bankAccountKey,
-    СуммаВключаетНДС: p.sumIncludesVat,
-    СуммаДокумента: rowsTotal(rows),
-    Товары: rows,
-  });
-  return createOrPreview(conn, entitySet, payload, confirm);
-}
-
-/** Первый найденный Ref среди кодов-кандидатов. */
-function pickAccount(map: Map<string, string>, ...codes: string[]): string | undefined {
-  for (const c of codes) {
-    const r = map.get(c);
-    if (r) return r;
-  }
-  return undefined;
-}
-
-/**
- * Резолвит счета учёта по каждой номенклатуре: сперва из регистра «Счета учёта
- * номенклатуры», недостающее добивает дефолтами по кодам плана счетов.
- */
-async function resolveLineAccounts(
-  conn: Connection,
-  orgKey: string,
-  nomRefs: string[],
-  defaults: NomAccounts,
-): Promise<Map<string, NomAccounts>> {
-  const map = new Map<string, NomAccounts>();
-  for (const ref of new Set(nomRefs)) {
-    const reg = await nomenclatureAccounts(conn, orgKey, ref);
-    map.set(ref, {
-      goods: reg?.goods ?? defaults.goods,
-      incomingVat: reg?.incomingVat ?? defaults.incomingVat,
-      outgoingVat: reg?.outgoingVat ?? defaults.outgoingVat,
-      income: reg?.income ?? defaults.income,
-      expense: reg?.expense ?? defaults.expense,
-    });
-  }
-  return map;
-}
-
-/**
- * Делит заданные пользователем счета на готовые ссылки (GUID — берём как есть,
- * нормализуя фигурные скобки) и коды плана счетов, которые надо найти в базе.
- * Ключ карты и элементы codes — исходное значение после trim.
- */
-export function splitAccountRefs(values: Array<string | undefined>): {
-  refs: Map<string, string>;
-  codes: string[];
-} {
-  const refs = new Map<string, string>();
-  const codes = new Set<string>();
-  for (const v of values) {
-    const t = v?.trim();
-    if (!t) continue;
-    if (GUID_RE.test(t)) refs.set(t, t.replace(/[{}]/g, ""));
-    else codes.add(t);
-  }
-  return { refs, codes: [...codes] };
-}
-
-/**
- * Резолвит заданные пользователем счета: код плана счетов («90.01.2») → Ref_Key,
- * готовый GUID — как есть. Все коды одним запросом; ключ карты — исходная строка
- * после trim. Неизвестный код — ошибка, чтобы не записать документ «мимо» счёта.
- */
-async function resolveAccountOverrides(
-  conn: Connection,
-  values: Array<string | undefined>,
-): Promise<Map<string, string>> {
-  const { refs, codes } = splitAccountRefs(values);
-  if (codes.length === 0) return refs;
-  const found = await accountsByCode(conn, codes);
-  for (const c of codes) {
-    const ref = found.get(c);
-    if (!ref)
-      throw new InputError(
-        `Счёт «${c}» не найден в плане счетов «Хозрасчётный». Укажите код точно как в 1С (напр. 90.01.2) или Ref_Key счёта.`,
-      );
-    refs.set(c, ref);
-  }
-  return refs;
-}
-
-/** Счета учёта, заданные на уровне документа (применяются ко всем строкам). */
-interface DocAccounts {
-  income?: string | undefined;
-  expense?: string | undefined;
-}
-
-/**
- * Готовит счета учёта для товарного документа: счёт расчётов (шапка) и функцию
- * счетов строки по номенклатуре. kind различает поступление (Дт 41 Кт 60) и
- * реализацию (Дт 62 Кт 90, Дт 90 Кт 41). Приоритет счетов доходов/расходов:
- * строка → документ → регистр «Счета учёта номенклатуры» → коды по умолчанию.
- */
-async function goodsAccounts(
-  conn: Connection,
-  orgKey: string,
-  lines: GoodsLine[],
-  kind: "purchase" | "shipment" | "service",
-  docAccounts?: DocAccounts,
-): Promise<{ settlement?: string | undefined; lineAccountsFor: LineAccountsFor }> {
-  const nomRefs = lines.map((l) => l.nomenclatureRef);
-  if (kind === "purchase") {
-    const codes = await accountsByCode(conn, ["41.01", "41", "60.01", "60", "19.03", "19"]);
-    const defaults: NomAccounts = {
-      goods: pickAccount(codes, "41.01", "41"),
-      incomingVat: pickAccount(codes, "19.03", "19"),
-    };
-    const accMap = await resolveLineAccounts(conn, orgKey, nomRefs, defaults);
-    return {
-      settlement: pickAccount(codes, "60.01", "60"),
-      lineAccountsFor: (l) => {
-        const a = accMap.get(l.nomenclatureRef);
-        return clean({
-          СчетУчета_Key: a?.goods,
-          ...(l.vatRate !== "БезНДС" ? { СчетУчетаНДС_Key: a?.incomingVat } : {}),
-        }) as Record<string, string>;
-      },
-    };
-  }
-  // shipment (товары) и service (услуги) — продажа: Дт 62 Кт 90, у товаров ещё Дт 90 Кт 41.
-  const codes = await accountsByCode(conn, [
-    "41.01",
-    "41",
-    "62.01",
-    "62",
-    "90.01.1",
-    "90.01",
-    "90.02.1",
-    "90.02",
-    "90.03",
-  ]);
-  const defaults: NomAccounts = {
-    goods: pickAccount(codes, "41.01", "41"),
-    income: pickAccount(codes, "90.01.1", "90.01"),
-    expense: pickAccount(codes, "90.02.1", "90.02"),
-    outgoingVat: pickAccount(codes, "90.03"),
-  };
-  const accMap = await resolveLineAccounts(conn, orgKey, nomRefs, defaults);
-  // Переопределения (коды/GUID) резолвим одним запросом на весь документ.
-  const overrides = await resolveAccountOverrides(conn, [
-    docAccounts?.income,
-    docAccounts?.expense,
-    ...lines.flatMap((l) => [l.incomeAccount, l.expenseAccount]),
-  ]);
-  const ref = (v: string | undefined): string | undefined => overrides.get(v?.trim() ?? "");
-  const docIncome = ref(docAccounts?.income);
-  const docExpense = ref(docAccounts?.expense);
-  return {
-    settlement: pickAccount(codes, "62.01", "62"),
-    lineAccountsFor: (l) => {
-      const a = accMap.get(l.nomenclatureRef);
-      const vatField = l.vatRate !== "БезНДС" ? { СчетУчетаНДСПоРеализации_Key: a?.outgoingVat } : {};
-      // Услуги — без счёта учёта 41 (нет склада); товары — со счётом учёта.
-      const goods = kind === "service" ? {} : { СчетУчета_Key: a?.goods };
-      return clean({
-        ...goods,
-        СчетДоходов_Key: ref(l.incomeAccount) ?? docIncome ?? a?.income,
-        СчетРасходов_Key: ref(l.expenseAccount) ?? docExpense ?? a?.expense,
-        ...vatField,
-      }) as Record<string, string>;
-    },
-  };
-}
-
-/**
- * Счёт учёта товаров (41.01) на строку — для складских документов без расчётов
- * с контрагентом (перемещение/оприходование/списание/инвентаризация).
- */
-async function goodsOnlyAccounts(
-  conn: Connection,
-  orgKey: string,
-  lines: GoodsLine[],
-): Promise<(nomRef: string) => Record<string, string>> {
-  const codes = await accountsByCode(conn, ["41.01", "41"]);
-  const defaults: NomAccounts = { goods: pickAccount(codes, "41.01", "41") };
-  const accMap = await resolveLineAccounts(
-    conn,
-    orgKey,
-    lines.map((l) => l.nomenclatureRef),
-    defaults,
-  );
-  return (nomRef) => clean({ СчетУчета_Key: accMap.get(nomRef)?.goods }) as Record<string, string>;
-}
-
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 /** Непустая ссылка строкой; пустой GUID и пустая строка → undefined. */
 const refOrUndefined = (v: unknown): string | undefined => {
   const s = typeof v === "string" ? v.replace(/[{}']/g, "") : "";
   return s && s !== EMPTY_GUID ? s : undefined;
 };
-
-/**
- * Разбирает строку ТЧ документа в GoodsLine, сохраняя исходную строку в source:
- * при пересборке ТЧ (add/remove/update_document_lines) содержание, счета и прочие
- * поля строки должны пережить правку, а не обнулиться.
- */
-export function lineFromRow(r: Record<string, unknown>): GoodsLine {
-  return {
-    nomenclatureRef: String(r["Номенклатура_Key"] ?? r["Номенклатура"] ?? ""),
-    quantity: Number(r["Количество"] ?? 0),
-    price: Number(r["Цена"] ?? 0),
-    vatRate: String(r["СтавкаНДС"] ?? "БезНДС"),
-    content: (r["Содержание"] as string) || undefined,
-    incomeAccount: refOrUndefined(r["СчетДоходов_Key"]),
-    expenseAccount: refOrUndefined(r["СчетРасходов_Key"]),
-    source: r,
-  };
-}
 
 /** Табличная часть документа, в которой лежат позиции. */
 export type Section = "Товары" | "Услуги";
@@ -642,11 +212,10 @@ export type Section = "Товары" | "Услуги";
  */
 export function pickSection(
   doc: { goods?: unknown[] | undefined; services?: unknown[] | undefined },
-  hints: { servicesAct: boolean; operationKind?: unknown },
+  hints: { operationKind?: unknown },
 ): Section {
   if (doc.services?.length) return "Услуги";
   if (doc.goods?.length) return "Товары";
-  if (hints.servicesAct) return "Услуги";
   return hints.operationKind === "Услуги" ? "Услуги" : "Товары";
 }
 
@@ -667,21 +236,15 @@ export function rowsSum(rows: Array<Record<string, unknown>>): number {
   return roundMoney(rows.reduce((s, r) => s + Number(r["Сумма"] ?? 0), 0));
 }
 
-/**
- * Читает документ: организация, проведён ли, заполненная ТЧ и её строки.
- * otherTotal — сумма ВТОРОЙ табличной части: её мы не трогаем, но в
- * СуммаДокумента она входит (у реализации бывают заполнены и «Товары», и «Услуги»).
- */
+/** Читает исходную версию документа и строки для точечной правки аналитики. */
 async function getDocInfo(
   conn: Connection,
   entitySet: string,
   guid: string,
 ): Promise<{
-  orgKey: string;
   posted: boolean;
   snapshot: ODataEntity;
   section: Section;
-  otherTotal: number;
   counterparty?: string | undefined;
   rawRows: Array<Record<string, unknown>>;
 }> {
@@ -692,16 +255,13 @@ async function getDocInfo(
       services: doc["Услуги"] as unknown[] | undefined,
     },
     {
-      servicesAct: (DOCUMENTS.servicesAct as readonly string[]).includes(entitySet),
       operationKind: doc["ВидОперации"],
     },
   );
   return {
-    orgKey: String(doc["Организация_Key"] ?? ""),
     posted: doc["Posted"] === true,
     snapshot: doc,
     section,
-    otherTotal: rowsSum(sectionRows(doc, otherSection(section))),
     counterparty: refOrUndefined(doc["Контрагент_Key"]),
     rawRows: sectionRows(doc, section),
   };
@@ -807,91 +367,6 @@ export function totalFromRows(rows: Array<Record<string, unknown>>): number | un
   return Math.round(sum * 100) / 100;
 }
 
-/** Читает документ-основание счёта-фактуры: организация, контрагент, договор, суммы, НДС. */
-async function invoiceBasis(
-  conn: Connection,
-  entitySet: string,
-  ref: string,
-): Promise<{ org: string; counterparty: string; contract?: string; total: number; vat: number }> {
-  const guid = ref.replace(/[{}']/g, "");
-  const doc = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
-  // НДС собираем по ОБЕИМ табличным частям: акт услуг (create_act) живёт в
-  // «Услугах», и чтение одних «Товаров» давало счёт-фактуру с нулевым НДС.
-  const rows = [...sectionRows(doc, "Товары"), ...sectionRows(doc, "Услуги")];
-  const vat = Math.round(rows.reduce((s, r) => s + Number(r["СуммаНДС"] ?? 0), 0) * 100) / 100;
-  return {
-    org: String(doc["Организация_Key"] ?? ""),
-    counterparty: String(doc["Контрагент_Key"] ?? doc["Контрагент"] ?? ""),
-    contract: (doc["ДоговорКонтрагента_Key"] as string) || undefined,
-    total: Number(doc["СуммаДокумента"] ?? 0),
-    vat,
-  };
-}
-
-/**
- * Собирает строки табличной части под тип документа (счёт/поступление/реализация/акт).
- * section — куда пойдут строки: для «Услуг» счёт учёта 41 не ставится (склада нет).
- */
-async function buildSectionRows(
-  conn: Connection,
-  entitySet: string,
-  orgKey: string,
-  lines: GoodsLine[],
-  section: Section,
-  kept: ODataEntity[] = [],
-): Promise<{ rows: Array<Record<string, unknown>>; total: number } | undefined> {
-  // Сохранённые строки не пересчитываем. В них могут быть ручные скидки, НДС и свои счета.
-  const finish = (added: ODataEntity[]) => {
-    const rows = [...kept, ...added].map(rawRowForPatch);
-    return { rows, total: rowsSum(rows) };
-  };
-  const inList = (arr: readonly string[]): boolean => arr.includes(entitySet);
-  if (inList(DOCUMENTS.customerInvoice)) {
-    const rows = buildInvoiceRows(lines);
-    return finish(rows);
-  }
-  if (inList(DOCUMENTS.servicesAct)) {
-    if (!lines.length) return finish([]);
-    const { lineAccountsFor } = await goodsAccounts(conn, orgKey, lines, "service");
-    const rows = buildGoodsRows(lines, lineAccountsFor);
-    return finish(rows);
-  }
-  // Реализация/поступление и возвраты: возврат покупателя считается как реализация
-  // (Дт 90/62), возврат поставщику — как поступление (Дт 41/19).
-  if (
-    inList(DOCUMENTS.purchases) ||
-    inList(DOCUMENTS.sales) ||
-    inList(DOCUMENTS.returnFromCustomer) ||
-    inList(DOCUMENTS.returnToSupplier)
-  ) {
-    const sale = inList(DOCUMENTS.sales) || inList(DOCUMENTS.returnFromCustomer);
-    const kind = sale ? (section === "Услуги" ? "service" : "shipment") : "purchase";
-    if (!lines.length) return finish([]);
-    const { lineAccountsFor } = await goodsAccounts(conn, orgKey, lines, kind);
-    const rows = buildGoodsRows(lines, lineAccountsFor);
-    return finish(rows);
-  }
-  if (inList(DOCUMENTS.surplus) || inList(DOCUMENTS.writeoff) || inList(DOCUMENTS.transfer)) {
-    if (!lines.length) return finish([]);
-    const lineAcc = await goodsOnlyAccounts(conn, orgKey, lines);
-    const withSum = !inList(DOCUMENTS.transfer); // у перемещения в ТЧ нет суммы
-    const rows = lines.map((l, i) =>
-      clean({
-        ...carriedRowFields(l),
-        LineNumber: i + 1,
-        Номенклатура_Key: l.nomenclatureRef,
-        ...(l.content === undefined ? {} : { Содержание: l.content }),
-        Количество: l.quantity,
-        Цена: l.price,
-        ...(withSum ? { Сумма: lineSum(l) } : {}),
-        ...lineAcc(l.nomenclatureRef),
-      }),
-    );
-    return finish(rows);
-  }
-  return undefined;
-}
-
 /**
  * Банковский счёт организации. Приоритет: явный Ref_Key → поиск по названию/номеру →
  * ОСНОВНОЙ счёт организации → первый по алфавиту. Раньше без названия брался
@@ -989,32 +464,12 @@ async function mainOrgBankAccount(conn: Connection, orgKey: string): Promise<str
   }
 }
 
-/** Валюта документа по умолчанию: код 643 (рубль), иначе — единственная в справочнике. */
-async function resolveDefaultCurrency(conn: Connection): Promise<string | undefined> {
-  const set = resolveEntity(CATALOGS.currencies, await conn.available());
-  if (!set) return undefined;
-  try {
-    const byCode = await fetchAll(
-      conn.client,
-      set,
-      { filter: cmp("Code", "eq", odataString("643")), select: ["Ref_Key"] },
-      2,
-      2,
-    );
-    if (byCode.rows[0]) return String(byCode.rows[0]["Ref_Key"]);
-    const all = await fetchAll(conn.client, set, { select: ["Ref_Key"] }, 2, 2);
-    return all.rows.length === 1 ? String((all.rows[0] as ODataEntity)["Ref_Key"]) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export const confirmField = z
   .boolean()
   .default(false)
   .describe(
     "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. " +
-      "true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; " +
+      "true — применить изменения. Сначала всегда показывайте dry-run и получайте согласие пользователя; " +
       "при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута " +
       "повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
   );
@@ -1023,25 +478,9 @@ const contentField = z
   .string()
   .optional()
   .describe(
-    "Содержание строки (реквизит «Содержание») — именно этот текст печатается в счёте и УПД. " +
+    "Содержание строки (реквизит «Содержание») — именно этот текст печатается в счёте и акте. " +
       "Для услуг заполняйте обязательно, напр. «Услуги согласно приложению № 4 от 01.10.2025 г. " +
       "к договору № 87 от 01.12.2023 г. за июль 2026 г.». 1С сама это поле НЕ заполняет.",
-  );
-
-const incomeAccountField = z
-  .string()
-  .optional()
-  .describe(
-    "Счёт доходов — код плана счетов как в 1С (напр. «90.01.1» или «90.01.2») либо Ref_Key счёта. " +
-      "Без указания берётся из регистра «Счета учёта номенклатуры», иначе 90.01.1.",
-  );
-
-const expenseAccountField = z
-  .string()
-  .optional()
-  .describe(
-    "Счёт расходов (себестоимости) — код как в 1С (напр. «90.02.1» или «90.02.2») либо Ref_Key. " +
-      "Без указания берётся из регистра «Счета учёта номенклатуры», иначе 90.02.1.",
   );
 
 const orgBankAccountField = z
@@ -1049,7 +488,7 @@ const orgBankAccountField = z
   .optional()
   .describe(
     "Банковский счёт организации — печатается в документе как реквизиты для оплаты. " +
-      "Название/номер счёта (напр. «Сбербанк» или «40802…») либо Ref_Key. " +
+      "Название/номер счёта (напр. «Kaspi» или «KZ…») либо Ref_Key. " +
       "Без указания берётся ОСНОВНОЙ счёт организации.",
   );
 
@@ -1058,16 +497,9 @@ const baseLineShape = {
   nomenclatureRef: z.string().describe("Ref_Key номенклатуры"),
   quantity: z.number().positive().describe("Количество"),
   price: z.number().nonnegative().describe("Цена за единицу"),
-  vatRate: z.enum(VAT_RATES).default("БезНДС").describe("Ставка НДС"),
+  vatRate: z.enum(KZ_VAT_RATES).default("без НДС").describe("Ставка НДС"),
   content: contentField,
 };
-
-/** Позиция документа продажи: со счетами доходов/расходов на строку. */
-const saleLine = z.object({
-  ...baseLineShape,
-  incomeAccount: incomeAccountField,
-  expenseAccount: expenseAccountField,
-});
 
 /** Правка аналитики затрат уже существующей строки по номеру (остальные поля строки не меняются). */
 const lineAnalyticsEdit = z.object({
@@ -1085,18 +517,18 @@ function lineIndex(rows: Record<string, unknown>[], lineNumber: number) {
 }
 
 /** Строка ТЧ для PATCH как есть: без служебных ключей OData и ссылки на сам документ. */
-function rawRowForPatch(r: Record<string, unknown>, i: number): Record<string, unknown> {
+function rawRowForPatch(r: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(r)) {
     if (k === "Ref_Key" || k === "DataVersion" || k.includes("@") || k.startsWith("odata.")) continue;
     out[k] = v;
   }
-  out["LineNumber"] = i + 1;
+  out["LineNumber"] = Number(r.LineNumber);
   return out;
 }
 
-/** Позиция документа закупки: счета доходов/расходов неприменимы. */
-const purchaseLine = z.object(baseLineShape);
+/** Строка счёта на оплату покупателю. */
+const invoiceLine = z.object(baseLineShape);
 
 /** Убирает undefined-поля, чтобы не слать их в 1С. */
 export function clean(obj: Record<string, unknown>): Record<string, unknown> {
@@ -1137,12 +569,9 @@ async function entityHasComment(conn: Connection, entitySet: string): Promise<bo
  * документа. Денежные документы сюда не входят: там вид зависит от вида операции.
  */
 const CONTRACT_KIND_BY_DOC: ReadonlyMap<string, "СПокупателем" | "СПоставщиком"> = new Map([
-  ...[
-    ...DOCUMENTS.sales,
-    ...DOCUMENTS.customerInvoice,
-    ...DOCUMENTS.servicesAct,
-    ...DOCUMENTS.returnFromCustomer,
-  ].map((set) => [set, "СПокупателем"] as const),
+  ...[...DOCUMENTS.sales, ...DOCUMENTS.customerInvoice, ...DOCUMENTS.returnFromCustomer].map(
+    (set) => [set, "СПокупателем"] as const,
+  ),
   ...[...DOCUMENTS.purchases, ...DOCUMENTS.supplierInvoice, ...DOCUMENTS.returnToSupplier].map(
     (set) => [set, "СПоставщиком"] as const,
   ),
@@ -1158,7 +587,7 @@ const contractOptions = (rows: ODataEntity[]): string => shortList(rows.map(cont
  *  • не указан: подходящий договор (вид, организация, действует на дату) один — подставляем; несколько — берём
  *    основной договор контрагента (ОсновнойДоговорКонтрагента_Key), иначе последний по дате, и возвращаем
  *    contractAutoSelected с вариантами («можно сменить»); ни одного — notes с вариантами: без договора 1С документ
- *    не проведёт (в БП 3.0 — невнятной ошибкой модуля прослеживаемости «Преобразование значения к типу Булево»);
+ *    может не провести;
  *  • указан текстом («Без договора», «б/н», «№ 12») — сопоставляем с договорами контрагента (договор без номера
  *    для «без договора»/«б/н»); несколько совпадений — тот же выбор наиболее вероятного;
  *  • указан, но не найден (ни по тексту, ни по Ref_Key): подставляем наиболее вероятный подходящий с пометкой;
@@ -1296,8 +725,7 @@ export async function withDefaultContract(
 const CONTRACT_OPTIONAL = new Set(["Document_АктСверкиВзаиморасчетов"]);
 
 /**
- * Перед проведением: документ с контрагентом, но без договора 1С (БП 3.0) не проводит, причём падает
- * невнятной ошибкой модуля прослеживаемости. Говорим причину заранее и сразу предлагаем договоры контрагента.
+ * Подсказываем доступные договоры, если реквизит документа не заполнен.
  */
 async function missingContract(
   conn: Connection,
@@ -1662,7 +1090,6 @@ export async function patchLinesOrPreview(
   ref: string,
   fields: Record<string, unknown>,
   confirm: boolean,
-  check: { section: string; before: number; expected: number } | undefined,
   snapshot: ODataEntity,
   notes?: string[],
   previewNotes: string[] = [],
@@ -1686,7 +1113,7 @@ export async function patchLinesOrPreview(
       fields,
       entitySet,
       key,
-      check ? { kind: "lineCount", ref: guid, ...check } : undefined,
+      undefined,
       snapshot,
     );
     return ok({
@@ -2168,8 +1595,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       inputSchema: {
         database: databaseField,
         name: z.string().min(1).describe("Наименование контрагента (Description)"),
-        inn: z.string().optional().describe("ИНН (Россия) или БИН/ИИН — 12 цифр (Казахстан)"),
-        kpp: z.string().optional().describe("КПП (только Россия)"),
+        inn: z.string().optional().describe("БИН/ИИН — 12 цифр"),
         kbe: z.string().optional().describe("КБЕ — код бенефициара, две цифры (только Казахстан, напр. 17)"),
         fullName: z.string().optional().describe("Полное наименование"),
         legalType: z
@@ -2179,12 +1605,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         phone: z.string().optional().describe("Телефон (в контактную информацию)"),
         email: z.string().optional().describe("Email (в контактную информацию)"),
         address: z.string().optional().describe("Адрес текстом (в контактную информацию, юр. адрес)"),
-        ogrn: z.string().optional().describe("ОГРН (пишется, если в базе настроен доп.реквизит «ОГРН»)"),
         confirm: confirmField,
       },
       outputSchema: createResultSchema,
     },
-    ({ database, name, inn, kpp, kbe, fullName, legalType, phone, email, address, ogrn, confirm }) =>
+    ({ database, name, inn, kbe, fullName, legalType, phone, email, address, confirm }) =>
       guard("write.counterparty.create_counterparty", async () => {
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.counterparties, "Контрагенты");
@@ -2195,49 +1620,34 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             select: ["IsFolder"],
             accept: (r) => r.IsFolder !== true,
           });
-        if (await isKazakhstan(conn)) {
-          const kz = kzCounterpartyPayload({
-            name,
-            inn,
-            kpp,
-            ogrn,
-            kbe,
-            fullName,
-            legalType,
-            phone,
-            email,
-            address,
-          });
-          const bin = inn?.trim();
-          if (bin && (confirm || checkingPreview())) {
-            const matches = await otherCardsByIdentifier(conn, set, "ИдентификационныйКодЛичности", bin);
-            if (matches.length)
-              throw new InputError(
-                "Контрагент с этим БИН/ИИН уже есть в 1С. Сверьте существующую карточку " +
-                  matches[0]!.Ref_Key +
-                  ".",
-              );
-          }
-          return kzCreateWithContacts(
-            conn,
-            set,
-            clean(kz.payload),
-            { phone, email, address },
-            confirm,
-            kz.notes,
-          );
-        }
-        if (kbe) throw new InputError("КБЕ есть только в казахстанской базе.");
-        const { fields, notes } = await counterpartyExtras(conn, { phone, email, address, ogrn });
-        const payload = clean({
-          Description: name,
-          ИНН: inn,
-          КПП: kpp,
-          НаименованиеПолное: fullName,
-          ЮридическоеФизическоеЛицо: legalType,
-          ...fields,
+        const kz = kzCounterpartyPayload({
+          name,
+          inn,
+          kbe,
+          fullName,
+          legalType,
+          phone,
+          email,
+          address,
         });
-        return createOrPreview(conn, set, payload, confirm, notes);
+        const bin = inn?.trim();
+        if (bin && (confirm || checkingPreview())) {
+          const matches = await otherCardsByIdentifier(conn, set, "ИдентификационныйКодЛичности", bin);
+          if (matches.length)
+            throw new InputError(
+              "Контрагент с этим БИН/ИИН уже есть в 1С. Сверьте существующую карточку " +
+                matches[0]!.Ref_Key +
+                ".",
+            );
+        }
+        return kzCreateWithContacts(
+          conn,
+          set,
+          clean(kz.payload),
+          { phone, email, address },
+          confirm,
+          kz.notes,
+        );
       }),
   );
 
@@ -2323,14 +1733,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         });
         const payload = clean({
           Description: name,
-          НаименованиеПолное: fullName,
           Артикул: article,
           Parent_Key: parentRef,
           ...(isService ? { Услуга: true } : {}),
           // В Казахстане единица — в карточке: без неё строки счёта уходят без единицы измерения.
-          ...((await isKazakhstan(conn))
-            ? { НаименованиеПолное: fullName ?? name, БазоваяЕдиницаИзмерения_Key: await unitRef(conn) }
-            : {}),
+          НаименованиеПолное: fullName ?? name,
+          БазоваяЕдиницаИзмерения_Key: await unitRef(conn),
         });
         return createOrPreview(conn, set, payload, confirm);
       }),
@@ -2342,7 +1750,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       title: "Создать договор",
       description:
         "Заводит договор контрагента (подчинённый справочник): владелец — контрагент, " +
-        "организация, ВИД договора, номер/дата, валюта/тип цен и (опц.) руководитель/подписант. " +
+        "организация, вид договора, номер, дата, валюта и тип цен. " +
         "ВАЖНО: вид договора (kind) обязателен и его НЕЛЬЗЯ выбирать самостоятельно — " +
         "уточните у пользователя, т.к. один контрагент может быть и покупателем, и поставщиком. " +
         "Номер по умолчанию «б/н», дата — сегодня. counterpartyRef — read.counterparty.find_counterparty. Сначала " +
@@ -2361,37 +1769,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         currency: z
           .string()
           .optional()
-          .describe("Валюта взаиморасчётов — код (напр. 643/840) или название (RUB/USD)"),
+          .describe("Валюта взаиморасчётов — код (напр. 398/840) или название (KZT/USD)"),
         priceType: z
           .string()
           .optional()
           .describe("Тип цен — название или код (из справочника Типы цен номенклатуры)"),
-        headName: z
-          .string()
-          .optional()
-          .describe("ФИО руководителя/подписанта контрагента (реквизит договора)"),
-        headPosition: z
-          .string()
-          .optional()
-          .describe("Должность руководителя контрагента (напр. «Генеральный директор»)"),
         confirm: confirmField,
       },
       outputSchema: createResultSchema,
     },
-    ({
-      database,
-      organization,
-      counterpartyRef,
-      kind,
-      number,
-      date,
-      name,
-      currency,
-      priceType,
-      headName,
-      headPosition,
-      confirm,
-    }) =>
+    ({ database, organization, counterpartyRef, kind, number, date, name, currency, priceType, confirm }) =>
       guard("write.catalog.create_contract", async () => {
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.contracts, "Договоры контрагентов");
@@ -2409,38 +1796,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             )
           : undefined;
         const num = number ?? "б/н";
-        if (await isKazakhstan(conn)) {
-          const notes =
-            headName || headPosition
-              ? ["Руководитель контрагента в казахстанском договоре не хранится — поля пропущены."]
-              : [];
-          const payload = clean({
-            Description: name ?? `Договор ${num}`,
-            НомерДоговора: num,
-            ДатаДоговора: (date ?? kzNow().date) + "T00:00:00",
-            Owner_Key: counterpartyRef,
-            ВидДоговора: kind,
-            Организация_Key: org.key,
-            ВалютаВзаиморасчетов_Key: cur?.ref ?? (await tengeRef(conn)),
-            ТипЦен_Key: pt?.ref,
-            ВедениеВзаиморасчетов: "ПоДоговоруВЦелом",
-          });
-          return createOrPreview(conn, set, payload, confirm, notes);
-        }
-        const foreign = cur ? cur.code !== "643" : undefined; // 643 = рубль
-
         const payload = clean({
           Description: name ?? `Договор ${num}`,
-          Номер: num,
-          Дата: date ? `${date}T00:00:00` : `${kzNow().date}T00:00:00`,
+          НомерДоговора: num,
+          ДатаДоговора: (date ?? kzNow().date) + "T00:00:00",
           Owner_Key: counterpartyRef,
           ВидДоговора: kind,
           Организация_Key: org.key,
-          ВалютаВзаиморасчетов_Key: cur?.ref,
+          ВалютаВзаиморасчетов_Key: cur?.ref ?? (await tengeRef(conn)),
           ТипЦен_Key: pt?.ref,
-          РуководительКонтрагента: headName,
-          ДолжностьРуководителяКонтрагента: headPosition,
-          ...(foreign !== undefined ? { Валютный: foreign } : {}),
+          ВедениеВзаиморасчетов: "ПоДоговоруВЦелом",
         });
         return createOrPreview(conn, set, payload, confirm);
       }),
@@ -2451,7 +1816,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     {
       title: "Создать счёт покупателю",
       description:
-        "Создаёт счёт на оплату покупателю (документ) с табличной частью «Товары». " +
+        "Создаёт счёт на оплату покупателю (документ) с табличными частями «Товары» и «Услуги». " +
         "Документ создаётся НЕПРОВЕДЁННЫМ (черновик) — провести можно вручную в 1С или инструментом post_document. " +
         "Для услуг задавайте content в строке — это «Содержание», именно оно печатается в счёте. " +
         "По умолчанию предпросмотр (dry-run); создание — при confirm=true. " +
@@ -2465,7 +1830,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         sumIncludesVat: z.boolean().default(true).describe("Сумма включает НДС"),
         orgBankAccount: orgBankAccountField,
         // Счёт на оплату проводок не делает — счета учёта в его строках не нужны.
-        lines: z.array(purchaseLine).min(1).describe("Позиции счёта"),
+        lines: z.array(invoiceLine).min(1).describe("Позиции счёта"),
         confirm: confirmField,
       },
       outputSchema: createResultSchema,
@@ -2490,49 +1855,33 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         );
         const org = await resolveOrg(conn, organization);
         const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
-        if (await isKazakhstan(conn)) {
-          const kz = await kzInvoiceRows(conn, lines, sumIncludesVat);
-          const payload = clean({
-            Date: docDate(date),
-            Posted: false,
-            Организация_Key: org.key,
-            Контрагент_Key: counterpartyRef,
-            ДоговорКонтрагента_Key: contractRef,
-            ВалютаДокумента_Key: await tengeRef(conn),
-            КурсВзаиморасчетов: 1,
-            КратностьВзаиморасчетов: 1,
-            // Без НДС у всех строк — документ без учёта НДС (как у неплательщиков), ставка в строках пустая.
-            УчитыватьНДС: kz.withVat,
-            СуммаВключаетНДС: kz.withVat && sumIncludesVat,
-            СуммаДокумента: kz.total,
-            // Банковский счёт организации — составная ссылка «Структурная единица».
-            ...(bank
-              ? { СтруктурнаяЕдиница: bank, СтруктурнаяЕдиница_Type: "StandardODATA.Catalog_БанковскиеСчета" }
-              : {}),
-            ...(kz.goods.length ? { Товары: kz.goods } : {}),
-            ...(kz.services.length ? { Услуги: kz.services } : {}),
-          });
-          const notes = bank
-            ? []
-            : [
-                "У организации нет банковского счёта — в счёте не будет реквизитов для оплаты. Добавьте счёт в 1С.",
-              ];
-          return createOrPreview(conn, set, payload, confirm, notes);
-        }
-        const rows = buildInvoiceRows(lines);
+        const kz = await kzInvoiceRows(conn, lines, sumIncludesVat);
         const payload = clean({
           Date: docDate(date),
           Posted: false,
           Организация_Key: org.key,
           Контрагент_Key: counterpartyRef,
           ДоговорКонтрагента_Key: contractRef,
-          // У счёта на оплату банковский счёт организации зовётся «Структурная единица».
-          СтруктурнаяЕдиница_Key: bank,
-          СуммаВключаетНДС: sumIncludesVat,
-          СуммаДокумента: rowsTotal(rows),
-          Товары: rows,
+          ВалютаДокумента_Key: await tengeRef(conn),
+          КурсВзаиморасчетов: 1,
+          КратностьВзаиморасчетов: 1,
+          // Без НДС у всех строк — документ без учёта НДС (как у неплательщиков), ставка в строках пустая.
+          УчитыватьНДС: kz.withVat,
+          СуммаВключаетНДС: kz.withVat && sumIncludesVat,
+          СуммаДокумента: kz.total,
+          // Банковский счёт организации — составная ссылка «Структурная единица».
+          ...(bank
+            ? { СтруктурнаяЕдиница: bank, СтруктурнаяЕдиница_Type: "StandardODATA.Catalog_БанковскиеСчета" }
+            : {}),
+          ...(kz.goods.length ? { Товары: kz.goods } : {}),
+          ...(kz.services.length ? { Услуги: kz.services } : {}),
         });
-        return createOrPreview(conn, set, payload, confirm);
+        const notes = bank
+          ? []
+          : [
+              "У организации нет банковского счёта — в счёте не будет реквизитов для оплаты. Добавьте счёт в 1С.",
+            ];
+        return createOrPreview(conn, set, payload, confirm, notes);
       }),
   );
 
@@ -2713,7 +2062,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           }
           return postRejected(post, raw, before, after, hint);
         }
-        // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
+        // Что провёл документ — сразу в ответе: проводки по регистру Типовой.
         // Сбой чтения проводок не отменяет проведения, только поясняется.
         let postings: Record<string, unknown> = {};
         if (post) {
@@ -2732,7 +2081,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             };
             const warnings = [
               ...kzPostingWarnings(entitySet, p.byCorrespondence),
-              ...((await isKazakhstan(conn)) ? kzFlowPostingWarnings(entitySet, p.byCorrespondence) : []),
+              ...kzFlowPostingWarnings(entitySet, p.byCorrespondence),
             ];
             if (warnings.length) postings["warnings"] = warnings;
           } catch (e) {
@@ -2785,7 +2134,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       title: "Изменить объект (общий)",
       description:
         "Изменяет произвольные поля объекта 1С через PATCH по Ref_Key. Имена полей — технические " +
-        '(узнать через describe_entity), напр. {"ИНН":"7701234567"}. По умолчанию предпросмотр (dry-run); ' +
+        '(узнать через describe_entity), напр. {"КБЕ":"17"}. По умолчанию предпросмотр (dry-run); ' +
         "применение — при confirm=true. Мощный инструмент: меняйте только те поля, что указали.",
       inputSchema: {
         database: databaseField,
@@ -2816,97 +2165,43 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     {
       title: "Изменить контрагента",
       description:
-        "Изменяет реквизиты контрагента по Ref_Key (наименование/ИНН/КПП/полное имя). " +
+        "Изменяет реквизиты контрагента по Ref_Key (наименование, БИН/ИИН, КБЕ, полное имя). " +
         "По умолчанию предпросмотр (dry-run); применение — при confirm=true. Указывайте только меняемые поля.",
       inputSchema: {
         database: databaseField,
         ref: z.string().describe("Ref_Key контрагента"),
         name: z.string().optional().describe("Новое наименование (Description)"),
-        inn: z.string().optional().describe("ИНН (Россия) или БИН/ИИН — 12 цифр (Казахстан)"),
-        kpp: z.string().optional().describe("КПП (только Россия)"),
+        inn: z.string().optional().describe("БИН/ИИН — 12 цифр"),
         kbe: z.string().optional().describe("КБЕ — код бенефициара, две цифры (только Казахстан, напр. 17)"),
         fullName: z.string().optional().describe("Полное наименование"),
         phone: z.string().optional().describe("Телефон (контактная информация)"),
         email: z.string().optional().describe("Email (контактная информация)"),
         address: z.string().optional().describe("Адрес текстом (юр. адрес)"),
-        ogrn: z.string().optional().describe("ОГРН (если в базе настроен доп.реквизит)"),
         confirm: confirmField,
       },
       outputSchema: patchResultSchema,
     },
-    ({ database, ref, name, inn, kpp, kbe, fullName, phone, email, address, ogrn, confirm }) =>
+    ({ database, ref, name, inn, kbe, fullName, phone, email, address, confirm }) =>
       guard("write.counterparty.update_counterparty", async () => {
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.counterparties, "Справочник «Контрагенты»");
         const fields: Record<string, unknown> = {};
-        if (await isKazakhstan(conn)) {
-          // Как у создания (kzCounterpartyPayload): БИН/ИИН — в ИдентификационныйКодЛичности,
-          // КПП и ОГРН в базе РК не пишутся.
-          if (kpp || ogrn)
-            throw new InputError("В казахстанской базе нет КПП и ОГРН: передайте БИН/ИИН в inn.");
-          const bin = inn?.trim();
-          if (bin && !/^\d{12}$/.test(bin)) throw new InputError("БИН/ИИН — 12 цифр.");
-          if (kbe && !/^\d{2}$/.test(kbe.trim())) throw new InputError("КБЕ — две цифры (напр. 17 или 19).");
-          Object.assign(
-            fields,
-            clean({
-              Description: name,
-              НаименованиеПолное: fullName,
-              ИдентификационныйКодЛичности: bin,
-              КБЕ: kbe?.trim(),
-            }),
-          );
-        } else {
-          if (kbe) throw new InputError("КБЕ есть только в казахстанской базе.");
-          Object.assign(
-            fields,
-            clean({
-              Description: name,
-              ИНН: inn,
-              КПП: kpp,
-              НаименованиеПолное: fullName,
-            }),
-          );
-        }
-        const notes: string[] = [];
-        if ((phone || email || address) && (await isKazakhstan(conn)))
+        const bin = inn?.trim();
+        if (bin && !/^\d{12}$/.test(bin)) throw new InputError("БИН/ИИН — 12 цифр.");
+        if (kbe && !/^\d{2}$/.test(kbe.trim())) throw new InputError("КБЕ — две цифры (напр. 17 или 19).");
+        Object.assign(
+          fields,
+          clean({
+            Description: name,
+            НаименованиеПолное: fullName,
+            ИдентификационныйКодЛичности: bin,
+            КБЕ: kbe?.trim(),
+          }),
+        );
+        if (phone || email || address)
           return kzUpdateWithContacts(conn, set, ref, fields, { phone, email, address }, confirm);
-        // Обе табличные части заменяются целиком. Переносим прочие виды и свойства из одного снимка.
-        const guid = ref.replace(/[{}']/g, "");
-        const snapshot =
-          phone || email || address || ogrn
-            ? await conn.client.getEntity(`${set}(guid'${guid}')${buildQuery({})}`)
-            : undefined;
-        if (phone || email || address) {
-          const kinds = await contactKindsForCounterparties(conn);
-          const existing: ODataEntity[] = Array.isArray(snapshot?.КонтактнаяИнформация)
-            ? snapshot.КонтактнаяИнформация
-            : [];
-          const added = buildContactRows(kinds, { phone, email, address });
-          const kept = existing.filter(
-            (row) =>
-              !added.some((contact) =>
-                row.Вид_Key ? sameRef(row.Вид_Key, contact.Вид_Key) : row.Тип === contact.Тип,
-              ),
-          );
-          fields["КонтактнаяИнформация"] = [...kept, ...added].map(rawRowForPatch);
-        }
-        if (ogrn) {
-          const prop = await resolveAdditionalProperty(conn, "ОГРН");
-          if (prop) {
-            const existing: ODataEntity[] = Array.isArray(snapshot?.ДополнительныеРеквизиты)
-              ? snapshot.ДополнительныеРеквизиты
-              : [];
-            const rows = existing.map((row) =>
-              sameRef(row.Свойство_Key, prop) ? { ...row, Значение: ogrn } : row,
-            );
-            if (!rows.some((row) => sameRef(row.Свойство_Key, prop)))
-              rows.push({ Свойство_Key: prop, Значение: ogrn });
-            fields["ДополнительныеРеквизиты"] = rows.map(rawRowForPatch);
-          } else notes.push("ОГРН не записан: в базе нет доп.реквизита «ОГРН» для контрагентов.");
-        }
         if (Object.keys(fields).length === 0) return fail("Не задано ни одного поля для изменения.");
-        return patchOrPreview(conn, set, ref, fields, confirm, notes, snapshot);
+        return patchOrPreview(conn, set, ref, fields, confirm);
       }),
   );
 
@@ -2937,344 +2232,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       }),
   );
 
-  // Общая схема входов для товарных документов (поступление/реализация).
-  const goodsDocCommon = {
-    database: databaseField,
-    organization: organizationField,
-    counterpartyRef: z.string().describe("Ref_Key контрагента"),
-    contractRef: z.string().optional().describe("Ref_Key договора (необязательно)"),
-    warehouse: z.string().optional().describe("Название склада (если в базе несколько)"),
-    date: z.string().optional().describe("Дата документа YYYY-MM-DD (по умолчанию сегодня)"),
-    sumIncludesVat: z.boolean().default(true).describe("Сумма включает НДС"),
-  };
-
-  /** Схема закупки: счета доходов/расходов не применяются (Дт 41/19 Кт 60). */
-  const purchaseDocInput = {
-    ...goodsDocCommon,
-    lines: z.array(purchaseLine).min(1).describe("Позиции документа"),
-    confirm: confirmField,
-  };
-
-  /** Схема продажи: счета доходов/расходов — на документ и (приоритетнее) на строку. */
-  const salesDocInput = {
-    ...goodsDocCommon,
-    incomeAccount: incomeAccountField.describe(
-      "Счёт доходов для ВСЕХ строк документа — код как в 1С (напр. «90.01.2») или Ref_Key. " +
-        "Счёт, заданный в строке, важнее. Без указания — из регистра «Счета учёта номенклатуры», иначе 90.01.1.",
-    ),
-    expenseAccount: expenseAccountField.describe(
-      "Счёт расходов для ВСЕХ строк документа — код как в 1С (напр. «90.02.2») или Ref_Key. " +
-        "Счёт, заданный в строке, важнее. Без указания — из регистра «Счета учёта номенклатуры», иначе 90.02.1.",
-    ),
-    lines: z.array(saleLine).min(1).describe("Позиции документа"),
-    confirm: confirmField,
-  };
-
-  /** Реализация: та же схема плюс банковский счёт организации (у возврата его нет). */
-  const shipmentDocInput = { ...salesDocInput, orgBankAccount: orgBankAccountField };
-
-  server.registerTool(
-    "write.purchase.create_purchase",
-    {
-      title: "Создать поступление от поставщика",
-      description:
-        "Создаёт документ «Поступление товаров и услуг» (закупка у поставщика) с табличной частью «Товары». " +
-        "Документ НЕПРОВЕДЁННЫЙ; провести — вручную в 1С или post_document (тогда 1С сформирует проводки Дт 41/19 Кт 60). " +
-        "Позиции могут нести content (Содержание строки) — для услуг вроде доставки. " +
-        "По умолчанию dry-run; создание — при confirm=true. Контрагент — поставщик, договор — вида «СПоставщиком».",
-      inputSchema: purchaseDocInput,
-      outputSchema: createResultSchema,
-    },
-    ({
-      database,
-      organization,
-      counterpartyRef,
-      contractRef,
-      warehouse,
-      date,
-      sumIncludesVat,
-      lines,
-      confirm,
-    }) =>
-      guard("write.purchase.create_purchase", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.purchases, "Документ «Поступление товаров и услуг»");
-        const org = await resolveOrg(conn, organization);
-        const warehouseKey = await resolveWarehouse(conn, warehouse);
-        const { settlement, lineAccountsFor } = await goodsAccounts(conn, org.key, lines, "purchase");
-        return createGoodsDoc(
-          conn,
-          set,
-          {
-            orgKey: org.key,
-            counterpartyRef,
-            contractRef,
-            warehouseKey,
-            date,
-            sumIncludesVat,
-            lines,
-            settlement,
-            lineAccountsFor,
-          },
-          confirm,
-        );
-      }),
-  );
-
-  server.registerTool(
-    "write.purchase.create_supplier_invoice",
-    {
-      title: "Зарегистрировать счёт от поставщика",
-      description:
-        "Создаёт документ «Счёт на оплату поставщика» — регистрирует входящий счёт-основание для оплаты " +
-        "(подходит для предоплаты, когда товар ещё не пришёл). Проводок НЕ делает (счёт не проводится), " +
-        "счета учёта не нужны. Табличная часть «Товары» вмещает и товары, и услуги (напр. доставку — задайте " +
-        "content/Содержание). Реквизиты входящего счёта: incomingNumber/incomingDate. " +
-        "По умолчанию dry-run; создание — при confirm=true. Контрагент — поставщик, договор — вида «СПоставщиком».",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        counterpartyRef: z.string().describe("Ref_Key контрагента-поставщика"),
-        contractRef: z.string().optional().describe("Ref_Key договора (вид «СПоставщиком»)"),
-        supplierBankAccountRef: z
-          .string()
-          .optional()
-          .describe("Ref_Key банковского счёта поставщика (БанковскийСчетКонтрагента)"),
-        incomingNumber: z.string().optional().describe("Номер входящего счёта поставщика"),
-        incomingDate: z.string().optional().describe("Дата входящего счёта YYYY-MM-DD"),
-        date: z.string().optional().describe("Дата документа YYYY-MM-DD (по умолчанию сегодня)"),
-        comment: z.string().optional().describe("Комментарий к документу"),
-        sumIncludesVat: z.boolean().default(true).describe("Сумма включает НДС"),
-        lines: z.array(purchaseLine).min(1).describe("Позиции счёта (товары и услуги в одной таблице)"),
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({
-      database,
-      organization,
-      counterpartyRef,
-      contractRef,
-      supplierBankAccountRef,
-      incomingNumber,
-      incomingDate,
-      date,
-      comment,
-      sumIncludesVat,
-      lines,
-      confirm,
-    }) =>
-      guard("write.purchase.create_supplier_invoice", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(
-          conn,
-          DOCUMENTS.supplierInvoice,
-          "Документ «Счёт на оплату поставщика»",
-        );
-        const org = await resolveOrg(conn, organization);
-        const rows = buildGoodsRows(lines, noAccounts);
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          Организация_Key: org.key,
-          Контрагент_Key: counterpartyRef,
-          ДоговорКонтрагента_Key: contractRef,
-          БанковскийСчетКонтрагента_Key: supplierBankAccountRef,
-          НомерВходящегоДокумента: incomingNumber,
-          ДатаВходящегоДокумента: incomingDate ? odataDate(new Date(`${incomingDate}T00:00:00`)) : undefined,
-          Комментарий: comment,
-          СуммаВключаетНДС: sumIncludesVat,
-          СуммаДокумента: rowsTotal(rows),
-          Товары: rows,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.money.create_payout_order",
-    {
-      title: "Создать платёжное поручение (исходящее) контрагенту",
-      description:
-        "Создаёт документ «Платёжное поручение» — исходящую выплату контрагенту (напр. оплата " +
-        "по агентскому договору / услугам, зеркало платёжки, уже ушедшей в банк). Документ ВСЕГДА " +
-        "создаётся НЕПРОВЕДЁННЫМ (Posted=false) — эта операция намеренно не проводит документ, " +
-        "проведение делайте отдельно через post_document, если вообще нужно. Номер (number) — " +
-        "задаётся явно вызывающим (обычно чтобы совпасть с номером уже отправленной банковской " +
-        "платёжки), не генерируется автоматически. По умолчанию dry-run (confirm=false); создание — " +
-        "при confirm=true. Счёт организации и валюта — резолвятся автоматически, если не заданы.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        counterpartyRef: z.string().describe("Ref_Key контрагента-получателя (из find_counterparty)"),
-        counterpartyAccountRef: z
-          .string()
-          .optional()
-          .describe("Ref_Key банковского счёта контрагента (СчетКонтрагента_Key)"),
-        contractRef: z
-          .string()
-          .optional()
-          .describe("Ref_Key договора с контрагентом (ДоговорКонтрагента_Key)"),
-        amount: z.number().positive().describe("Сумма документа"),
-        number: z
-          .string()
-          .describe(
-            "Номер документа — задайте явно (напр. чтобы совпасть с номером банковской платёжки). " +
-              "1С автонумерует новые документы только если Number не передан вовсе — но здесь он обязателен.",
-          ),
-        date: z.string().optional().describe("Дата документа YYYY-MM-DD (по умолчанию сегодня)"),
-        purposeText: z.string().describe("Назначение платежа (НазначениеПлатежа)"),
-        recipientText: z.string().describe("Текст получателя — как печатается в платёжке (ТекстПолучателя)"),
-        recipientInn: z.string().optional().describe("ИНН получателя"),
-        recipientKpp: z.string().optional().describe("КПП получателя"),
-        payerText: z.string().optional().describe("Текст плательщика (по умолчанию — имя организации)"),
-        payerInn: z.string().optional().describe("ИНН плательщика (по умолчанию — ИНН организации)"),
-        orgBankAccount: orgBankAccountField,
-        responsibleRef: z.string().optional().describe("Ref_Key ответственного (Ответственный_Key)"),
-        cashflowItemRef: z
-          .string()
-          .optional()
-          .describe("Ref_Key статьи движения денежных средств (СтатьяДвиженияДенежныхСредств_Key)"),
-        currencyRef: z.string().optional().describe("Ref_Key валюты документа; без указания — рубль (643)"),
-        vatRate: z.enum(VAT_RATES).default("БезНДС").describe("Ставка НДС"),
-        operationKind: z
-          .string()
-          .default("ОплатаПоставщику")
-          .describe("Вид операции (ВидОперации), напр. ОплатаПоставщику"),
-        priority: z.number().int().default(5).describe("Очередность платежа (ОчередностьПлатежа)"),
-        comment: z.string().optional().describe("Комментарий к документу"),
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({
-      database,
-      organization,
-      counterpartyRef,
-      counterpartyAccountRef,
-      contractRef,
-      amount,
-      number,
-      date,
-      purposeText,
-      recipientText,
-      recipientInn,
-      recipientKpp,
-      payerText,
-      payerInn,
-      orgBankAccount,
-      responsibleRef,
-      cashflowItemRef,
-      currencyRef,
-      vatRate,
-      operationKind,
-      priority,
-      comment,
-      confirm,
-    }) =>
-      guard("write.money.create_payout_order", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.paymentOrder, "Документ «Платёжное поручение»");
-        const org = await resolveOrgOrDefault(conn, organization);
-        const [resolvedOrgAccount, resolvedCurrency] = await Promise.all([
-          // Через общий резолвер: принимает название/номер счёта, а не только Ref_Key.
-          resolveOrgBankAccount(conn, org.ref, orgBankAccount),
-          currencyRef ? Promise.resolve(currencyRef) : resolveDefaultCurrency(conn),
-        ]);
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          Number: number,
-          Организация_Key: org.ref,
-          СчетОрганизации_Key: resolvedOrgAccount,
-          Контрагент: counterpartyRef,
-          Контрагент_Type: COUNTERPARTY_TYPE,
-          СчетКонтрагента_Key: counterpartyAccountRef,
-          ДоговорКонтрагента_Key: contractRef,
-          СуммаДокумента: amount,
-          СтавкаНДС: ruVatRate(vatRate),
-          ВидОперации: operationKind,
-          ОчередностьПлатежа: priority,
-          НазначениеПлатежа: purposeText,
-          ТекстПолучателя: recipientText,
-          ИННПолучателя: recipientInn,
-          КПППолучателя: recipientKpp,
-          ТекстПлательщика: payerText ?? org.name,
-          ИННПлательщика: payerInn ?? org.inn,
-          Ответственный_Key: responsibleRef,
-          СтатьяДвиженияДенежныхСредств_Key: cashflowItemRef,
-          ВалютаДокумента_Key: resolvedCurrency,
-          Комментарий: comment,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.sales.create_shipment",
-    {
-      title: "Создать реализацию покупателю",
-      description:
-        "Создаёт документ «Реализация товаров и услуг» (отгрузка покупателю) с табличной частью «Товары». " +
-        "Документ НЕПРОВЕДЁННЫЙ; провести — вручную в 1С или post_document (тогда 1С сформирует проводки Дт 62 Кт 90, Дт 90 Кт 41 и др.). " +
-        "Позиции могут нести content (Содержание строки — печатается в УПД) и свои счета доходов/расходов. " +
-        "По умолчанию dry-run; создание — при confirm=true. Контрагент — покупатель, договор — вида «СПокупателем».",
-      inputSchema: shipmentDocInput,
-      outputSchema: createResultSchema,
-    },
-    ({
-      database,
-      organization,
-      counterpartyRef,
-      contractRef,
-      warehouse,
-      date,
-      sumIncludesVat,
-      incomeAccount,
-      expenseAccount,
-      orgBankAccount,
-      lines,
-      confirm,
-    }) =>
-      guard("write.sales.create_shipment", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");
-        const org = await resolveOrg(conn, organization);
-        const warehouseKey = await resolveWarehouse(conn, warehouse);
-        const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
-        const { settlement, lineAccountsFor } = await goodsAccounts(conn, org.key, lines, "shipment", {
-          income: incomeAccount,
-          expense: expenseAccount,
-        });
-        return createGoodsDoc(
-          conn,
-          set,
-          {
-            orgKey: org.key,
-            counterpartyRef,
-            contractRef,
-            warehouseKey,
-            date,
-            sumIncludesVat,
-            lines,
-            settlement,
-            bankAccountKey: bank,
-            lineAccountsFor,
-          },
-          confirm,
-        );
-      }),
-  );
-
   server.registerTool(
     "write.document.update_document_lines",
     {
       title: "Изменить строки документа",
       description:
-        "Меняет табличную часть («Товары» или «Услуги» — та, что заполнена) существующего документа и пересчитывает сумму. " +
-        "Поддержаны: счёт покупателю, поступление, реализация (и товарами, и услугами), акт об оказании услуг. " +
-        "Два режима. (1) lines — НОВЫЙ полный набор строк (заменяет прежние: реквизиты старых строк не сохраняются, " +
-        "содержание и счета задавайте заново; в казахстанской базе не работает — там update_document). (2) analytics — точечная правка аналитики затрат существующих строк по " +
+        "Меняет аналитику затрат существующих строк. Для изменения состава строк используйте write.document.update_document с tables. Укажите analytics по " +
         "номеру: счёт затрат БУ/НУ (costAccount/taxCostAccount — код или Ref_Key), статья затрат (costArticle — код, " +
         "название или Ref_Key), подразделение, номенклатурная группа, контрагент (subcontoCounterparty) и явные " +
         "СубконтоЗатратБУ1..3 / НУ1..3 и другие слоты строки, напр. СубконтоДоходовБУ1..3 (subconto, значение — Ref_Key, _Type " +
@@ -3291,44 +2254,28 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             "Имя документа, напр. Document_РеализацияТоваровУслуг (префикс Document_ можно опустить)",
           ),
         ref: z.string().describe("Ref_Key документа"),
-        lines: z
-          .array(saleLine)
-          .min(1)
-          .optional()
-          .describe(
-            "Новый полный набор строк (заменяет прежние — реквизиты старых строк не сохраняются, " +
-              "задавайте content и счета заново). Только для баз с российскими счетами",
-          ),
         analytics: z
           .array(lineAnalyticsEdit)
           .min(1)
-          .optional()
           .describe("Точечная правка аналитики затрат существующих строк по номеру (остальное не меняется)"),
         confirm: confirmField,
       },
       outputSchema: patchResultSchema,
     },
-    ({ database, entitySet, ref, lines, analytics, confirm }) =>
+    ({ database, entitySet, ref, analytics, confirm }) =>
       guard("write.document.update_document_lines", async () => {
-        if (!lines?.length && !analytics?.length) return fail("Задайте lines и/или analytics.");
         const conn = ctx.db(database);
+        if (!analytics?.length)
+          return fail(
+            "Укажите analytics для правки аналитики. Состав строк меняйте через write.document.update_document с tables.",
+          );
         ensurePublished(await conn.available(), entitySet);
-        if (await isKazakhstan(conn)) {
-          // Режим lines собирает строки по российским правилам (счета 41/90, ставки НДС) — для казахстанской базы
-          // он не годится; допускается только точечная правка аналитики затрат (строки не пересобираются).
-          if (lines?.length)
-            return fail(
-              "В казахстанской базе строки целиком меняйте через write.document.update_document (tables). " +
-                "Здесь доступна только точечная правка аналитики существующих строк — параметр analytics.",
-            );
-          if (!KZ_DOCUMENTS.includes(entitySet))
-            return fail(
-              `Документ ${entitySet} не входит в список казахстанских документов (read.system.capabilities → kazakhstanDocuments).`,
-            );
-        }
+        if (!KZ_DOCUMENTS.includes(entitySet))
+          return fail(
+            `Документ ${entitySet} не входит в список казахстанских документов (read.system.capabilities → kazakhstanDocuments).`,
+          );
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
-        const withAnalytics = !!analytics?.length;
-        if (info.posted && (confirm || checkingPreview() || !withAnalytics)) {
+        if (info.posted && (confirm || checkingPreview())) {
           return fail(
             "Документ проведён. Сначала отмените проведение (post_document с post=false), затем меняйте строки.",
           );
@@ -3338,429 +2285,28 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           notes.push(
             "Документ ПРОВЕДЁН: это только план. Чтобы применить, сначала отмените проведение (post_document post=false), затем заново запросите предпросмотр, подтвердите его и проведите снова.",
           );
-        let rows: Array<Record<string, unknown>>;
-        let total: number | undefined;
-        if (lines?.length) {
-          const built = await buildSectionRows(conn, entitySet, info.orgKey, lines, info.section);
-          if (!built) {
-            return fail(
-              "Поддерживаются: счёт покупателю, поступление/реализация товаров и услуг, акт об оказании " +
-                "услуг, возвраты, перемещение, оприходование, списание товаров.",
-            );
-          }
-          rows = built.rows;
-          // Вторая ТЧ остаётся как есть, но в сумму документа входит.
-          total = roundMoney(built.total + info.otherTotal);
-        } else {
-          if (!info.rawRows.length) return fail(`В документе нет строк табличной части «${info.section}».`);
-          rows = info.rawRows.map((r, i) => ({ ...rawRowForPatch(r, i), LineNumber: Number(r.LineNumber) }));
-        }
+        if (!info.rawRows.length) return fail(`В документе нет строк табличной части «${info.section}».`);
+        const rows = info.rawRows.map(rawRowForPatch);
         const specs: Array<LineAnalytics | undefined> = rows.map(() => undefined);
-        for (const e of analytics ?? []) {
+        for (const e of analytics) {
           const { lineNumber, ...rest } = e;
           const index = lineIndex(rows, lineNumber);
           specs[index] = { ...specs[index], ...rest };
         }
-        if (specs.some(Boolean)) {
-          const applied = await applyLineAnalytics(conn, {
-            entitySet,
-            section: info.section,
-            rows,
-            specs,
-            documentCounterparty: info.counterparty,
-          });
-          rows = applied.rows;
-          notes.push(...applied.notes);
-        }
+        const applied = await applyLineAnalytics(conn, {
+          entitySet,
+          section: info.section,
+          rows,
+          specs,
+          documentCounterparty: info.counterparty,
+        });
+        notes.push(...applied.notes);
         return patchLinesOrPreview(
           conn,
           entitySet,
           ref,
-          { [info.section]: rows, ...(total === undefined ? {} : { СуммаДокумента: total }) },
+          { [info.section]: applied.rows },
           confirm,
-          undefined,
-          info.snapshot,
-          notes,
-        );
-      }),
-  );
-
-  // === Фаза 1: товарные складские документы ===
-
-  const whLines = z
-    .array(
-      z.object({
-        nomenclatureRef: z.string().describe("Ref_Key номенклатуры"),
-        quantity: z.number().positive().describe("Количество"),
-        price: z.number().nonnegative().default(0).describe("Цена за единицу (для оценки)"),
-      }),
-    )
-    .min(1)
-    .describe("Позиции документа");
-
-  const toGoodsLines = (
-    lines: Array<{ nomenclatureRef: string; quantity: number; price: number }>,
-  ): GoodsLine[] => lines.map((l) => ({ ...l, vatRate: "БезНДС" }));
-
-  server.registerTool(
-    "write.warehouse.create_return_from_customer",
-    {
-      title: "Создать возврат товаров от покупателя",
-      description:
-        "Создаёт документ «Возврат товаров от покупателя» с табличной частью «Товары». НЕПРОВЕДЁННЫЙ; " +
-        "провести — post_document (проводки сторнируют реализацию: Дт 90.02 Кт 41, Дт 62 Кт 90.01 со знаком минус). " +
-        "dry-run/confirm. Контрагент — покупатель.",
-      inputSchema: salesDocInput,
-      outputSchema: createResultSchema,
-    },
-    ({
-      database,
-      organization,
-      counterpartyRef,
-      contractRef,
-      warehouse,
-      date,
-      incomeAccount,
-      expenseAccount,
-      lines,
-      confirm,
-    }) =>
-      guard("write.warehouse.create_return_from_customer", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(
-          conn,
-          DOCUMENTS.returnFromCustomer,
-          "Документ «Возврат товаров от покупателя»",
-        );
-        const org = await resolveOrg(conn, organization);
-        const warehouseKey = await resolveWarehouse(conn, warehouse);
-        const { settlement, lineAccountsFor } = await goodsAccounts(conn, org.key, lines, "shipment", {
-          income: incomeAccount,
-          expense: expenseAccount,
-        });
-        const rows = buildGoodsRows(lines, lineAccountsFor);
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          Организация_Key: org.key,
-          Склад_Key: warehouseKey,
-          Контрагент_Key: counterpartyRef,
-          ДоговорКонтрагента_Key: contractRef,
-          СчетУчетаРасчетовСКонтрагентом_Key: settlement,
-          СуммаДокумента: rowsTotal(rows),
-          Товары: rows,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.warehouse.create_return_to_supplier",
-    {
-      title: "Создать возврат товаров поставщику",
-      description:
-        "Создаёт документ «Возврат товаров поставщику» с табличной частью «Товары». НЕПРОВЕДЁННЫЙ; " +
-        "провести — post_document (проводки сторнируют поступление: Дт 60 Кт 41/19). dry-run/confirm. " +
-        "Контрагент — поставщик.",
-      inputSchema: purchaseDocInput,
-      outputSchema: createResultSchema,
-    },
-    ({ database, organization, counterpartyRef, contractRef, warehouse, date, lines, confirm }) =>
-      guard("write.warehouse.create_return_to_supplier", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(
-          conn,
-          DOCUMENTS.returnToSupplier,
-          "Документ «Возврат товаров поставщику»",
-        );
-        const org = await resolveOrg(conn, organization);
-        const warehouseKey = await resolveWarehouse(conn, warehouse);
-        const { settlement, lineAccountsFor } = await goodsAccounts(conn, org.key, lines, "purchase");
-        const rows = buildGoodsRows(lines, lineAccountsFor);
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          Организация_Key: org.key,
-          Склад_Key: warehouseKey,
-          Контрагент_Key: counterpartyRef,
-          ДоговорКонтрагента_Key: contractRef,
-          СчетУчетаРасчетовСКонтрагентом_Key: settlement,
-          СуммаДокумента: rowsTotal(rows),
-          Товары: rows,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.warehouse.create_transfer",
-    {
-      title: "Создать перемещение товаров",
-      description:
-        "Создаёт документ «Перемещение товаров» между складами. НЕПРОВЕДЁННЫЙ; провести — post_document " +
-        "(проводки Дт 41(склад-получатель) Кт 41(склад-отправитель)). dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        fromWarehouse: z.string().describe("Название склада-отправителя"),
-        toWarehouse: z.string().describe("Название склада-получателя"),
-        date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию сегодня)"),
-        lines: whLines,
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({ database, organization, fromWarehouse, toWarehouse, date, lines, confirm }) =>
-      guard("write.warehouse.create_transfer", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.transfer, "Документ «Перемещение товаров»");
-        const org = await resolveOrg(conn, organization);
-        const [fromKey, toKey] = await Promise.all([
-          resolveWarehouse(conn, fromWarehouse),
-          resolveWarehouse(conn, toWarehouse),
-        ]);
-        const lineAcc = await goodsOnlyAccounts(conn, org.key, toGoodsLines(lines));
-        const rows = lines.map((l, i) =>
-          clean({
-            LineNumber: i + 1,
-            Номенклатура_Key: l.nomenclatureRef,
-            Количество: l.quantity,
-            Цена: l.price,
-            ...lineAcc(l.nomenclatureRef),
-          }),
-        );
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          Организация_Key: org.key,
-          СкладОтправитель_Key: fromKey,
-          СкладПолучатель_Key: toKey,
-          Товары: rows,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.warehouse.create_surplus",
-    {
-      title: "Создать оприходование товаров",
-      description:
-        "Создаёт документ «Оприходование товаров» (излишки). НЕПРОВЕДЁННЫЙ; провести — post_document " +
-        "(проводки Дт 41 Кт 91.01). Можно указать документ-основание — инвентаризацию. dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        warehouse: z.string().optional().describe("Название склада (если несколько)"),
-        inventoryRef: z.string().optional().describe("Ref_Key инвентаризации-основания (необязательно)"),
-        date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию сегодня)"),
-        lines: whLines,
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({ database, organization, warehouse, inventoryRef, date, lines, confirm }) =>
-      guard("write.warehouse.create_surplus", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.surplus, "Документ «Оприходование товаров»");
-        const org = await resolveOrg(conn, organization);
-        const warehouseKey = await resolveWarehouse(conn, warehouse);
-        const lineAcc = await goodsOnlyAccounts(conn, org.key, toGoodsLines(lines));
-        const rows = lines.map((l, i) =>
-          clean({
-            LineNumber: i + 1,
-            Номенклатура_Key: l.nomenclatureRef,
-            Количество: l.quantity,
-            Цена: l.price,
-            Сумма: Math.round(l.quantity * l.price * 100) / 100,
-            ...lineAcc(l.nomenclatureRef),
-          }),
-        );
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          Организация_Key: org.key,
-          Склад_Key: warehouseKey,
-          ИнвентаризацияТоваровНаСкладе_Key: inventoryRef,
-          СуммаДокумента: rowsTotal(rows),
-          Товары: rows,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.warehouse.create_writeoff",
-    {
-      title: "Создать списание товаров",
-      description:
-        "Создаёт документ «Списание товаров» (недостача/порча). НЕПРОВЕДЁННЫЙ; провести — post_document " +
-        "(проводки Дт 94 Кт 41). Можно указать документ-основание — инвентаризацию. dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        warehouse: z.string().optional().describe("Название склада (если несколько)"),
-        inventoryRef: z.string().optional().describe("Ref_Key инвентаризации-основания (необязательно)"),
-        date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию сегодня)"),
-        lines: whLines,
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({ database, organization, warehouse, inventoryRef, date, lines, confirm }) =>
-      guard("write.warehouse.create_writeoff", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.writeoff, "Документ «Списание товаров»");
-        const org = await resolveOrg(conn, organization);
-        const warehouseKey = await resolveWarehouse(conn, warehouse);
-        const lineAcc = await goodsOnlyAccounts(conn, org.key, toGoodsLines(lines));
-        const rows = lines.map((l, i) =>
-          clean({
-            LineNumber: i + 1,
-            Номенклатура_Key: l.nomenclatureRef,
-            Количество: l.quantity,
-            Цена: l.price,
-            Сумма: Math.round(l.quantity * l.price * 100) / 100,
-            ...lineAcc(l.nomenclatureRef),
-          }),
-        );
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          Организация_Key: org.key,
-          Склад_Key: warehouseKey,
-          ИнвентаризацияТоваровНаСкладе_Key: inventoryRef,
-          СуммаДокумента: rowsTotal(rows),
-          Товары: rows,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.warehouse.create_inventory",
-    {
-      title: "Создать инвентаризацию товаров",
-      description:
-        "Создаёт документ «Инвентаризация товаров на складе» (сверка факт/учёт). Документ НЕ проводится " +
-        "(движений не делает) — служит основанием для оприходования/списания. dry-run/confirm. " +
-        "Для каждой позиции: фактическое и учётное количество.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        warehouse: z.string().optional().describe("Название склада (если несколько)"),
-        date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию сегодня)"),
-        lines: z
-          .array(
-            z.object({
-              nomenclatureRef: z.string().describe("Ref_Key номенклатуры"),
-              factQuantity: z.number().nonnegative().describe("Фактическое количество"),
-              accountingQuantity: z.number().nonnegative().describe("Количество по учёту"),
-              price: z.number().nonnegative().default(0).describe("Цена (для оценки)"),
-            }),
-          )
-          .min(1)
-          .describe("Позиции инвентаризации"),
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({ database, organization, warehouse, date, lines, confirm }) =>
-      guard("write.warehouse.create_inventory", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(
-          conn,
-          DOCUMENTS.inventory,
-          "Документ «Инвентаризация товаров на складе»",
-        );
-        const org = await resolveOrg(conn, organization);
-        const warehouseKey = await resolveWarehouse(conn, warehouse);
-        const lineAcc = await goodsOnlyAccounts(
-          conn,
-          org.key,
-          lines.map((l) => ({
-            nomenclatureRef: l.nomenclatureRef,
-            quantity: l.factQuantity,
-            price: l.price,
-            vatRate: "БезНДС",
-          })),
-        );
-        const rows = lines.map((l, i) =>
-          clean({
-            LineNumber: i + 1,
-            Номенклатура_Key: l.nomenclatureRef,
-            Количество: l.factQuantity,
-            КоличествоУчет: l.accountingQuantity,
-            Цена: l.price,
-            Сумма: Math.round(l.factQuantity * l.price * 100) / 100,
-            СуммаУчет: Math.round(l.accountingQuantity * l.price * 100) / 100,
-            ...lineAcc(l.nomenclatureRef),
-          }),
-        );
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          Организация_Key: org.key,
-          Склад_Key: warehouseKey,
-          Товары: rows,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  const lineObject = saleLine;
-
-  server.registerTool(
-    "write.document.add_document_line",
-    {
-      title: "Добавить строку в документ",
-      description:
-        "Добавляет одну позицию в табличную часть «Товары» существующего НЕПРОВЕДЁННОГО документа " +
-        "(счёт/поступление/реализация), сохраняя прежние строки со всеми их реквизитами " +
-        "(содержание, счета учёта, номенклатурная группа). Только для баз с российскими счетами: в казахстанской базе " +
-        "строки меняйте через write.document.update_document (tables), а аналитику затрат существующих строк " +
-        "(статья, подразделение, контрагент, СубконтоЗатрат…) — через write.document.update_document_lines (analytics). dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        entitySet: z
-          .string()
-          .describe(
-            "Имя документа, напр. Document_РеализацияТоваровУслуг (префикс Document_ можно опустить)",
-          ),
-        ref: z.string().describe("Ref_Key документа (GUID)"),
-        line: lineObject.describe("Добавляемая позиция"),
-        confirm: confirmField,
-      },
-      outputSchema: patchResultSchema,
-    },
-    ({ database, entitySet, ref, line, confirm }) =>
-      guard("write.document.add_document_line", async () => {
-        const conn = ctx.db(database);
-        ensurePublished(await conn.available(), entitySet);
-        const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
-        if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
-        const built = await buildSectionRows(
-          conn,
-          entitySet,
-          info.orgKey,
-          [line],
-          info.section,
-          info.rawRows,
-        );
-        if (!built)
-          return fail(
-            "Поддерживаются: счёт, поступление/реализация, акт услуг, возвраты, перемещение, оприходование, списание.",
-          );
-        const notes: string[] = [];
-        const rows = built.rows;
-        return patchLinesOrPreview(
-          conn,
-          entitySet,
-          ref,
-          // Вторая ТЧ остаётся как есть, но в сумму документа входит.
-          { [info.section]: rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
-          confirm,
-          { section: info.section, before: info.rawRows.length, expected: info.rawRows.length + 1 },
           info.snapshot,
           notes,
         );
@@ -3848,7 +2394,6 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               services: payload["Услуги"] as unknown[] | undefined,
             },
             {
-              servicesAct: (DOCUMENTS.servicesAct as readonly string[]).includes(entitySet),
               operationKind: payload["ВидОперации"],
             },
           );
@@ -3866,590 +2411,6 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
         const copy = stripForCopy({ ...payload, ...changedFields, ...fields });
         return createOrPreview(conn, entitySet, { ...copy, Posted: false }, false, undefined, { copySource });
-      }),
-  );
-
-  server.registerTool(
-    "write.document.remove_document_line",
-    {
-      title: "Удалить строку документа",
-      description:
-        "Удаляет строку (по номеру LineNumber, начиная с 1) из табличной части «Товары» существующего " +
-        "НЕПРОВЕДЁННОГО документа. Нельзя удалить последнюю строку. dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        entitySet: z
-          .string()
-          .describe(
-            "Имя документа, напр. Document_РеализацияТоваровУслуг (префикс Document_ можно опустить)",
-          ),
-        ref: z.string().describe("Ref_Key документа (GUID)"),
-        lineNumber: z.number().int().positive().describe("Номер строки (с 1)"),
-        confirm: confirmField,
-      },
-      outputSchema: patchResultSchema,
-    },
-    ({ database, entitySet, ref, lineNumber, confirm }) =>
-      guard("write.document.remove_document_line", async () => {
-        const conn = ctx.db(database);
-        ensurePublished(await conn.available(), entitySet);
-        const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
-        if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
-        const index = lineIndex(info.rawRows, lineNumber);
-        const kept = info.rawRows.filter((_, i) => i !== index);
-        if (kept.length === 0)
-          return fail("Нельзя удалить последнюю строку — в документе должна остаться хотя бы одна позиция.");
-        const built = await buildSectionRows(conn, entitySet, info.orgKey, [], info.section, kept);
-        if (!built)
-          return fail(
-            "Поддерживаются: счёт, поступление/реализация, акт услуг, возвраты, перемещение, оприходование, списание.",
-          );
-        return patchLinesOrPreview(
-          conn,
-          entitySet,
-          ref,
-          // Вторая ТЧ остаётся как есть, но в сумму документа входит.
-          { [info.section]: built.rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
-          confirm,
-          { section: info.section, before: info.rawRows.length, expected: kept.length },
-          info.snapshot,
-        );
-      }),
-  );
-
-  server.registerTool(
-    "write.sales.create_act",
-    {
-      title: "Создать акт (реализация услуг)",
-      description:
-        "Создаёт «Реализация (акт, накладная)» с табличной частью УСЛУГИ (без склада/остатков). " +
-        "Документ НЕПРОВЕДЁННЫЙ; проводки при проведении Дт 62 Кт 90.01 (без 41). " +
-        "ВАЖНО для услуг: задавайте content в строке — это «Содержание», текст, который печатается " +
-        "в акте и УПД (номер приложения, номер договора, период оказания). 1С его не заполнит. " +
-        "Счета доходов/расходов при необходимости задаются явно (напр. 90.01.2 / 90.02.2). " +
-        "dry-run/confirm. Контрагент — покупатель; позиции — услуги-номенклатура.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        counterpartyRef: z.string().describe("Ref_Key покупателя"),
-        contractRef: z.string().optional().describe("Ref_Key договора"),
-        date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию сегодня)"),
-        sumIncludesVat: z.boolean().default(true).describe("Сумма включает НДС"),
-        incomeAccount: incomeAccountField.describe(
-          "Счёт доходов для ВСЕХ строк (напр. «90.01.2»); счёт в строке важнее",
-        ),
-        expenseAccount: expenseAccountField.describe(
-          "Счёт расходов для ВСЕХ строк (напр. «90.02.2»); счёт в строке важнее",
-        ),
-        orgBankAccount: orgBankAccountField,
-        lines: z.array(lineObject).min(1).describe("Позиции-услуги"),
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({
-      database,
-      organization,
-      counterpartyRef,
-      contractRef,
-      date,
-      sumIncludesVat,
-      incomeAccount,
-      expenseAccount,
-      orgBankAccount,
-      lines,
-      confirm,
-    }) =>
-      guard("write.sales.create_act", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");
-        const org = await resolveOrg(conn, organization);
-        const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
-        const { settlement, lineAccountsFor } = await goodsAccounts(conn, org.key, lines, "service", {
-          income: incomeAccount,
-          expense: expenseAccount,
-        });
-        const rows = buildGoodsRows(lines, lineAccountsFor);
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          ВидОперации: "Услуги", // иначе табличная часть «Услуги» не сохраняется
-          Организация_Key: org.key,
-          Контрагент_Key: counterpartyRef,
-          ДоговорКонтрагента_Key: contractRef,
-          СчетУчетаРасчетовСКонтрагентом_Key: settlement,
-          БанковскийСчетОрганизации_Key: bank,
-          СуммаВключаетНДС: sumIncludesVat,
-          СуммаДокумента: rowsTotal(rows),
-          Услуги: rows,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.sales.create_services_act",
-    {
-      title: "Создать акт об оказании услуг",
-      description:
-        "Создаёт «Акт об оказании производственных услуг» (услуги с учётом доходов/расходов по " +
-        "номенклатурной группе). Отличается от create_act тем, что требует номенклатурную группу " +
-        "(субконто счёта 90.01) — она НЕ угадывается. Проводки Дт 62 Кт 90.01, НДС 90.03. " +
-        "НЕПРОВЕДЁННЫЙ; провести — post_document. dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        counterpartyRef: z.string().describe("Ref_Key покупателя"),
-        contractRef: z.string().optional().describe("Ref_Key договора"),
-        nomenclatureGroupRef: z
-          .string()
-          .describe(
-            "Ref_Key номенклатурной группы (ОБЯЗАТЕЛЬНО, субконто счёта доходов 90.01 — не угадывается)",
-          ),
-        date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию сегодня)"),
-        sumIncludesVat: z.boolean().default(true).describe("Сумма включает НДС"),
-        incomeAccount: incomeAccountField.describe(
-          "Счёт доходов для ВСЕХ строк (напр. «90.01.2»); счёт в строке важнее",
-        ),
-        expenseAccount: expenseAccountField.describe(
-          "Счёт расходов для ВСЕХ строк (напр. «90.02.2»); счёт в строке важнее",
-        ),
-        lines: z.array(lineObject).min(1).describe("Позиции-услуги"),
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({
-      database,
-      organization,
-      counterpartyRef,
-      contractRef,
-      nomenclatureGroupRef,
-      date,
-      sumIncludesVat,
-      incomeAccount,
-      expenseAccount,
-      lines,
-      confirm,
-    }) =>
-      guard("write.sales.create_services_act", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(
-          conn,
-          DOCUMENTS.servicesAct,
-          "Документ «Акт об оказании производственных услуг»",
-        );
-        const org = await resolveOrg(conn, organization);
-        const { settlement, lineAccountsFor } = await goodsAccounts(conn, org.key, lines, "service", {
-          income: incomeAccount,
-          expense: expenseAccount,
-        });
-        const grpSet = resolveEntity(CATALOGS.nomenclatureGroups, await conn.available());
-        const grpSubconto = grpSet
-          ? { Субконто: nomenclatureGroupRef, Субконто_Type: `StandardODATA.${grpSet}` }
-          : {};
-        const rows = lines.map((l, i) =>
-          clean({
-            LineNumber: i + 1,
-            Номенклатура_Key: l.nomenclatureRef,
-            Содержание: l.content,
-            Количество: l.quantity,
-            Цена: l.price,
-            Сумма: lineSum(l),
-            СтавкаНДС: ruVatRate(l.vatRate),
-            НоменклатурнаяГруппа_Key: nomenclatureGroupRef,
-            ...grpSubconto,
-            ...lineAccountsFor(l),
-          }),
-        );
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          Организация_Key: org.key,
-          Контрагент_Key: counterpartyRef,
-          ДоговорКонтрагента_Key: contractRef,
-          НоменклатурнаяГруппа_Key: nomenclatureGroupRef,
-          СчетУчетаРасчетовСКонтрагентом_Key: settlement,
-          СуммаВключаетНДС: sumIncludesVat,
-          СуммаДокумента: rowsTotal(rows),
-          Услуги: rows,
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.money.create_payment",
-    {
-      title: "Создать оплату от покупателя",
-      description:
-        "Создаёт «Поступление на расчётный счёт» (оплата от покупателя) на сумму, по контрагенту и договору. " +
-        "Документ НЕПРОВЕДЁННЫЙ; при проведении проводка Дт 51 Кт 62. " +
-        "Банковский счёт организации берётся по названию или первый. dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        counterpartyRef: z.string().describe("Ref_Key покупателя"),
-        contractRef: z.string().describe("Ref_Key договора"),
-        amount: z.number().positive().describe("Сумма оплаты"),
-        orgBankAccount: orgBankAccountField,
-        date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию сегодня)"),
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({ database, organization, counterpartyRef, contractRef, amount, orgBankAccount, date, confirm }) =>
-      guard("write.money.create_payment", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.bankIn, "Документ «Поступление на расчётный счёт»");
-        const org = await resolveOrg(conn, organization);
-        const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
-        const codes = await accountsByCode(conn, ["62.01", "62", "62.02"]);
-        const settle = pickAccount(codes, "62.01", "62");
-        const advance = pickAccount(codes, "62.02");
-        const cpSet = resolveEntity(CATALOGS.counterparties, await conn.available());
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          ВидОперации: "ОплатаПокупателя",
-          Организация_Key: org.key,
-          СчетОрганизации_Key: bank,
-          Контрагент: counterpartyRef,
-          ...(cpSet ? { Контрагент_Type: `StandardODATA.${cpSet}` } : {}),
-          ДоговорКонтрагента_Key: contractRef,
-          СуммаДокумента: amount,
-          СчетУчетаРасчетовСКонтрагентом_Key: settle,
-          РасшифровкаПлатежа: [
-            clean({
-              LineNumber: 1,
-              ДоговорКонтрагента_Key: contractRef,
-              СпособПогашенияЗадолженности: "Автоматически", // иначе платёж не распределяется и нет проводок
-              СуммаПлатежа: amount,
-              СтавкаНДС: "БезНДС",
-              СчетУчетаРасчетовСКонтрагентом_Key: settle,
-              СчетУчетаРасчетовПоАвансам_Key: advance,
-            }),
-          ],
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  // === Фаза 2: денежные документы (списание с р/с, ПКО, РКО) ===
-
-  /**
-   * Строка «Расшифровка платежа» для взаиморасчётов с контрагентом. Заполняется
-   * только для операций оплаты поставщику/от покупателя при заданном договоре —
-   * иначе платёж без взаиморасчётов (налог/ЗП/взнос), ТЧ не нужна.
-   */
-  async function buildSettlementRow(
-    conn: Connection,
-    operationKind: string,
-    contractRef: string | undefined,
-    amount: number,
-  ): Promise<{ settle?: string; row: Record<string, unknown> } | undefined> {
-    const supplier = /Поставщик/i.test(operationKind);
-    const customer = /Покупател/i.test(operationKind);
-    if (!contractRef || (!supplier && !customer)) return undefined;
-    const codes = await accountsByCode(conn, supplier ? ["60.01", "60", "60.02"] : ["62.01", "62", "62.02"]);
-    const settle = pickAccount(codes, supplier ? "60.01" : "62.01", supplier ? "60" : "62");
-    const advance = pickAccount(codes, supplier ? "60.02" : "62.02");
-    return {
-      settle,
-      row: clean({
-        LineNumber: 1,
-        ДоговорКонтрагента_Key: contractRef,
-        СпособПогашенияЗадолженности: "Автоматически",
-        СуммаПлатежа: amount,
-        СтавкаНДС: "БезНДС",
-        СчетУчетаРасчетовСКонтрагентом_Key: settle,
-        СчетУчетаРасчетовПоАвансам_Key: advance,
-      }),
-    };
-  }
-
-  const cpTypeOf = async (conn: Connection): Promise<Record<string, string>> => {
-    const cpSet = resolveEntity(CATALOGS.counterparties, await conn.available());
-    return cpSet ? { Контрагент_Type: `StandardODATA.${cpSet}` } : {};
-  };
-
-  server.registerTool(
-    "write.money.create_bank_writeoff",
-    {
-      title: "Создать списание с расчётного счёта",
-      description:
-        "Создаёт документ «Списание с расчётного счёта» (исходящий платёж с банка). НЕПРОВЕДЁННЫЙ; " +
-        "провести — post_document. Вид операции ОБЯЗАТЕЛЕН и не угадывается (напр. «ОплатаПоставщику», " +
-        "«ПеречислениеНалога», «ПеречислениеЗП», «ПереводНаДругойСчет», «ПрочееСписание»). " +
-        "Для оплаты поставщику с договором заполняется расшифровка (сч. 60). dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        operationKind: z
-          .string()
-          .describe(
-            "Вид операции (ОБЯЗАТЕЛЬНО, не угадывать): ОплатаПоставщику / ПеречислениеНалога / ПеречислениеЗП / ПереводНаДругойСчет / ПрочееСписание …",
-          ),
-        amount: z.number().positive().describe("Сумма списания"),
-        counterpartyRef: z.string().optional().describe("Ref_Key контрагента (для расчётов)"),
-        contractRef: z.string().optional().describe("Ref_Key договора (для расшифровки взаиморасчётов)"),
-        purposeText: z.string().optional().describe("Назначение платежа (текст)"),
-        cashflowItemRef: z.string().optional().describe("Ref_Key статьи ДДС"),
-        orgBankAccount: orgBankAccountField,
-        date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию сегодня)"),
-        comment: z.string().optional().describe("Комментарий"),
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({
-      database,
-      organization,
-      operationKind,
-      amount,
-      counterpartyRef,
-      contractRef,
-      purposeText,
-      cashflowItemRef,
-      orgBankAccount,
-      date,
-      comment,
-      confirm,
-    }) =>
-      guard("write.money.create_bank_writeoff", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.bankOut, "Документ «Списание с расчётного счёта»");
-        const org = await resolveOrg(conn, organization);
-        const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
-        const bd = await buildSettlementRow(conn, operationKind, contractRef, amount);
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          ВидОперации: operationKind,
-          Организация_Key: org.key,
-          СчетОрганизации_Key: bank,
-          ...(counterpartyRef ? { Контрагент: counterpartyRef, ...(await cpTypeOf(conn)) } : {}),
-          ДоговорКонтрагента_Key: contractRef,
-          СуммаДокумента: amount,
-          НазначениеПлатежа: purposeText,
-          СтатьяДвиженияДенежныхСредств_Key: cashflowItemRef,
-          Комментарий: comment,
-          СчетУчетаРасчетовСКонтрагентом_Key: bd?.settle,
-          ...(bd ? { РасшифровкаПлатежа: [bd.row] } : {}),
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  const cashDocInput = {
-    database: databaseField,
-    organization: organizationField,
-    operationKind: z.string().describe("Вид операции (ОБЯЗАТЕЛЬНО, не угадывать)"),
-    amount: z.number().positive().describe("Сумма"),
-    cashRef: z.string().optional().describe("Ref_Key кассы организации (СчетКасса)"),
-    counterpartyRef: z.string().optional().describe("Ref_Key контрагента (для расчётов)"),
-    contractRef: z.string().optional().describe("Ref_Key договора"),
-    basis: z.string().optional().describe("Основание (текст)"),
-    cashflowItemRef: z.string().optional().describe("Ref_Key статьи ДДС"),
-    date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию сегодня)"),
-    comment: z.string().optional().describe("Комментарий"),
-    confirm: confirmField,
-  };
-
-  const buildCashPayload = async (
-    conn: Connection,
-    org: { key: string },
-    a: {
-      operationKind: string;
-      amount: number;
-      cashRef?: string;
-      counterpartyRef?: string;
-      contractRef?: string;
-      basis?: string;
-      cashflowItemRef?: string;
-      date?: string;
-      comment?: string;
-    },
-  ): Promise<Record<string, unknown>> => {
-    const bd = await buildSettlementRow(conn, a.operationKind, a.contractRef, a.amount);
-    return clean({
-      Date: docDate(a.date),
-      Posted: false,
-      ВидОперации: a.operationKind,
-      Организация_Key: org.key,
-      СчетКасса_Key: a.cashRef,
-      ...(a.counterpartyRef ? { Контрагент: a.counterpartyRef, ...(await cpTypeOf(conn)) } : {}),
-      ДоговорКонтрагента_Key: a.contractRef,
-      СуммаДокумента: a.amount,
-      Основание: a.basis,
-      СтатьяДвиженияДенежныхСредств_Key: a.cashflowItemRef,
-      Комментарий: a.comment,
-      СчетУчетаРасчетовСКонтрагентом_Key: bd?.settle,
-      ...(bd ? { РасшифровкаПлатежа: [bd.row] } : {}),
-    });
-  };
-
-  server.registerTool(
-    "write.money.create_cash_receipt",
-    {
-      title: "Создать приходный кассовый ордер (ПКО)",
-      description:
-        "Создаёт «Приходный кассовый ордер» (приём наличных в кассу). НЕПРОВЕДЁННЫЙ; провести — post_document. " +
-        "Вид операции ОБЯЗАТЕЛЕН (напр. «ОплатаПокупателя», «ПрочийПриход», «ПолучениеНаличныхВБанке», " +
-        "«ВозвратОтПодотчетногоЛица»). " +
-        "dry-run/confirm.",
-      inputSchema: cashDocInput,
-      outputSchema: createResultSchema,
-    },
-    (a) =>
-      guard("write.money.create_cash_receipt", async () => {
-        const conn = ctx.db(a.database);
-        const set = await requireEntity(conn, DOCUMENTS.cashIn, "Документ «Приходный кассовый ордер»");
-        const org = await resolveOrg(conn, a.organization);
-        const payload = await buildCashPayload(conn, org, a);
-        return createOrPreview(conn, set, payload, a.confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.money.create_cash_payment",
-    {
-      title: "Создать расходный кассовый ордер (РКО)",
-      description:
-        "Создаёт «Расходный кассовый ордер» (выдача наличных из кассы). НЕПРОВЕДЁННЫЙ; провести — post_document. " +
-        "Вид операции ОБЯЗАТЕЛЕН (напр. «ОплатаПоставщику», «ВыдачаПодотчетномуЛицу», «ВзносНаличнымиВБанк», " +
-        "«ВыплатаЗаработнойПлатыПоВедомостям»). dry-run/confirm.",
-      inputSchema: cashDocInput,
-      outputSchema: createResultSchema,
-    },
-    (a) =>
-      guard("write.money.create_cash_payment", async () => {
-        const conn = ctx.db(a.database);
-        const set = await requireEntity(conn, DOCUMENTS.cashOut, "Документ «Расходный кассовый ордер»");
-        const org = await resolveOrg(conn, a.organization);
-        const payload = await buildCashPayload(conn, org, a);
-        return createOrPreview(conn, set, payload, a.confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.sales.create_issued_invoice",
-    {
-      title: "Создать счёт-фактуру выданный",
-      description:
-        "Создаёт «Счёт-фактура выданный» НА ОСНОВАНИИ реализации (или иного документа отгрузки). " +
-        "Реквизиты (организация, контрагент, договор, суммы, НДС) наследуются от документа-основания. " +
-        "НЕПРОВЕДЁННЫЙ; провести — post_document. dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        baseDocumentRef: z.string().describe("Ref_Key документа-основания (реализация товаров и услуг)"),
-        baseDocumentEntity: z
-          .string()
-          .optional()
-          .describe(
-            "Имя набора документа-основания, если это не «Реализация…» (напр. Document_ОтчетКомитентуОПродажах)",
-          ),
-        operationCode: z.string().optional().describe("Код вида операции (по умолчанию 01)"),
-        date: z.string().optional().describe("Дата и дата выставления YYYY-MM-DD (по умолчанию сегодня)"),
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({ database, baseDocumentRef, baseDocumentEntity, operationCode, date, confirm }) =>
-      guard("write.sales.create_issued_invoice", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(conn, DOCUMENTS.issuedInvoice, "Документ «Счёт-фактура выданный»");
-        const baseSet =
-          baseDocumentEntity ??
-          (await requireEntity(conn, DOCUMENTS.sales, "Документ-основание «Реализация товаров и услуг»"));
-        const b = await invoiceBasis(conn, baseSet, baseDocumentRef);
-        const d = docDate(date);
-        const baseGuid = baseDocumentRef.replace(/[{}']/g, "");
-        const baseRow = clean({
-          LineNumber: 1,
-          ДокументОснование: baseGuid,
-          ДокументОснование_Type: `StandardODATA.${baseSet}`,
-        });
-        const payload = clean({
-          Date: d,
-          Posted: false,
-          ВидСчетаФактуры: "НаРеализацию",
-          Организация_Key: b.org,
-          Контрагент_Key: b.counterparty,
-          ДоговорКонтрагента_Key: b.contract,
-          ДокументОснование: baseGuid,
-          ДокументОснование_Type: `StandardODATA.${baseSet}`,
-          ДатаВыставления: d,
-          КодВидаОперации: operationCode ?? "01",
-          СуммаДокумента: b.total,
-          СуммаНДСДокумента: b.vat,
-          ДокументыОснования: [baseRow],
-        });
-        return createOrPreview(conn, set, payload, confirm);
-      }),
-  );
-
-  server.registerTool(
-    "write.purchase.create_received_invoice",
-    {
-      title: "Создать счёт-фактуру полученный",
-      description:
-        "Создаёт «Счёт-фактура полученный» НА ОСНОВАНИИ поступления товаров и услуг. " +
-        "Реквизиты наследуются от основания; дату входящего счёта-фактуры продавца указывают вручную " +
-        "(в поступлении её нет). НЕПРОВЕДЁННЫЙ; провести — post_document. dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        baseDocumentRef: z.string().describe("Ref_Key документа-основания (поступление товаров и услуг)"),
-        baseDocumentEntity: z
-          .string()
-          .optional()
-          .describe("Имя набора документа-основания, если это не «Поступление…»"),
-        incomingDate: z.string().optional().describe("Дата входящего счёта-фактуры продавца YYYY-MM-DD"),
-        operationCode: z.string().optional().describe("Код вида операции (по умолчанию 01)"),
-        date: z.string().optional().describe("Дата регистрации YYYY-MM-DD (по умолчанию сегодня)"),
-        confirm: confirmField,
-      },
-      outputSchema: createResultSchema,
-    },
-    ({ database, baseDocumentRef, baseDocumentEntity, incomingDate, operationCode, date, confirm }) =>
-      guard("write.purchase.create_received_invoice", async () => {
-        const conn = ctx.db(database);
-        const set = await requireEntity(
-          conn,
-          DOCUMENTS.receivedInvoice,
-          "Документ «Счёт-фактура полученный»",
-        );
-        const baseSet =
-          baseDocumentEntity ??
-          (await requireEntity(
-            conn,
-            DOCUMENTS.purchases,
-            "Документ-основание «Поступление товаров и услуг»",
-          ));
-        const b = await invoiceBasis(conn, baseSet, baseDocumentRef);
-        const baseGuid = baseDocumentRef.replace(/[{}']/g, "");
-        const baseRow = clean({
-          LineNumber: 1,
-          ДокументОснование: baseGuid,
-          ДокументОснование_Type: `StandardODATA.${baseSet}`,
-        });
-        const payload = clean({
-          Date: docDate(date),
-          Posted: false,
-          ВидСчетаФактуры: "НаПоступление",
-          Организация_Key: b.org,
-          Контрагент_Key: b.counterparty,
-          ДоговорКонтрагента_Key: b.contract,
-          ДатаВходящегоДокумента: incomingDate ? odataDate(new Date(`${incomingDate}T00:00:00`)) : undefined,
-          ДокументОснование: baseGuid,
-          ДокументОснование_Type: `StandardODATA.${baseSet}`,
-          НДСПредъявленКВычету: true,
-          КодВидаОперации: operationCode ?? "01",
-          СуммаДокумента: b.total,
-          СуммаНДСДокумента: b.vat,
-          ДокументыОснования: [baseRow],
-        });
-        return createOrPreview(conn, set, payload, confirm);
       }),
   );
 
@@ -4474,7 +2435,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ),
         accountNumber: z.string().min(1).describe("Номер расчётного счёта"),
         bik: z.string().min(1).describe("БИК банка (ищется в справочнике «Банки»)"),
-        currency: z.string().optional().describe("Валюта (код/название; РФ — 643, Казахстан — 398/KZT)"),
+        currency: z.string().optional().describe("Валюта (код/название; по умолчанию 398/KZT)"),
         label: z.string().optional().describe("Наименование счёта (по умолчанию — номер счёта)"),
         makeMain: z.boolean().default(false).describe("Сделать основным банковским счётом владельца"),
         confirm: confirmField,
@@ -4488,16 +2449,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const accountNumber = compactIdentifier(rawNumber);
         if (!accountNumber) throw new InputError("Укажите номер банковского счёта.");
         const bank = await resolveBankByBik(conn, bik);
-        const kz = await isKazakhstan(conn);
         const cur = currency
           ? await resolveCurrency(conn, currency)
-          : kz
-            ? {
-                ref:
-                  (await tengeRef(conn)) ??
-                  (await resolveCatalogItem(conn, CATALOGS.currencies, "Справочник «Валюты»", "398")).ref,
-              }
-            : await resolveCatalogItem(conn, CATALOGS.currencies, "Справочник «Валюты»", "643");
+          : {
+              ref:
+                (await tengeRef(conn)) ??
+                (await resolveCatalogItem(conn, CATALOGS.currencies, "Справочник «Валюты»", "398")).ref,
+            };
         const forOrg = ownerKind === "organization";
         const payload = clean({
           Description: label ?? accountNumber,

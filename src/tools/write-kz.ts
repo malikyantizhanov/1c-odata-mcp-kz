@@ -1,11 +1,12 @@
 /**
- * Запись в 1С:Бухгалтерию для Казахстана — те же инструменты, что и для российской базы, но с казахстанскими
+ * Запись в 1С:Бухгалтерию для Казахстана с типовыми
  * реквизитами: БИН/ИИН в ИдентификационныйКодЛичности, ставка НДС — элемент справочника «Ставки НДС»,
  * договор — НомерДоговора/ДатаДоговора, валюта KZT, счёт на оплату — табличные части «Товары» и «Услуги»
  * с единицей измерения из карточки номенклатуры. Форма каждого объекта сверена с документами,
  * созданными в самой 1С:Fresh.kz.
  */
 import type { Connection } from "../context.js";
+import type { MetadataMap } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { CATALOGS } from "../config/mapping.js";
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
@@ -14,17 +15,20 @@ import { requireEntity } from "../odata/publication.js";
 import { KZ_FLOW } from "./kz-flow.js";
 
 /** Казахстанская конфигурация: план счетов «Типовой» или БИН/ИИН у контрагентов. */
-export async function isKazakhstan(conn: Connection): Promise<boolean> {
-  if (typeof (conn as { getMetadata?: unknown }).getMetadata !== "function") return false;
-  const meta = await conn.getMetadata();
+export function hasKzProfile(meta: MetadataMap): boolean {
   const counterparties = meta.entities.get("Catalog_Контрагенты");
   return (
     meta.entities.has("ChartOfAccounts_Типовой") ||
+    meta.entities.has("AccountingRegister_Типовой") ||
     !!counterparties?.properties.some((p) => p.name === "ИдентификационныйКодЛичности")
   );
 }
 
-/** Инструменты записи, которые умеют казахстанскую базу; остальные в ней отвечают отказом. */
+export async function isKazakhstan(conn: Connection): Promise<boolean> {
+  return typeof conn.getMetadata === "function" && hasKzProfile(await conn.getMetadata());
+}
+
+/** Полный перечень поддерживаемых операций записи в БК Казахстана. */
 export const KZ_WRITE_TOOLS = [
   "write.catalog.create_bank",
   "write.counterparty.create_counterparty",
@@ -65,9 +69,6 @@ export const KZ_WRITE_TOOLS = [
   "write.vat.create_offset_notice_draft",
   "write.accounting.set_operation_entries",
   "write.catalog.create_security",
-  // Справочники и копия документа — только свои реквизиты, без российских счетов и НДС
-  // (проверено на фейковой базе РК; add/remove_document_line пересобирают строки со ставкой «БезНДС»
-  // и российскими счетами — остались вне списка).
   "write.counterparty.update_counterparty",
   "write.catalog.update_nomenclature",
   "write.counterparty.create_contact_person",
@@ -94,7 +95,7 @@ export const KZ_DOCUMENT_TOOLS = [
 /** Ставки в казахстанском виде (как в справочнике «Ставки НДС»). */
 export const KZ_VAT_RATES = ["без НДС", "0%", "5%", "10%", "12%", "16%"] as const;
 
-/** Российские имена ставок, которые однозначно соответствуют казахстанским (ключ — без пробелов и регистра). */
+/** Допустимые варианты написания ставок в справочнике РК. */
 const VAT_ALIASES: Record<string, string> = {
   безндс: "без ндс",
   ндс0: "0%",
@@ -181,8 +182,6 @@ export async function unitRef(conn: Connection, name = "шт"): Promise<string> 
 export interface KzCounterpartyInput {
   name: string;
   inn?: string | undefined;
-  kpp?: string | undefined;
-  ogrn?: string | undefined;
   fullName?: string | undefined;
   legalType?: "ЮридическоеЛицо" | "ФизическоеЛицо" | undefined;
   kbe?: string | undefined;
@@ -195,9 +194,6 @@ export function kzCounterpartyPayload(input: KzCounterpartyInput): {
   payload: Record<string, unknown>;
   notes: string[];
 } {
-  if (input.kpp || input.ogrn) {
-    throw new InputError("В казахстанской базе нет КПП и ОГРН: передайте БИН/ИИН в inn.");
-  }
   const bin = input.inn?.trim();
   if (bin && !/^\d{12}$/.test(bin)) throw new InputError("БИН/ИИН — 12 цифр.");
   if (input.kbe && !/^\d{2}$/.test(input.kbe.trim()))

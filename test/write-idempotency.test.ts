@@ -16,6 +16,7 @@ describe("create tool operationId flow", () => {
     const connection = {
       cfg: { name: "default", writable: true },
       behavior: { writeOperationMarker: false },
+      getMetadata: async () => ({ entities: new Map([["ChartOfAccounts_Типовой", { properties: [] }]]) }),
       available: async () => new Set(CATALOGS.counterparties),
       client: {
         prepareCreate,
@@ -70,6 +71,7 @@ const toolsOf = (connection: { client: object }): Record<string, Tool> => {
 describe("operation marker and write.operation.status", () => {
   const meta = (withComment: boolean) => ({
     entities: new Map([
+      ["ChartOfAccounts_Типовой", { properties: [] }],
       [CATALOGS.counterparties[0]!, { properties: withComment ? [{ name: "Комментарий" }] : [] }],
     ]),
   });
@@ -192,7 +194,7 @@ describe("operation marker and write.operation.status", () => {
   });
 });
 
-describe("line operations (add/remove document line) and journal replay", () => {
+describe("правка строк через update_document и повтор из журнала", () => {
   const DOC = "Document_СчетНаОплатуПокупателю";
   const ref = "44444444-4444-4444-8444-444444444444";
   const nom = "55555555-5555-4555-8555-555555555555";
@@ -204,14 +206,33 @@ describe("line operations (add/remove document line) and journal replay", () => 
     Товары: Array.from({ length: lines }, (_, i) => row(i + 1)),
   });
 
-  it("add_document_line: preview gives operationId, confirm goes through patchOnce with a line-count check", async () => {
+  it("update_document: preview gives operationId, confirm uses the exact prepared rows", async () => {
     const patchOnce = vi.fn(async () => ({ Ref_Key: ref }));
     const prepareCreate = vi.fn(async (_set: string, _plan: unknown) => undefined);
     const connection = {
       cfg: { name: "default", writable: true },
       behavior: { writeOperationMarker: true },
       available: async () => new Set([DOC]),
-      getMetadata: async () => ({ entities: new Map() }),
+      getMetadata: async () => ({
+        entities: new Map([
+          ["ChartOfAccounts_Типовой", { properties: [] }],
+          [
+            DOC,
+            {
+              properties: [{ name: "Товары", type: "Collection(StandardODATA." + DOC + "_Товары_RowType)" }],
+            },
+          ],
+          [
+            DOC + "_Товары",
+            {
+              properties: [
+                { name: "Номенклатура_Key", type: "Edm.Guid" },
+                ...["Количество", "Цена", "Сумма"].map((name) => ({ name, type: "Edm.Decimal" })),
+              ],
+            },
+          ],
+        ]),
+      }),
       client: {
         prepareCreate,
         patchOnce,
@@ -220,12 +241,12 @@ describe("line operations (add/remove document line) and journal replay", () => 
         getCollection: async () => ({ value: [] }),
       },
     };
-    const tool = toolsOf(connection)["write.document.add_document_line"]!;
+    const tool = toolsOf(connection)["write.document.update_document"]!;
     const args = {
       database: "default",
       entitySet: DOC,
       ref,
-      line: { nomenclatureRef: nom, quantity: 1, price: 10, vatRate: "БезНДС" },
+      tables: { Товары: [row(1), row(2), row(3)] },
     };
     const preview = await tool.handler({ ...args, confirm: false }, {});
     expect(preview.isError, JSON.stringify(preview.content)).toBeFalsy();
@@ -247,7 +268,8 @@ describe("line operations (add/remove document line) and journal replay", () => 
       Record<string, unknown>,
     ];
     expect(call[3]).toEqual(prepareCreate.mock.calls[0]![1]);
-    expect(call[4]).toMatchObject({ kind: "lineCount", ref, before: 2, expected: 3 });
+    expect(call[1]).toEqual({ Товары: [row(1), row(2), row(3)] });
+    expect(patchOnce.mock.calls[0]).toContainEqual(docWith(2));
   });
 
   it("a confirmed operation is answered from the journal without re-reading 1C or calling the tool", async () => {
@@ -263,13 +285,13 @@ describe("line operations (add/remove document line) and journal replay", () => 
         patchOnce,
       },
     };
-    const tool = toolsOf(connection)["write.document.remove_document_line"]!;
+    const tool = toolsOf(connection)["write.document.update_document"]!;
     const res = await tool.handler(
       {
         database: "default",
         entitySet: DOC,
         ref,
-        lineNumber: 1,
+        tables: { Товары: [row(1)] },
         confirm: true,
         operationId: "66666666-6666-4666-8666-666666666666",
       },
@@ -291,12 +313,12 @@ describe("line operations (add/remove document line) and journal replay", () => 
         getEntity,
       },
     };
-    const res = await toolsOf(connection)["write.document.remove_document_line"]!.handler(
+    const res = await toolsOf(connection)["write.document.update_document"]!.handler(
       {
         database: "default",
         entitySet: DOC,
         ref,
-        lineNumber: 1,
+        tables: { Товары: [row(1)] },
         confirm: true,
         operationId: "77777777-7777-4777-8777-777777777777",
       },

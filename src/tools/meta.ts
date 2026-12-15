@@ -1,8 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerNomenclatureRead } from "./nomenclature-read.js";
 import { registerCatalogRead } from "./catalog-read.js";
-import { registerCapabilities } from "./capabilities.js";
-import { writeStatusBlock } from "../write-status.js";
+import { registerCapabilities, profileWriteStatus } from "./capabilities.js";
+import { hasKzProfile } from "./write-kz.js";
 import { versionInfo } from "../version.js";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
@@ -95,7 +95,7 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
           entityCount: meta.entities.size,
           baseUrl: conn.cfg.baseUrl,
           readOnly: conn.behavior.readOnly,
-          write: writeStatusBlock(conn.behavior, conn.cfg, ctx.shared),
+          write: profileWriteStatus(ctx, conn, hasKzProfile(meta)),
           server,
           ...(info
             ? {

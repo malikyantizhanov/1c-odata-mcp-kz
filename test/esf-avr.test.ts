@@ -59,7 +59,7 @@ function connection(rows: Record<string, Array<Record<string, unknown>>>) {
   return {
     cfg: { name: "default" },
     behavior: { pageSize: 100, maxRows: 1000, analyticsMaxRows: 10000 },
-    getMetadata: async () => ({ entities: new Map() }),
+    getMetadata: async () => ({ entities: new Map([["ChartOfAccounts_Типовой", { properties: [] }]]) }),
     available: async () => new Set(Object.keys(rows)),
     client: {
       getEntity: async () => ({}),

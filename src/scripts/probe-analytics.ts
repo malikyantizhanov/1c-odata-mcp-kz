@@ -16,7 +16,7 @@ async function main(): Promise<void> {
   const conn = new ServerContext(loadConfig()).db();
   line(`база: ${conn.cfg.name}`);
 
-  line("=== ДЕБИТОРКА (сч. 62) ===");
+  line("=== ДЕБИТОРКА (сч. 1210) ===");
   const recAccts = await resolveAccounts(conn, ACCOUNT_PREFIX.receivables);
   line(
     `счетов: ${recAccts.length} (${recAccts
@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   line(`должников: ${[...byCp.values()].filter((v) => v > 0.005).length}, топ-5:`);
   for (const [ref, amt] of debtors) line(`  ${cpNames.get(ref) ?? ref}: ${amt.toFixed(2)}`);
 
-  line("\n=== ОСТАТКИ ТОВАРОВ (сч. 41/10/43) ===");
+  line("\n=== ОСТАТКИ ТОВАРОВ (сч. 1310/1320/1330/1350) ===");
   const invAccts = await resolveAccounts(conn, ACCOUNT_PREFIX.inventory);
   line(`счетов: ${invAccts.length}`);
   const invRows = await balanceByAccounts(

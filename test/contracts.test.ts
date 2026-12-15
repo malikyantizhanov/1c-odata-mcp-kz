@@ -17,6 +17,7 @@ const connWith = (contracts: Array<Record<string, unknown>>, main?: string) => {
       available: async () => new Set(["Catalog_ДоговорыКонтрагентов"]),
       getMetadata: async () => ({
         entities: new Map([
+          ["ChartOfAccounts_Типовой", { properties: [] }],
           [
             "Catalog_ДоговорыКонтрагентов",
             {
@@ -131,6 +132,10 @@ describe("договор по умолчанию — как форма 1С пр�
     const purchase = await withDefaultContract(conn, "Document_ПоступлениеТоваровУслуг", payload);
     expect(purchase.payload["ДоговорКонтрагента_Key"]).toBe("y");
     expect(purchase.notes[0]).toContain("единственный договор с поставщиком");
+    const customerReturn = await withDefaultContract(conn, "Document_ВозвратТоваровОтПокупателя", payload);
+    const supplierReturn = await withDefaultContract(conn, "Document_ВозвратТоваровПоставщику", payload);
+    expect(customerReturn.payload["ДоговорКонтрагента_Key"]).toBe("x");
+    expect(supplierReturn.payload["ДоговорКонтрагента_Key"]).toBe("y");
     const calls = getCollection.mock.calls.length;
     expect((await withDefaultContract(conn, "Document_ПриходныйКассовыйОрдер", payload)).notes).toEqual([]);
     expect(getCollection.mock.calls.length).toBe(calls);
@@ -150,6 +155,7 @@ describe("post_document: без договора — понятная ошибк
       available: async () => new Set([ACT]),
       getMetadata: async () => ({
         entities: new Map([
+          ["ChartOfAccounts_Типовой", { properties: [] }],
           [ACT, { properties: [{ name: "Контрагент_Key" }, { name: "ДоговорКонтрагента_Key" }] }],
         ]),
       }),

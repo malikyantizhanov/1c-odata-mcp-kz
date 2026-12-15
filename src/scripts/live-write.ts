@@ -1,10 +1,10 @@
 /**
- * Живой прогон записи против НАСТОЯЩЕЙ базы 1С: все инструменты создания (предпросмотр →
+ * Живой прогон записи на отдельной тестовой базе 1С: создание объектов РК (предпросмотр →
  * подтверждение → повтор с тем же operationId), правка строк документа, потерянный ответ
  * (создание и строки) со сверкой через write.operation.status. Все созданные объекты в конце
  * помечаются на удаление (физически не удаляются — это делается в 1С «Удалением помеченных»).
  *
- * Пишет в боевую базу, поэтому запускается только явно:
+ * Изменяет выбранную тестовую базу, поэтому запускается только явно:
  *   npm run test:live -- --db <имя базы> --yes [--slow]
  * --slow добавляет сценарий «правка не дошла» (проверяет через 2 минуты, что повтор не отправлен).
  * Журнал операций — во временном каталоге, рабочий журнал не трогается.
@@ -118,13 +118,10 @@ async function main(): Promise<number> {
   const restore = () => {
     client.request = origRequest;
   };
-  const first = async (set: string, filter = "") =>
-    (await client.getCollection(`${set}?$format=json&$top=1&$select=Ref_Key,Description${filter}`)).value[0];
-
   const tag = `ZZ-TEST live ${new Date().toISOString().slice(0, 16)} (удалить)`;
   line(`Живой прогон записи: база "${db}", метка объектов «${tag}»`);
 
-  // --- фикстуры и все инструменты создания
+  // --- фикстуры и создание объектов РК
   const cp = await flow("write.counterparty.create_counterparty", { name: `${tag} контрагент` });
   const goods = await flow("write.catalog.create_nomenclature", { name: `${tag} товар` });
   if (!cp || !goods) {
@@ -132,65 +129,14 @@ async function main(): Promise<number> {
   } else {
     const cpRef = String(cp["ref"]);
     const gRef = String(goods["ref"]);
-    const L = [{ nomenclatureRef: gRef, quantity: 1, price: 100, vatRate: "БезНДС" }];
-    const W = [{ nomenclatureRef: gRef, quantity: 1, price: 100 }];
-    const wh = await first("Catalog_Склады", "&$filter=IsFolder%20eq%20false").catch(() => undefined);
-    const grp = await first("Catalog_НоменклатурныеГруппы").catch(() => undefined);
-
-    const ctr = await flow("write.catalog.create_contract", { counterpartyRef: cpRef, kind: "СПокупателем" });
+    const L = [{ nomenclatureRef: gRef, quantity: 1, price: 100, vatRate: "без НДС" }];
+    await flow("write.catalog.create_contract", { counterpartyRef: cpRef, kind: "СПокупателем" });
     await flow(
       "write.catalog.create_contract",
       { counterpartyRef: cpRef, kind: "СПоставщиком" },
       "write.catalog.create_contract (поставщик)",
     );
     const inv = await flow("write.sales.create_invoice", { counterpartyRef: cpRef, lines: L });
-    const pur = await flow("write.purchase.create_purchase", { counterpartyRef: cpRef, lines: L });
-    await flow("write.purchase.create_supplier_invoice", { counterpartyRef: cpRef, lines: L });
-    await flow("write.money.create_payout_order", {
-      counterpartyRef: cpRef,
-      amount: 1,
-      number: `ZZ${Date.now() % 1_000_000}`,
-      purposeText: "тест",
-      recipientText: "тест",
-    });
-    const ship = await flow("write.sales.create_shipment", { counterpartyRef: cpRef, lines: L });
-    await flow("write.warehouse.create_return_from_customer", { counterpartyRef: cpRef, lines: L });
-    await flow("write.warehouse.create_return_to_supplier", { counterpartyRef: cpRef, lines: L });
-    if (wh) {
-      const name = String(wh["Description"]);
-      await flow("write.warehouse.create_transfer", { fromWarehouse: name, toWarehouse: name, lines: W });
-    } else check("write.warehouse.create_transfer", false, "нет склада в базе");
-    await flow("write.warehouse.create_surplus", { lines: W });
-    await flow("write.warehouse.create_writeoff", { lines: W });
-    await flow("write.warehouse.create_inventory", {
-      lines: [{ nomenclatureRef: gRef, accountingQuantity: 0, factQuantity: 1, price: 100 }],
-    });
-    await flow("write.sales.create_act", { counterpartyRef: cpRef, lines: L });
-    if (grp) {
-      await flow("write.sales.create_services_act", {
-        counterpartyRef: cpRef,
-        nomenclatureGroupRef: String(grp["Ref_Key"]),
-        lines: [
-          { name: "Тестовая услуга", quantity: 1, price: 100, nomenclatureRef: gRef, vatRate: "БезНДС" },
-        ],
-      });
-    } else check("write.sales.create_services_act", false, "нет номенклатурной группы в базе");
-    if (ctr)
-      await flow("write.money.create_payment", {
-        counterpartyRef: cpRef,
-        contractRef: String(ctr["ref"]),
-        amount: 1,
-      });
-    await flow("write.money.create_bank_writeoff", { operationKind: "ПрочееСписание", amount: 1 });
-    await flow("write.money.create_cash_receipt", { operationKind: "ПрочийПриход", amount: 1 });
-    await flow("write.money.create_cash_payment", { operationKind: "ПрочийРасход", amount: 1 });
-    if (ship) await flow("write.sales.create_issued_invoice", { baseDocumentRef: String(ship["ref"]) });
-    if (pur) await flow("write.purchase.create_received_invoice", { baseDocumentRef: String(pur["ref"]) });
-    await flow("write.counterparty.create_bank_account", {
-      ownerRef: cpRef,
-      accountNumber: "40702810000000000001",
-      bik: "044525225",
-    });
     await flow("write.counterparty.create_contact_person", { ownerRef: cpRef, name: `${tag} лицо` });
     await flow("write.entity.create_folder", { name: `${tag} папка` });
     if (inv)
@@ -225,58 +171,6 @@ async function main(): Promise<number> {
       );
     }
 
-    // --- договор по умолчанию и проведение (без договора БП 3.0 не проводит реализацию)
-    {
-      const postAndUnpost = async (entitySet: string, ref: string) => {
-        const p = await run("write.document.post_document", { entitySet, ref, post: true, confirm: true });
-        if (!p.err) await run("write.document.post_document", { entitySet, ref, post: false, confirm: true });
-        return p;
-      };
-      const svcLine = [
-        { nomenclatureRef: gRef, quantity: 1, price: 100, vatRate: "БезНДС", content: "Тест" },
-      ];
-      const withOne = await flow("write.counterparty.create_counterparty", { name: `${tag} один договор` });
-      if (withOne) {
-        await flow("write.catalog.create_contract", {
-          counterpartyRef: String(withOne["ref"]),
-          kind: "СПокупателем",
-        });
-        const preview = await run("write.sales.create_act", {
-          counterpartyRef: String(withOne["ref"]),
-          lines: svcLine,
-          confirm: false,
-        });
-        const notes = JSON.stringify(preview.sc["notes"] ?? []);
-        const act = await flow(
-          "write.sales.create_act",
-          { counterpartyRef: String(withOne["ref"]), lines: svcLine },
-          "акт без contractRef (договор подставлен)",
-        );
-        const posted = act ? await postAndUnpost(String(act["entitySet"]), String(act["ref"])) : undefined;
-        check(
-          "договор подставлен → акт проводится",
-          notes.includes("подставлен единственный договор") && posted?.err === false,
-          posted?.err ? posted.text.slice(0, 120) : "",
-        );
-      }
-      const noContract = await flow("write.counterparty.create_counterparty", {
-        name: `${tag} без договора`,
-      });
-      if (noContract) {
-        const act = await flow(
-          "write.sales.create_act",
-          { counterpartyRef: String(noContract["ref"]), lines: svcLine },
-          "акт без договора (создаётся)",
-        );
-        const posted = act ? await postAndUnpost(String(act["entitySet"]), String(act["ref"])) : undefined;
-        check(
-          "без договора → понятная ошибка проведения",
-          posted?.err === true && posted.text.includes("не заполнен договор"),
-          posted?.text.slice(0, 80) ?? "",
-        );
-      }
-    }
-
     // --- строки документа
     if (inv) {
       const DOC = String(inv["entitySet"]);
@@ -284,14 +178,24 @@ async function main(): Promise<number> {
       const count = async () =>
         ((await client.getEntity(`${DOC}(guid'${ref}')?$format=json&$select=Товары`))["Товары"] as unknown[])
           .length;
-      const line1 = { nomenclatureRef: gRef, quantity: 2, price: 50, vatRate: "БезНДС" };
+      const edit = "write.document.update_document";
+      const editRows = (count: number, append: boolean) => {
+        const rows: Json[] = Array.from({ length: count }, (_, i) => ({ LineNumber: i + 1 }));
+        if (append) rows.push({ Номенклатура_Key: gRef, Количество: 2, Цена: 50, Сумма: 100 });
+        else rows.shift();
+        return {
+          entitySet: DOC,
+          ref,
+          fields: { СуммаДокумента: 100 * rows.length },
+          tables: { Товары: rows },
+        };
+      };
       const n0 = await count();
-
-      const add = { entitySet: DOC, ref, line: line1 };
-      let p = await run("write.document.add_document_line", { ...add, confirm: false });
+      let add = editRows(n0, true);
+      let p = await run(edit, { ...add, confirm: false });
       let operationId = p.sc["operationId"];
-      await run("write.document.add_document_line", { ...add, confirm: true, operationId });
-      const r2 = await run("write.document.add_document_line", { ...add, confirm: true, operationId });
+      await run(edit, { ...add, confirm: true, operationId });
+      const r2 = await run(edit, { ...add, confirm: true, operationId });
       const n1 = await count();
       check(
         "строка: добавление + повтор",
@@ -299,13 +203,14 @@ async function main(): Promise<number> {
         `строк ${n0} → ${n1}`,
       );
 
-      p = await run("write.document.add_document_line", { ...add, confirm: false });
+      add = editRows(n1, true);
+      p = await run(edit, { ...add, confirm: false });
       operationId = p.sc["operationId"];
       lose("PATCH", "after");
-      const added = await run("write.document.add_document_line", { ...add, confirm: true, operationId });
+      const added = await run(edit, { ...add, confirm: true, operationId });
       restore();
       const st = await run("write.operation.status", { operationId });
-      const r3 = await run("write.document.add_document_line", { ...add, confirm: true, operationId });
+      const r3 = await run(edit, { ...add, confirm: true, operationId });
       const n2 = await count();
       check(
         "строка: потерянный ответ → сверка версии и полей",
@@ -317,17 +222,17 @@ async function main(): Promise<number> {
         `статус ${String(st.sc["status"])}, строк ${n1} → ${n2}`,
       );
 
-      const rem = { entitySet: DOC, ref, lineNumber: 1 };
-      p = await run("write.document.remove_document_line", { ...rem, confirm: false });
+      let rem = editRows(n2, false);
+      p = await run(edit, { ...rem, confirm: false });
       operationId = p.sc["operationId"];
       lose("PATCH", "after");
-      const removed = await run("write.document.remove_document_line", {
+      const removed = await run(edit, {
         ...rem,
         confirm: true,
         operationId,
       });
       restore();
-      const replay = await run("write.document.remove_document_line", { ...rem, confirm: true, operationId });
+      const replay = await run(edit, { ...rem, confirm: true, operationId });
       const stRem = await run("write.operation.status", { operationId });
       const n3 = await count();
       check(
@@ -341,16 +246,17 @@ async function main(): Promise<number> {
       );
 
       if (has("slow")) {
-        p = await run("write.document.remove_document_line", { ...rem, confirm: false });
+        rem = editRows(n3, false);
+        p = await run(edit, { ...rem, confirm: false });
         operationId = p.sc["operationId"];
         lose("PATCH", "before");
-        await run("write.document.remove_document_line", { ...rem, confirm: true, operationId });
+        await run(edit, { ...rem, confirm: true, operationId });
         restore();
         const early = await run("write.operation.status", { operationId });
         line("  … ждём 2 минуты для сценария «правка не дошла»");
         await new Promise((r) => setTimeout(r, 125_000));
         const late = await run("write.operation.status", { operationId });
-        const again = await run("write.document.remove_document_line", {
+        const again = await run(edit, {
           ...rem,
           confirm: true,
           operationId,

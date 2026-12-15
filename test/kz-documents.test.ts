@@ -259,14 +259,14 @@ describe("write.document.create_document в казахстанской базе"
     expect(text(res)).toContain("Document_ПлатежноеПоручениеИсходящее");
   });
 
-  it("в российской базе общий инструмент не работает", async () => {
+  it("в неподдерживаемой конфигурации общая запись закрыта", async () => {
     const { res } = await call(
       "write.document.create_document",
       { entitySet: ACCRUALS },
       { kazakhstan: false },
     );
     expect(res.isError).toBe(true);
-    expect(text(res)).toContain("для казахстанской базы");
+    expect(text(res)).toContain("для Казахстана");
   });
 });
 

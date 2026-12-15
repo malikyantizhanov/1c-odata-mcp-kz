@@ -412,7 +412,7 @@ async function noticeMovements(conn: Connection, ref: string) {
   return out;
 }
 
-/** Входящий ЭСФ с вердиктом сверки и остатком обязательств (в копейках). */
+/** Входящий ЭСФ с вердиктом сверки и остатком обязательств (в тиынах). */
 export interface ReconciledEsf {
   esf: EsfForCheck;
   row: ODataEntity;

@@ -31,6 +31,7 @@ function fake(opts: { text?: () => string; base64?: string } = {}) {
   const conn = {
     cfg: { name: "default" },
     behavior: { pageSize: 100, maxRows: 1000 },
+    getMetadata: async () => ({ entities: new Map([["ChartOfAccounts_Типовой", { properties: [] }]]) }),
     available: async () => new Set(["Document_РегламентированныйОтчет"]),
     client: {
       getCollection: async (p: string) => (paths.push(decodeURIComponent(p)), { value: [HEAD] }),

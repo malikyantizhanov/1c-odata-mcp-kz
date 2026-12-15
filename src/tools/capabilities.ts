@@ -1,30 +1,24 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { ServerContext } from "../context.js";
+import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { guard, ok, databaseField } from "./_shared.js";
-import { KZ_DOCUMENT_TOOLS, KZ_DOCUMENTS, KZ_WRITE_TOOLS } from "./write-kz.js";
+import { isKazakhstan, KZ_DOCUMENT_TOOLS, KZ_DOCUMENTS, KZ_WRITE_TOOLS } from "./write-kz.js";
 import { KZ_FLOW, KZ_RATES_2026, KZ_SOURCES, kzGuide } from "./kz-flow.js";
 import { KZ_PAYROLL_GUIDE } from "./payroll-guide.js";
 import { KZ_ESF_GUIDE } from "./esf-guide.js";
 import { writeStatusBlock } from "../write-status.js";
 import { versionInfo } from "../version.js";
 
-// Balances, turnovers and document postings read the Kazakhstan Типовой register; tax payments still assume
-// Russian tax-payment operations and stay blocked there.
-const russianAccounting = new Set(["read.analytics.get_taxes_paid"]);
-const kzReadReason =
-  "Этот инструмент использует российский план счетов/налоговые правила. Для казахстанской базы нужен проверенный профиль учета; не предлагайте опубликовать российский Хозрасчетный и не считайте отказ нулевым остатком.";
-// Kazakhstan writes cover the invoice path (counterparty, nomenclature, contract, invoice) and, through the generic
-// document tools, payroll, its taxes and payouts; other documents with postings still assume Russian accounts and VAT.
-const kzWriteReason = `В казахстанской базе доступна запись: ${KZ_WRITE_TOOLS.join(", ")}. Документы флоу бухгалтера (продажи, закупки, деньги, зарплата, кадры, склад, ОС/НМА, подотчёт, сверка, закрытие месяца, налоги) — через ${KZ_DOCUMENT_TOOLS.join(", ")} (список — kazakhstanDocuments, схемы и нормы — read.system.kz_document_guide). Профильные российские инструменты (create_shipment, create_payment и т.п.) здесь не работают: они ставят российские счета и НДС.`;
-/**
- * Куда идти вместо неподдерживаемого документа: агент просит «Акт об оказании производственных услуг» (документ БП РФ),
- * а в базе РК услуги продаются реализацией. Первое совпадение по имени — подсказка в начале сообщения.
- */
+const unsupportedProfile =
+  "По метаданным не удалось подтвердить конфигурацию 1С:Бухгалтерия для Казахстана. Проверьте подключение и публикацию Типового плана счетов или реквизита БИН/ИИН контрагентов.";
+const kzWriteReason =
+  "Доступные операции записи перечислены в read.system.capabilities → kazakhstanWrites. Виды документов и реквизиты — read.system.kz_document_guide.";
+
+/** Подсказка о подходящем документе РК при ошибке в названии. */
 const KZ_DOCUMENT_ALTERNATIVES: ReadonlyArray<[RegExp, string]> = [
   [
-    /Акт(Об)?Оказани|ОказаниеУслуг|АктВыполненныхРабот|РеализацияУслуг|УПД|Отгрузк/,
+    /Акт(Об)?Оказани|ОказаниеУслуг|АктВыполненныхРабот|РеализацияУслуг|Отгрузк/,
     "Реализация услуг (акт, оказание услуг) в базе РК — write.sales.quick_sale (одним вызовом: план → confirm, " +
       "по счёту на оплату или buyer + lines) или write.document.create_document с Document_РеализацияТоваровУслуг " +
       "(табличная часть «Услуги»). ЭАВР по реализации — write.avr.create_draft.",
@@ -39,11 +33,11 @@ const KZ_DOCUMENT_ALTERNATIVES: ReadonlyArray<[RegExp, string]> = [
       "Document_ПоступлениеТоваровУслуг.",
   ],
   [
-    /СписаниеСРасчетного|ПлатежноеПоручение$|ОплатаПоставщику/,
+    /ПлатежноеПоручениеИсходящее|ОплатаПоставщику/,
     "Оплата с расчётного счёта — Document_ПлатежноеПоручениеИсходящее (или ПлатежныйОрдерСписаниеДенежныхСредств).",
   ],
   [
-    /ПоступлениеНаРасчетный|ОплатаОтПокупателя/,
+    /ПлатежноеПоручениеВходящее|ОплатаОтПокупателя/,
     "Поступление на расчётный счёт — Document_ПлатежноеПоручениеВходящее (или ПлатежныйОрдерПоступлениеДенежныхСредств).",
   ],
   [/АктСверки|Сверк/, "Акт сверки — write.counterparty.quick_reconciliation (одним вызовом, с PDF)."],
@@ -101,25 +95,28 @@ const kzDocumentsUsage = [
   "После выплаты сальдо 3350 по сотруднику за месяц должно быть 0 (read.accounting.get_account_turnover account=3350 byAnalytics=true). Способ выплаты — как просил пользователь: просили платёжку — Document_ПлатежноеПоручениеИсходящее, наличные (РКО) — только с его согласия.",
 ].join(" ");
 
+export function profileWriteStatus(ctx: ServerContext, conn: Connection, kz: boolean) {
+  const status = writeStatusBlock(conn.behavior ?? ctx.behavior, conn.cfg, ctx.shared);
+  if (kz) return status;
+  return {
+    ...status,
+    writeStatus: "disabled" as const,
+    reason: "unsupported_profile",
+    message: unsupportedProfile,
+    ...(ctx.shared ? { sharedWriteTools: [] } : {}),
+  };
+}
+
 export async function capabilities(ctx: ServerContext, database?: string) {
   const conn = ctx.db(database);
-  // Without metadata the base keeps upstream behaviour: no Kazakhstan profile, nothing blocked.
-  const meta =
-    typeof (conn as { getMetadata?: unknown }).getMetadata === "function"
-      ? await conn.getMetadata()
-      : { entities: new Map<string, { properties: { name: string }[] }>() };
-  const cp = meta.entities.get("Catalog_Контрагенты");
-  const kz =
-    meta.entities.has("ChartOfAccounts_Типовой") ||
-    !!cp?.properties.some((p) => p.name === "ИдентификационныйКодЛичности");
-  // Почему нет записи (или что она разрешена) — по текущей базе: READ_ONLY, writable в файле/env/заголовке, командный режим.
-  const write = writeStatusBlock(conn.behavior ?? ctx.behavior ?? { readOnly: false }, conn.cfg, ctx.shared);
+  const kz = await isKazakhstan(conn);
+  const write = profileWriteStatus(ctx, conn, kz);
   return {
     database: conn.cfg.name,
-    profile: kz ? "kazakhstan" : "upstream-russian-or-custom",
+    profile: kz ? "kazakhstan" : "unsupported",
     write,
-    blockedReads: kz ? [...russianAccounting] : [],
-    writePolicy: kz ? "kazakhstan-limited" : "preview-and-confirmation",
+    blockedReads: [] as string[],
+    writePolicy: kz ? "kazakhstan-limited" : "disabled",
     ...(kz
       ? {
           kazakhstanWrites: [...KZ_WRITE_TOOLS],
@@ -127,7 +124,7 @@ export async function capabilities(ctx: ServerContext, database?: string) {
           kazakhstanDocumentsUsage: kzDocumentsUsage,
         }
       : {}),
-    reasons: { accounting: kzReadReason, write: kzWriteReason },
+    reasons: kz ? { write: kzWriteReason } : { accounting: unsupportedProfile, write: unsupportedProfile },
     usage: {
       organization:
         "database выбирает подключение; organization — юридическое лицо внутри выбранной базы. Не подменяйте одно другим.",
@@ -147,10 +144,11 @@ export async function capabilities(ctx: ServerContext, database?: string) {
   };
 }
 
-/** Kazakhstan bases: refuse tools that assume the Russian chart of accounts or VAT instead of returning wrong numbers. */
+/** Без подтверждённого профиля доступны диагностика и сверка прежней операции. */
 export async function preflightTool(ctx: ServerContext, name: string, args: Record<string, unknown>) {
   if (
     name === "read.system.list_databases" ||
+    name === "read.system.kz_document_guide" ||
     name.startsWith("read.schema.") ||
     name === "read.system.health_check" ||
     name === "read.system.capabilities" ||
@@ -164,25 +162,16 @@ export async function preflightTool(ctx: ServerContext, name: string, args: Reco
     throw new InputError(
       "Для ЭДВС используйте read.warehouse.prepare_kitting_edvs и write.warehouse.create_kitting_edvs. Они проверяют основание и заполняют источник изделия.",
     );
-  const cap = await capabilities(
-    ctx,
-    typeof args.database === "string" && args.database ? args.database : undefined,
-  );
-  if (cap.blockedReads.includes(name)) throw new InputError(kzReadReason);
-  if (
-    name.startsWith("write.") &&
-    cap.writePolicy === "kazakhstan-limited" &&
-    !(KZ_WRITE_TOOLS as readonly string[]).includes(name)
-  )
+  const conn = ctx.db(typeof args.database === "string" && args.database ? args.database : undefined);
+  if (!(await isKazakhstan(conn))) throw new InputError(unsupportedProfile);
+  if (name.startsWith("write.") && !(KZ_WRITE_TOOLS as readonly string[]).includes(name))
     throw new InputError(kzWriteReason);
   if (
-    cap.writePolicy === "kazakhstan-limited" &&
     (KZ_DOCUMENT_TOOLS as readonly string[]).includes(name) &&
-    !(KZ_DOCUMENTS as readonly string[]).includes(String(args.entitySet))
+    !KZ_DOCUMENTS.includes(String(args.entitySet))
   )
     throw new InputError(kzDocumentReason(args.entitySet));
-  if (cap.writePolicy === "kazakhstan-limited" && name === "write.entity.update_entity")
-    kzUpdateEntityCheck(args);
+  if (name === "write.entity.update_entity") kzUpdateEntityCheck(args);
 }
 
 /** update_entity в казахстанской базе: справочники и документы флоу; Posted и DeletionMark — только своими инструментами. */
@@ -227,7 +216,7 @@ export function registerCapabilities(server: McpServer, ctx: ServerContext) {
     {
       title: "Доступные возможности и ограничения 1С",
       description:
-        "Проверяет профиль выбранной базы, ограничения бухгалтерских/налоговых инструментов и записи. Вызовите перед первой работой с базой; не вызывайте blockedReads; при kazakhstan-limited записывайте только инструментами из kazakhstanWrites. Блок write — можно ли писать в эту базу и, если нет, почему и кто включает запись (READ_ONLY, writable в файле баз или env, командное подключение); передайте его message бухгалтеру как есть. Блок server — запущенная версия и подсказка, если вышла новая (перезапустить подключение 1С).",
+        "Проверяет поддержку 1С:Бухгалтерии для Казахстана. При profile=unsupported проверьте публикацию. При profile=kazakhstan используйте разрешённые операции из kazakhstanWrites. Блок write — можно ли писать в эту базу и, если нет, почему и кто включает запись (READ_ONLY, writable в файле баз или env, командное подключение); передайте его message бухгалтеру как есть. Блок server — запущенная версия и подсказка, если вышла новая (перезапустить подключение 1С).",
       inputSchema: { database: databaseField },
       outputSchema: z
         .object({

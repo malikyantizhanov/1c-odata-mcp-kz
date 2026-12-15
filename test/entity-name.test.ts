@@ -22,7 +22,7 @@ function connection(sets: string[]) {
   const getEntity = vi.fn(async (path: string) => ({ Ref_Key: REF, path }));
   const getCollection = vi.fn(async () => ({ value: [] }));
   const entities = new Map(
-    sets.map((s) => [
+    [...sets, "ChartOfAccounts_Типовой"].map((s) => [
       s,
       {
         entitySet: s,

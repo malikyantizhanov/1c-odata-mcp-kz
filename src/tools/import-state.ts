@@ -21,7 +21,8 @@ export const partyText = (v: unknown) =>
 
 export const partyInn = (party: ODataEntity) =>
   stringOf(party.ИдентификационныйКодЛичности) ||
-  stringOf(party.ИНН) ||
+  stringOf(party.БИН) ||
+  stringOf(party.ИИН) ||
   stringOf(party.НомерНалоговойРегистрацииВСтранеРезидентства);
 
 type SupplierSource = { supplierInn?: string | undefined; supplierName?: string | undefined };

@@ -79,7 +79,7 @@ function cents(v: unknown): number {
   return Math.round(n * 100);
 }
 
-// Половина копейки округляется вверх. Целочисленное деление сохраняет точность и на больших суммах.
+// Половина тиына округляется вверх. Целочисленное деление сохраняет точность и на больших суммах.
 function proportion(sum: number, part: number, whole: number) {
   const twice = 2n * BigInt(sum) * BigInt(part);
   return Number((twice + BigInt(whole)) / (2n * BigInt(whole)));
@@ -562,7 +562,7 @@ export function buildEdvs(d: Snapshot) {
       };
       for (const f of sourceFields) if (src[f] != null) row[f] = src[f];
       left -= take;
-      // Каждая партия округляется независимо. Итоги двух таблиц могут различаться на копейки.
+      // Каждая партия округляется независимо. Итоги двух таблиц могут различаться на тиыны.
       row.Сумма = proportion(cost.sum, take, qty) / 100;
       if (
         !row.ТоварНаименование ||

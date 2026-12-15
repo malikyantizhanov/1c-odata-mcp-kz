@@ -11,6 +11,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { parseBehavior } from "./config/env.js";
 import { ServerContext } from "./context.js";
 import { createServer } from "./mcp/server.js";
+import { KZ_WRITE_TOOLS } from "./tools/write-kz.js";
 import { ConnectionPool, parseConnectionHeader } from "./http/pool.js";
 import { logger } from "./logger.js";
 import { serverVersion } from "./version.js";
@@ -27,9 +28,15 @@ import { serverVersion } from "./version.js";
  * при printToDisk=false ничего не пишется. Пишущие инструменты — только из белого списка
  * ODATA_HTTP_WRITE_TOOLS (пусто — ни одного); write.operation.status — вместе с ними, для сверки после сбоя.
  */
+const knownWrites: ReadonlySet<string> = new Set(KZ_WRITE_TOOLS);
+
 export function sharedToolFilter(name: string, writes: ReadonlySet<string> = new Set()): boolean {
   if (name.startsWith("write."))
-    return writes.has(name) || (name === "write.operation.status" && writes.size > 0);
+    return (
+      knownWrites.has(name) &&
+      (writes.has(name) ||
+        (name === "write.operation.status" && [...writes].some((tool) => knownWrites.has(tool))))
+    );
   return true;
 }
 
@@ -39,7 +46,7 @@ export function writeToolsFrom(env: Record<string, string | undefined>): Set<str
     (env.ODATA_HTTP_WRITE_TOOLS ?? "")
       .split(",")
       .map((s) => s.trim())
-      .filter((s) => s.startsWith("write.")),
+      .filter((s) => knownWrites.has(s)),
   );
 }
 
@@ -70,7 +77,7 @@ export interface HttpServerOptions {
 /** HTTP-сервер коннектора (без listen): /healthz и POST /mcp. */
 export function buildHttpServer(opts: HttpServerOptions): Server & { inflight: () => number } {
   const ver = serverVersion();
-  const writes = opts.writeTools ?? new Set<string>();
+  const writes = new Set([...(opts.writeTools ?? [])].filter((name) => knownWrites.has(name)));
   let inflight = 0;
   const server = createNodeServer((req: IncomingMessage, res: ServerResponse) => {
     const started = Date.now();

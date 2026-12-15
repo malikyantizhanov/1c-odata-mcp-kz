@@ -4,7 +4,7 @@ import { ok, fail, guard, databaseField, organizationField } from "./_shared.js"
 import { CATALOGS, REGISTERS, resolveEntity } from "../config/mapping.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
 import { resolveNames } from "../odata/accounting.js";
-import { KI_KINDS } from "../odata/refdata.js";
+import { KZ_CONTACT_REGISTER } from "./contact-info-kz.js";
 import { fetchAll } from "../odata/pagination.js";
 import { cmp, odataGuid, buildQuery } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -135,15 +135,9 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
     {
       title: "Карточка организации (реквизиты)",
       description:
-        "Полные реквизиты организации (юрлица) из настроек 1С: ИНН/КПП/ОГРН, полное и " +
-        "сокращённое наименование, дата регистрации, ОКВЭД, налоговый орган, контактная " +
-        "информация (юридический/фактический/почтовый адрес, телефон, email), основной " +
-        "банковский счёт, а также директор и главный бухгалтер. Для ИП директором считается " +
-        "сам предприниматель (берётся из карточки " +
-        "организации); для ООО и т.п. — из регистра «Ответственные лица организаций», " +
-        "если он опубликован в OData (если нет — вернётся заметка, что нужно добавить в " +
-        "«Состав OData»). Работает для любой организации базы — по названию (organization) " +
-        "или автоматически, если она в базе одна.",
+        "Карточка организации в 1С РК. Возвращает БИН/ИИН, наименование, дату регистрации, " +
+        "ОКЭД, налоговый орган, контакты, основной банковский счёт и доступные сведения об ответственных лицах. " +
+        "Для ИП использует ссылку на физическое лицо предпринимателя. Выберите организацию, если их несколько.",
       inputSchema: {
         database: databaseField,
         organization: organizationField,
@@ -161,24 +155,58 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
         const doc = await getEntityByRef(conn, orgSet, org.ref);
         const notes: string[] = [];
 
-        // ОКВЭД: предпочитаем актуальный ОКВЭД2, откат на устаревший ОКВЭД.
-        const okvedCode = str(doc["КодОКВЭД2"]) || str(doc["КодОКВЭД"]);
-        const okvedName = str(doc["НаименованиеОКВЭД2"]) || str(doc["НаименованиеОКВЭД"]);
-        const taxCode = str(doc["КодНалоговогоОргана"]);
-        const taxName = str(doc["НаименованиеНалоговогоОргана"]);
+        const { entities } = await conn.getMetadata();
+        async function related(set: string, key: string, label: string, extra: string[] = []) {
+          const ref = str(doc[key]);
+          if (!isRealGuid(ref)) return;
+          if (available.has(set)) {
+            try {
+              const published = new Set(entities.get(set)?.properties.map((p) => p.name));
+              const columns = ["Description", "DeletionMark", ...extra].filter((k) => published.has(k));
+              if (!columns.length) return;
+              const row = await getEntityByRef(conn, set, ref, columns);
+              if (row.DeletionMark !== true) return row;
+            } catch {
+              // Прочие реквизиты организации доступны даже при неполной публикации.
+            }
+          }
+          notes.push("Не удалось прочитать " + label + " из справочника " + set + ".");
+        }
 
-        // Адреса/контакты из КонтактнаяИнформация — расшифровываем Вид_Key именами вида.
-        const kiRows = (doc["КонтактнаяИнформация"] as Array<Record<string, unknown>>) ?? [];
-        const kiKindKeys = new Set(kiRows.map((r) => String(r["Вид_Key"] ?? "")).filter(isRealGuid));
-        const kiSet = resolveEntity(KI_KINDS, available);
-        const kiNames =
-          kiSet && kiKindKeys.size ? await resolveNames(conn, kiSet, kiKindKeys) : new Map<string, string>();
-        const contacts = kiRows
-          .filter((r) => r["Представление"])
-          .map((r) => ({
-            kind: kiNames.get(String(r["Вид_Key"])) ?? str(r["Тип"]) ?? "—",
-            value: String(r["Представление"]),
-          }));
+        const [activity, authority] = await Promise.all([
+          related("Catalog_ВидыДеятельности", "ОсновнойВидДеятельности_Key", "основной вид деятельности", [
+            "КодОКЭД",
+            "ПолноеНаименование",
+          ]),
+          related("Catalog_Контрагенты", "НалоговыйКомитет_Key", "налоговый орган", [
+            "КодОрганаГосударственныхДоходов",
+          ]),
+        ]);
+        const okedCode = str(activity?.КодОКЭД);
+        const okedName = str(activity?.Description) || str(activity?.ПолноеНаименование);
+        const taxCode = str(authority?.КодОрганаГосударственныхДоходов);
+        const taxName = str(authority?.Description);
+        const contacts: Array<{ kind: string; value: string }> = [];
+        if (available.has(KZ_CONTACT_REGISTER)) {
+          try {
+            const { rows } = await fetchAll(
+              conn.client,
+              KZ_CONTACT_REGISTER,
+              {
+                filter: cmp("Объект", "eq", `cast(${odataGuid(org.ref)}, '${orgSet}')`),
+                select: ["Тип", "Представление"],
+              },
+              50,
+              200,
+            );
+            for (const row of rows) {
+              const value = str(row.Представление).trim();
+              if (value) contacts.push({ kind: str(row.Тип), value });
+            }
+          } catch {
+            notes.push("Не удалось прочитать контактную информацию организации.");
+          }
+        }
 
         // Основной банковский счёт (+ банк по БИК, валюта).
         let bankAccount: Record<string, unknown> | undefined;
@@ -197,8 +225,8 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
               if (isRealGuid(bankKey)) {
                 const banksSet = resolveEntity(["Catalog_Банки"], available);
                 if (banksSet) {
-                  const b = await getEntityByRef(conn, banksSet, bankKey, ["Description", "Code"]);
-                  bank = { name: str(b["Description"]), bik: str(b["Code"]) };
+                  const b = await getEntityByRef(conn, banksSet, bankKey, ["Description", "БИК"]);
+                  bank = { name: str(b["Description"]), bik: str(b["БИК"]) };
                 }
               }
               let currency: { name: string; code: string } | undefined;
@@ -218,14 +246,17 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
         }
 
         // Директор/бухгалтер.
-        const legalType = str(doc["ЮридическоеФизическоеЛицо"]);
+        const legalType = str(doc["ЮрФизЛицо"]);
         let director: { fullName: string } | undefined;
         let accountant: { fullName: string } | undefined;
 
-        if (legalType === "ФизическоеЛицо") {
-          const full = [str(doc["ФамилияИП"]), str(doc["ИмяИП"]), str(doc["ОтчествоИП"])]
-            .filter(Boolean)
-            .join(" ");
+        if (legalType === "ФизЛицо") {
+          const person = await related(
+            "Catalog_ФизическиеЛица",
+            "ИндивидуальныйПредприниматель_Key",
+            "ФИО предпринимателя",
+          );
+          const full = str(person?.Description);
           if (full) director = { fullName: full };
         } else {
           const regSet = resolveEntity(REGISTERS.responsiblePersons, available);
@@ -258,17 +289,9 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
             fullName: str(doc["НаименованиеПолное"]) || undefined,
             shortName: str(doc["НаименованиеСокращенное"]) || undefined,
             legalType: legalType || undefined,
-            inn:
-              str(doc["ИНН"]) ||
-              str(doc["ИдентификационныйКодЛичности"]) ||
-              str(doc["ИдентификационныйНомер"]) ||
-              str(doc["БИН"]) ||
-              str(doc["ИИН"]) ||
-              undefined,
-            kpp: str(doc["КПП"]) || undefined,
-            ogrn: str(doc["ОГРН"]) || undefined,
+            inn: str(doc["ИдентификационныйНомер"]) || str(doc["БИН"]) || str(doc["ИИН"]) || undefined,
             registrationDate: dateOnly(doc["ДатаРегистрации"]),
-            okved: okvedCode ? { code: okvedCode, name: okvedName || undefined } : undefined,
+            oked: okedCode ? { code: okedCode, name: okedName || undefined } : undefined,
             taxAuthority:
               taxName || taxCode
                 ? clean({ code: taxCode || undefined, name: taxName || undefined })

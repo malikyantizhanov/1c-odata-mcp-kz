@@ -6,7 +6,12 @@ import { and, cmp, contains, odataGuid } from "../odata/query.js";
 import { CATALOGS, DOC_FIELDS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { resolveNames, num } from "../odata/accounting.js";
-import { counterpartyRefsByKind, resolveCashflowItems } from "../odata/refilters.js";
+import {
+  COUNTERPARTY_KINDS,
+  COUNTERPARTY_KIND_HINT,
+  counterpartyRefsByKind,
+  resolveCashflowItems,
+} from "../odata/refilters.js";
 import {
   collectDocuments,
   fetchAllForAggregation,
@@ -14,18 +19,14 @@ import {
   addMeta,
   type ScanMeta,
 } from "../odata/aggregate.js";
-import {
-  paymentsBreakdownResultSchema,
-  dealHistoryResultSchema,
-  taxesPaidResultSchema,
-} from "../schemas/output.js";
+import { paymentsBreakdownResultSchema, dealHistoryResultSchema } from "../schemas/output.js";
 
 /** Нормализует GUID-строку для сравнения: без скобок, нижний регистр. */
 function normGuid(v: unknown): string {
   return v ? String(v).replace(/[{}]/g, "").trim().toLowerCase() : "";
 }
 
-// Деньги копим в ЦЕЛЫХ КОПЕЙКАХ (float-сложение тысяч сумм даёт дрейф) и делим в конце.
+// Деньги копим в ЦЕЛЫХ ТИЫНАХ (float-сложение тысяч сумм даёт дрейф) и делим в конце.
 const toCents = (v: unknown): number => Math.round(num(v) * 100);
 const fromCents = (c: number): number => Math.round(c) / 100;
 
@@ -54,9 +55,8 @@ function cashflowItemFilter(refs: string[]): string | undefined {
 }
 
 const GROUP_BY = ["operation", "month", "counterparty", "cashflowItem", "total"] as const;
-const CP_KIND = ["ИП", "ЮрЛицо", "ФизЛицо", "Нерезидент", "Госорган"] as const;
 
-/** Сумма-копилка по ключу разбивки (суммы — в копейках). */
+/** Сумма-копилка по ключу разбивки (суммы — в тиынах). */
 interface Bucket {
   key: string;
   count: number;
@@ -89,13 +89,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           .default("both")
           .describe("in — приход, out — расход, both — оба (по умолчанию)"),
         counterpartyRef: z.string().optional().describe("Ref_Key контрагента (из find_counterparty)"),
-        counterpartyKind: z
-          .enum(CP_KIND)
-          .optional()
-          .describe(
-            "Категория контрагента: ИП, ЮрЛицо, ФизЛицо (без ИП), Нерезидент, Госорган. " +
-              "Берётся из справочника по полям ЮридическоеФизическоеЛицо / ИндивидуальныйПредприниматель и т.п.",
-          ),
+        counterpartyKind: z.enum(COUNTERPARTY_KINDS).optional().describe(COUNTERPARTY_KIND_HINT),
         cashflowItem: z
           .string()
           .optional()
@@ -179,6 +173,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
             and(
               org ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.ref)) : undefined,
               cmp(DOC_FIELDS.posted, "eq", "true"),
+              cmp(DOC_FIELDS.deletionMark, "eq", "false"),
               purposeContains && hasPurpose ? contains("НазначениеПлатежа", purposeContains) : undefined,
               cpRef && cp?.serverFilterable ? cmp(cp.field, "eq", odataGuid(cpRef)) : undefined,
               hasCfi ? cashflowItemFilter(itemRefs) : undefined,
@@ -373,6 +368,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           const filter =
             and(
               cmp(DOC_FIELDS.posted, "eq", "true"),
+              cmp(DOC_FIELDS.deletionMark, "eq", "false"),
               from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
               to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
               org ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.ref)) : undefined,
@@ -460,160 +456,6 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           net: fromCents(inflowC - outflowC),
           items,
           ...(events.length > limit ? { note: `Показаны первые ${limit} событий из ${events.length}.` } : {}),
-          scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },
-        });
-      }),
-  );
-
-  // === Класс 6: уплаченные налоги/взносы ===
-  server.registerTool(
-    "read.analytics.get_taxes_paid",
-    {
-      title: "Уплаченные налоги и взносы за период",
-      description:
-        "Сумма уплаченных налогов/страховых взносов за период: исходящие банковские списания с " +
-        "ВидОперации=«ПеречислениеНалога» (это надёжный маркер уплаты налога в БП 3.0; покрывает " +
-        "ЕНП, НДФЛ, страховые взносы, налог УСН/ПСН, налог на прибыль и т.п.). По умолчанию — итог; " +
-        "разбивка по статье ДДС / месяцу / получателю (обычно ФНС/Казначейство) / итог. Параметр " +
-        "cashflowItem уточняет конкретный вид налога (напр. «УСН», «Страховые», «НДФЛ», «ЕНП»). " +
-        "Отвечает на вопросы вроде «сколько налогов мы заплатили в прошлом году», «сколько ушло " +
-        "страховых взносов в квартал», «помесячная нагрузка по налогам». Период — даты YYYY-MM-DD.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        from: dateField("Дата начала периода"),
-        to: dateField("Дата конца периода"),
-        cashflowItem: z
-          .string()
-          .optional()
-          .describe("Уточнить статью ДДС (напр. «УСН», «Страховые», «НДФЛ», «ЕНП», код «00-000010»)"),
-        groupBy: z
-          .enum(["cashflowItem", "month", "counterparty", "total"])
-          .default("cashflowItem")
-          .describe("Разбивка: cashflowItem (по налогу) / month / counterparty / total"),
-      },
-      outputSchema: taxesPaidResultSchema,
-    },
-    ({ database, organization, from, to, cashflowItem, groupBy }) =>
-      guard("read.analytics.get_taxes_paid", async () => {
-        const t0 = Date.now();
-        if (from > to) return fail(`Период задан наоборот: from (${from}) позже to (${to}).`);
-        const conn = ctx.db(database);
-        const org = organization ? await resolveOrganization(conn, organization) : undefined;
-        const available = await conn.available();
-        const itemMatches = cashflowItem ? await resolveCashflowItems(conn, cashflowItem) : [];
-        if (cashflowItem && itemMatches.length === 0) return fail(`Статья ДДС «${cashflowItem}» не найдена.`);
-        const itemRefs = itemMatches.map((m) => m.ref);
-
-        interface Plan {
-          set: string;
-          cp: ReturnType<typeof counterpartyField>;
-          hasCfi: boolean;
-          baseFilter: string | undefined;
-          select: string[];
-        }
-        const plans: Plan[] = [];
-        for (const candidate of [...DOCUMENTS.bankOut, "Document_ПлатежноеПоручение"]) {
-          const set = resolveEntity([candidate], available);
-          if (!set) continue;
-          const props = await propsOf(conn, set);
-          if (!props.has("ВидОперации")) continue;
-          const hasCfi = props.has("СтатьяДвиженияДенежныхСредств_Key");
-          if (cashflowItem && !hasCfi) continue;
-          const cp = counterpartyField(props);
-          const baseFilter =
-            and(
-              cmp(DOC_FIELDS.posted, "eq", "true"),
-              org ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.ref)) : undefined,
-              cmp("ВидОперации", "eq", "'ПеречислениеНалога'"), // КЛЮЧЕВОЙ маркер уплаты налога
-              hasCfi ? cashflowItemFilter(itemRefs) : undefined,
-            ) || undefined;
-          const select: string[] = [DOC_FIELDS.date, DOC_FIELDS.amount];
-          if (hasCfi) select.push("СтатьяДвиженияДенежныхСредств_Key");
-          if (cp) select.push(cp.field);
-          plans.push({ set, cp, hasCfi, baseFilter, select });
-        }
-
-        const results = await Promise.all(
-          plans.map((p) =>
-            collectDocuments(conn, p.set, {
-              baseFilter: p.baseFilter,
-              dateField: DOC_FIELDS.date,
-              from,
-              to,
-              select: p.select,
-            }).then((r) => ({ plan: p, rows: r.rows, meta: r.meta })),
-          ),
-        );
-
-        const buckets = new Map<string, Bucket>();
-        const bump = (key: string, cents: number): void => {
-          const b = buckets.get(key) ?? { key, count: 0, cents: 0, inCents: 0, outCents: 0 };
-          b.count += 1;
-          b.cents += cents;
-          buckets.set(key, b);
-        };
-        let totalC = 0,
-          docCount = 0;
-        let meta: ScanMeta = emptyMeta();
-        const cfiKeys = new Set<string>();
-        const cpKeys = new Set<string>();
-        for (const { plan, rows, meta: m } of results) {
-          meta = addMeta(meta, m);
-          for (const r of rows) {
-            const cents = toCents(r[DOC_FIELDS.amount]);
-            totalC += cents;
-            docCount += 1;
-            const cfi = plan.hasCfi ? String(r["СтатьяДвиженияДенежныхСредств_Key"] ?? "").toLowerCase() : "";
-            const cpVal = plan.cp ? normGuid(r[plan.cp.field]) : "";
-            if (cfi) cfiKeys.add(cfi);
-            if (cpVal) cpKeys.add(cpVal);
-            let key: string;
-            if (groupBy === "cashflowItem") key = cfi;
-            else if (groupBy === "month") key = String(r[DOC_FIELDS.date] ?? "").slice(0, 7);
-            else if (groupBy === "counterparty") key = cpVal;
-            else key = "ИТОГО";
-            bump(key, cents);
-          }
-        }
-
-        const names = new Map<string, string>();
-        if (groupBy === "cashflowItem" && cfiKeys.size) {
-          const itemSet = resolveEntity(CATALOGS.cashflowItems, available);
-          if (itemSet)
-            for (const [k, v] of await resolveNames(conn, itemSet, cfiKeys)) names.set(k.toLowerCase(), v);
-        }
-        if (groupBy === "counterparty" && cpKeys.size) {
-          const cpSet = resolveEntity(CATALOGS.counterparties, available);
-          if (cpSet)
-            for (const [k, v] of await resolveNames(conn, cpSet, cpKeys)) names.set(k.toLowerCase(), v);
-        }
-
-        const labelOf = (b: Bucket): string => {
-          if (groupBy === "cashflowItem") return b.key ? (names.get(b.key) ?? b.key) : "Без статьи ДДС";
-          if (groupBy === "counterparty") return b.key ? (names.get(b.key) ?? b.key) : "Без контрагента";
-          return b.key || "—";
-        };
-        const groups = [...buckets.values()]
-          .map((b) => ({ label: labelOf(b), count: b.count, sum: fromCents(b.cents) }))
-          .sort((a, b) => b.sum - a.sum);
-
-        return ok({
-          database: conn.cfg.name,
-          organization: org?.name,
-          period: { from, to },
-          filters: {
-            ...(cashflowItem
-              ? {
-                  cashflowItem,
-                  resolvedItems: itemMatches.map((m) => ({ code: m.code, name: m.name, ref: m.ref })),
-                }
-              : {}),
-          },
-          groupBy,
-          documents: docCount,
-          total: fromCents(totalC),
-          groups,
           scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },
         });
       }),

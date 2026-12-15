@@ -17,6 +17,7 @@ const prop = (name: string, type = "Edm.String") => ({ name, type, nullable: tru
 
 function setup() {
   const entities = new Map([
+    ["ChartOfAccounts_Типовой", { entitySet: "ChartOfAccounts_Типовой", properties: [] }],
     [
       ORDER,
       {

@@ -36,14 +36,14 @@
      ✓ «Отображать команду Все функции».
 3. Вкладка **«Состав»** → отметьте объекты (галочками) → **Записать / Сохранить**.
 
-### Минимальный состав для этого сервера (Бухгалтерия 3.0)
+### Минимальный состав для этого сервера (Бухгалтерия для Казахстана)
 
 | Категория | Объекты |
 |---|---|
 | Справочники | Контрагенты, Номенклатура, Организации, ДоговорыКонтрагентов, Склады, БанковскиеСчета, Банки, Валюты, ВидыКонтактнойИнформации, СтатьиДвиженияДенежныхСредств |
-| Документы | РеализацияТоваровУслуг, СчётНаОплатуПокупателю, СчётНаОплатуПоставщика, ПоступлениеТоваровУслуг, ПоступлениеНаРасчётныйСчёт, СписаниеСРасчётногоСчёта, ПлатёжноеПоручение, ПриходныйКассовыйОрдер, РасходныйКассовыйОрдер |
-| План счетов | **Хозрасчётный** (обязательно — из него считаются дебиторка и остатки) |
-| Регистры бухгалтерии | **Хозрасчётный** |
+| Документы | РеализацияТоваровУслуг, СчетНаОплатуПокупателю, СчетНаОплатуПоставщика, ПоступлениеТоваровУслуг, ПлатежноеПоручениеВходящее, ПлатежноеПоручениеИсходящее, ПлатежныйОрдерПоступлениеДенежныхСредств, ПлатежныйОрдерСписаниеДенежныхСредств, ПриходныйКассовыйОрдер, РасходныйКассовыйОрдер |
+| План счетов | **Типовой** (обязательно — из него считаются дебиторка и остатки) |
+| Регистры бухгалтерии | **Типовой** |
 
 > Добавляйте только то, что реально нужно для отчётов — это третий контур
 > безопасности: сервер физически не увидит объект, которого нет в «Составе».
@@ -58,8 +58,8 @@
 ### ✅ Что проверить в настройках 1С
 
 - [ ] Объекты добавлены в «Состав» **и сохранены** (не забыть «Записать»).
-- [ ] В «Составе» есть план счетов **Хозрасчётный** и регистр бухгалтерии
-      **Хозрасчётный** — без них `read.analytics.get_debtors` / `read.analytics.get_inventory` не работают.
+- [ ] В «Составе» есть план счетов **Типовой** и регистр бухгалтерии
+      **Типовой** — без них `read.analytics.get_debtors` / `read.analytics.get_inventory` не работают.
 
 ---
 
@@ -120,8 +120,8 @@ https://<сервер>/<имя_базы>/odata/standard.odata/?$format=json
 
 ## Уровень 3. Подключение к MCP-клиенту
 
-Сервер универсальный — подключается к любому MCP-клиенту одинаково: команда
-запуска (`npx -y 1c-odata-mcp`) + переменные окружения. Ниже пошагово показан
+Сервер для БК Казахстана подключается к MCP-клиенту через команду
+запуска (`npx -y github:malikyantizhanov/1c-odata-mcp-kz`) + переменные окружения. Ниже пошагово показан
 **Claude Desktop** (самый частый случай), а следом — где искать конфиг у
 других клиентов; сама запись `mcpServers` везде одна и та же.
 
@@ -141,7 +141,7 @@ https://<сервер>/<имя_базы>/odata/standard.odata/?$format=json
   "mcpServers": {
     "1c-odata": {
       "command": "npx",
-      "args": ["-y", "1c-odata-mcp"],
+      "args": ["-y", "github:malikyantizhanov/1c-odata-mcp-kz"],
       "env": {
         "ODATA_BASE_URL": "https://<сервер>/<имя_базы>/odata/standard.odata/",
         "ODATA_USERNAME": "...",
@@ -159,9 +159,9 @@ https://<сервер>/<имя_базы>/odata/standard.odata/?$format=json
 ### Вариант Б. Из исходников (с `.env`, пароль не в конфиге)
 
 ```bash
-git clone https://github.com/evilbruce666/1c-odata-mcp.git
-cd 1c-odata-mcp
-npm install
+git clone https://github.com/malikyantizhanov/1c-odata-mcp-kz.git
+cd 1c-odata-mcp-kz
+npm ci
 npm run build
 cp .env.example .env      # заполните ODATA_BASE_URL / USERNAME / PASSWORD
 ```
@@ -174,8 +174,8 @@ cp .env.example .env      # заполните ODATA_BASE_URL / USERNAME / PASSW
     "1c-odata": {
       "command": "/opt/homebrew/bin/node",
       "args": [
-        "--env-file=/Users/<вы>/Projects/1c-odata-mcp/.env",
-        "/Users/<вы>/Projects/1c-odata-mcp/dist/index.js"
+        "--env-file=/Users/<вы>/Projects/1c-odata-mcp-kz/.env",
+        "/Users/<вы>/Projects/1c-odata-mcp-kz/dist/index.js"
       ]
     }
   }
@@ -212,11 +212,11 @@ node --env-file=.env dist/scripts/probe-mcp.js        # end-to-end по прот
 
 ```bash
 # через npx
-claude mcp add 1c-odata -s user --env ODATA_BASE_URL=… --env ODATA_USERNAME=… --env ODATA_PASSWORD=… -- npx -y 1c-odata-mcp
+claude mcp add 1c-odata -s user --env ODATA_BASE_URL=… --env ODATA_USERNAME=… --env ODATA_PASSWORD=… -- npx -y github:malikyantizhanov/1c-odata-mcp-kz
 # или из исходников
 claude mcp add 1c-odata -s user -- /opt/homebrew/bin/node \
-  --env-file=/Users/<вы>/Projects/1c-odata-mcp/.env \
-  /Users/<вы>/Projects/1c-odata-mcp/dist/index.js
+  --env-file=/Users/<вы>/Projects/1c-odata-mcp-kz/.env \
+  /Users/<вы>/Projects/1c-odata-mcp-kz/dist/index.js
 ```
 
 Проверка: `claude mcp list`.
@@ -255,7 +255,7 @@ claude mcp add 1c-odata -s user -- /opt/homebrew/bin/node \
 | `"value": []`, объектов 0 | `read.system.health_check` / probe | «Состав OData» пуст | Уровень 1: добавить объекты и **сохранить** |
 | **404 / «сущность не найдена»** | конкретный инструмент | Объект не добавлен в «Состав» | Добавить нужный объект в «Состав OData» |
 | **400 Bad Request** на фильтрах | свой код к OData | 1С не декодирует `+` в пробел в `$filter` | Кодировать пробел как `%20` (`encodeURIComponent`), **не** `URLSearchParams` — в этом сервере уже исправлено |
-| `read.analytics.get_debtors`/`read.analytics.get_inventory` пустые/ошибка | эти инструменты | Не опубликованы план счетов и/или регистр **Хозрасчётный** | Добавить оба «Хозрасчётный» в «Состав» |
+| `read.analytics.get_debtors`/`read.analytics.get_inventory` пустые/ошибка | эти инструменты | Не опубликованы план счетов и/или регистр **Типовой** | Добавить оба «Типовой» в «Состав» |
 | Инструменты не появились в клиенте | MCP-клиент (в Claude Desktop — самый частый случай) | Не полный перезапуск / `node` не найден / относительные пути | Полный перезапуск (в Claude Desktop — Cmd+Q и заново); абсолютный путь к `node`; абсолютные пути в `args` |
 | `Cannot find module` при старте | запуск | Не выполнен `npm run build` | `npm run build`, путь должен указывать на `dist/index.js` |
 | Сервер «молчит» / падает сразу | запуск | Невалидный `.env` | Запустить `node --env-file=.env dist/scripts/probe-metadata.js` — он покажет понятную ошибку конфига |

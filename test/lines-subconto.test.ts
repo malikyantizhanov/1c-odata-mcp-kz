@@ -5,7 +5,7 @@ import { baseStore, BUYER, fake1C, id, ORG, SERVICE, type Row } from "./support/
 /**
  * Аналитика затрат в строках УЖЕ существующего поступления (форма как у №471–473 на ea165: строка «Услуги» со счётом
  * затрат 7310/НУ и пустыми значениями субконто, но с _Type): точечная правка update_document_lines (analytics),
- * строка с аналитикой в add_document_line/update_document_lines и автодополнение _Type в update_document.
+ * строка с аналитикой в update_document_lines и автодополнение _Type в update_document.
  */
 
 const KIND_ART = id(201);
@@ -423,7 +423,7 @@ describe("update_document_lines: analytics (точечная правка сущ
     expect(text(real)).toContain("проведён");
   });
 
-  it("ошибки ввода: нет такой строки, статья не найдена, не GUID в subconto, нет lines и analytics", async () => {
+  it("ошибки ввода: нет такой строки, статья не найдена, не GUID в subconto, нет analytics", async () => {
     const { call } = setup();
     const bad = async (extra: Record<string, unknown>) =>
       text((await call(UPD, { entitySet: ES, ref: DOC, ...extra })) as Res);
@@ -434,10 +434,10 @@ describe("update_document_lines: analytics (точечная правка сущ
     expect(await bad({ analytics: [{ lineNumber: 1, subconto: { СубконтоЗатратБУ1: "abc" } }] })).toContain(
       "Ref_Key",
     );
-    expect(await bad({})).toContain("lines и/или analytics");
+    expect(await bad({})).toContain("analytics");
   });
 
-  it("в казахстанской базе режим lines закрыт (российские счета/НДС) — отказ с указанием на update_document", async () => {
+  it("при замене состава строк — отказ с указанием на update_document", async () => {
     const { call } = setup();
     const res = (await call(UPD, {
       entitySet: ES,

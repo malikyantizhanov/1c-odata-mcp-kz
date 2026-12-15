@@ -88,7 +88,12 @@ function postTool(
   const connection = {
     cfg: { name: "default", writable: true },
     available: async () => new Set([entitySet]),
-    getMetadata: async () => ({ entities: new Map([[entitySet, { properties: [] }]]) }),
+    getMetadata: async () => ({
+      entities: new Map([
+        ["ChartOfAccounts_Типовой", { properties: [] }],
+        [entitySet, { properties: [] }],
+      ]),
+    }),
     client: {
       actionRaw: action,
       getEntity: async () => ({

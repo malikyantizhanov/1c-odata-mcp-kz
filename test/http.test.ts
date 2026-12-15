@@ -32,7 +32,9 @@ const METADATA = `<?xml version="1.0" encoding="utf-8"?>
 <edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
 <Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
 <EntityType Name="Catalog_Организации"><Key><PropertyRef Name="Ref_Key"/></Key><Property Name="Ref_Key" Type="Edm.String"/><Property Name="Description" Type="Edm.String"/></EntityType>
+<EntityType Name="ChartOfAccounts_Типовой"><Key><PropertyRef Name="Ref_Key"/></Key><Property Name="Ref_Key" Type="Edm.Guid"/></EntityType>
 <EntityContainer Name="EnterpriseV8" m:IsDefaultEntityContainer="true">
+<EntitySet Name="ChartOfAccounts_Типовой" EntityType="StandardODATA.ChartOfAccounts_Типовой"/>
 <EntitySet Name="Catalog_Организации" EntityType="StandardODATA.Catalog_Организации"/>
 </EntityContainer>
 </Schema>

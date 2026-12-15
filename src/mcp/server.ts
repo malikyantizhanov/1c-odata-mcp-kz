@@ -91,8 +91,6 @@ const INSTRUCTIONS =
 const EDIT_OPERATION_TOOLS = new Set([
   "write.document.update_document",
   "write.document.update_document_lines",
-  "write.document.add_document_line",
-  "write.document.remove_document_line",
   // Правка черновика ЭСФ: перечитывает документ и пишет табличные части целиком — тоже через operationId.
   "write.esf.update_draft",
   "write.esf.link_invoice",
@@ -105,6 +103,16 @@ const LEGACY_CONFIRM_TOOLS = new Set([
   "write.document.update_document_lines",
   "write.esf.link_invoice",
   "write.avr.set_basis",
+]);
+
+// При переходе на схемы РК устаревший аргумент нельзя молча удалить
+// перед согласованием. Например, в правке аналитики могли прислать также
+// замену состава строк. В таком случае весь запрос требует нового плана.
+const EXACT_INPUT = new Set([
+  "write.counterparty.create_counterparty",
+  "write.counterparty.update_counterparty",
+  "write.catalog.create_contract",
+  "write.document.update_document_lines",
 ]);
 
 /** Подсказки клиенту о характере инструмента — по имени (одна точка вместо правок 55 конфигов). */
@@ -379,7 +387,27 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
   ) => Promise<unknown>;
   Reflect.set(server, "validateToolInput", async (tool: unknown, args: unknown, toolName: string) => {
     try {
-      return await validate.call(server, tool, unwrapRefs(toolName, args), toolName);
+      const parsed = await validate.call(server, tool, unwrapRefs(toolName, args), toolName);
+      if (
+        EXACT_INPUT.has(toolName) &&
+        args &&
+        typeof args === "object" &&
+        parsed &&
+        typeof parsed === "object"
+      ) {
+        // SDK удаляет неизвестные ключи. Служебный флаг формата ответа
+        // не относится к реквизитам карточки и не включается в её схему.
+        const unknown = Object.keys(args).filter((key) => key !== "raw" && !Object.hasOwn(parsed, key));
+        if (unknown.length)
+          throw new InputError(
+            "Неизвестные параметры " +
+              toolName +
+              ": " +
+              unknown.join(", ") +
+              ". Проверьте схему в meta.list_tools. Получите новый предпросмотр.",
+          );
+      }
+      return parsed;
     } catch (error) {
       if (!toolName.startsWith("write.") || (args as { confirm?: unknown } | null)?.confirm !== true)
         throw error;

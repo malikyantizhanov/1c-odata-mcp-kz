@@ -20,7 +20,7 @@ export function registerBankTools(server: McpServer, ctx: ServerContext): void {
         "Создаёт банк в справочнике «Банки» по проверенным наименованию и БИК. " +
         "Используйте, если create_bank_account не нашёл банк. Реквизиты передаёт пользователь или " +
         "проверенный источник — инструмент не угадывает их и не проверяет банк во внешнем реестре. " +
-        "В базе с реквизитом БИК заполняет его, не подменяя порядковый Code; иначе БИК записывается в Code. " +
+        "БИК записывается в одноимённый реквизит. Порядковый код назначает 1С. " +
         "Существующий БИК, включая помеченный на удаление банк, блокирует создание дубля. " +
         "Предпросмотр по умолчанию; после согласия повторите те же аргументы с confirm=true и operationId. " +
         "После создания используйте write.counterparty.create_bank_account для счёта владельца.",
@@ -31,10 +31,7 @@ export function registerBankTools(server: McpServer, ctx: ServerContext): void {
           .string()
           .trim()
           .toUpperCase()
-          .regex(
-            /^(?:[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?|[0-9]{9})$/,
-            "БИК: 8 или 11 латинских символов SWIFT либо 9 цифр",
-          )
+          .regex(/^[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?$/, "БИК должен содержать 8 или 11 символов SWIFT")
           .describe("Проверенный БИК банка (например IRTYKZKA); пробелы по краям и регистр нормализуются"),
         confirm: confirmField,
       },
@@ -46,19 +43,21 @@ export function registerBankTools(server: McpServer, ctx: ServerContext): void {
         const set = await requireEntity(conn, CATALOGS.banks, "Справочник «Банки»");
         const metadata = (await conn.getMetadata()).entities.get(set);
         const fields = new Set(metadata?.properties.map((p) => p.name));
-        const bikField = fields.has("БИК") ? "БИК" : fields.has("Code") ? "Code" : undefined;
-        if (!bikField || !fields.has("Description"))
+        if (!fields.has("БИК") || !fields.has("Description"))
           throw new InputError(
-            "В метаданных справочника «Банки» нет наименования или поля БИК/Code — создание недоступно.",
+            "В метаданных справочника «Банки» нет наименования или поля БИК — создание недоступно.",
           );
-        // Проверяем обе схемы хранения, в том числе удалённые записи; не снимаем пометку автоматически.
-        const keys = [bikField, ...(bikField !== "Code" && fields.has("Code") ? ["Code"] : [])];
         const matches = await fetchMatches(
           conn.client,
           set,
           {
             filter: and(
-              or(...keys.map((key) => cmp(key, "eq", odataString(bik)))),
+              // Старыми загрузками БИК мог быть занесён в Code. Такая коллизия
+              // требует проверки перед созданием, но не подменяет БИК в платеже.
+              or(
+                cmp("БИК", "eq", odataString(bik)),
+                fields.has("Code") ? cmp("Code", "eq", odataString(bik)) : undefined,
+              ),
               ...(fields.has("IsFolder") ? [cmp("IsFolder", "eq", "false")] : []),
             ),
             select: ["Ref_Key", "Description", ...(fields.has("DeletionMark") ? ["DeletionMark"] : [])],
@@ -82,7 +81,7 @@ export function registerBankTools(server: McpServer, ctx: ServerContext): void {
           set,
           {
             Description: name,
-            [bikField]: bik,
+            БИК: bik,
             ...(fields.has("IsFolder") ? { IsFolder: false } : {}),
           },
           confirm,

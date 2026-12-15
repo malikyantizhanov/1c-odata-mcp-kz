@@ -13,14 +13,14 @@ import { requireEntity } from "../odata/publication.js";
 import { buildQuery, cmp, odataGuid, odataString } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, dateField, fail, guard, ok } from "./_shared.js";
-import { getAccount, loadChart, refExists, type AccountInfo } from "./chart.js";
+import { getAccount, refExists, type AccountInfo } from "./chart.js";
 import { rateOn } from "./registers-info.js";
 import { confirmField } from "./write.js";
 import { writeBlockedMessage, notWritableMessage } from "../write-status.js";
 
 /**
  * Проводки ручной операции (Document_ОперацияБух) — набор записей регистра бухгалтерии
- * (AccountingRegister_Типовой / _Хозрасчетный) с регистратором = документ. Табличной части с проводками у документа
+ * (AccountingRegister_Типовой) с регистратором = документ. Табличной части с проводками у документа
  * нет: проводки — только записи регистра. Стандартный OData 1С отдаёт набор по ключу Recorder + Recorder_Type
  * (свойство RecordSet) и принимает его целиком.
  *
@@ -383,8 +383,7 @@ export function registerOperationEntriesTools(server: McpServer, ctx: ServerCont
               "Если затем проводить документ в 1С, сверьте проводки после проведения (read.accounting.get_document_postings).",
           );
 
-        const { chart } = await loadChart(conn);
-        const national = chart === "ChartOfAccounts_Типовой" ? "398" : "643";
+        const national = "398";
         const curList = await currencies(conn);
         const nationalCur = curList.find((c) => c.code === national);
         const accountCache = new Map<string, Promise<AccountInfo>>();

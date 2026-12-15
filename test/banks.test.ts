@@ -74,6 +74,7 @@ describe("создание банка", () => {
     for (const invalid of [
       { name: " ", bik: args.bik },
       { ...args, bik: "БИК12345" },
+      { ...args, bik: "044525225" },
       { ...args, bik: "TEST' or true" },
       { ...args, bik: "short" },
     ]) {
@@ -234,15 +235,14 @@ describe("создание банка", () => {
     expect(f.posts).toHaveLength(0);
   });
 
-  it("использует Code, когда отдельного поля БИК нет", async () => {
+  it("не пишет БИК в порядковый код банка", async () => {
     const store = baseStore();
-    store[SET] = [{ Ref_Key: id(6), Description: "Банк", Code: "044525225", IsFolder: false }];
+    store[SET] = [{ Ref_Key: id(6), Description: "Банк", Code: "000123", IsFolder: false }];
     const f = fake1C({ store });
-    const pre = await f.call(TOOL, { ...args, bik: "044525999" });
-    expect(pre.isError).toBeFalsy();
-    expect(pre.structuredContent!.payload).toMatchObject({ Code: "044525999" });
-    expect(pre.structuredContent!.payload).not.toHaveProperty("БИК");
-    expect((await f.call(TOOL, { ...args, bik: "044525225" })).isError).toBe(true);
+    const pre = await f.call(TOOL, args);
+    expect(pre.isError).toBe(true);
+    expect(JSON.stringify(pre.content)).toContain("БИК");
+    expect(f.posts).toHaveLength(0);
   });
 
   it("без подходящих метаданных и без публикации — отказ", async () => {

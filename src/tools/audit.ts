@@ -104,7 +104,7 @@ export interface AccountingMovements {
 }
 
 /**
- * Есть ли у документа движения в регистре бухгалтерии Хозрасчетный.
+ * Есть ли у документа движения в регистре бухгалтерии Типовой.
  * Один GET с отбором по регистратору на стороне 1С и $top=1 — без листания и
  * без какого-либо отката к выборке регистра целиком.
  */
@@ -122,9 +122,7 @@ export async function checkAccountingMovements(
   } catch (e) {
     if (e instanceof ODataError) return { result: { status: "error", detail: errText(e) }, rowsScanned: 0 };
     const detail =
-      e instanceof NotPublishedError
-        ? "Регистр бухгалтерии «Хозрасчётный» не опубликован в OData."
-        : errText(e);
+      e instanceof NotPublishedError ? "Регистр бухгалтерии «Типовой» не опубликован в OData." : errText(e);
     return { result: { status: "unsupported", detail }, rowsScanned: 0 };
   }
 
@@ -391,7 +389,7 @@ export function registerAuditTools(server: McpServer, ctx: ServerContext): void 
         "проверенное время создания/выполнения/проведения). Фактическое время выполнения и " +
         "последнего изменения через стандартный OData недоступны и не возвращаются. Также: " +
         "ответственный (реквизит документа, не автор), DataVersion как есть (не интерпретируется), " +
-        "наличие движений в регистре Хозрасчетный (только факт наличия), evidence и limitations. " +
+        "наличие движений в регистре Типовой (только факт наличия), evidence и limitations. " +
         "Только чтение. documentEntity — Document_* из list_entities, documentRef — Ref_Key.",
       inputSchema: {
         database: databaseField,

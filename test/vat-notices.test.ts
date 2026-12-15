@@ -215,7 +215,7 @@ function connection(routes: Record<string, Route>, opts: { noRegister?: boolean 
     calls,
     cfg: { name: "default" },
     behavior: { pageSize: 100, maxRows: 1000, analyticsMaxRows: 10000 },
-    getMetadata: async () => ({ entities: new Map() }),
+    getMetadata: async () => ({ entities: new Map([["ChartOfAccounts_Типовой", { properties: [] }]]) }),
     available: async () => sets,
     client: {
       getEntity: async (path: string) => route(path)[0] ?? {},

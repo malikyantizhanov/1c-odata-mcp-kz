@@ -78,7 +78,7 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
   if (p.from > p.to) throw new InputError(`Период задан наоборот: from (${p.from}) позже to (${p.to}).`);
   if (p.subconto && !GUID_RE.test(p.subconto))
     throw new InputError("subconto — Ref_Key (GUID) значения субконто.");
-  const reg = await requireEntity(conn, REGISTERS.accounting, "Регистр бухгалтерии «Хозрасчётный»");
+  const reg = await requireEntity(conn, REGISTERS.accounting, "Регистр бухгалтерии «Типовой»");
   const accounts = await resolveAccounts(conn, [p.account]);
   if (accounts.length === 0) throw new InputError(`Счёт "${p.account}" не найден в плане счетов базы.`);
   const keys = new Set(accounts.map((a) => a.key));

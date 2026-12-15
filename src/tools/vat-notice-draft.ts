@@ -91,7 +91,7 @@ export const NOTICE_EXCHANGE_FIELDS = new Set([
   "DeletionMark",
 ]);
 
-/** ЭСФ-кандидат в строку извещения; суммы в копейках. */
+/** ЭСФ-кандидат в строку извещения; суммы в тиынах. */
 export interface DraftCandidate {
   ref: string;
   number: string;
@@ -103,7 +103,7 @@ export interface DraftCandidate {
   counterparty?: string | undefined;
   currencyRef?: string | undefined;
   currencyCode?: string | undefined;
-  /** Остаток регистра ОбязательстваПоИзвещениямИСЭСФ по ЭСФ, копейки. */
+  /** Остаток регистра ОбязательстваПоИзвещениямИСЭСФ по ЭСФ, тиыны. */
   balance: { turnover: number; vat: number };
 }
 export interface PrimaryLink {
@@ -111,7 +111,7 @@ export interface PrimaryLink {
   type: string;
   ref: string;
 }
-/** Остаток регистра ОбязательстваПоЗачетуИСЭСФ по документу поступления и налоговому периоду; копейки. */
+/** Остаток регистра ОбязательстваПоЗачетуИСЭСФ по документу поступления и налоговому периоду; тиыны. */
 export interface ReceiptBalance {
   receiptRef: string;
   type: string;

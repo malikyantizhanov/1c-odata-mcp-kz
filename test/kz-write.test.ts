@@ -84,7 +84,7 @@ const payloadOf = (res: CallToolResult) =>
   (res.structuredContent as { payload: Record<string, unknown> }).payload;
 
 describe("ставки НДС Казахстана", () => {
-  it("понимает казахстанские и российские имена ставок", () => {
+  it("распознаёт варианты написания ставки в справочнике РК", () => {
     expect(vatPercent("16%")).toBe(16);
     expect(vatPercent("12 %")).toBe(12);
     expect(vatPercent("НДС16")).toBe(16);
@@ -113,8 +113,7 @@ describe("контрагент в казахстанской базе", () => {
     expect(p).not.toHaveProperty("ИНН");
   });
 
-  it("отклоняет КПП/ОГРН и неверный БИН/ИИН", () => {
-    expect(() => kzCounterpartyPayload({ name: "X", kpp: "123" })).toThrow(/КПП и ОГРН/);
+  it("отклоняет неверный БИН/ИИН", () => {
     expect(() => kzCounterpartyPayload({ name: "X", inn: "12345" })).toThrow(/12 цифр/);
   });
 
@@ -136,32 +135,28 @@ describe("контрагент в казахстанской базе", () => {
     expect(fields).not.toHaveProperty("КПП");
   });
 
-  it("правка отклоняет КПП и неверный БИН/КБЕ", async () => {
+  it("правка отклоняет неверный БИН/КБЕ", async () => {
     for (const args of [
-      { ref: BUYER, kpp: "123" },
       { ref: BUYER, inn: "12345" },
       { ref: BUYER, kbe: "7" },
     ]) {
       const res = await preview("write.counterparty.update_counterparty", args);
       expect(res.isError).toBe(true);
     }
-    const kpp = await preview("write.counterparty.update_counterparty", { ref: BUYER, kpp: "123" });
-    expect(JSON.stringify(kpp.content)).toMatch(/КПП и ОГРН/);
   });
 
-  it("правка в не-казахстанской базе — без изменений (ИНН/КПП, КБЕ запрещён)", async () => {
-    const res = await preview(
+  it("у неподдерживаемого профиля нет предпросмотра и записи", async () => {
+    const { connection, prepareCreate } = kzConnection(false);
+    const methods = toolsOf(connection);
+    for (const method of [
+      "write.counterparty.create_counterparty",
       "write.counterparty.update_counterparty",
-      { ref: BUYER, name: "ООО Новое", inn: "7701234567", kpp: "770101001" },
-      false,
-    );
-    expect(res.isError, JSON.stringify(res.content).slice(0, 400)).toBeFalsy();
-    const fields = (res.structuredContent as { fields: Record<string, unknown> }).fields;
-    expect(fields).toMatchObject({ Description: "ООО Новое", ИНН: "7701234567", КПП: "770101001" });
-    expect(fields).not.toHaveProperty("ИдентификационныйКодЛичности");
-    const kbe = await preview("write.counterparty.update_counterparty", { ref: BUYER, kbe: "17" }, false);
-    expect(kbe.isError).toBe(true);
-    expect(JSON.stringify(kbe.content)).toMatch(/только в казахстанской базе/);
+    ]) {
+      const res = await methods[method]!.handler({ ref: BUYER, name: "Тест", confirm: false }, {});
+      expect(res.isError).toBe(true);
+      expect(JSON.stringify(res.content)).toContain("для Казахстана");
+    }
+    expect(prepareCreate).not.toHaveBeenCalled();
   });
 });
 
@@ -277,16 +272,15 @@ describe("счёт на оплату в казахстанской базе", ()
 });
 
 describe("политика записи по профилю базы", () => {
-  it("в Казахстане документы с проводками отвечают отказом со списком доступной записи", async () => {
-    const res = await preview("write.sales.create_shipment", {
-      counterpartyRef: BUYER,
-      lines: [{ nomenclatureRef: GOODS, quantity: 1, price: 1, vatRate: "без НДС" }],
-    });
-    expect(res.isError).toBe(true);
-    expect(JSON.stringify(res.content)).toContain("write.sales.create_invoice");
+  it("публикует только методы РК", async () => {
+    const { connection } = kzConnection();
+    const methods = toolsOf(connection);
+    expect(methods).not.toHaveProperty(["write.sales.create_shipment"]);
+    expect(methods).toHaveProperty(["write.sales.quick_sale"]);
+    expect(methods).not.toHaveProperty(["read.analytics.get_taxes_paid"]);
   });
 
-  it("в российской базе казахстанская ставка не уходит в 1С", async () => {
+  it("в неподдерживаемой базе счёт не уходит в 1С", async () => {
     const res = await preview(
       "write.sales.create_invoice",
       {
@@ -297,6 +291,6 @@ describe("политика записи по профилю базы", () => {
       false,
     );
     expect(res.isError).toBe(true);
-    expect(JSON.stringify(res.content)).toContain("для казахстанской базы");
+    expect(JSON.stringify(res.content)).toContain("для Казахстана");
   });
 });

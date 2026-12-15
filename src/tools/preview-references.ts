@@ -64,7 +64,13 @@ export function referenceName(row: ODataEntity, set: string): string {
   return "№ " + number + (date && !date.startsWith("0001") ? " от " + date : "");
 }
 
-const partyIds = ["ИдентификационныйКодЛичности", "БИН", "ИИН", "ИНН"];
+const partyIds = [
+  "ИдентификационныйКодЛичности",
+  "ИдентификационныйНомер",
+  "БИН",
+  "ИИН",
+  "НомерНалоговойРегистрацииВСтранеРезидентства",
+];
 const bankFields = ["НомерСчета", "Owner", "Owner_Key", "Owner_Type", "Владелец_Key"];
 const bank = "Catalog_БанковскиеСчета";
 const parties = new Set(["Catalog_Контрагенты", "Catalog_Организации", "Catalog_ФизическиеЛица"]);

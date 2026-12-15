@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { nomenclatureAccounts } from "../src/odata/accounting.js";
 import { baseStore, fake1C, id, ORG } from "./support/fake-1c.js";
 
-/** Регистр «Счета учёта номенклатуры»: поля различаются в российской и казахстанской конфигурациях. */
+/** Регистр «Счета учёта номенклатуры»: используем счета БУ из базы РК. */
 const REG = "InformationRegister_СчетаУчетаНоменклатуры";
 const NOM = id(301);
 const a = (n: number) => id(400 + n);
@@ -49,35 +49,17 @@ describe("nomenclatureAccounts", () => {
     expect(gets.some((g) => g.startsWith("Catalog_Номенклатура("))).toBe(false);
   });
 
-  it("российская конфигурация — как раньше (СчетУчета_Key, матчинг по виду)", async () => {
-    const VID = id(311);
+  it("пустая ссылка в регистре РК не превращается в ссылку на счёт НУ", async () => {
     const store = baseStore();
-    store["Catalog_Номенклатура"] = [{ Ref_Key: NOM, Description: "Товар", ВидНоменклатуры_Key: VID }];
     store[REG] = [
       {
         Организация_Key: ORG,
-        Номенклатура_Key: "00000000-0000-0000-0000-000000000000",
-        ВидНоменклатуры_Key: id(312),
-        СчетУчета_Key: a(21),
-      },
-      {
-        Организация_Key: ORG,
-        Номенклатура_Key: "00000000-0000-0000-0000-000000000000",
-        ВидНоменклатуры_Key: VID,
-        СчетУчета_Key: a(22),
-        СчетУчетаНДСПоПриобретеннымЦенностям_Key: a(23),
-        СчетУчетаНДСПоРеализации_Key: a(24),
-        СчетДоходовОтРеализации_Key: a(25),
-        СчетРасходовОтРеализации_Key: a(26),
+        Номенклатура_Key: NOM,
+        СчетУчетаБУ_Key: "00000000-0000-0000-0000-000000000000",
+        СчетУчетаНУ_Key: a(9),
       },
     ];
     const { conn } = fake1C({ store });
-    expect(await nomenclatureAccounts(conn, ORG, NOM)).toEqual({
-      goods: a(22),
-      incomingVat: a(23),
-      outgoingVat: a(24),
-      income: a(25),
-      expense: a(26),
-    });
+    expect((await nomenclatureAccounts(conn, ORG, NOM))?.goods).toBeUndefined();
   });
 });

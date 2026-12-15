@@ -13,7 +13,9 @@ import { connectionToolCaller } from "./tool-caller.js";
  *
  * Заголовки: X-OneC-Connection — база (как у /mcp; без него доступны только индекс, схема, resolve, OpenAPI),
  * X-Organization (или X-OneC-Organization) — организация по умолчанию (DECISIONS #7), X-Confirm-Token — токен
- * бэкенда для подтверждения записи (ODATA_REST_CONFIRM_TOKEN, DECISIONS #3). Ни один заголовок в лог не пишется.
+ * бэкенда для подтверждения записи (ODATA_REST_CONFIRM_TOKEN, DECISIONS #3), If-Match и Idempotency-Key — запись
+ * (этап 4). Ни заголовки, ни тело в лог не пишутся. Запись — только предпросмотр + confirm бэкендом; права записи —
+ * как у MCP-инструментов (READ_ONLY, writable базы, белый список ODATA_HTTP_WRITE_TOOLS).
  */
 
 export interface RestOptions {
@@ -74,18 +76,75 @@ function send(res: ServerResponse, out: RestResponse, head: boolean): void {
   res.end(head ? undefined : body);
 }
 
+/** Потолок тела запроса записи (JSON документа с табличными частями). */
+export const MAX_BODY_BYTES = 1024 * 1024;
+
+/**
+ * Тело POST/PUT/PATCH/DELETE: JSON (пусто — undefined). Больше MAX_BODY_BYTES — 413, не JSON — 400. Тело в лог не
+ * пишется. У GET/HEAD тело не читается.
+ */
+function readBody(req: IncomingMessage, method: string): Promise<unknown> {
+  if (method === "GET" || method === "HEAD") {
+    req.resume();
+    return Promise.resolve(undefined);
+  }
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let failed = false;
+    req.on("data", (chunk: Buffer) => {
+      if (failed) return;
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        failed = true;
+        reject(
+          new ProblemError({
+            code: "payload_too_large",
+            what: `Тело запроса больше ${MAX_BODY_BYTES / 1024 / 1024} МБ.`,
+            status: 413,
+          }),
+        );
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("error", (e) => {
+      if (!failed) reject(e);
+      failed = true;
+    });
+    req.on("end", () => {
+      if (failed) return;
+      const text = Buffer.concat(chunks).toString("utf8").trim();
+      if (!text) return resolve(undefined);
+      try {
+        resolve(JSON.parse(text));
+      } catch {
+        reject(
+          new ProblemError({
+            code: "malformed_request",
+            what: "Тело запроса — не JSON.",
+            hint: "Content-Type: application/json, тело — объект с полями.",
+            status: 400,
+          }),
+        );
+      }
+    });
+  });
+}
+
 /** Обработать запрос /v1/* (ключ /mcp уже проверен вызывающим). */
 export async function handleRest(
   req: IncomingMessage,
   res: ServerResponse,
-  opts: { pool: ConnectionPool; rest: RestOptions },
+  opts: { pool: ConnectionPool; rest: RestOptions; writeTools?: ReadonlySet<string> | undefined },
 ): Promise<void> {
   const started = Date.now();
   const traceId = randomUUID();
   const url = new URL(req.url ?? "/", "http://rest.invalid");
   const method = (req.method ?? "GET").toUpperCase();
-  // Тело в этапе 3 не читается (запись — этап 4): освобождаем поток.
-  req.resume();
+  // Тело читается до места в пуле: медленный клиент не держит подключение к 1С.
+  const body = readBody(req, method);
+  body.catch(() => undefined); // ошибку тела отдаёт await ниже; ранний отказ (заголовок) не должен ронять процесс
   let cfg: ConnectionConfig | undefined;
   let release: (() => void) | undefined;
   let status = 500;
@@ -105,6 +164,7 @@ export async function handleRest(
         throw new ProblemError({ code: "malformed_request", what: (e as Error).message, status: 400 });
       }
     }
+    const payload = await body;
     const lease = cfg ? await opts.pool.acquire(cfg) : undefined;
     // клиент ушёл, пока запрос ждал место в пуле, — место освобождаем сразу (release идемпотентен)
     if (res.destroyed) return lease?.release();
@@ -120,9 +180,16 @@ export async function handleRest(
           configured: !!confirmToken,
           authorized: !!confirmToken && secretEquals(header(req, "x-confirm-token"), confirmToken),
         },
+        writeTools: opts.writeTools,
         traceId,
       },
-      { method, path: url.pathname, query: queryObject(url.searchParams) },
+      {
+        method,
+        path: url.pathname,
+        query: queryObject(url.searchParams),
+        ...(payload !== undefined ? { body: payload } : {}),
+        headers: { ifMatch: header(req, "if-match"), idempotencyKey: header(req, "idempotency-key") },
+      },
     );
     status = out.status;
     send(res, out, method === "HEAD");

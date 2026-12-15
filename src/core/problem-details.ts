@@ -57,6 +57,16 @@ const TITLES: Readonly<Record<string, string>> = {
   aggregate_overflow: "Слишком много данных для точного итога",
   onec_error: "Ошибка 1С",
   onec_forbidden: "1С отказала в доступе",
+  operation_not_found: "Операция не найдена",
+  operation_conflict: "Операция в другом состоянии",
+  operation_expired: "Срок предпросмотра истёк",
+  idempotency_key_reused: "Idempotency-Key уже использован",
+  write_not_allowed: "Запись не разрешена",
+  unsupported_profile: "Конфигурация не поддерживается",
+  offset_requires_consent: "Нужно явное решение о зачёте аванса",
+  payload_too_large: "Слишком большое тело запроса",
+  outcome_unknown: "Исход записи неизвестен",
+  post_not_applied: "Проведение не применилось",
 };
 
 export const PROBLEM_TYPE_BASE = "https://github.com/evilbruce666/1c-odata-mcp/blob/main/docs/REST.md#";

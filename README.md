@@ -288,7 +288,7 @@ exec npx -y "github:malikyantizhanov/1c-odata-mcp-kz#$SHA"
 
 | Инструмент | Что делает |
 |---|---|
-| `onec.request` | Запрос к REST `/v1` тем же маршрутизатором, что HTTP: `method`, `path` (`/v1/documents/sales`, `/v1/reports/debtors`…), `query`, `body`; `database`, `organization` (как заголовок `X-Organization`). Ответ — HTTP-статус и JSON: список — `totals`, `page` (`complete`, `nextCursor`), `appliedFilters`, `warnings`, `data`; ошибка — problem+json (`code`, `detail`, `allowedValues`). Сейчас только чтение; подтвердить запись через шлюз нельзя никогда |
+| `onec.request` | Запрос к REST `/v1` тем же маршрутизатором, что HTTP: `method`, `path` (`/v1/documents/sales`, `/v1/reports/debtors`…), `query`, `body`; `database`, `organization` (как заголовок `X-Organization`). Ответ — HTTP-статус и JSON: список — `totals`, `page` (`complete`, `nextCursor`), `appliedFilters`, `warnings`, `data`; ошибка — problem+json (`code`, `detail`, `allowedValues`). Запись (`POST`/`PUT`/`PATCH`/`DELETE`, `actions/post|unpost|restore`; `ifMatch`, `idempotencyKey`) — только предпросмотр: `202` и `operationId` с карточкой; подтвердить запись через шлюз нельзя никогда — это делает бэкенд по нажатию пользователя |
 | `onec.schema` | Самоописание `/v1`: без `path` — группы; группа — её ресурсы (`published`/`planned` для этой базы); ресурс или имя 1С/русское — поля, фильтры, сортировки, действия |
 
 **Чтение и аналитика:**

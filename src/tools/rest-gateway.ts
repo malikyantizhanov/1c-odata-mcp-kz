@@ -14,8 +14,9 @@ import { callRegisteredTool } from "./gateway.js";
  * onec.request(method, path, query, body) и onec.schema(path). Подключение — параметр database (как у остальных
  * инструментов), организация по умолчанию — organization (как заголовок X-Organization).
  *
- * Подтвердить запись через шлюз нельзя никогда (DECISIONS #3): POST /v1/operations/{id}/confirm отсюда — 403. На
- * этапе 3 REST только читает; мутирующие методы отвечают 405/501 так же, как по HTTP.
+ * Подтвердить запись через шлюз нельзя никогда (DECISIONS #3): POST /v1/operations/{id}/confirm отсюда — 403.
+ * Мутирующие методы дают только предпросмотр (202, operationId) — в 1С шлюз ничего не пишет; подтверждает бэкенд
+ * по нажатию пользователя. Белый список записи командного режима (ODATA_HTTP_WRITE_TOOLS) действует и здесь.
  */
 
 export const ONEC_REQUEST = "onec.request";
@@ -101,15 +102,37 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
         '/v1/schema/{ресурс}. Пример: {"method":"GET","path":"/v1/documents/sales","query":{"from":"2026-11-01",' +
         '"to":"2026-11-30","counterparty":"<id или БИН>"}}. Ответ — HTTP-статус и JSON: список — totals, page ' +
         "(complete, nextCursor), appliedFilters, warnings, data; ошибка — problem+json (code, detail, allowedValues). " +
-        "Неизвестный фильтр — 422, пусто — 200 и []. Сейчас только GET; подтвердить запись через этот инструмент нельзя.",
+        "Неизвестный фильтр — 422, пусто — 200 и []. Запись (POST коллекции, PATCH/PUT/DELETE объекта, " +
+        "POST …/{id}/actions/post|unpost|restore) — только предпросмотр: 202 и operationId с карточкой (шаги, " +
+        "изменения). Покажите карточку пользователю: подтверждает бэкенд по его нажатию, этот инструмент " +
+        "подтвердить запись не может (confirm — 403). Проведённый документ: 409 document_posted или ?postedPolicy=repost.",
       inputSchema: {
-        method: z.string().trim().default("GET").describe("HTTP-метод: GET (этап 3 — только чтение)"),
+        method: z
+          .string()
+          .trim()
+          .default("GET")
+          .describe("HTTP-метод: GET; POST/PUT/PATCH/DELETE — только предпросмотр записи"),
         path: z.string().trim().min(1).max(500).describe("Путь: /v1/documents/sales, /v1/reports/debtors…"),
         query: z
           .record(z.string(), queryValue)
           .optional()
           .describe("Параметры запроса (фильтры, limit, cursor)"),
-        body: z.record(z.string(), z.unknown()).optional().describe("Тело (для записи — этап 4)"),
+        body: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe("Тело записи: общие поля (counterparty, date, comment…), реквизиты 1С, tables"),
+        ifMatch: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe("Как заголовок If-Match: ETag из GET объекта"),
+        idempotencyKey: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe("Как заголовок Idempotency-Key: повтор с тем же ключом вернёт тот же предпросмотр"),
         database: databaseField,
         organization: z
           .string()
@@ -144,12 +167,20 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
           callTool: (name, toolArgs) =>
             callRegisteredTool(server, name, { ...toolArgs, ...(database ? { database } : {}) }, extra),
           channel: "gateway",
+          ...(ctx.shared ? { writeTools: new Set(ctx.shared.writeTools) } : {}),
         },
         {
           method: String(args.method ?? "GET"),
           path,
           query,
           body: args.body,
+          headers: {
+            ifMatch: typeof args.ifMatch === "string" && args.ifMatch ? args.ifMatch : undefined,
+            idempotencyKey:
+              typeof args.idempotencyKey === "string" && args.idempotencyKey
+                ? args.idempotencyKey
+                : undefined,
+          },
         },
       );
       return toToolResult(out);

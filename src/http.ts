@@ -30,7 +30,8 @@ import { handleRest, restOptionsFrom, type RestOptions } from "./rest/http.js";
  * при printToDisk=false ничего не пишется. Пишущие инструменты — только из белого списка
  * ODATA_HTTP_WRITE_TOOLS (пусто — ни одного); write.operation.status — вместе с ними, для сверки после сбоя.
  *
- * REST /v1 (ODATA_REST_ENABLED=true, src/rest): тот же ключ, пул и X-OneC-Connection; этап 3 — только чтение.
+ * REST /v1 (ODATA_REST_ENABLED=true, src/rest): тот же ключ, пул и X-OneC-Connection; запись — предпросмотр и
+ * confirm только токеном бэкенда (ODATA_REST_CONFIRM_TOKEN), с тем же белым списком ODATA_HTTP_WRITE_TOOLS.
  */
 const knownWrites: ReadonlySet<string> = new Set(KZ_WRITE_TOOLS);
 
@@ -80,7 +81,7 @@ export interface HttpServerOptions {
   rest?: RestOptions;
 }
 
-/** HTTP-сервер коннектора (без listen): /healthz, POST /mcp и — если включён — REST /v1 (только чтение). */
+/** HTTP-сервер коннектора (без listen): /healthz, POST /mcp и — если включён — REST /v1. */
 export function buildHttpServer(opts: HttpServerOptions): Server & { inflight: () => number } {
   const ver = serverVersion();
   const writes = new Set([...(opts.writeTools ?? [])].filter((name) => knownWrites.has(name)));
@@ -110,7 +111,7 @@ export function buildHttpServer(opts: HttpServerOptions): Server & { inflight: (
     if (rest) {
       inflight += 1;
       res.on("close", () => (inflight -= 1));
-      void handleRest(req, res, { pool: opts.pool, rest: opts.rest! });
+      void handleRest(req, res, { pool: opts.pool, rest: opts.rest!, writeTools: writes });
       return;
     }
     // без сессий: потока сервер → клиент (GET) и закрытия сессии (DELETE) нет

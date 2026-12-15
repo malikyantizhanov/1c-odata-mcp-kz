@@ -4,9 +4,11 @@
 (обязательны и важнее плана), инвентаризация прода `inventory.md`. Здесь — что реально сделано в коде, переменные
 окружения, отклонения от плана и контракт для rag-buh.
 
-Статус: **этапы 0–3** — наблюдаемость, исправления текущего MCP, общее ядро и реестр ресурсов (`src/core`),
-REST `/v1` только для чтения (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-шлюз `onec.request` /
-`onec.schema`. Запись через REST (`/v1/operations`, preview → confirm) — этап 4.
+Статус: **этапы 0–4** — наблюдаемость, исправления текущего MCP, общее ядро и реестр ресурсов (`src/core`),
+REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-шлюз `onec.request` / `onec.schema`; запись
+через REST — предпросмотр (`202`, `operationId`) и `POST /v1/operations/{id}/confirm` только токеном бэкенда
+(`src/core/operations.ts`). Этап 5 — вне репозитория (rag-buh, контракт — раздел 7). Этап 6 — ресурсы второй волны
+зарегистрированы в индексе как `planned` / `published:false` (с этапа 2), реализация — по запросам.
 
 ---
 
@@ -23,10 +25,12 @@ REST `/v1` только для чтения (`src/rest`) в HTTP-режиме з
 - Пустой список — `200` и `[]`. Неизвестный фильтр — `422 unknown_filter`. Правка проведённого — `409 document_posted`,
   если не `postedPolicy=repost` (одна операция, одно согласие, предпросмотр показывает 3 шага — DECISIONS #6).
 - DELETE — только пометка на удаление. Физического удаления нет.
-- Запись (этап 4): любой мутирующий запрос даёт предпросмотр (`202`, `operationId`). `POST /v1/operations/{id}/confirm` — только
-  с токеном бэкенда `ODATA_REST_CONFIRM_TOKEN` (заголовок `X-Confirm-Token`) (сравнение в постоянное время, токен не логируется). Токен не задан —
-  confirm через REST отдаёт `403`, запись идёт через MCP-инструменты. Агент (MCP-шлюз `onec.request`) подтвердить
-  запись не может никогда (DECISIONS #3).
+- Запись (этап 4): любой мутирующий запрос даёт предпросмотр (`202`, `operationId`), в 1С ничего не пишет.
+  `POST /v1/operations/{id}/confirm` (без тела) — только с токеном бэкенда `ODATA_REST_CONFIRM_TOKEN` (заголовок
+  `X-Confirm-Token`, сравнение в постоянное время, токен не логируется). Токен не задан — confirm через REST отдаёт
+  `403 confirm_disabled`, запись идёт через MCP-инструменты. Агент (MCP-шлюз `onec.request`) подтвердить запись не
+  может никогда (DECISIONS #3). Права записи — как у MCP-инструментов: `READ_ONLY`, `writable` базы, белый список
+  `ODATA_HTTP_WRITE_TOOLS` в командном режиме.
 - Организация: заголовок `X-Organization`; нет заголовка и одна организация в базе — она; несколько — `422` с перечнем
   (DECISIONS #7).
 - Предметные правила (неизменны): налоги и зарплату считает только 1С (onec-calc «Рассчитать»); дебиторка — долг 1210,
@@ -83,6 +87,8 @@ onec-calc в rag-buh (DECISIONS #1), коннектор его не вызыва
 | `ODATA_TOOL_LOG_ARGS` | `sanitized` | 0 | Аргументы в журнале: `sanitized` — значения без секретов, обрезанные; `keys` — только имена; `off` — ничего (хеш пишется всегда) |
 | `ODATA_REST_ENABLED` | `false` | 3 | `true`/`1`/`yes`/`on` — поднять `/v1/*` в HTTP-режиме (`src/http.ts`, только там, где уже работает `/mcp`, за тем же `MCP_HTTP_TOKEN`). Выключен — `/v1` отдаёт 404, как любой неизвестный путь. В stdio-режиме REST по HTTP нет — только шлюз `onec.request` |
 | `ODATA_REST_CONFIRM_TOKEN` | — | 3 (правило), 4 (операции) | Токен бэкенда для `POST /v1/operations/{id}/confirm` в заголовке `X-Confirm-Token` (сравнение в постоянное время, не логируется). Не короче 24 символов и не равен `MCP_HTTP_TOKEN` — иначе коннектор не стартует. Не задан — confirm `403 confirm_disabled`; через шлюз `onec.request` — `403` всегда |
+| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | 4 | Срок жизни предпросмотра записи REST (1–1440 мин; иное значение — 30). Истёк — confirm `410 operation_expired`. Результат подтверждённой операции хранится 24 ч (повторный confirm отдаёт его же). Хранилище — в памяти процесса (раздел 5, этап 4) |
+| `ODATA_HTTP_WRITE_TOOLS` | — (пусто) | (было) / 4 | Белый список пишущих MCP-инструментов командного режима; с этапа 4 действует и на REST-запись: операция разрешена, если в списке есть хоть один равнозначный ей инструмент (таблица в разделе 5, этап 4). Пусто — запись через REST невозможна (`write_not_allowed`), предпросмотр показывает причину |
 | `ODATA_MAX_RESPONSE_CHARS` | `200000` | 3 | Потолок данных одного ответа списка REST (символов JSON): страница режется по размеру, остаток — `page.nextCursor`, предупреждение `response_truncated` |
 
 ## 4. Журнал вызовов (этап 0)
@@ -321,6 +327,139 @@ body}`; ошибка — `isError` и `structuredContent.error` (единый ф
 `rest-openapi.test.ts` (файл = реестр, `$ref`, параметры пути, уникальные `operationId`, JSON Schema 2020-12 через
 Ajv, покрытие всех ресурсов В1 и их фильтров), `rest-gateway.test.ts` (`onec.request`/`onec.schema`, confirm `403`).
 
+### Этап 4 — REST запись: предпросмотр, операции, подтверждение бэкендом
+
+**Эндпоинты записи** (маршрутизатор `src/rest/router.ts` → операции `src/core/operations.ts` → ядро `prepare*` /
+`executePlan` из `src/core/engine.ts`). Любой из них только готовит запись: `202`, тело — операция в статусе
+`preview`, заголовок `Location: /v1/operations/{operationId}`. В 1С ничего не пишется.
+
+| Запрос | Что готовит | Ограничения |
+|---|---|---|
+| `POST /v1/{group}/{resource}` | создание; документ — всегда непроведённый черновик | ресурс с методом `create` в реестре; иначе `405` |
+| `PUT /v1/{group}/{resource}/{id}` | замена всех записываемых полей и табличных частей | `If-Match` обязателен (`428`), не хватает полей — `422 missing_fields` |
+| `PATCH /v1/{group}/{resource}/{id}` | merge-patch шапки; указанная табличная часть заменяется целиком | `If-Match` необязателен — версия фиксируется в предпросмотре |
+| `DELETE /v1/{group}/{resource}/{id}` | только пометка на удаление (`DeletionMark=true`) | уже помечен — `200 already_applied, alreadyMarked:true` без операции; проведённый — `409 document_posted`; папка с живыми элементами — `409 folder_not_empty` |
+| `POST …/{id}/actions/post` · `unpost` · `restore` | проведение, отмена проведения, снятие пометки | уже в нужном состоянии — `200 already_applied`; помеченный на удаление не проводится — `409 deletion_marked` |
+| `?postedPolicy=repost` на `PUT`/`PATCH` | одна операция из трёх шагов: unpost → изменение → post (DECISIONS #6) | по умолчанию `reject` — `409 document_posted` с `restSteps` и `alternative` |
+
+Параметры запроса у записи — только `postedPolicy` (у `PUT`/`PATCH`); прочие — `422 unknown_filter`. Тело — JSON-объект
+(общие поля по-английски, реквизиты 1С, `tables`); неизвестное поле — `422 unknown_field`; у `DELETE` и действий тело
+пустое. Заголовки: `If-Match` (ETag из `GET /{id}`, не совпал — `412 version_mismatch`), `Idempotency-Key`.
+
+**Операции:**
+
+| Запрос | Ответ |
+|---|---|
+| `GET /v1/operations?status=&limit=` | недавние операции этого подключения, новые первыми (без `payload`) |
+| `GET /v1/operations/{id}` | операция: карточка, изменения, payload, статус, результат или ошибка |
+| `POST /v1/operations/{id}/confirm` | запись (только `X-Confirm-Token` = `ODATA_REST_CONFIRM_TOKEN`; шлюз — `403` всегда; тело — `400`) |
+| `POST /v1/operations/{id}/cancel` | отмена предпросмотра (`cancelled`); повтор — `200`; выполненная или `outcome_unknown` — `409 operation_conflict` |
+
+Предпросмотр (`202`):
+
+```json
+{"operationId": "op_…", "status": "preview", "createdAt": "…", "expiresAt": "…+30m",
+ "method": "PATCH", "path": "/v1/documents/sales/…", "resource": "sales", "kind": "patch", "id": "…",
+ "card": {"title": "Реализация товаров и услуг: изменить",
+          "steps": [{"n": 1, "op": "unpost", "method": "POST", "path": "…/actions/unpost", "title": "Отменить проведение"},
+                    {"n": 2, "op": "patch", …}, {"n": 3, "op": "post", …}],
+          "notes": ["Документ проведён: одна операция из трёх шагов … Документ временно будет непроведён."],
+          "warnings": [], "repost": true, "temporarilyUnposted": true},
+ "changes": [{"field": "Комментарий", "from": "…", "to": "…"}],
+ "payload": {"Комментарий": "…"}, "basisVersion": "W/\"…\"", "postedPolicy": "repost",
+ "writable": true, "equivalentTools": ["write.document.update_document"],
+ "confirm": {"method": "POST", "path": "/v1/operations/op_…/confirm", "header": "X-Confirm-Token", "by": "backend"},
+ "cancel": {"method": "POST", "path": "/v1/operations/op_…/cancel"}, "ttlSeconds": 1800}
+```
+
+У создания — ещё `plannedId` (Ref_Key, назначенный будущему объекту) и `location`; `payload.Ref_Key = plannedId`.
+Запись невозможна (база только для чтения, нет инструмента в белом списке, корректировка долга) — предпросмотр всё
+равно есть: `writable: false`, `writeBlocked: {code, reason}` (текст — как у MCP: кто и где включает запись).
+
+**Статусы операции:** `preview` → (`confirm`) `executing` → `applied` | `already_applied` | `applied_with_conflict` |
+`incomplete` | `outcome_unknown` | `failed`; `preview` → `cancelled` | `expired`.
+
+**Ответ confirm:** создано — `201` + `Location` объекта, `{operationId, status, outcome: "applied", id, posted:
+false, steps, data}`; изменено / действие — `200` (`posted`, `deleted`); `incomplete` — `200`, `posted: false`,
+`steps[].status` и `instruction` (повторно не проводим); `applied_with_conflict` — `200` с инструкцией проверить поля;
+`outcome_unknown` — `200`, `retryable: true`, инструкция «не создавайте заново, повторите confirm»; отказ (1С
+отклонила, `412`, `post_not_applied`) — problem+json со статусом ошибки и `operationId`, `operationStatus: "failed"`.
+Повтор confirm завершённой операции ничего не пишет и отдаёт тот же ответ с `replayed: true`; параллельный confirm
+ждёт ту же запись.
+
+**Идемпотентность и потерянный ответ (план §6):**
+- Создание: `Ref_Key` назначается в предпросмотре (`plannedId`) и уходит в POST. Ответ 1С потерян — клиент OData
+  сразу читает объект по этой ссылке (и сверяет реквизиты с командой); не найден — операция `outcome_unknown`.
+  Повторный confirm сначала читает объект по `plannedId`: есть — `applied` (`reconciled: true`) без второго POST;
+  нет — отправка с той же ссылкой (второй объект с ней 1С не создаст).
+- Правка, пометка, действия: повторный confirm после `outcome_unknown` читает объект: версия не сдвинулась — в 1С
+  ничего не дошло, отправка; сдвинулась и поля / `Posted` / `DeletionMark` как в плане — `applied` без повторной
+  записи; repost с непроведённым документом — `incomplete` с инструкцией; иначе — `409 operation_conflict`, повторно
+  не отправляем.
+- `Idempotency-Key`: тот же ключ и тот же запрос — та же операция (`replayed: true`; после confirm — с результатом);
+  другой запрос — `422 idempotency_key_reused`. Без ключа тот же запрос (метод, ресурс, id, тело, `If-Match`,
+  `postedPolicy`, `X-Organization`, подключение) в течение 10 минут возвращает прежний предпросмотр.
+- Версия: `basisVersion` фиксируется в предпросмотре; изменилась к confirm — `412 version_mismatch`, операция `failed`
+  (нужен новый предпросмотр).
+
+**Права записи — те же, что у MCP-инструментов** (проверяются в предпросмотре для карточки и заново при каждом
+confirm по подключению запроса confirm): `READ_ONLY=true` или `writable: false` у базы — `403 database_read_only`;
+профиль не «Бухгалтерия для Казахстана» — `422 unsupported_profile`; в командном режиме — белый список
+`ODATA_HTTP_WRITE_TOOLS` (`403 write_not_allowed`). Равнозначные инструменты:
+
+| Операция REST | Достаточно одного из инструментов в `ODATA_HTTP_WRITE_TOOLS` |
+|---|---|
+| POST документа | `write.document.create_document` или профильный `write.*create*`/`quick*` ресурса |
+| POST справочника | профильный `write.*create*` ресурса (`create_counterparty`, `create_nomenclature`, `create_contract`, `create_bank_account`, …); если его нет — `write.entity.update_entity` |
+| PUT / PATCH документа | `write.document.update_document` или профильный `update_*`/`set_*` ресурса |
+| PUT / PATCH справочника | профильный `update_*` ресурса или `write.entity.update_entity` |
+| DELETE, `actions/restore` | `write.entity.mark_for_deletion` |
+| `actions/post`, `actions/unpost` | `write.document.post_document` |
+
+Операция привязана к подключению (хеш имени базы, адреса и логина; пароль в операции не хранится): из другого
+подключения она не видна (`404 operation_not_found`). Журнал: строка `rest operation` (operationId, ресурс, вид,
+статус, попытка, код ошибки, база, traceId) — без тела записи и заголовков.
+
+**Хранилище — в памяти процесса** (`OperationStore`): предпросмотр живёт `ODATA_REST_PREVIEW_TTL_MINUTES`
+(30 мин), завершённая операция — 24 ч, не больше 5 000 операций (сначала уходят самые старые завершённые).
+**Ограничение: один процесс.** Перезапуск коннектора или второй экземпляр операций не видят — confirm отдаёт
+`404 operation_not_found`, нужен новый предпросмотр; объект, созданный до перезапуска, ищется по `plannedId`
+(`GET /v1/{group}/{resource}/{plannedId}`). Для нескольких экземпляров нужен общий журнал (см. раздел 8).
+
+**Правила предметной области в записи:**
+- Документ создаётся непроведённым (`posted` во входе — `422 read_only_field`); проведение — отдельная операция и
+  отдельное согласие. Проверка `Posted` после post/unpost (клиент перечитывает документ); 1С ответила 2xx, а `Posted`
+  не изменился — `409 post_not_applied`.
+- Зарплата: колонки-суммы расчётных частей (Начисления, ИсчисленныйИПН, СН/СО, ОтражениеВУчете) — `422
+  calculated_by_1c`; `actions/calculate` — `501 external_action` (onec-calc в rag-buh). API суммы не считает.
+- Корректировка долга (DECISIONS #11): `POST /v1/documents/debt-adjustments` — предпросмотр с `writeBlocked:
+  write_disabled`, confirm — `403 write_disabled`; PUT/PATCH/DELETE — `405`. Корректировки — через `manual-entries`.
+- Зачёт аванса (план §11 п.2): тело `debt-adjustments` / `manual-entries`, похожее на зачёт (вид операции «Зачёт
+  аванса…» или строка `СчетДт 3510` / `СчетКт 1210` кодами счетов), без `offsetAdvance: true` — `422
+  offset_requires_consent`; с ним — предупреждение `advance_offset` в карточке. Сам API зачёт не делает никогда.
+- DELETE — только пометка на удаление; физического удаления в API нет ни в каком виде.
+
+**Не выполняется через REST на этом этапе** (`501 not_implemented` с `useTool` — MCP-инструментом): сценарии
+`/v1/workflows/*`, действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`, `link-invoice`,
+`set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`), построчная правка `/lines/{table}[/{n}]`,
+прикрепление файлов `POST …/attachments`, запись проводок `PUT /manual-entries/{id}/entries` (раздел 8).
+
+**HTTP** (`src/rest/http.ts`): тело читается до места в пуле подключений, до 1 МБ (`413 payload_too_large`), не JSON —
+`400`; в лог не пишутся ни тело, ни `If-Match`/`Idempotency-Key`/`X-Confirm-Token`. **Шлюз** `onec.request`:
+`body`, `ifMatch`, `idempotencyKey`; запись — только предпросмотр, белый список командного режима тот же. OpenAPI:
+операции записи на каждом ресурсе (`202 Operation`), действия — на группу, `/v1/operations/*`; компоненты `Operation`,
+`OperationResult`, `WriteBody`, параметры `If-Match`, `Idempotency-Key`, `postedPolicy` (`docs/openapi.json`, 244 пути).
+
+**Тесты** (подставная 1С, без сети): `rest-write.test.ts` — сценарий create → preview → confirm (`201`, назначенная
+ссылка) → повторный confirm без дубля → post → PATCH проведённого `409` → `postedPolicy=repost` (три шага, одно
+согласие) → DELETE проведённого `409` → unpost → DELETE-пометка → повторный DELETE `alreadyMarked`; repost со сбоем
+проведения → `incomplete`; `post_not_applied`; потерянный ответ 1С (создано / не создано / создано позже, правка) и
+параллельные confirm — без второй записи; confirm только токеном бэкенда (шлюз, нет токена, чужой токен — `403`, тело
+confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 минут, видимость только своему подключению;
+`writable:false` / `READ_ONLY` / белый список; корректировка долга; зачёт аванса; зарплата; ETag/`412`/`428`;
+алиас в пути записи; журнал без тела. Обновлены `rest-router`, `rest-http` (тело: `400`/`413`, confirm `404`/`400`),
+`rest-gateway` (предпросмотр через шлюз, confirm `403`).
+
 ## 6. Отклонения от плана
 
 1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
@@ -404,6 +543,40 @@ Ajv, покрытие всех ресурсов В1 и их фильтров), `
     по реестру (`424`/`404`), а инструменты, которые он вызывает, префлайт проходят.
 29. **Ajv в тесте OpenAPI** — транзитивная зависимость MCP SDK (в `node_modules` есть); в `devDependencies` не
     добавлен: без сети `package-lock.json` не обновить.
+30. **Операции REST — в памяти процесса, а не в зашифрованном журнале записи на диске** (план §9: «operationId =
+    previewId» поверх `write-journal.ts`). Так задано на этап 4: хранилище в памяти с TTL. Цена — один процесс
+    (раздел 5, этап 4). Защита от дубля создания при этом не теряется: `Ref_Key` назначается в предпросмотре
+    (`plannedId`, случайный UUID) и уходит в POST — тот же механизм, что у журнала MCP, но без записи на диск.
+31. **Права REST-записи — по белому списку инструментов `ODATA_HTTP_WRITE_TOOLS`**, а не по новому
+    `ODATA_HTTP_WRITE_RESOURCES` (план §8): одна настройка для MCP и REST, «проверки записи существующих
+    MCP-инструментов соблюдаются и в REST». Соответствие операций инструментам — таблица в разделе 5. POST справочника
+    без своего инструмента создания (статьи затрат, склады…) требует `write.entity.update_entity` — ближайший общий
+    пишущий инструмент (на проде их создавал `create_entity` rag-buh).
+32. **Карточка предпросмотра без блока `references`** (план §7 п.1): ссылки в `payload`/`changes` — GUID и имена
+    реквизитов 1С, как уйдут в 1С; названия — через `GET` объекта. `409 preview_stale` при смене источника/договора
+    (план §7 п.4) — только через версию объекта (`412 version_mismatch` при confirm); сверка связанных карточек — вместе
+    с действиями-инструментами (`copy`, `create-based-on`).
+33. **Истёкший предпросмотр — `410 operation_expired`** (план срок задаёт, ответ — нет); неизвестная операция —
+    `404 operation_not_found`; операция в другом состоянии — `409 operation_conflict`.
+34. **Повторный DELETE и действие «уже в нужном состоянии» — сразу `200 already_applied`** без операции и без
+    согласия (план: «повторный DELETE возвращает 200 и alreadyMarked:true»); то же для post проведённого, unpost
+    непроведённого, restore непомеченного.
+35. **`outcome_unknown` в ответе confirm — `200` с `retryable: true`** (план §7 п.6 и §5: `retryable` у записи — только
+    при `outcome_unknown`); внутри — `problem` с исходной ошибкой 1С. Отмена такой операции запрещена (`409`): запись
+    могла дойти.
+36. **Признак зачёта аванса — эвристика по телу** (вид операции «Зачёт аванса…», пара `СчетДт 3510`/`СчетКт 1210`
+    кодами счетов). Счёт, переданный GUID-ом, не распознаётся: полная проверка проводок `manual-entries` появится вместе
+    с `PUT …/entries` (раздел 8).
+37. **Запись — только в конфигурации для Казахстана** (`422 unsupported_profile`), как префлайт MCP-инструментов
+    записи; чтение REST этой проверки не делает (этап 3).
+38. **`X-Organization` при confirm не учитывается**: организация разрешается в предпросмотре и записана в `payload`;
+    confirm пишет ровно план. Заголовок входит в отпечаток запроса (дедупликация предпросмотров).
+39. **Шлюз `onec.request` остаётся с аннотацией `readOnlyHint: true`**: через него запись только готовится (операция в
+    памяти коннектора), в 1С шлюз не пишет и подтвердить не может.
+40. **Действие «провести» без эффекта** (2xx, а `Posted` прежний) — операция `failed` с `409 post_not_applied`; новый
+    confirm той же операции не повторяет проведение — нужен новый предпросмотр после исправления в 1С.
+41. **OpenAPI вырос до ~1,2 МБ** (операции записи на каждом ресурсе с общими `$ref`-ответами); действия
+    `post`/`unpost`/`restore` описаны на группу (`/v1/{group}/{resource}/{id}/actions/{action}`), как подресурсы.
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
@@ -443,9 +616,48 @@ Ajv, покрытие всех ресурсов В1 и их фильтров), `
   `response_truncated`/`totals_incomplete`/`autocorrected` — показывать агенту.
 - Дебиторка: `/v1/reports/debtors` отдаёт `data.debts` (1210) и `data.advances` (3510) раздельно; не вычитать одно из
   другого в интерфейсе — зачёт делает бухгалтер документом.
-- Запись: через REST пока `501` (этап 4); карточки согласования — как сейчас, MCP `write.*`. Подтверждение через REST
-  появится только с `ODATA_REST_CONFIRM_TOKEN` у коннектора и заголовком `X-Confirm-Token` от бэкенда по нажатию
-  пользователя; агент (шлюз) подтвердить не может.
+- Запись: см. ниже (этап 4). Пока у коннектора нет `ODATA_REST_CONFIRM_TOKEN`, карточки согласования — как сейчас,
+  MCP `write.*`.
+
+**Этап 5 — HTTP-контракт записи для rag-buh (rag-backend → rag-onec-connector, внутренняя сеть):**
+
+1. *Настройка коннектора:* `ODATA_REST_ENABLED=true`, `ODATA_REST_CONFIRM_TOKEN=<секрет ≥ 24 символов, не равный
+   MCP_HTTP_TOKEN>` (хранить в секретах rag-backend, агенту и в промпт не передавать), `READ_ONLY=false`, в
+   `ODATA_HTTP_WRITE_TOOLS` — инструменты, равнозначные нужным операциям (таблица в разделе 5, этап 4). Боевые базы —
+   `writable: false` в `X-OneC-Connection` (предпросмотр работает, confirm — `403 database_read_only`).
+2. *Общие заголовки каждого запроса:* `Authorization: Bearer <MCP_HTTP_TOKEN>`, `X-OneC-Connection: <base64url JSON
+   {id, baseUrl, username, password, writable, label}>` (как у `/mcp`), `X-Organization: <id | БИН/ИИН | название>`
+   организации клиента (DECISIONS #7: без него в базе с одной организацией берётся она; с несколькими запись — `422
+   organization_required` с перечнем `candidates`), `Content-Type: application/json` у тел.
+3. *Предпросмотр* готовит агент — через `onec.request` (MCP) или бэкенд напрямую:
+   `POST /v1/documents/sales` `{"counterparty": "<id|БИН>", "contract": "<id>", "comment": "…", "tables": {"Товары":
+   [...]}}` → `202` и операция (`operationId`, `card.title`, `card.steps`, `card.notes`, `card.warnings`, `changes`,
+   `payload`, `writable`, `writeBlocked`, `plannedId`, `expiresAt`). Повтор с тем же `Idempotency-Key` (рекомендуется:
+   id сообщения агента + номер вызова) — та же операция.
+4. *Карточка согласования:* бэкенд показывает пользователю `card` и `changes` (для `postedPolicy=repost` — три шага и
+   предупреждение «документ временно будет непроведён»; `advance_offset` — отдельным предупреждением). Если
+   `writable: false` — кнопку подтверждения не показывать, вывести `writeBlocked.reason`.
+5. *Подтверждение* — только бэкенд по нажатию пользователя: `POST /v1/operations/{operationId}/confirm` без тела, с
+   общими заголовками того же подключения и `X-Confirm-Token: <ODATA_REST_CONFIRM_TOKEN>`. Ответы: `201` + `Location`
+   (создано: `id` = `plannedId`, `posted: false`), `200` (`outcome: applied | already_applied | applied_with_conflict |
+   incomplete | outcome_unknown`), problem+json (`403`, `404 operation_not_found`, `409`, `410 operation_expired`,
+   `412 version_mismatch`, `422 onec_rejected`, `502/503/504`).
+6. *Обработка исхода:* `incomplete` — показать `instruction` (документ изменён, но не проведён; повторно не проводить
+   автоматически); `applied_with_conflict` — показать `instruction`, предложить открыть документ;
+   `outcome_unknown` — **не создавать заново**: повторить тот же confirm (безопасно: досверка по `plannedId`/версии,
+   второй записи не будет) или опросить `GET /v1/operations/{id}`; `410`/`412` — новый предпросмотр; `409
+   document_posted` на PATCH — предложить `?postedPolicy=repost` (одна карточка) или шаги `restSteps`.
+7. *Отмена:* `POST /v1/operations/{id}/cancel` (пользователь отказался) — операция `cancelled`, confirm по ней — `409`.
+8. *Ограничения:* операции живут в памяти одного процесса коннектора (30 мин предпросмотр, 24 ч результат); после
+   перезапуска — `404 operation_not_found` → новый предпросмотр (созданный объект ищется `GET …/{plannedId}`).
+   Агент confirm вызвать не может: через `onec.request` — всегда `403 forbidden_scope`.
+9. *Коды ошибок записи* (поле `code` в problem+json и в `structuredContent.error` шлюза): `document_posted`,
+   `deletion_marked`, `folder_not_empty`, `version_mismatch`, `precondition_required`, `missing_fields`,
+   `unknown_field`, `read_only_field`, `calculated_by_1c`, `offset_requires_consent`, `organization_required`,
+   `ambiguous_reference`, `ref_not_found`, `write_disabled`, `write_not_allowed`, `database_read_only`,
+   `unsupported_profile`, `idempotency_key_reused`, `operation_not_found`, `operation_conflict`, `operation_expired`,
+   `post_not_applied`, `confirm_disabled`, `forbidden_scope`, `payload_too_large`, `external_action` (calculate —
+   onec-calc), `not_implemented` (с `useTool` — чем это сделать сейчас).
 
 ## 8. Что осталось
 
@@ -459,8 +671,16 @@ Ajv, покрытие всех ресурсов В1 и их фильтров), `
   `balance` / `turnover` / `slice-last`; живая проверка на Aru Market (`published` всех ресурсов В1, `424` для
   неопубликованных) и теневой режим rag-buh на боевых базах (`writable:false`) — вне репозитория, нужен доступ к 1С;
   замер p95 REST против MCP.
-- Этап 4: запись через `/v1/operations` (preview = `WritePlan` ядра в журнале операций, `202` + `operationId`),
-  `POST /v1/operations/{id}/confirm` только по `X-Confirm-Token` = `ODATA_REST_CONFIRM_TOKEN` (правило и `403` уже
-  работают), `Idempotency-Key`, правка строк (`/lines/{table}/{n}`), прикрепление файлов, действия через инструменты
-  (`copy`, `create-based-on`, `link-invoice`, `set-basis`…), сценарии `/v1/workflows/*`, запись через
-  `onec.request` — только предпросмотр (confirm через шлюз запрещён), OpenAPI — операции записи.
+- Этап 4 (хвост): сценарии `/v1/workflows/*` (quick-invoice, quick-sale, reconciliation, services-receipt,
+  import-receipt, kitting-edvs) как операции; действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`,
+  `link-invoice`, `set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`); построчная правка
+  `/lines/{table}[/{n}]`; прикрепление файлов `POST …/attachments`; запись проводок `PUT
+  /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам); `X-Batch-Key` (пакеты
+  quick_invoice/quick_sale); `409 preview_stale` при смене источника/договора; общий журнал операций для нескольких
+  экземпляров коннектора (сейчас — память одного процесса, отклонение 30); таблица токенов со scope / `X-Consent-Token`
+  (план §8, риск R5); живой прогон на Aru Market (документы ZZ-TEST, не трогать № 16): потеря ответа, repost, ETag —
+  вне репозитория, нужен доступ к 1С.
+- Этап 5 (вне репозитория): rag-buh — карточка согласования по операции REST и confirm своим токеном (раздел 7),
+  A/B REST ↔ MCP.
+- Этап 6: ресурсы второй волны уже видны в индексе как `planned` / `published:false`; реализация (чтение, затем запись)
+  — по запросам бухгалтеров (DECISIONS #9).

@@ -27,8 +27,9 @@ docker run -d --name onec-connector -e MCP_HTTP_TOKEN=<случайная стр
 | `ODATA_RETRIES` | `1` | Повторы запросов к 1С при сбоях |
 | `ODATA_WRITE_JOURNAL_DIR`, `ODATA_CACHE_DIR` | `/data/…` | Журнал записи и кеш `$metadata` — на томе `/data` |
 | `MCP_LOG_STDERR` | `1` | Логи в stderr (`docker logs`), а не в файл, как под stdio-клиентом |
-| `ODATA_REST_ENABLED` | `false` | `true` — поднять REST `/v1` (только чтение, этап 3) в этом же процессе за тем же ключом `MCP_HTTP_TOKEN`; выключен — `/v1` отдаёт 404. Подробно — [REST.md](REST.md) |
-| `ODATA_REST_CONFIRM_TOKEN` | — | Токен бэкенда для `POST /v1/operations/{id}/confirm` (заголовок `X-Confirm-Token`, ≥ 24 символов, не равен `MCP_HTTP_TOKEN`); не задан — confirm через REST `403` |
+| `ODATA_REST_ENABLED` | `false` | `true` — поднять REST `/v1` (чтение; запись — предпросмотр + confirm бэкендом) в этом же процессе за тем же ключом `MCP_HTTP_TOKEN`; выключен — `/v1` отдаёт 404. Подробно — [REST.md](REST.md) |
+| `ODATA_REST_CONFIRM_TOKEN` | — | Токен бэкенда для `POST /v1/operations/{id}/confirm` (заголовок `X-Confirm-Token`, ≥ 24 символов, не равен `MCP_HTTP_TOKEN`); не задан — confirm через REST `403`, запись — MCP-инструментами |
+| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | Срок жизни предпросмотра записи REST (1–1440 мин). Операции хранятся в памяти процесса: перезапуск их стирает |
 | `ODATA_MAX_RESPONSE_CHARS` | `200000` | Потолок данных одного ответа списка REST (символов JSON): остаток — продолжением `nextCursor` |
 
 Остальные `ODATA_*` (таймаут, размер страницы, лимиты строк) — как в `.env.example`. Переменные баз
@@ -54,7 +55,9 @@ docker run -d --name onec-connector -e MCP_HTTP_TOKEN=<случайная стр
 
 `GET /v1/…` (при `ODATA_REST_ENABLED=true`) — нормализованный REST: те же `Authorization` и `X-OneC-Connection`,
 плюс `X-Organization` (организация по умолчанию). Ошибки — `application/problem+json`. Контракт — `GET /v1/openapi.json`
-и [openapi.json](openapi.json), описание — [REST.md](REST.md).
+и [openapi.json](openapi.json), описание — [REST.md](REST.md). Запись через REST (`POST`/`PUT`/`PATCH`/`DELETE`) —
+только предпросмотр (`202`, `operationId`); пишет `POST /v1/operations/{id}/confirm` с `X-Confirm-Token`, при тех же
+`writable`, `READ_ONLY=false` и белом списке `ODATA_HTTP_WRITE_TOOLS` (соответствие инструментам — в REST.md).
 
 ## Чем отличается от обычного режима
 

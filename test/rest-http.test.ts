@@ -8,7 +8,7 @@ import type { Behavior } from "../src/config/env.js";
 import { buildHttpServer } from "../src/http.js";
 import { ConnectionPool } from "../src/http/pool.js";
 import { logger } from "../src/logger.js";
-import { restOptionsFrom, secretEquals } from "../src/rest/http.js";
+import { MAX_BODY_BYTES, restOptionsFrom, secretEquals } from "../src/rest/http.js";
 
 /**
  * REST /v1 в общем HTTP-режиме: включается ODATA_REST_ENABLED, та же аутентификация (Bearer MCP_HTTP_TOKEN), тот же
@@ -189,12 +189,47 @@ describe("REST /v1 в общем HTTP-режиме", () => {
     });
     expect(wrong.status).toBe(403);
     expect(await wrong.json()).toMatchObject({ code: "forbidden_scope" });
-    const right = await fetch(path, { method: "POST", headers: { ...AUTH, "X-Confirm-Token": CONFIRM } });
-    expect(right.status).toBe(501);
+    // Верный токен пропускает к операции; такой операции нет — 404 (операции живут в памяти процесса).
+    const right = await fetch(path, { method: "POST", headers: { ...CONN, "X-Confirm-Token": CONFIRM } });
+    expect(right.status).toBe(404);
+    expect(await right.json()).toMatchObject({ code: "operation_not_found" });
+    const withBody = await fetch(path, {
+      method: "POST",
+      headers: { ...CONN, "X-Confirm-Token": CONFIRM, "Content-Type": "application/json" },
+      body: JSON.stringify({ comment: "подмена данных" }),
+    });
+    expect(withBody.status).toBe(400);
     dispatcher = noConfirm;
     const off = await fetch(path, { method: "POST", headers: { ...AUTH, "X-Confirm-Token": CONFIRM } });
     expect(off.status).toBe(403);
     expect(await off.json()).toMatchObject({ code: "confirm_disabled" });
+  });
+});
+
+describe("REST /v1: тело записи по HTTP", () => {
+  it("не JSON — 400, больше 1 МБ — 413, массив вместо объекта — 400; тело и заголовки записи не в логе", async () => {
+    const info = vi.spyOn(logger, "info");
+    const post = (body: string, extra: Record<string, string> = {}) =>
+      fetch(`${url}/v1/documents/sales`, {
+        method: "POST",
+        headers: { ...CONN, "Content-Type": "application/json", ...extra },
+        body,
+      });
+    const broken = await post("{не json");
+    expect(broken.status).toBe(400);
+    expect(await broken.json()).toMatchObject({ code: "malformed_request" });
+    const big = await post(JSON.stringify({ comment: "x".repeat(MAX_BODY_BYTES) }));
+    expect(big.status).toBe(413);
+    expect(await big.json()).toMatchObject({ code: "payload_too_large" });
+    const array = await post(JSON.stringify([{ comment: "ZZ-TEST" }]), { "Idempotency-Key": "secret-key-1" });
+    expect(array.status).toBe(400);
+    expect(await array.json()).toMatchObject({ code: "malformed_request" });
+    await new Promise((r) => setTimeout(r, 10));
+    const logged = JSON.stringify(info.mock.calls);
+    expect(logged).toContain("rest request");
+    expect(logged).not.toContain("ZZ-TEST");
+    expect(logged).not.toContain("secret-key-1");
+    info.mockRestore();
   });
 });
 

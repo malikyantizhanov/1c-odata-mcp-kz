@@ -20834,13 +20834,13 @@
     {
       "name": "onec.request",
       "title": "Запрос к REST API /v1",
-      "description": "Нормализованный REST над 1С (тот же, что HTTP /v1): один инструмент на все ресурсы. Пути — /v1 (группы), /v1/{группа}/{ресурс} (список), /v1/{группа}/{ресурс}/{id} (объект), /v1/reports/{отчёт}, /v1/resolve?name=…, /v1/schema/{ресурс}. Пример: {\"method\":\"GET\",\"path\":\"/v1/documents/sales\",\"query\":{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"counterparty\":\"<id или БИН>\"}}. Ответ — HTTP-статус и JSON: список — totals, page (complete, nextCursor), appliedFilters, warnings, data; ошибка — problem+json (code, detail, allowedValues). Неизвестный фильтр — 422, пусто — 200 и []. Сейчас только GET; подтвердить запись через этот инструмент нельзя.",
+      "description": "Нормализованный REST над 1С (тот же, что HTTP /v1): один инструмент на все ресурсы. Пути — /v1 (группы), /v1/{группа}/{ресурс} (список), /v1/{группа}/{ресурс}/{id} (объект), /v1/reports/{отчёт}, /v1/resolve?name=…, /v1/schema/{ресурс}. Пример: {\"method\":\"GET\",\"path\":\"/v1/documents/sales\",\"query\":{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"counterparty\":\"<id или БИН>\"}}. Ответ — HTTP-статус и JSON: список — totals, page (complete, nextCursor), appliedFilters, warnings, data; ошибка — problem+json (code, detail, allowedValues). Неизвестный фильтр — 422, пусто — 200 и []. Запись (POST коллекции, PATCH/PUT/DELETE объекта, POST …/{id}/actions/post|unpost|restore) — только предпросмотр: 202 и operationId с карточкой (шаги, изменения). Покажите карточку пользователю: подтверждает бэкенд по его нажатию, этот инструмент подтвердить запись не может (confirm — 403). Проведённый документ: 409 document_posted или ?postedPolicy=repost.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "method": {
             "default": "GET",
-            "description": "HTTP-метод: GET (этап 3 — только чтение)",
+            "description": "HTTP-метод: GET; POST/PUT/PATCH/DELETE — только предпросмотр записи",
             "type": "string"
           },
           "path": {
@@ -20879,12 +20879,22 @@
             }
           },
           "body": {
-            "description": "Тело (для записи — этап 4)",
+            "description": "Тело записи: общие поля (counterparty, date, comment…), реквизиты 1С, tables",
             "type": "object",
             "propertyNames": {
               "type": "string"
             },
             "additionalProperties": {}
+          },
+          "ifMatch": {
+            "description": "Как заголовок If-Match: ETag из GET объекта",
+            "type": "string",
+            "maxLength": 200
+          },
+          "idempotencyKey": {
+            "description": "Как заголовок Idempotency-Key: повтор с тем же ключом вернёт тот же предпросмотр",
+            "type": "string",
+            "maxLength": 200
           },
           "database": {
             "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию.",

@@ -1125,6 +1125,57 @@ function checkCalculated(t: Target, tables: Record<string, Array<Record<string, 
   }
 }
 
+/** Ресурсы, где запись может зачесть аванс в счёт долга (план §11 п.2). */
+const OFFSET_RESOURCES = new Set(["debt-adjustments", "manual-entries"]);
+const OFFSET_KIND = /зач[её]т\S*аванс|аванс\S*зач[её]т/i;
+const DEBIT_KEY = /^(сч[её]тдт|сч[её]тдебета|дт|debit|debitaccount|accountdr)(_key)?$/i;
+const CREDIT_KEY = /^(сч[её]ткт|сч[её]ткредита|кт|credit|creditaccount|accountcr)(_key)?$/i;
+
+/** Признак зачёта аванса в теле записи: вид операции «зачёт аванса» или строка Дт 3510 Кт 1210 (коды счетов). */
+function looksLikeAdvanceOffset(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(looksLikeAdvanceOffset);
+  if (!value || typeof value !== "object") return false;
+  const row = value as Record<string, unknown>;
+  const code = (re: RegExp) => {
+    const key = Object.keys(row).find((k) => re.test(k));
+    const v = key === undefined ? undefined : row[key];
+    return typeof v === "string" || typeof v === "number" ? String(v) : "";
+  };
+  if (code(DEBIT_KEY).startsWith("3510") && code(CREDIT_KEY).startsWith("1210")) return true;
+  for (const [k, v] of Object.entries(row)) {
+    if (/^(видоперации|operationkind)$/i.test(k) && typeof v === "string" && OFFSET_KIND.test(v)) return true;
+    if (v && typeof v === "object" && looksLikeAdvanceOffset(v)) return true;
+  }
+  return false;
+}
+
+/**
+ * Зачёт аванса (Дт 3510 Кт 1210) — только по явному решению (план §11 п.2): без offsetAdvance: true — 422, с ним —
+ * предупреждение в предпросмотре. Автозачёта API не делает. Флаг из тела убирается до маппинга полей.
+ */
+function advanceOffset(r: ResourceDef, input: Record<string, unknown>): CallWarning[] {
+  if (!OFFSET_RESOURCES.has(r.name)) return [];
+  const flag = input.offsetAdvance;
+  delete input.offsetAdvance;
+  if (!looksLikeAdvanceOffset(input)) return [];
+  if (flag !== true)
+    throw new ProblemError({
+      code: "offset_requires_consent",
+      what: "Похоже на зачёт аванса (Дт 3510 Кт 1210): автозачёта нет, долг 1210 и аванс 3510 учитываются раздельно.",
+      hint: "Если зачёт действительно нужен, передайте в теле offsetAdvance: true — предпросмотр покажет отдельное предупреждение.",
+      param: "offsetAdvance",
+      status: 422,
+    });
+  return [
+    {
+      code: "advance_offset",
+      param: "offsetAdvance",
+      detail:
+        "Запись зачитывает аванс полученный (3510) в счёт долга покупателя (1210) — по явному решению (offsetAdvance: true). Проверьте суммы перед подтверждением.",
+    },
+  ];
+}
+
 function payloadOf(body: { fields: Record<string, unknown>; tables: Record<string, unknown[]> }) {
   return { ...body.fields, ...body.tables };
 }
@@ -1144,6 +1195,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
   const { value, warnings } = await collectWarnings(async () => {
     const t = await target(ctx, name, "create");
     const input = { ...plainBody(body) };
+    const offset = advanceOffset(t.r, input);
     const orgField = firstPresent(["Организация_Key"], t.props);
     const hasOrg = Object.keys(input).some((k) =>
       ["organization", "организация", "организация_key", "organizationref"].includes(k.toLowerCase()),
@@ -1176,7 +1228,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
       steps: [{ op: "create" as const, method: "POST", path: t.path, title: `Создать: ${t.r.title}` }],
       writable: writableDb(ctx),
       ...(t.r.createPreviewOnly ? { previewOnly: true } : {}),
-      warnings: [...t.warnings, ...mapped.warnings],
+      warnings: [...t.warnings, ...offset, ...mapped.warnings],
       notes,
     };
   });
@@ -1199,7 +1251,8 @@ export async function prepareUpdate(
 ): Promise<WritePlan> {
   const { value, warnings } = await collectWarnings(async () => {
     const t = await target(ctx, name, opts.mode);
-    const input = plainBody(body);
+    const input = { ...plainBody(body) };
+    const offset = advanceOffset(t.r, input);
     const policy = (opts.postedPolicy ?? "reject").trim().toLowerCase();
     if (policy !== "reject" && policy !== "repost")
       throw new ProblemError({
@@ -1281,7 +1334,7 @@ export async function prepareUpdate(
       ...(opts.ifMatch ? { ifMatch: opts.ifMatch } : {}),
       posted,
       writable: writableDb(ctx),
-      warnings: [...t.warnings, ...mapped.warnings],
+      warnings: [...t.warnings, ...offset, ...mapped.warnings],
       notes: repost
         ? [
             "Документ проведён: одна операция из трёх шагов (отменить проведение → изменить → провести). Документ временно будет непроведён.",
@@ -1355,6 +1408,7 @@ export async function prepareAction(
   name: string,
   id: string,
   actionName: string,
+  opts: { ifMatch?: string | undefined } = {},
 ): Promise<WritePlan> {
   const t = await target(ctx, name, "action");
   const action: ActionSpec | undefined = t.r.actions.find((a) => a.name === actionName);
@@ -1384,6 +1438,7 @@ export async function prepareAction(
     });
   const current = await currentState(ctx, t, id);
   const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
+  checkVersion(current, opts.ifMatch);
   const obj = objectPath(t, guid);
   const base = {
     kind: "action" as const,
@@ -1393,6 +1448,7 @@ export async function prepareAction(
     entitySet: t.entitySet,
     id: guid,
     ...(entityTag(current) ? { basisVersion: entityTag(current)! } : {}),
+    ...(opts.ifMatch ? { ifMatch: opts.ifMatch } : {}),
     posted: current.Posted === true,
     writable: writableDb(ctx),
     warnings: t.warnings,
@@ -1492,7 +1548,11 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
   for (const [i, step] of plan.steps.entries()) {
     try {
       if (step.op === "unpost" || step.op === "post") {
-        await conn.client.action(`${entityPath}/${step.op === "post" ? "Post" : "Unpost"}`);
+        // If-Match клиента — только у одиночного действия (в repost версия меняется между шагами).
+        await conn.client.action(
+          `${entityPath}/${step.op === "post" ? "Post" : "Unpost"}`,
+          plan.steps.length === 1 ? plan.ifMatch : undefined,
+        );
         posted = step.op === "post";
       } else if (step.op === "patch") {
         // В repost версия после отмены проведения уже другая: If-Match клиента — только для одиночной правки.

@@ -357,13 +357,13 @@ describe("REST /v1: списки и объекты", () => {
   });
 });
 
-describe("REST /v1: методы и запись (этап 3 — только чтение)", () => {
+describe("REST /v1: методы и границы записи", () => {
   const call = (method: string, path: string, extra: Partial<RestContext> = {}) => {
     const { ctx } = setup();
     return dispatch(ctx(extra), { method, path });
   };
 
-  it("не-GET на отчёты, регистры, проводки — 405 с Allow; запись в документы — 501 с инструментом", async () => {
+  it("не-GET на отчёты, регистры, проводки — 405 с Allow; запись без тела — 400; сценарии — 501 с инструментом", async () => {
     const report = await call("POST", "/v1/reports/debtors");
     expect(report.status).toBe(405);
     expect(report.headers.Allow).toBe("GET");
@@ -373,8 +373,11 @@ describe("REST /v1: методы и запись (этап 3 — только ч
     expect(entries.status).toBe(405);
     expect(body(entries).useEndpoint).toBe("/v1/documents/manual-entries/{id}/entries");
     const create = await call("POST", "/v1/documents/sales");
-    expect(create.status).toBe(501);
-    expect(body(create)).toMatchObject({ code: "not_implemented", useTool: "write.sales.quick_sale" });
+    expect(create.status).toBe(400);
+    expect(body(create)).toMatchObject({ code: "malformed_request" });
+    const workflow = await call("POST", "/v1/workflows/quick-sale");
+    expect(workflow.status).toBe(501);
+    expect(body(workflow)).toMatchObject({ code: "not_implemented", useTool: "write.sales.quick_sale" });
     const readOnly = await call("PATCH", `/v1/catalogs/vat-rates/${id(9)}`);
     expect(readOnly.status).toBe(405);
     const calc = await call("POST", `/v1/payroll/accruals/${id(800)}/actions/calculate`);
@@ -394,7 +397,8 @@ describe("REST /v1: методы и запись (этап 3 — только ч
     const wrong = await call("POST", path, { confirm: { configured: true, authorized: false } });
     expect(body(wrong)).toMatchObject({ status: 403, code: "forbidden_scope" });
     const right = await call("POST", path, { confirm: { configured: true, authorized: true } });
-    expect(right.status).toBe(501);
+    expect(right.status).toBe(404);
+    expect(body(right).code).toBe("operation_not_found");
     expect((await call("GET", path)).status).toBe(405);
   });
 });

@@ -84,19 +84,53 @@ describe("MCP-шлюз REST /v1", () => {
     await client.close();
   });
 
-  it("подтвердить запись через шлюз нельзя никогда (403), запись этапа 3 — 501", async () => {
-    const { client } = await connect();
+  it("запись через шлюз — только предпросмотр (202); подтвердить её через шлюз нельзя никогда (403)", async () => {
+    const { client, f } = await connect();
+    const create = (await client.callTool({
+      name: "onec.request",
+      arguments: {
+        method: "POST",
+        path: "/v1/documents/sales",
+        body: { counterparty: BUYER },
+        idempotencyKey: "gw-1",
+      },
+    })) as Result;
+    expect(create.isError, JSON.stringify(create.structuredContent)).toBeFalsy();
+    expect(create.structuredContent.status).toBe(202);
+    const preview = create.structuredContent.body;
+    expect(preview).toMatchObject({ status: "preview", resource: "sales", kind: "create" });
+    expect(preview.operationId).toMatch(/^op_/);
+    expect(f.posts).toEqual([]);
+    // Тот же Idempotency-Key — тот же предпросмотр.
+    const again = (await client.callTool({
+      name: "onec.request",
+      arguments: {
+        method: "POST",
+        path: "/v1/documents/sales",
+        body: { counterparty: BUYER },
+        idempotencyKey: "gw-1",
+      },
+    })) as Result;
+    expect(again.structuredContent.body).toMatchObject({ operationId: preview.operationId, replayed: true });
     const confirm = (await client.callTool({
       name: "onec.request",
-      arguments: { method: "POST", path: "/v1/operations/123/confirm" },
+      arguments: { method: "POST", path: `/v1/operations/${preview.operationId}/confirm` },
     })) as Result;
     expect(confirm.isError).toBe(true);
     expect(confirm.structuredContent.body).toMatchObject({ status: 403, code: "forbidden_scope" });
-    const create = (await client.callTool({
+    const status = (await client.callTool({
       name: "onec.request",
-      arguments: { method: "POST", path: "/v1/documents/sales", body: { comment: "ZZ-TEST" } },
+      arguments: { path: `/v1/operations/${preview.operationId}` },
     })) as Result;
-    expect(create.structuredContent.body).toMatchObject({ status: 501, code: "not_implemented" });
+    expect(status.structuredContent.body).toMatchObject({ status: "preview" });
+    // Проведённый документ — 409 со шагами и альтернативой postedPolicy=repost.
+    const posted = (await client.callTool({
+      name: "onec.request",
+      arguments: { method: "PATCH", path: `/v1/documents/sales/${id(700)}`, body: { comment: "x" } },
+    })) as Result;
+    expect(posted.structuredContent.body).toMatchObject({ status: 409, code: "document_posted" });
+    expect(f.posts).toEqual([]);
+    expect(f.patches).toEqual([]);
     await client.close();
   });
 

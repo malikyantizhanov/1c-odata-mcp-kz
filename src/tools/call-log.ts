@@ -71,6 +71,29 @@ export function noteCallWarning(warning: CallWarning): void {
 export const callWarnings = (): CallWarning[] => [...(calls.getStore()?.warnings ?? [])];
 
 /**
+ * Предупреждения, которые записала работа fn (ядро REST, этап 2): внутри вызова инструмента — новые предупреждения
+ * этого вызова (они же уйдут в его ответ и лог); вне вызова — во временной записи, без строки журнала.
+ */
+export async function collectWarnings<T>(
+  fn: () => Promise<T>,
+): Promise<{ value: T; warnings: CallWarning[] }> {
+  const rec = calls.getStore();
+  if (rec) {
+    const before = rec.warnings.length;
+    const value = await fn();
+    return { value, warnings: rec.warnings.slice(before) };
+  }
+  const scratch: CallRecord = {
+    tool: "core",
+    traceId: randomUUID(),
+    started: performance.now(),
+    databases: new Set(),
+    warnings: [],
+  };
+  return calls.run(scratch, async () => ({ value: await fn(), warnings: scratch.warnings }));
+}
+
+/**
  * Выполняет вызов инструмента в записи журнала. Если запись этого же инструмента уже открыта (вложенный guard) —
  * просто выполняет fn. Вызов другого инструмента изнутри (шлюз, сценарий) — своя строка с parentTraceId.
  */

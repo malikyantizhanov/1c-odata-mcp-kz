@@ -1,0 +1,1264 @@
+import type { Connection } from "../context.js";
+import { ProblemError } from "../errors.js";
+import { DOC_FIELDS } from "../config/mapping.js";
+import { ODataError } from "../odata/errors.js";
+import { guidValue, sameRef } from "../odata/guid.js";
+import { locateRef } from "../odata/locate-ref.js";
+import { ownerFilter, sameOwner } from "../odata/owner.js";
+import { publicationHelp } from "../odata/publication.js";
+import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
+import { COUNTERPARTY_KINDS, counterpartyRefsByKind, type CounterpartyKind } from "../odata/refilters.js";
+import { entityTag } from "../odata/write-verification.js";
+import type { EntityMeta, ODataEntity } from "../types/odata.js";
+import { collectWarnings, type CallWarning } from "../tools/call-log.js";
+import { codeFilterValues } from "../tools/catalog-read.js";
+import { sameDocNumber } from "../tools/print.js";
+import { onecFieldOf, SERVICE_WRITE, toApi, toOnec } from "./mapping.js";
+import { requestOrganization } from "./organization.js";
+import {
+  COUNTERPARTY_TYPES,
+  encodeCursor,
+  firstPresent,
+  orderBy,
+  parseListQuery,
+  queryHash,
+  type ParsedQuery,
+  type RawQuery,
+} from "./query.js";
+import {
+  getResource,
+  publishedEntitySet,
+  resolveCandidates,
+  resolveResource,
+  resourceForEntitySet,
+  resourcePath,
+} from "./registry/index.js";
+import type { ActionSpec, Method, ResourceDef } from "./registry/types.js";
+
+/**
+ * Ядро REST `/v1` (план §9): list / get / create / replace / patch / markDeleted / actions поверх существующего
+ * OData-клиента. REST-маршрутизатор (этап 3) и MCP-шлюз `onec.request` (DECISIONS #2) — тонкие входы над ним.
+ *
+ * Запись разделена на подготовку (prepare*: проверки, маппинг полей, шаги — это и есть предпросмотр) и выполнение
+ * (execute). Предпросмотр → подтверждение и журнал операций (этап 4) оборачивают execute: внутри контекста
+ * операции записи client.create/patch/action сами ведут журнал и идемпотентность.
+ *
+ * Предметные правила: документ создаётся непроведённым; DELETE — только пометка на удаление; правка проведённого —
+ * 409 document_posted, если не postedPolicy=repost (одна операция из трёх шагов, DECISIONS #6); суммы зарплаты и
+ * налогов API не считает (calculate — onec-calc, DECISIONS #1); корректировка долга — только предпросмотр (#11).
+ */
+
+export interface CoreContext {
+  conn: Connection;
+  /** Заголовок X-Organization от бэкенда (DECISIONS #7): id, БИН/ИИН или наименование. */
+  organizationHeader?: string | undefined;
+}
+
+/** Виды ресурсов, которые ядро читает и пишет общим движком поверх EntitySet. */
+const ENTITY_KINDS = new Set([
+  "catalog",
+  "document",
+  "accumulation-register",
+  "information-register",
+  "chart-of-accounts",
+]);
+
+const HTTP: Record<Method, string> = {
+  list: "GET",
+  get: "GET",
+  create: "POST",
+  replace: "PUT",
+  patch: "PATCH",
+  delete: "DELETE",
+};
+
+interface Target {
+  r: ResourceDef;
+  path: string;
+  entitySet: string;
+  em: EntityMeta | undefined;
+  props: ReadonlySet<string>;
+  warnings: CallWarning[];
+}
+
+/** 405 с Allow и подсказкой, куда идти (план §3). */
+export function methodNotAllowed(r: ResourceDef, method: Method | "action"): ProblemError {
+  const allow = [...new Set(r.methods.map((m) => HTTP[m]))];
+  const readOnly = r.methods.every((m) => m === "list" || m === "get");
+  return new ProblemError({
+    code: "method_not_allowed",
+    what:
+      method === "action"
+        ? `У ${resourcePath(r)} нет действий.`
+        : `${HTTP[method]} не поддерживается для ${resourcePath(r)}${readOnly ? " — ресурс только для чтения" : ""}.`,
+    hint: r.useInstead
+      ? `Используйте ${r.useInstead}.`
+      : r.kind.endsWith("register") || r.kind === "accounting-entries"
+        ? "Регистры и проводки меняются проведением документов."
+        : undefined,
+    allowedValues: allow,
+    details: { allow, ...(r.useInstead ? { useEndpoint: r.useInstead } : {}) },
+    status: 405,
+  });
+}
+
+/** Ресурс по имени (каноническое или алиас). Алиас — с предупреждением; нечёткое — только на чтении (план §5). */
+export function requireResource(
+  name: string,
+  opts: { write: boolean },
+): { r: ResourceDef; warnings: CallWarning[] } {
+  const direct = getResource(name);
+  if (direct) return { r: direct, warnings: [] };
+  const hit = resolveResource(name, { allowFuzzy: true });
+  if (hit && !(opts.write && hit.match === "fuzzy"))
+    return {
+      r: hit.resource,
+      warnings: [
+        {
+          code: "autocorrected",
+          param: "resource",
+          from: name,
+          to: hit.resource.name,
+          detail: `Ресурс «${name}» принят как ${resourcePath(hit.resource)} (${hit.match}).`,
+        },
+      ],
+    };
+  const candidates = hit ? [hit.resource] : resolveCandidates(name);
+  throw new ProblemError({
+    code: "resource_unknown",
+    what: `Ресурса «${name}» нет в API.`,
+    hint: candidates.length
+      ? `Похожие: ${candidates.map(resourcePath).join(", ")}.`
+      : "Список — GET /v1, поиск по имени 1С или по-русски — GET /v1/resolve?name=…",
+    param: "resource",
+    allowedValues: candidates.map((c) => c.name),
+    ...(candidates.length === 1 ? { suggestion: resourcePath(candidates[0]!) } : {}),
+    details: { useEndpoint: candidates.length === 1 ? resourcePath(candidates[0]!) : "/v1/resolve" },
+    status: 404,
+  });
+}
+
+async function target(ctx: CoreContext, name: string, method: Method | "action"): Promise<Target> {
+  const write = method !== "list" && method !== "get";
+  const { r, warnings } = requireResource(name, { write });
+  if (r.wave === 2)
+    throw new ProblemError({
+      code: "resource_planned",
+      what: `${resourcePath(r)} — ресурс второй волны: в индексе есть, но ещё не реализован (DECISIONS #9).`,
+      hint: "Добавляется по запросу бухгалтеров. Пока — профильные MCP-инструменты или read.catalog.list_catalog / read.document.search_documents.",
+      status: 501,
+    });
+  if (!ENTITY_KINDS.has(r.kind))
+    throw new ProblemError({
+      code: "not_implemented",
+      what: `${resourcePath(r)} обслуживается MCP-инструментом${r.tools?.length ? ` ${r.tools.join(", ")}` : ""}; общий движок ядра его не читает.`,
+      ...(r.tools?.[0] ? { useTool: r.tools[0] } : {}),
+      status: 501,
+    });
+  if (method !== "action" && !r.methods.includes(method)) throw methodNotAllowed(r, method);
+  if (method === "action" && !r.actions.length) throw methodNotAllowed(r, "action");
+  const available = await ctx.conn.available();
+  const entitySet = publishedEntitySet(r, available);
+  if (!entitySet) {
+    const missing = [{ label: r.title, candidates: r.onecNames }];
+    throw new ProblemError({
+      code: "not_published",
+      what: publicationHelp(missing),
+      hint:
+        "Объект нужно добавить в «Состав OData» этой базы (это делает администратор 1С)" +
+        (r.oftenUnpublished ? " — на проде этот объект часто не опубликован." : "."),
+      param: "resource",
+      details: { onecNames: r.onecNames, publication: "/v1/system/publication" },
+      status: 424,
+    });
+  }
+  const em = (await ctx.conn.getMetadata()).entities.get(entitySet);
+  return {
+    r,
+    path: resourcePath(r),
+    entitySet,
+    em,
+    props: new Set((em?.properties ?? []).map((p) => p.name)),
+    warnings,
+  };
+}
+
+const collectionProps = (em: EntityMeta | undefined): string[] =>
+  (em?.properties ?? []).filter((p) => (p.type ?? "").startsWith("Collection(")).map((p) => p.name);
+
+/** Перечисления 1С: серверный eq по ним ненадёжен — отбор на коннекторе (как в search_documents). */
+const CLIENT_SIDE = new Set([
+  "ВидОперации",
+  "Направление",
+  "Статус",
+  "ВидДоговора",
+  "ВидСклада",
+  "ЮрФизЛицо",
+  "Type",
+]);
+
+const NUMERIC = /^Edm\.(Decimal|Double|Int\d*|Single|Byte)$/;
+
+function literal(field: string, value: string, em: EntityMeta | undefined): string {
+  const type = em?.properties.find((p) => p.name === field)?.type ?? "";
+  const guid = guidValue(value);
+  if (field.endsWith("_Key") || type === "Edm.Guid") {
+    if (!guid)
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `${field}: ожидается GUID, получено «${value}».`,
+        param: field,
+        status: 422,
+      });
+    return odataGuid(guid);
+  }
+  if (type === "Edm.Boolean" || /^(true|false)$/.test(value)) return value === "true" ? "true" : "false";
+  if (NUMERIC.test(type)) return String(Number(value));
+  if (type === "Edm.DateTime") return `datetime'${value.slice(0, 10)}T00:00:00'`;
+  return odataString(value);
+}
+
+interface Built {
+  filter: string;
+  client: Array<(row: ODataEntity) => boolean>;
+  select: Set<string>;
+  applied: Record<string, unknown>;
+}
+
+/** Фильтры запроса → $filter 1С и проверки на коннекторе. */
+async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise<Built> {
+  const { r, props, em, entitySet } = t;
+  const { conn } = ctx;
+  const parts: Array<string | undefined> = [];
+  const client: Built["client"] = [];
+  const select = new Set<string>();
+  const applied: Record<string, unknown> = {};
+  const has = (f: string) => props.size === 0 || props.has(f);
+  const dateField = r.kind === "document" ? "Date" : "Period";
+  const f = q.filters;
+
+  if (f.from && has(dateField)) parts.push(cmp(dateField, "ge", `datetime'${f.from}T00:00:00'`));
+  if (f.to && has(dateField)) parts.push(cmp(dateField, "le", `datetime'${f.to}T23:59:59'`));
+  for (const k of ["from", "to"]) if (f[k]) applied[k] = f[k];
+
+  // Номер: сервер — кандидаты по подстроке, точное совпадение с префиксами и нулями — на коннекторе.
+  const numbers = [
+    ...(f.number ? [f.number] : []),
+    ...(f.numbers ? f.numbers.split(",").map((s) => s.trim()) : []),
+  ];
+  if (numbers.length) {
+    parts.push(or(...numbers.map((n) => contains(DOC_FIELDS.number, n.replace(/^0+(?=\d+$)/, "")))));
+    select.add(DOC_FIELDS.number);
+    client.push((row) => numbers.some((n) => sameDocNumber(String(row[DOC_FIELDS.number] ?? ""), n)));
+    applied[f.number ? "number" : "numbers"] = f.number ?? numbers;
+  }
+
+  // Организация (DECISIONS #7): параметр → X-Organization → единственная; для чтения без неё — все организации.
+  const orgField = firstPresent(["Организация_Key"], props);
+  if (orgField && (f.organization || ctx.organizationHeader) && r.name !== "organizations") {
+    const org = await requestOrganization(conn, {
+      explicit: f.organization,
+      header: ctx.organizationHeader,
+      required: false,
+    });
+    if (org.organization) {
+      parts.push(cmp(orgField, "eq", odataGuid(org.organization.ref)));
+      applied.organization = { id: org.organization.ref, name: org.organization.name, source: org.source };
+    }
+  }
+
+  if (f.counterparty) {
+    const field = firstPresent(["Контрагент_Key", "Контрагент"], props)!;
+    const guid = /^\d{12}$/.test(f.counterparty)
+      ? await counterpartyByBin(ctx, f.counterparty)
+      : f.counterparty;
+    if (field.endsWith("_Key")) parts.push(cmp(field, "eq", odataGuid(guid)));
+    else {
+      select.add(field);
+      client.push((row) => sameRef(row[field], guid));
+    }
+    applied.counterparty = { id: guid };
+  }
+  if (f.counterpartyType) {
+    const kind = COUNTERPARTY_TYPES[f.counterpartyType] as CounterpartyKind | undefined;
+    if (!kind || !COUNTERPARTY_KINDS.includes(kind))
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `counterpartyType «${f.counterpartyType}» неизвестен.`,
+        param: "counterpartyType",
+        allowedValues: Object.keys(COUNTERPARTY_TYPES),
+        status: 422,
+      });
+    const refs = await counterpartyRefsByKind(conn, kind);
+    const field =
+      r.name === "counterparties" ? "Ref_Key" : firstPresent(["Контрагент_Key", "Контрагент"], props);
+    if (!field)
+      throw new ProblemError({
+        code: "unknown_filter",
+        what: `Фильтр counterpartyType неприменим к ${t.path}: нет поля контрагента.`,
+        param: "counterpartyType",
+        status: 422,
+      });
+    select.add(field);
+    client.push((row) => refs.has(String(guidValue(row[field]) ?? "")));
+    applied.counterpartyType = f.counterpartyType;
+  }
+
+  if (r.kind === "document" || has("Posted")) {
+    const posted = f.posted ?? (r.kind === "document" ? "any" : undefined);
+    if (posted === "true" || posted === "false") parts.push(cmp("Posted", "eq", posted));
+    if (posted) applied.posted = posted;
+  }
+  if (has("DeletionMark") && r.kind !== "information-register" && r.kind !== "accumulation-register") {
+    const deleted = f.deleted ?? "exclude";
+    if (deleted === "exclude") parts.push(cmp("DeletionMark", "eq", "false"));
+    if (deleted === "only") parts.push(cmp("DeletionMark", "eq", "true"));
+    applied.deleted = deleted;
+  }
+  if (r.kind === "catalog" && props.has("IsFolder")) {
+    const folders = f.folders ?? "exclude";
+    if (folders === "exclude") parts.push(cmp("IsFolder", "eq", "false"));
+    if (folders === "only") parts.push(cmp("IsFolder", "eq", "true"));
+    applied.folders = folders;
+  }
+
+  if (f.q) {
+    const name = firstPresent(["Description"], props);
+    const code = firstPresent(["Code"], props);
+    const digits = /^\d+$/.test(f.q);
+    parts.push(
+      or(
+        name ? contains(name, f.q) : undefined,
+        digits && code
+          ? r.kind === "chart-of-accounts"
+            ? `startswith(${code}, ${odataString(f.q)})`
+            : or(...codeFilterValues(f.q).map((c) => cmp(code, "eq", odataString(c))))
+          : undefined,
+      ),
+    );
+    applied.q = f.q;
+  }
+  if (f.code && r.kind === "catalog") {
+    const code = firstPresent(["Code"], props);
+    if (!code)
+      throw new ProblemError({
+        code: "unknown_filter",
+        what: `У ${t.path} нет кода — фильтр code неприменим.`,
+        param: "code",
+        status: 422,
+      });
+    parts.push(or(...codeFilterValues(f.code).map((c) => cmp(code, "eq", odataString(c)))));
+    applied.code = f.code;
+  }
+  if (f.owner) {
+    const sel = await ownerFilter(conn, entitySet, f.owner);
+    if (!sel)
+      throw new ProblemError({
+        code: "unknown_filter",
+        what: `У ${t.path} нет владельца — фильтр owner неприменим.`,
+        param: "owner",
+        status: 422,
+      });
+    if (sel.filter) parts.push(sel.filter);
+    if (sel.clientField) {
+      const field = sel.clientField;
+      select.add(field);
+      client.push((row) => sameOwner(row[field], f.owner!));
+    }
+    applied.owner = { id: f.owner, ...(sel.ownerType ? { onecType: sel.ownerType } : {}) };
+  }
+  if (f.recorder) {
+    select.add("Recorder");
+    client.push((row) => sameRef(row["Recorder"], f.recorder!));
+    applied.recorder = { id: f.recorder };
+  }
+  if (f.status && r.name === "employees") {
+    const today = new Date().toISOString().slice(0, 10);
+    const dismissed = (row: ODataEntity) => {
+      const d = String(row["ДатаУвольнения"] ?? "").slice(0, 10);
+      return !!d && !d.startsWith("0001") && d <= today;
+    };
+    select.add("ДатаУвольнения");
+    if (f.status === "active") client.push((row) => !dismissed(row));
+    if (f.status === "dismissed") client.push(dismissed);
+    applied.status = f.status;
+  } else if (r.name === "employees" && props.has("ДатаУвольнения")) {
+    select.add("ДатаУвольнения");
+    const today = new Date().toISOString().slice(0, 10);
+    client.push((row) => {
+      const d = String(row["ДатаУвольнения"] ?? "").slice(0, 10);
+      return !d || d.startsWith("0001") || d > today;
+    });
+    applied.status = "active";
+  }
+
+  // Прочие фильтры ресурса — по реквизиту 1С из реестра.
+  const SPECIAL = new Set([
+    "from",
+    "to",
+    "number",
+    "numbers",
+    "organization",
+    "counterparty",
+    "counterpartyType",
+    "posted",
+    "deleted",
+    "folders",
+    "q",
+    "code",
+    "owner",
+    "recorder",
+    "status",
+  ]);
+  for (const [name, value] of Object.entries(f)) {
+    if (SPECIAL.has(name)) continue;
+    const spec = r.filters.find((s) => s.name === name);
+    const field = spec && firstPresent(spec.onec, props);
+    if (!spec || !field) continue;
+    applied[name] = value;
+    switch (spec.op) {
+      case "contains":
+        parts.push(contains(field, value));
+        break;
+      case "ge":
+      case "le":
+        parts.push(
+          cmp(field, spec.op, spec.type === "date" ? `datetime'${value}T00:00:00'` : String(Number(value))),
+        );
+        break;
+      case "startswith":
+        parts.push(`startswith(${field}, ${odataString(value)})`);
+        break;
+      default:
+        if (CLIENT_SIDE.has(field)) {
+          select.add(field);
+          client.push((row) => String(row[field] ?? "") === value);
+        } else if (spec.type === "date")
+          parts.push(
+            and(
+              cmp(field, "ge", `datetime'${value}T00:00:00'`),
+              cmp(field, "le", `datetime'${value}T23:59:59'`),
+            ),
+          );
+        else
+          parts.push(
+            cmp(field, "eq", spec.type === "number" ? String(Number(value)) : literal(field, value, em)),
+          );
+    }
+  }
+  for (const [field, value] of Object.entries(q.attributeFilters)) {
+    parts.push(cmp(field, "eq", literal(field, value, em)));
+    applied[field] = value;
+  }
+  if (q.ids.length) {
+    parts.push(or(...q.ids.map((id) => cmp("Ref_Key", "eq", odataGuid(id)))));
+    applied.ids = q.ids;
+  }
+  return { filter: and(...parts), client, select, applied };
+}
+
+async function counterpartyByBin(ctx: CoreContext, bin: string): Promise<string> {
+  const set = publishedEntitySet(getResource("counterparties")!, await ctx.conn.available());
+  const rows = set
+    ? ((
+        await ctx.conn.client.getCollection(
+          set +
+            buildQuery({
+              select: ["Ref_Key", "Description"],
+              filter: cmp("ИдентификационныйКодЛичности", "eq", odataString(bin)),
+              top: 5,
+            }),
+        )
+      ).value ?? [])
+    : [];
+  if (rows.length === 1) return String(guidValue(rows[0]!.Ref_Key) ?? rows[0]!.Ref_Key);
+  throw new ProblemError({
+    code: rows.length ? "ambiguous_reference" : "ref_not_found",
+    what: rows.length ? `БИН/ИИН ${bin} у нескольких контрагентов.` : `Контрагента с БИН/ИИН ${bin} нет.`,
+    hint: rows.length
+      ? "Передайте id контрагента."
+      : "Проверьте БИН или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
+    param: "counterparty",
+    details: { candidates: rows.map((r) => ({ id: r.Ref_Key, name: r.Description })) },
+    status: 422,
+  });
+}
+
+export interface ListResult {
+  resource: string;
+  path: string;
+  entitySet: string;
+  page: { limit: number; hasMore: boolean; complete: boolean; nextCursor?: string };
+  appliedFilters: Record<string, unknown>;
+  sort: string;
+  asOf: string;
+  warnings: CallWarning[];
+  data: Array<Record<string, unknown>>;
+}
+
+/** Компактный набор полей списка: общие поля ресурса (не табличные части) — никогда не документ целиком. */
+function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | undefined {
+  if (!t.props.size || t.r.kind.endsWith("register")) return undefined;
+  const collections = new Set(collectionProps(t.em));
+  const base = t.r.fields.flatMap((spec) => {
+    const f = onecFieldOf(spec, t.props);
+    return f ? [f, ...(f.endsWith("_Key") || !t.props.has(`${f}_Type`) ? [] : [`${f}_Type`])] : [];
+  });
+  const bad = q.fields.filter((n) => !t.props.has(n) || collections.has(n));
+  if (bad.length)
+    throw new ProblemError({
+      code: "unknown_field",
+      what: `fields: у ${t.entitySet} нет полей шапки ${bad.join(", ")}.`,
+      hint: `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…`,
+      param: "fields",
+      allowedValues: [...t.props].filter((p) => !collections.has(p) && !p.endsWith("_Type")),
+      status: 422,
+    });
+  return [...new Set(["Ref_Key", ...base, ...q.fields, ...extra])].filter((f) => t.props.has(f));
+}
+
+/** GET коллекции (план §3–§4): 200 и [] при пустом результате, курсор продолжения, appliedFilters, warnings. */
+export async function listResource(ctx: CoreContext, name: string, raw: RawQuery): Promise<ListResult> {
+  const { value, warnings } = await collectWarnings(async () => {
+    const t = await target(ctx, name, "list");
+    const q = parseListQuery(t.r, raw, t.props);
+    const built = await buildFilter(ctx, t, q);
+    const order = orderBy(t.r, q.sort, t.props);
+    const select = listSelect(t, q, built.select);
+    const maxRows = ctx.conn.behavior.maxRows;
+    const scanLimit = built.client.length ? maxRows : q.limit;
+    const rows: ODataEntity[] = [];
+    let consumed = 0;
+    let hasMore = false;
+    for (;;) {
+      const top = Math.min(ctx.conn.behavior.pageSize, scanLimit - consumed + 1);
+      const query = buildQuery({
+        ...(built.filter ? { filter: built.filter } : {}),
+        ...(select ? { select } : {}),
+        ...(order.orderby ? { orderby: order.orderby } : {}),
+        skip: q.offset + consumed,
+        top,
+      });
+      const batch = (await ctx.conn.client.getCollection<ODataEntity>(t.entitySet + query)).value ?? [];
+      for (const row of batch) {
+        const match = built.client.every((fn) => fn(row));
+        if (consumed === scanLimit || (match && rows.length === q.limit)) {
+          hasMore = true;
+          break;
+        }
+        if (match) rows.push(row);
+        consumed++;
+      }
+      if (hasMore || batch.length < top) break;
+    }
+    const hash = queryHash(t.r, q);
+    return {
+      resource: t.r.name,
+      path: t.path,
+      entitySet: t.entitySet,
+      page: {
+        limit: q.limit,
+        hasMore,
+        complete: !hasMore,
+        ...(hasMore ? { nextCursor: encodeCursor(q.offset + consumed, hash) } : {}),
+      },
+      appliedFilters: built.applied,
+      sort: order.applied,
+      asOf: new Date().toISOString(),
+      warnings: [...t.warnings, ...q.warnings],
+      data: rows.map((row) => toApi(t.r, row, t.props)),
+    };
+  });
+  return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+export interface GetResult {
+  resource: string;
+  path: string;
+  entitySet: string;
+  /** ETag W/"DataVersion" (план §3: If-Match на запись). */
+  etag?: string;
+  warnings: CallWarning[];
+  data: Record<string, unknown>;
+}
+
+/** Строк табличной части в GET /{id}?expand=… (остальное — lines с курсором, этап 3). */
+export const EXPAND_ROWS = 100;
+
+const notFound = async (ctx: CoreContext, t: Target, id: string): Promise<ProblemError> => {
+  // 404 по GUID: дешёвая проверка, не лежит ли ссылка в другом объекте (84 случая угадывания на проде).
+  const other = await locateRef(ctx.conn, id, t.entitySet);
+  const otherResource = other ? resourceForEntitySet(other) : undefined;
+  return new ProblemError({
+    code: "object_not_found",
+    what: `В ${t.path} нет объекта ${id}.`,
+    ...(other
+      ? {
+          hint: `Этот id найден в ${otherResource ? resourcePath(otherResource) : other}.`,
+          suggestion: otherResource ? `${resourcePath(otherResource)}/${id}` : other,
+          details: { useEndpoint: otherResource ? `${resourcePath(otherResource)}/${id}` : undefined },
+        }
+      : {}),
+    param: "id",
+    status: 404,
+  });
+};
+
+function requireGuid(id: string): string {
+  const guid = guidValue(id);
+  if (!guid)
+    throw new ProblemError({
+      code: "invalid_value",
+      what: `id — GUID объекта, получено «${id}».`,
+      param: "id",
+      status: 422,
+    });
+  return guid;
+}
+
+/** Объект по id. У планов счетов id — ещё и код счёта («1210»). */
+async function readEntity(ctx: CoreContext, t: Target, id: string, select?: string[]): Promise<ODataEntity> {
+  if (t.r.kind === "chart-of-accounts" && !guidValue(id)) {
+    const rows =
+      (
+        await ctx.conn.client.getCollection(
+          t.entitySet +
+            buildQuery({
+              filter: cmp("Code", "eq", odataString(id.trim())),
+              ...(select ? { select } : {}),
+              top: 2,
+            }),
+        )
+      ).value ?? [];
+    if (rows.length !== 1)
+      throw new ProblemError({
+        code: "object_not_found",
+        what: `Счёта с кодом «${id}» в ${t.path} нет.`,
+        hint: `Субсчета — GET ${t.path}?codePrefix=${id.trim().slice(0, 2)}.`,
+        param: "id",
+        status: 404,
+      });
+    return rows[0]!;
+  }
+  const guid = requireGuid(id);
+  try {
+    return await ctx.conn.client.getEntity(
+      `${t.entitySet}(guid'${guid}')${buildQuery(select ? { select } : {})}`,
+    );
+  } catch (e) {
+    if (e instanceof ODataError && e.kind === "not_found") throw await notFound(ctx, t, guid);
+    throw e;
+  }
+}
+
+/**
+ * GET /{id}: шапка (компактно, без табличных частей) и ссылки на части; expand=tables|Товары,Услуги — строки
+ * (до EXPAND_ROWS на часть); fields — только эти реквизиты шапки.
+ */
+export async function getResourceItem(
+  ctx: CoreContext,
+  name: string,
+  id: string,
+  opts: { fields?: readonly string[] | string | undefined; expand?: string | undefined } = {},
+): Promise<GetResult> {
+  const { value, warnings } = await collectWarnings(async () => {
+    const t = await target(ctx, name, "get");
+    const collections = collectionProps(t.em);
+    const fields =
+      typeof opts.fields === "string"
+        ? opts.fields
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [...(opts.fields ?? [])];
+    const expandRaw = opts.expand?.trim();
+    const expand = !expandRaw
+      ? []
+      : /^(tables|all|\*)$/i.test(expandRaw)
+        ? collections
+        : expandRaw
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+    if (t.props.size) {
+      const badExpand = expand.filter((n) => !collections.includes(n));
+      const badFields = fields.filter((n) => !t.props.has(n));
+      if (badExpand.length || badFields.length)
+        throw new ProblemError({
+          code: "unknown_field",
+          what: badExpand.length
+            ? `expand: у ${t.entitySet} нет табличных частей ${badExpand.join(", ")}.`
+            : `fields: у ${t.entitySet} нет полей ${badFields.join(", ")}.`,
+          param: badExpand.length ? "expand" : "fields",
+          allowedValues: badExpand.length ? collections : [...t.props].filter((p) => !p.endsWith("_Type")),
+          status: 422,
+        });
+    }
+    const header = (t.em?.properties ?? []).filter((p) => !collections.includes(p.name)).map((p) => p.name);
+    const select = !t.props.size
+      ? undefined
+      : fields.length
+        ? [...new Set(["Ref_Key", ...fields, ...expand].filter((f) => t.props.has(f)))]
+        : [...header, ...expand];
+    const row = await readEntity(ctx, t, id, select);
+    const data = toApi(t.r, row, t.props, { limitRows: EXPAND_ROWS });
+    const notExpanded = collections.filter((c) => !expand.includes(c));
+    const rowId = String(guidValue(row.Ref_Key) ?? id);
+    if (notExpanded.length && !fields.length)
+      data.tableLinks = Object.fromEntries(notExpanded.map((c) => [c, `${t.path}/${rowId}/lines/${c}`]));
+    const etag = entityTag(row);
+    return {
+      resource: t.r.name,
+      path: t.path,
+      entitySet: t.entitySet,
+      ...(etag ? { etag } : {}),
+      warnings: t.warnings,
+      data,
+    };
+  });
+  return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+// ─── Запись ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export type WriteOp = "create" | "patch" | "unpost" | "post" | "mark-deleted" | "restore";
+
+export interface WriteStep {
+  op: WriteOp;
+  method: string;
+  path: string;
+  title: string;
+}
+
+/** Подготовленная запись — содержимое предпросмотра (этап 4 фиксирует его в журнале операций). */
+export interface WritePlan {
+  kind: "create" | "replace" | "patch" | "delete" | "action";
+  resource: string;
+  path: string;
+  entitySet: string;
+  id?: string;
+  action?: string;
+  /** Реквизиты 1С (шапка и табличные части), которые уйдут в 1С. */
+  payload?: Record<string, unknown>;
+  steps: WriteStep[];
+  /** Версия объекта на момент предпросмотра (W/"DataVersion"): подтверждение сверяет её (412 при расхождении). */
+  basisVersion?: string;
+  /** If-Match клиента. */
+  ifMatch?: string;
+  posted?: boolean;
+  /** База допускает запись (READ_ONLY / writable). Предпросмотр показывается и без неё (план §8). */
+  writable: boolean;
+  /** Создание только предпросмотром (DECISIONS #11). */
+  previewOnly?: boolean;
+  /** Уже в нужном состоянии (повторная пометка, проведение проведённого): выполнять нечего. */
+  alreadyApplied?: boolean;
+  warnings: CallWarning[];
+  notes: string[];
+}
+
+export interface WriteResult {
+  outcome: "applied" | "already_applied" | "incomplete";
+  resource: string;
+  id?: string;
+  posted?: boolean;
+  deleted?: boolean;
+  steps: Array<{ op: WriteOp; status: "done" | "failed" | "skipped"; error?: string }>;
+  instruction?: string;
+  data?: Record<string, unknown>;
+}
+
+const writableDb = (ctx: CoreContext) => !ctx.conn.behavior.readOnly && ctx.conn.cfg.writable === true;
+const objectPath = (t: Target, id: string) => `${t.path}/${id}`;
+const tagOf = (v: string | undefined) => v?.replace(/^W\//, "").replace(/^"|"$/g, "");
+
+/** Текущее состояние объекта для проверок записи. */
+async function currentState(ctx: CoreContext, t: Target, id: string): Promise<ODataEntity> {
+  const fields = ["Ref_Key", "DataVersion", "Posted", "DeletionMark", "IsFolder"].filter(
+    (f) => !t.props.size || t.props.has(f),
+  );
+  return readEntity(ctx, t, id, t.props.size ? fields : undefined);
+}
+
+function checkVersion(current: ODataEntity, ifMatch: string | undefined): void {
+  if (!ifMatch) return;
+  const tag = entityTag(current);
+  if (tag && tagOf(tag) !== tagOf(ifMatch))
+    throw new ProblemError({
+      code: "version_mismatch",
+      what: "Объект изменился после того, как вы его прочитали (If-Match не совпадает с текущей версией).",
+      hint: "Перечитайте объект (GET) и повторите с новым ETag.",
+      param: "If-Match",
+      details: { currentVersion: tag },
+      status: 412,
+    });
+}
+
+/** Правка проведённого (100 ошибок на проде): 409 со шагами REST и альтернативой postedPolicy=repost (DECISIONS #6). */
+export function postedConflict(
+  t: { path: string },
+  id: string,
+  method: "PATCH" | "PUT" | "DELETE",
+): ProblemError {
+  const obj = `${t.path}/${id}`;
+  return new ProblemError({
+    code: "document_posted",
+    what: "Документ проведён. Правка возможна после отмены проведения.",
+    hint:
+      method === "DELETE"
+        ? "Сначала POST …/actions/unpost (отдельное согласие), затем DELETE."
+        : "Шаги: unpost → изменение → post (каждый — своё согласие) или одна операция с ?postedPolicy=repost.",
+    param: "id",
+    details: {
+      restSteps: [
+        { method: "POST", path: `${obj}/actions/unpost` },
+        { method, path: obj },
+        ...(method === "DELETE" ? [] : [{ method: "POST", path: `${obj}/actions/post` }]),
+      ],
+      ...(method === "DELETE" ? {} : { alternative: { query: "postedPolicy=repost" } }),
+    },
+    status: 409,
+  });
+}
+
+/** Колонки-суммы расчётных частей зарплаты: их заполняет только 1С («Рассчитать», план §11 п.1). */
+const CALCULATED_COLUMN =
+  /^(Результат|Сумма|Налог|ИПН|ОПВ|ОППВ|ОПВР|СО|СН|ВОСМС|ООСМС|ЕП|Вычет|База|Начислено|Удержано|КВыплате)/i;
+
+function checkCalculated(t: Target, tables: Record<string, Array<Record<string, unknown>>>): void {
+  for (const table of t.r.calculatedTables ?? []) {
+    const rows = tables[table];
+    if (!rows) continue;
+    const cols = [
+      ...new Set(rows.flatMap((row) => Object.keys(row).filter((c) => CALCULATED_COLUMN.test(c)))),
+    ];
+    if (cols.length)
+      throw new ProblemError({
+        code: "calculated_by_1c",
+        what: `${table}: колонки ${cols.join(", ")} рассчитывает 1С — API суммы зарплаты и налогов не записывает и не считает.`,
+        hint: "Передайте строки без сумм и выполните расчёт в 1С (действие calculate — onec-calc).",
+        param: `tables.${table}`,
+        allowedValues: cols,
+        details: { useEndpoint: `${t.path}/{id}/actions/calculate` },
+        status: 422,
+      });
+  }
+}
+
+function payloadOf(body: { fields: Record<string, unknown>; tables: Record<string, unknown[]> }) {
+  return { ...body.fields, ...body.tables };
+}
+
+function plainBody(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== "object" || Array.isArray(body))
+    throw new ProblemError({
+      code: "malformed_request",
+      what: "Тело запроса — JSON-объект с полями.",
+      status: 400,
+    });
+  return body as Record<string, unknown>;
+}
+
+/** POST коллекции: черновик (документ никогда не проводится при создании). */
+export async function prepareCreate(ctx: CoreContext, name: string, body: unknown): Promise<WritePlan> {
+  const { value, warnings } = await collectWarnings(async () => {
+    const t = await target(ctx, name, "create");
+    const input = { ...plainBody(body) };
+    const orgField = firstPresent(["Организация_Key"], t.props);
+    const hasOrg = Object.keys(input).some((k) =>
+      ["organization", "организация", "организация_key", "organizationref"].includes(k.toLowerCase()),
+    );
+    let orgNote: string | undefined;
+    if (orgField && t.props.size && !hasOrg && t.r.name !== "organizations") {
+      const org = await requestOrganization(ctx.conn, { header: ctx.organizationHeader, required: true });
+      input.organization = org.organization!.ref;
+      orgNote = `Организация: ${org.organization!.name} (${org.source === "header" ? "X-Organization" : "единственная в базе"}).`;
+    }
+    const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false });
+    checkCalculated(t, mapped.tables);
+    const notes = [
+      ...(orgNote ? [orgNote] : []),
+      ...(t.r.kind === "document"
+        ? ["Документ создаётся непроведённым; проведение — отдельное действие post."]
+        : []),
+      ...(t.r.createPreviewOnly
+        ? [
+            `Создание отключено до диагностики ошибок (DECISIONS #11): только предпросмотр. Используйте ${t.r.useInstead}.`,
+          ]
+        : []),
+    ];
+    return {
+      kind: "create" as const,
+      resource: t.r.name,
+      path: t.path,
+      entitySet: t.entitySet,
+      payload: payloadOf(mapped),
+      steps: [{ op: "create" as const, method: "POST", path: t.path, title: `Создать: ${t.r.title}` }],
+      writable: writableDb(ctx),
+      ...(t.r.createPreviewOnly ? { previewOnly: true } : {}),
+      warnings: [...t.warnings, ...mapped.warnings],
+      notes,
+    };
+  });
+  return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+export type PostedPolicy = "reject" | "repost";
+
+/**
+ * PUT (replace — все записываемые поля и табличные части, иначе 422 missing_fields; If-Match обязателен — 428)
+ * и PATCH (merge по шапке, указанная табличная часть заменяется целиком). Проведённый документ — 409
+ * document_posted, если не postedPolicy=repost: тогда одна операция из трёх шагов (unpost → изменение → post).
+ */
+export async function prepareUpdate(
+  ctx: CoreContext,
+  name: string,
+  id: string,
+  body: unknown,
+  opts: { mode: "replace" | "patch"; ifMatch?: string | undefined; postedPolicy?: string | undefined },
+): Promise<WritePlan> {
+  const { value, warnings } = await collectWarnings(async () => {
+    const t = await target(ctx, name, opts.mode);
+    const input = plainBody(body);
+    const policy = (opts.postedPolicy ?? "reject").trim().toLowerCase();
+    if (policy !== "reject" && policy !== "repost")
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `postedPolicy «${opts.postedPolicy}» неизвестна.`,
+        param: "postedPolicy",
+        allowedValues: ["reject", "repost"],
+        status: 422,
+      });
+    if (opts.mode === "replace" && !opts.ifMatch)
+      throw new ProblemError({
+        code: "precondition_required",
+        what: "PUT заменяет объект целиком — нужен заголовок If-Match с ETag из GET.",
+        hint: "Для частичной правки — PATCH (If-Match необязателен).",
+        param: "If-Match",
+        status: 428,
+      });
+    const current = await currentState(ctx, t, id);
+    const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
+    checkVersion(current, opts.ifMatch);
+    const posted = current.Posted === true;
+    if (posted && policy !== "repost")
+      throw postedConflict(t, guid, opts.mode === "replace" ? "PUT" : "PATCH");
+    const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: true });
+    if (opts.mode === "replace" && t.props.size) {
+      const given = new Set([...Object.keys(mapped.fields), ...Object.keys(mapped.tables)]);
+      const collections = collectionProps(t.em);
+      const missing = [...t.props].filter(
+        (p) =>
+          !p.endsWith("_Type") &&
+          !SERVICE_WRITE.has(p) &&
+          !given.has(p) &&
+          !(p.endsWith("_Key") && given.has(p.slice(0, -4))) &&
+          !given.has(`${p}_Key`),
+      );
+      const missingTables = missing.filter((p) => collections.includes(p));
+      if (missing.length)
+        throw new ProblemError({
+          code: "missing_fields",
+          what: `PUT передаёт объект целиком: не хватает ${missing.length} полей${missingTables.length ? ` (в т.ч. табличных частей ${missingTables.join(", ")})` : ""}.`,
+          hint: "Пустую табличную часть передайте явно как []. Для частичной правки — PATCH.",
+          param: "body",
+          allowedValues: missing,
+          details: { missing },
+          status: 422,
+        });
+    }
+    if (!Object.keys(mapped.fields).length && !Object.keys(mapped.tables).length)
+      throw new ProblemError({
+        code: "invalid_value",
+        what: "Нет полей для изменения.",
+        param: "body",
+        status: 422,
+      });
+    checkCalculated(t, mapped.tables);
+    const obj = objectPath(t, guid);
+    const change: WriteStep = { op: "patch", method: "PATCH", path: obj, title: "Изменить поля" };
+    const repost = posted && policy === "repost";
+    return {
+      kind: opts.mode,
+      resource: t.r.name,
+      path: t.path,
+      entitySet: t.entitySet,
+      id: guid,
+      payload: payloadOf(mapped),
+      steps: repost
+        ? [
+            {
+              op: "unpost" as const,
+              method: "POST",
+              path: `${obj}/actions/unpost`,
+              title: "Отменить проведение",
+            },
+            change,
+            { op: "post" as const, method: "POST", path: `${obj}/actions/post`, title: "Провести снова" },
+          ]
+        : [change],
+      ...(entityTag(current) ? { basisVersion: entityTag(current)! } : {}),
+      ...(opts.ifMatch ? { ifMatch: opts.ifMatch } : {}),
+      posted,
+      writable: writableDb(ctx),
+      warnings: [...t.warnings, ...mapped.warnings],
+      notes: repost
+        ? [
+            "Документ проведён: одна операция из трёх шагов (отменить проведение → изменить → провести). Документ временно будет непроведён.",
+          ]
+        : [],
+    };
+  });
+  return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+/** DELETE — только пометка на удаление (физического удаления в API нет). Повтор — alreadyApplied. */
+export async function prepareDelete(
+  ctx: CoreContext,
+  name: string,
+  id: string,
+  opts: { ifMatch?: string | undefined } = {},
+): Promise<WritePlan> {
+  const t = await target(ctx, name, "delete");
+  const current = await currentState(ctx, t, id);
+  const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
+  checkVersion(current, opts.ifMatch);
+  const base = {
+    kind: "delete" as const,
+    resource: t.r.name,
+    path: t.path,
+    entitySet: t.entitySet,
+    id: guid,
+    ...(entityTag(current) ? { basisVersion: entityTag(current)! } : {}),
+    ...(opts.ifMatch ? { ifMatch: opts.ifMatch } : {}),
+    writable: writableDb(ctx),
+    warnings: t.warnings,
+  };
+  if (current.DeletionMark === true)
+    return { ...base, steps: [], alreadyApplied: true, notes: ["Объект уже помечен на удаление."] };
+  if (current.Posted === true) throw postedConflict(t, guid, "DELETE");
+  if (current.IsFolder === true && t.props.has("Parent_Key")) {
+    const live =
+      (
+        await ctx.conn.client.getCollection(
+          t.entitySet +
+            buildQuery({
+              filter: and(
+                cmp("Parent_Key", "eq", odataGuid(guid)),
+                t.props.has("DeletionMark") ? cmp("DeletionMark", "eq", "false") : undefined,
+              ),
+              select: ["Ref_Key"],
+              top: 1,
+            }),
+        )
+      ).value ?? [];
+    if (live.length)
+      throw new ProblemError({
+        code: "folder_not_empty",
+        what: "В папке есть непомеченные элементы — сначала пометьте их или перенесите.",
+        param: "id",
+        status: 409,
+      });
+  }
+  return {
+    ...base,
+    steps: [
+      { op: "mark-deleted", method: "PATCH", path: objectPath(t, guid), title: "Пометить на удаление" },
+    ],
+    notes: ["Пометка на удаление (как в 1С); физически объект не удаляется. Снять — actions/restore."],
+  };
+}
+
+/** POST /{id}/actions/{name}: post, unpost, restore — ядро; прочие — профильные инструменты или onec-calc. */
+export async function prepareAction(
+  ctx: CoreContext,
+  name: string,
+  id: string,
+  actionName: string,
+): Promise<WritePlan> {
+  const t = await target(ctx, name, "action");
+  const action: ActionSpec | undefined = t.r.actions.find((a) => a.name === actionName);
+  if (!action)
+    throw new ProblemError({
+      code: "action_unknown",
+      what: `У ${t.path} нет действия «${actionName}».`,
+      param: "action",
+      allowedValues: t.r.actions.map((a) => a.name),
+      status: 404,
+    });
+  if (action.via.startsWith("external:"))
+    throw new ProblemError({
+      code: "external_action",
+      what: `«${action.title}» выполняется вне коннектора (${action.via.slice("external:".length)}): API не считает суммы зарплаты и налогов и не вызывает rag-backend.`,
+      hint: "Расчёт нажимает onec-calc в rag-buh; после него перечитайте документ (GET).",
+      param: "action",
+      status: 501,
+    });
+  if (action.via !== "connector")
+    throw new ProblemError({
+      code: "not_implemented",
+      what: `Действие «${action.title}» в REST подключается на этапе 4; сейчас — MCP-инструмент.`,
+      ...(action.via.startsWith("tool:") ? { useTool: action.via.slice("tool:".length) } : {}),
+      param: "action",
+      status: 501,
+    });
+  const current = await currentState(ctx, t, id);
+  const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
+  const obj = objectPath(t, guid);
+  const base = {
+    kind: "action" as const,
+    action: action.name,
+    resource: t.r.name,
+    path: t.path,
+    entitySet: t.entitySet,
+    id: guid,
+    ...(entityTag(current) ? { basisVersion: entityTag(current)! } : {}),
+    posted: current.Posted === true,
+    writable: writableDb(ctx),
+    warnings: t.warnings,
+  };
+  const step = (op: WriteOp, title: string): WritePlan => ({
+    ...base,
+    steps: [
+      { op, method: op === "restore" ? "PATCH" : "POST", path: `${obj}/actions/${action.name}`, title },
+    ],
+    notes: [],
+  });
+  const done = (note: string): WritePlan => ({ ...base, steps: [], alreadyApplied: true, notes: [note] });
+  switch (action.name) {
+    case "post":
+      if (current.DeletionMark === true)
+        throw new ProblemError({
+          code: "deletion_marked",
+          what: "Документ помечен на удаление — его не проводят.",
+          hint: "Снимите пометку: POST …/actions/restore.",
+          status: 409,
+        });
+      return current.Posted === true ? done("Документ уже проведён.") : step("post", "Провести");
+    case "unpost":
+      return current.Posted === true ? step("unpost", "Отменить проведение") : done("Документ не проведён.");
+    case "restore":
+      return current.DeletionMark === true
+        ? step("restore", "Снять пометку на удаление")
+        : done("Пометки на удаление нет.");
+    default:
+      throw new ProblemError({
+        code: "not_implemented",
+        what: `Действие «${action.name}» ядром не выполняется.`,
+        status: 501,
+      });
+  }
+}
+
+/**
+ * Выполнение подготовленной записи через OData-клиент (внутри операции записи — с журналом и идемпотентностью).
+ * Сбой шага после «отменить проведение» — outcome incomplete с инструкцией: документ остаётся непроведённым,
+ * повторно автоматически не проводим (DECISIONS #6, план §3).
+ */
+export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<WriteResult> {
+  if (plan.previewOnly)
+    throw new ProblemError({
+      code: "write_disabled",
+      what: `Создание ${plan.path} отключено: доступны чтение и предпросмотр (DECISIONS #11).`,
+      hint: `Используйте ${getResource(plan.resource)?.useInstead ?? "manual-entries"} с согласием.`,
+      status: 403,
+    });
+  if (plan.alreadyApplied)
+    return {
+      outcome: "already_applied",
+      resource: plan.resource,
+      ...(plan.id ? { id: plan.id } : {}),
+      steps: [],
+    };
+  const r = getResource(plan.resource)!;
+  const { conn } = ctx;
+  if (plan.kind === "create") {
+    const created = await conn.client.create<ODataEntity>(
+      plan.entitySet,
+      (plan.payload ?? {}) as ODataEntity,
+    );
+    const props = new Set(
+      ((await conn.getMetadata()).entities.get(plan.entitySet)?.properties ?? []).map((p) => p.name),
+    );
+    return {
+      outcome: "applied",
+      resource: plan.resource,
+      id: String(guidValue(created.Ref_Key) ?? created.Ref_Key),
+      ...(r.kind === "document" ? { posted: false } : {}),
+      steps: [{ op: "create", status: "done" }],
+      data: toApi(r, created, props),
+    };
+  }
+  const id = plan.id!;
+  const entityPath = `${plan.entitySet}(guid'${id}')`;
+  // Версия зафиксирована в предпросмотре: изменилась — 412, ничего не пишем.
+  if (plan.basisVersion) {
+    const now = await conn.client.getEntity(
+      `${entityPath}${buildQuery({ select: ["Ref_Key", "DataVersion"] })}`,
+    );
+    const tag = entityTag(now);
+    if (tag && tagOf(tag) !== tagOf(plan.basisVersion))
+      throw new ProblemError({
+        code: "version_mismatch",
+        what: "Объект изменился после предпросмотра.",
+        hint: "Получите новый предпросмотр.",
+        details: { currentVersion: tag, basisVersion: plan.basisVersion },
+        status: 412,
+      });
+  }
+  const steps: WriteResult["steps"] = plan.steps.map((s) => ({ op: s.op, status: "skipped" }));
+  let posted = plan.posted;
+  let deleted: boolean | undefined;
+  for (const [i, step] of plan.steps.entries()) {
+    try {
+      if (step.op === "unpost" || step.op === "post") {
+        await conn.client.action(`${entityPath}/${step.op === "post" ? "Post" : "Unpost"}`);
+        posted = step.op === "post";
+      } else if (step.op === "patch") {
+        // В repost версия после отмены проведения уже другая: If-Match клиента — только для одиночной правки.
+        const tag = plan.steps.length === 1 ? (plan.ifMatch ?? undefined) : undefined;
+        await conn.client.patch(`${entityPath}?$format=json`, plan.payload ?? {}, tag);
+      } else if (step.op === "mark-deleted" || step.op === "restore") {
+        await conn.client.patch(
+          `${entityPath}?$format=json`,
+          { DeletionMark: step.op === "mark-deleted" },
+          plan.ifMatch,
+        );
+        deleted = step.op === "mark-deleted";
+      }
+      steps[i] = { op: step.op, status: "done" };
+    } catch (e) {
+      if (i === 0) throw e;
+      steps[i] = { op: step.op, status: "failed", error: e instanceof Error ? e.message : String(e) };
+      return {
+        outcome: "incomplete",
+        resource: plan.resource,
+        id,
+        posted: posted ?? false,
+        steps,
+        instruction:
+          step.op === "post"
+            ? "Изменения записаны, но документ не провёлся и остаётся непроведённым. Исправьте причину и проведите: POST …/actions/post. Повторно автоматически не проводим."
+            : "Проведение отменено, но изменение не записано: документ непроведён. Повторите правку (PATCH) и проведите (actions/post).",
+      };
+    }
+  }
+  return {
+    outcome: "applied",
+    resource: plan.resource,
+    id,
+    ...(posted !== undefined ? { posted } : {}),
+    ...(deleted !== undefined ? { deleted } : {}),
+    steps,
+  };
+}
+
+/** Пометка на удаление по EntitySet (общая для MCP write.entity.mark_for_deletion и ядра). */
+export function setDeletionMark<T extends ODataEntity = ODataEntity>(
+  conn: Connection,
+  entitySet: string,
+  ref: string,
+  mark: boolean,
+): Promise<T> {
+  const guid = ref.replace(/[{}']/g, "");
+  return conn.client.patch<T>(`${entitySet}(guid'${guid}')?$format=json`, { DeletionMark: mark });
+}

@@ -1,0 +1,493 @@
+import { describe, expect, it } from "vitest";
+import {
+  executePlan,
+  getResourceItem,
+  listResource,
+  prepareAction,
+  prepareCreate,
+  prepareDelete,
+  prepareUpdate,
+  type CoreContext,
+} from "../src/core/engine.js";
+import { problemDetails } from "../src/core/problem-details.js";
+import { ODataError } from "../src/odata/errors.js";
+import { baseStore, BUYER, CONTRACT, fake1C, id, KZT, ORG, SERVICE } from "./support/fake-1c.js";
+
+/**
+ * Ядро list/get/запись поверх OData-клиента (этап 2) на подставной 1С: пусто — 200 и [], курсор, организация
+ * (DECISIONS #7), 409 для проведённого и postedPolicy=repost (#6), DELETE — только пометка, 405/424/501, суммы
+ * зарплаты не пишутся (§11), корректировка долга — только предпросмотр (#11).
+ */
+
+const SALES = "Document_РеализацияТоваровУслуг";
+const ACCRUALS = "Document_НачислениеЗарплатыРаботникамОрганизаций";
+const DOC = { posted: id(700), draft: id(701), deleted: id(702), accrual: id(800), adjustment: id(810) };
+const ORG2 = id(20);
+const V0 = Buffer.alloc(8).toString("base64");
+
+function sale(ref: string, number: string, posted: boolean, deleted: boolean, amount: number) {
+  return {
+    Ref_Key: ref,
+    Number: number,
+    Date: `2026-11-${number.padStart(2, "0")}T10:00:00`,
+    Posted: posted,
+    DeletionMark: deleted,
+    Организация_Key: ORG,
+    Контрагент_Key: BUYER,
+    ДоговорКонтрагента_Key: CONTRACT,
+    СуммаДокумента: amount,
+    ВалютаДокумента_Key: KZT,
+    Комментарий: "",
+    Товары: [{ LineNumber: "1", Номенклатура_Key: SERVICE, Количество: 1, Цена: amount, Сумма: amount }],
+  };
+}
+
+function setup(opts: { twoOrgs?: boolean; writable?: boolean; readOnly?: boolean } = {}) {
+  const store = baseStore();
+  if (opts.twoOrgs)
+    store.Catalog_Организации!.push({
+      Ref_Key: ORG2,
+      Description: "ТОО Второе",
+      ИдентификационныйНомер: "999999999999",
+      DeletionMark: false,
+    });
+  store[SALES] = [
+    sale(DOC.posted, "1", true, false, 1000),
+    sale(DOC.draft, "2", false, false, 2000),
+    sale(DOC.deleted, "3", false, true, 3000),
+  ];
+  store[ACCRUALS] = [
+    {
+      Ref_Key: DOC.accrual,
+      Number: "1",
+      Date: "2026-11-30T00:00:00",
+      Posted: false,
+      DeletionMark: false,
+      Организация_Key: ORG,
+      Начисления: [],
+    },
+  ];
+  store.Document_КорректировкаДолга = [
+    {
+      Ref_Key: DOC.adjustment,
+      Number: "1",
+      Date: "2026-11-30T00:00:00",
+      Posted: false,
+      DeletionMark: false,
+      Организация_Key: ORG,
+      Контрагент_Key: BUYER,
+      Комментарий: "",
+    },
+  ];
+  store.ChartOfAccounts_Типовой = [
+    {
+      Ref_Key: id(900),
+      Code: "1210",
+      Description: "Краткосрочная дебиторская задолженность покупателей",
+      DeletionMark: false,
+    },
+    { Ref_Key: id(901), Code: "3510", Description: "Краткосрочные авансы полученные", DeletionMark: false },
+  ];
+  const collection = (set: string, table: string) => ({
+    name: table,
+    type: `Collection(StandardODATA.${set}_${table}_RowType)`,
+  });
+  const headerOf = (row: Record<string, unknown>) =>
+    Object.keys(row)
+      .filter((k) => !Array.isArray(row[k]))
+      .map((name) => ({ name, ...(name === "Date" ? { type: "Edm.DateTime" } : {}) }));
+  const f = fake1C({
+    store,
+    writable: opts.writable ?? true,
+    readOnly: opts.readOnly ?? false,
+    honorSelect: true,
+    entities: {
+      [SALES]: { properties: [...headerOf(store[SALES][0]!), collection(SALES, "Товары")] },
+      [ACCRUALS]: { properties: [...headerOf(store[ACCRUALS][0]!), collection(ACCRUALS, "Начисления")] },
+    },
+  });
+  const ctx: CoreContext = { conn: f.conn };
+  return { f, ctx, store };
+}
+
+describe("list", () => {
+  it("документы: помеченные скрыты по умолчанию, общие поля, appliedFilters, без табличных частей", async () => {
+    const { ctx, f } = setup();
+    const res = await listResource(ctx, "sales", {});
+    expect(res.data.map((d) => d.id).sort()).toEqual([DOC.posted, DOC.draft].sort());
+    expect(res.data[0]).toMatchObject({
+      counterparty: { id: BUYER, type: "catalogs/counterparties" },
+      currency: { id: KZT },
+    });
+    expect(res.data[0]!.tables).toBeUndefined();
+    expect(res.appliedFilters).toMatchObject({ posted: "any", deleted: "exclude" });
+    expect(res.page).toMatchObject({ hasMore: false, complete: true });
+    expect(res.sort).toBe("-date,-number,id");
+    const sent = decodeURIComponent(f.gets.find((g) => g.startsWith(SALES))!);
+    expect(sent).toContain("$select=Ref_Key,");
+    expect(sent).not.toContain("Товары");
+  });
+
+  it("пусто — 200 и [] с complete=true, не 404", async () => {
+    const { ctx } = setup();
+    const res = await listResource(ctx, "counterparties", { q: "нет такого контрагента" });
+    expect(res.data).toEqual([]);
+    expect(res.page.complete).toBe(true);
+  });
+
+  it("курсор: страница за страницей без пропусков и повторов", async () => {
+    const { ctx } = setup();
+    const first = await listResource(ctx, "sales", { limit: 1, deleted: "include" });
+    expect(first.page).toMatchObject({ hasMore: true, complete: false });
+    const second = await listResource(ctx, "sales", {
+      limit: 1,
+      deleted: "include",
+      cursor: first.page.nextCursor,
+    });
+    const third = await listResource(ctx, "sales", {
+      limit: 1,
+      deleted: "include",
+      cursor: second.page.nextCursor,
+    });
+    expect(third.page.hasMore).toBe(false);
+    expect(new Set([first, second, third].map((p) => p.data[0]!.id)).size).toBe(3);
+    await expect(
+      listResource(ctx, "sales", { limit: 1, cursor: first.page.nextCursor }),
+    ).rejects.toMatchObject({
+      problem: { code: "cursor_mismatch" },
+    });
+  });
+
+  it("синонимы фильтров с прода применяются с предупреждением; posted=true", async () => {
+    const { ctx } = setup();
+    const res = await listResource(ctx, "Document_РеализацияТоваровИУслуг", {
+      counterpartyRef: BUYER,
+      postedOnly: true,
+    });
+    expect(res.data.map((d) => d.id)).toEqual([DOC.posted]);
+    expect(res.warnings.map((w) => w.code)).toEqual(["autocorrected", "autocorrected", "autocorrected"]);
+    expect(res.resource).toBe("sales");
+  });
+
+  it("контрагент по БИН разрешается в id", async () => {
+    const { ctx } = setup();
+    const res = await listResource(ctx, "sales", { counterparty: "240440007327" });
+    expect(res.appliedFilters.counterparty).toEqual({ id: BUYER });
+    expect(res.data).toHaveLength(2);
+  });
+
+  it("неизвестный фильтр — 422, неопубликованный объект — 424, вторая волна — 501, отчёт — через инструмент", async () => {
+    const { ctx } = setup();
+    await expect(listResource(ctx, "sales", { vatRate: "16" })).rejects.toMatchObject({
+      problem: { code: "unknown_filter", status: 422 },
+    });
+    await expect(listResource(ctx, "vat-receipt-kinds", {})).rejects.toMatchObject({
+      problem: { code: "not_published", status: 424 },
+    });
+    await expect(listResource(ctx, "goods-transfers", {})).rejects.toMatchObject({
+      problem: { code: "resource_planned", status: 501 },
+    });
+    await expect(listResource(ctx, "trial-balance", {})).rejects.toMatchObject({
+      problem: { code: "not_implemented", useTool: "read.accounting.get_account_turnover" },
+    });
+    await expect(listResource(ctx, "Документы_Нет", {})).rejects.toMatchObject({
+      problem: { code: "resource_unknown", status: 404 },
+    });
+  });
+
+  it("организация из X-Organization (по названию или БИН) — отбор по умолчанию; неизвестная — 422 со списком", async () => {
+    const { f } = setup({ twoOrgs: true });
+    const res = await listResource({ conn: f.conn, organizationHeader: "999999999999" }, "sales", {});
+    expect(res.appliedFilters.organization).toMatchObject({ id: ORG2, source: "header" });
+    expect(res.data).toEqual([]);
+    const own = await listResource({ conn: f.conn, organizationHeader: "Aru Market" }, "sales", {});
+    expect(own.data).toHaveLength(2);
+    // Без заголовка чтение — по всем организациям (отбора нет).
+    expect((await listResource({ conn: f.conn }, "sales", {})).appliedFilters.organization).toBeUndefined();
+    await expect(
+      listResource({ conn: f.conn, organizationHeader: "ТОО Нет Такой" }, "sales", {}),
+    ).rejects.toMatchObject({
+      problem: { code: "ref_not_found", allowedValues: ["Aru Market ИП", "ТОО Второе"] },
+    });
+  });
+});
+
+describe("get", () => {
+  it("шапка без табличных частей, ссылки на части; expand — строки; ETag", async () => {
+    const { ctx } = setup();
+    const res = await getResourceItem(ctx, "sales", DOC.draft);
+    expect(res.data).toMatchObject({ id: DOC.draft, number: "2", posted: false, amount: 2000 });
+    expect(res.data.tableLinks).toEqual({ Товары: `/v1/documents/sales/${DOC.draft}/lines/Товары` });
+    expect(res.etag).toBe(`W/"${V0}"`);
+    const full = await getResourceItem(ctx, "sales", DOC.draft, { expand: "tables" });
+    expect((full.data.tables as Record<string, unknown[]>).Товары).toHaveLength(1);
+    await expect(getResourceItem(ctx, "sales", DOC.draft, { expand: "Услуги" })).rejects.toMatchObject({
+      problem: { code: "unknown_field", param: "expand" },
+    });
+  });
+
+  it("404 по GUID — подсказка, в каком ресурсе найден id", async () => {
+    const { ctx } = setup();
+    await expect(getResourceItem(ctx, "sales", BUYER)).rejects.toMatchObject({
+      problem: { code: "object_not_found", status: 404, suggestion: `/v1/catalogs/counterparties/${BUYER}` },
+    });
+  });
+
+  it("план счетов: счёт по коду", async () => {
+    const { ctx } = setup();
+    expect((await getResourceItem(ctx, "accounts", "1210")).data).toMatchObject({
+      id: id(900),
+      code: "1210",
+    });
+    await expect(getResourceItem(ctx, "accounts", "1010")).rejects.toMatchObject({
+      problem: { status: 404 },
+    });
+  });
+});
+
+describe("запись: предпросмотр (prepare) и выполнение (execute)", () => {
+  it("POST: черновик, организация — единственная в базе; документ не проводится", async () => {
+    const { ctx, store } = setup();
+    const plan = await prepareCreate(ctx, "sales", {
+      counterparty: BUYER,
+      contract: CONTRACT,
+      comment: "ZZ-TEST",
+    });
+    expect(plan.payload).toMatchObject({
+      Организация_Key: ORG,
+      Контрагент_Key: BUYER,
+      Комментарий: "ZZ-TEST",
+    });
+    expect(plan.payload).not.toHaveProperty("Posted");
+    expect(plan.steps.map((s) => s.op)).toEqual(["create"]);
+    expect(plan.notes.join(" ")).toMatch(/единственная/);
+    const result = await executePlan(ctx, plan);
+    expect(result).toMatchObject({ outcome: "applied", posted: false });
+    const created = store[SALES]!.find((r) => r.Ref_Key === result.id)!;
+    expect(created.Posted).toBeUndefined();
+    expect(created.Комментарий).toBe("ZZ-TEST");
+  });
+
+  it("POST в базе с несколькими организациями без X-Organization — 422 organization_required с перечнем", async () => {
+    const { f } = setup({ twoOrgs: true });
+    await expect(prepareCreate({ conn: f.conn }, "sales", { counterparty: BUYER })).rejects.toMatchObject({
+      problem: { code: "organization_required", status: 422, allowedValues: ["Aru Market ИП", "ТОО Второе"] },
+    });
+    const plan = await prepareCreate({ conn: f.conn, organizationHeader: ORG2 }, "sales", {
+      counterparty: BUYER,
+    });
+    expect(plan.payload).toMatchObject({ Организация_Key: ORG2 });
+  });
+
+  it("PATCH проведённого — 409 document_posted с шагами и альтернативой postedPolicy=repost", async () => {
+    const { ctx } = setup();
+    await expect(
+      prepareUpdate(ctx, "sales", DOC.posted, { comment: "x" }, { mode: "patch" }),
+    ).rejects.toMatchObject({
+      problem: {
+        code: "document_posted",
+        status: 409,
+        details: {
+          restSteps: [
+            { method: "POST", path: `/v1/documents/sales/${DOC.posted}/actions/unpost` },
+            { method: "PATCH", path: `/v1/documents/sales/${DOC.posted}` },
+            { method: "POST", path: `/v1/documents/sales/${DOC.posted}/actions/post` },
+          ],
+          alternative: { query: "postedPolicy=repost" },
+        },
+      },
+    });
+  });
+
+  it("postedPolicy=repost — одна операция из трёх шагов: unpost → изменение → post", async () => {
+    const { ctx, f, store } = setup();
+    const plan = await prepareUpdate(
+      ctx,
+      "sales",
+      DOC.posted,
+      { comment: "ZZ-TEST правка" },
+      { mode: "patch", postedPolicy: "repost" },
+    );
+    expect(plan.steps.map((s) => s.op)).toEqual(["unpost", "patch", "post"]);
+    expect(plan.notes.join(" ")).toMatch(/временно будет непроведён/);
+    const result = await executePlan(ctx, plan);
+    expect(result).toMatchObject({ outcome: "applied", posted: true });
+    expect(f.actions).toEqual([`${SALES}/Unpost`, `${SALES}/Post`]);
+    expect(store[SALES]!.find((r) => r.Ref_Key === DOC.posted)).toMatchObject({
+      Комментарий: "ZZ-TEST правка",
+      Posted: true,
+    });
+  });
+
+  it("repost: проведение не прошло — outcome incomplete, posted=false и инструкция; повторно не проводим", async () => {
+    const { ctx, f } = setup();
+    const plan = await prepareUpdate(
+      ctx,
+      "sales",
+      DOC.posted,
+      { comment: "y" },
+      { mode: "patch", postedPolicy: "repost" },
+    );
+    f.failOn((set) =>
+      set === `${SALES}/Post`
+        ? new ODataError({ kind: "bad_request", status: 400, message: "Не заполнен склад" })
+        : undefined,
+    );
+    const result = await executePlan(ctx, plan);
+    expect(result).toMatchObject({ outcome: "incomplete", posted: false });
+    expect(result.steps.map((s) => s.status)).toEqual(["done", "done", "failed"]);
+    expect(result.instruction).toMatch(/не провёлся/);
+    expect(f.actions).toEqual([`${SALES}/Unpost`]);
+  });
+
+  it("PUT: без If-Match — 428; неполное тело — 422 missing_fields; устаревший If-Match — 412", async () => {
+    const { ctx } = setup();
+    await expect(
+      prepareUpdate(ctx, "sales", DOC.draft, { comment: "x" }, { mode: "replace" }),
+    ).rejects.toMatchObject({
+      problem: { code: "precondition_required", status: 428 },
+    });
+    await expect(
+      prepareUpdate(ctx, "sales", DOC.draft, { comment: "x" }, { mode: "replace", ifMatch: `W/"${V0}"` }),
+    ).rejects.toMatchObject({
+      problem: {
+        code: "missing_fields",
+        status: 422,
+        details: { missing: expect.arrayContaining(["Товары", "Number"]) },
+      },
+    });
+    await expect(
+      prepareUpdate(
+        ctx,
+        "sales",
+        DOC.draft,
+        { comment: "x" },
+        { mode: "patch", ifMatch: 'W/"AAAAAAAAAAk="' },
+      ),
+    ).rejects.toMatchObject({ problem: { code: "version_mismatch", status: 412 } });
+  });
+
+  it("PATCH черновика: изменение одним шагом, версия из предпросмотра сверяется перед записью", async () => {
+    const { ctx, f } = setup();
+    const plan = await prepareUpdate(ctx, "sales", DOC.draft, { comment: "ZZ-TEST" }, { mode: "patch" });
+    expect(plan).toMatchObject({ basisVersion: `W/"${V0}"`, steps: [{ op: "patch" }] });
+    // Кто-то изменил документ между предпросмотром и подтверждением.
+    await executePlan(
+      ctx,
+      await prepareUpdate(ctx, "sales", DOC.draft, { comment: "другое" }, { mode: "patch" }),
+    );
+    await expect(executePlan(ctx, plan)).rejects.toMatchObject({
+      problem: { code: "version_mismatch", status: 412 },
+    });
+    expect(f.patches.filter((p) => p.ref === DOC.draft)).toHaveLength(1);
+  });
+
+  it("DELETE — только пометка на удаление; повтор — already_applied; проведённый — 409", async () => {
+    const { ctx, f, store } = setup();
+    await expect(prepareDelete(ctx, "sales", DOC.posted)).rejects.toMatchObject({
+      problem: { code: "document_posted" },
+    });
+    const plan = await prepareDelete(ctx, "sales", DOC.draft);
+    expect(plan.steps).toEqual([expect.objectContaining({ op: "mark-deleted", method: "PATCH" })]);
+    expect(await executePlan(ctx, plan)).toMatchObject({ outcome: "applied", deleted: true });
+    expect(f.patches.at(-1)).toMatchObject({ ref: DOC.draft, body: { DeletionMark: true } });
+    expect(store[SALES]!.some((r) => r.Ref_Key === DOC.draft)).toBe(true);
+    const again = await prepareDelete(ctx, "sales", DOC.draft);
+    expect(again.alreadyApplied).toBe(true);
+    expect(await executePlan(ctx, again)).toMatchObject({ outcome: "already_applied" });
+  });
+
+  it("действия: post черновика, повторный post — already_applied, restore снимает пометку", async () => {
+    const { ctx, store } = setup();
+    const post = await prepareAction(ctx, "sales", DOC.draft, "post");
+    expect(await executePlan(ctx, post)).toMatchObject({ outcome: "applied", posted: true });
+    expect((await prepareAction(ctx, "sales", DOC.draft, "post")).alreadyApplied).toBe(true);
+    await expect(prepareAction(ctx, "sales", DOC.deleted, "post")).rejects.toMatchObject({
+      problem: { code: "deletion_marked" },
+    });
+    await executePlan(ctx, await prepareAction(ctx, "sales", DOC.deleted, "restore"));
+    expect(store[SALES]!.find((r) => r.Ref_Key === DOC.deleted)!.DeletionMark).toBe(false);
+    await expect(prepareAction(ctx, "sales", DOC.draft, "explode")).rejects.toMatchObject({
+      problem: { code: "action_unknown", status: 404 },
+    });
+  });
+
+  it("зарплата: суммы в расчётной части не пишутся (422 calculated_by_1c), calculate — вне коннектора (onec-calc)", async () => {
+    const { ctx } = setup();
+    await expect(
+      prepareUpdate(
+        ctx,
+        "accruals",
+        DOC.accrual,
+        { tables: { Начисления: [{ Сотрудник_Key: id(5), Результат: 500000 }] } },
+        { mode: "patch" },
+      ),
+    ).rejects.toMatchObject({ problem: { code: "calculated_by_1c", status: 422 } });
+    await expect(prepareAction(ctx, "accruals", DOC.accrual, "calculate")).rejects.toMatchObject({
+      problem: { code: "external_action", status: 501 },
+    });
+  });
+
+  it("корректировка долга (DECISIONS #11): предпросмотр есть, выполнение — 403 write_disabled", async () => {
+    const { ctx, store } = setup();
+    const plan = await prepareCreate(ctx, "debt-adjustments", { counterparty: BUYER, comment: "ZZ-TEST" });
+    expect(plan.previewOnly).toBe(true);
+    expect(plan.notes.join(" ")).toMatch(/manual-entries/);
+    await expect(executePlan(ctx, plan)).rejects.toMatchObject({
+      problem: { code: "write_disabled", status: 403 },
+    });
+    expect(store.Document_КорректировкаДолга).toHaveLength(1);
+  });
+
+  it("405 для только-чтения с Allow; база только для чтения — предпросмотр есть, запись — database_read_only", async () => {
+    const { ctx } = setup();
+    await expect(prepareCreate(ctx, "vat-rates", { name: "12%" })).rejects.toMatchObject({
+      problem: { code: "method_not_allowed", status: 405, details: { allow: ["GET"] } },
+    });
+    await expect(prepareCreate(ctx, "entries", {})).rejects.toMatchObject({
+      problem: { code: "not_implemented" },
+    });
+    const ro = setup({ writable: false });
+    const plan = await prepareUpdate(ro.ctx, "sales", DOC.draft, { comment: "x" }, { mode: "patch" });
+    expect(plan.writable).toBe(false);
+    await expect(executePlan(ro.ctx, plan)).rejects.toMatchObject({ problemCode: "database_read_only" });
+  });
+});
+
+describe("problem+json", () => {
+  it("405 → RFC 9457 с расширениями: code, allow, allowedValues, retryable, traceId", async () => {
+    const { ctx } = setup();
+    const err = await prepareCreate(ctx, "vat-rates", {}).catch((e: unknown) => e);
+    expect(problemDetails(err, "trace-1")).toMatchObject({
+      type: expect.stringContaining("#method_not_allowed"),
+      status: 405,
+      code: "method_not_allowed",
+      title: "Метод не поддерживается",
+      allow: ["GET"],
+      allowedValues: ["GET"],
+      retryable: false,
+      traceId: "trace-1",
+    });
+    expect(
+      problemDetails(new ODataError({ kind: "unavailable", status: 503, message: "1С недоступна" })),
+    ).toMatchObject({
+      status: 503,
+      code: "onec_unavailable",
+      retryable: true,
+    });
+  });
+});
+
+describe("MCP-инструменты на функциях ядра", () => {
+  it("write.entity.mark_for_deletion помечает через ядро (PATCH DeletionMark), контракт ответа прежний", async () => {
+    const { f } = setup();
+    const res = await f.call("write.entity.mark_for_deletion", {
+      entitySet: SALES,
+      ref: DOC.draft,
+      mark: true,
+      confirm: true,
+    });
+    expect(res.structuredContent).toMatchObject({ updated: true, ref: DOC.draft, deletionMark: true });
+    expect(f.patches.at(-1)).toMatchObject({ set: SALES, ref: DOC.draft, body: { DeletionMark: true } });
+  });
+});

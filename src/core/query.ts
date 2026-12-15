@@ -1,0 +1,391 @@
+import { createHash } from "node:crypto";
+import { ProblemError } from "../errors.js";
+import { parseSort } from "../odata/arg-grammar.js";
+import { guidValue } from "../odata/guid.js";
+import { nameKey } from "../odata/name-match.js";
+import type { CallWarning } from "../tools/call-log.js";
+import { resourcePath } from "./registry/index.js";
+import type { FilterSpec, ResourceDef, SortSpec } from "./registry/types.js";
+
+/**
+ * Грамматика запросов списков ядра (план §4): канонические параметры ресурса из реестра, их синонимы (прод, русские,
+ * имена реквизитов 1С) — с предупреждением autocorrected; неизвестный или неприменимый к объекту параметр — 422
+ * unknown_filter (тихого расширения выборки нет); сортировка — whitelist; курсор — непрозрачный токен.
+ */
+
+export type RawQuery = Readonly<Record<string, unknown>>;
+
+export interface ParsedQuery {
+  /** Канонический фильтр → нормализованное значение (строкой). */
+  filters: Record<string, string>;
+  /** Отборы по реквизитам 1С по имени (только регистры: измерения по схеме). */
+  attributeFilters: Record<string, string>;
+  limit: number;
+  offset: number;
+  sort?: string;
+  fields: string[];
+  ids: string[];
+  warnings: CallWarning[];
+}
+
+export const DEFAULT_LIMIT = 50;
+export const MAX_LIMIT = 500;
+export const MAX_KEYS = 20;
+
+const SERVICE_PARAMS = new Set(["database", "format", "$format"]);
+
+/** Первый реквизит-кандидат, который есть у объекта (метаданных нет — первый по списку). */
+export const firstPresent = (candidates: readonly string[] | undefined, props: ReadonlySet<string>) =>
+  candidates?.find((c) => props.has(c)) ?? (props.size ? undefined : candidates?.[0]);
+
+function invalid(
+  param: string,
+  what: string,
+  hint?: string,
+  allowedValues?: readonly string[],
+): ProblemError {
+  return new ProblemError({
+    code: "invalid_value",
+    what,
+    ...(hint ? { hint } : {}),
+    param,
+    ...(allowedValues ? { allowedValues } : {}),
+    status: 422,
+  });
+}
+
+const asText = (param: string, value: unknown): string => {
+  if (Array.isArray(value)) {
+    const items = [...new Set(value.map((v) => String(v)))];
+    if (items.length > 1 && !["fields", "ids", "numbers"].includes(param))
+      throw new ProblemError({
+        code: "conflicting_params",
+        what: `Параметр «${param}» передан несколько раз с разными значениями.`,
+        hint: "Оставьте одно значение.",
+        param,
+        status: 422,
+      });
+    return items.join(",");
+  }
+  return value === undefined || value === null ? "" : String(value).trim();
+};
+
+const TRUE = /^(true|1|yes|да|on)$/i;
+const FALSE = /^(false|0|no|нет|off)$/i;
+
+function bool(param: string, v: string): boolean {
+  if (TRUE.test(v)) return true;
+  if (FALSE.test(v)) return false;
+  throw invalid(param, `«${param}»: ожидается true или false, получено «${v}».`, undefined, [
+    "true",
+    "false",
+  ]);
+}
+
+/** 1С-значения категории контрагента ↔ enum API (refilters.ts COUNTERPARTY_KINDS). */
+export const COUNTERPARTY_TYPES: Readonly<Record<string, string>> = {
+  "legal-entity": "ЮрЛицо",
+  "sole-proprietor": "ИП",
+  individual: "ФизЛицо",
+  "non-resident": "Нерезидент",
+  government: "Госорган",
+};
+
+/**
+ * Значение синонима → значение канонического параметра. includeDeleted=true → deleted=include; DeletionMark=true →
+ * deleted=only; postedOnly=false → posted=any; includeDismissed=true → status=all; 1С-категория → enum.
+ */
+function aliasValue(spec: FilterSpec, alias: string, value: string): string {
+  const a = nameKey(alias);
+  if (spec.name === "deleted" || spec.name === "folders") {
+    if (/^include/.test(a) || a === "withdeleted" || a === "showdeleted")
+      return bool(alias, value) ? "include" : "exclude";
+    if (a === "deletionmark" || a === "isfolder") return bool(alias, value) ? "only" : "exclude";
+  }
+  if (spec.name === "posted" && (a === "postedonly" || a === "onlyposted"))
+    return bool(alias, value) ? "true" : "any";
+  if (spec.name === "status" && a === "includedismissed") return bool(alias, value) ? "all" : "active";
+  return value;
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Проверка и нормализация значения по типу фильтра. */
+function normalize(spec: FilterSpec, value: string): string {
+  const p = spec.name;
+  if (spec.name === "counterpartyType") {
+    const byOnec = Object.entries(COUNTERPARTY_TYPES).find(([, v]) => nameKey(v) === nameKey(value));
+    if (byOnec) return byOnec[0];
+  }
+  switch (spec.type) {
+    case "date": {
+      const day = value.slice(0, 10);
+      if (!DATE_RE.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`)))
+        throw invalid(p, `«${p}»: дата в формате YYYY-MM-DD, получено «${value}».`);
+      return day;
+    }
+    case "number": {
+      const n = Number(value.replace(",", "."));
+      if (!value || !Number.isFinite(n)) throw invalid(p, `«${p}»: ожидается число, получено «${value}».`);
+      return String(n);
+    }
+    case "boolean":
+      return String(bool(p, value));
+    case "enum": {
+      const hit = spec.values?.find((x) => nameKey(x) === nameKey(value));
+      if (!hit && spec.values?.length && !spec.onec?.length)
+        throw invalid(
+          p,
+          `«${p}»: недопустимое значение «${value}».`,
+          `Допустимо: ${spec.values.join(", ")}.`,
+          spec.values,
+        );
+      return hit ?? value;
+    }
+    case "ref": {
+      // Организацию можно передать БИН/ИИН или названием (DECISIONS #7), контрагента — ещё и БИН/ИИН.
+      if (p === "organization") return value;
+      if (p === "counterparty" && /^\d{12}$/.test(value)) return value;
+      const guid = guidValue(value);
+      if (!guid)
+        throw invalid(
+          p,
+          `«${p}»: ожидается id (GUID)${p === "counterparty" ? " или БИН/ИИН" : ""}, получено «${value}».`,
+          spec.ref ? `Найти id: GET /v1/resolve?name=${spec.ref}, затем список ресурса с q=…` : undefined,
+        );
+      return guid;
+    }
+    case "guid-list": {
+      const items = value
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (items.length > MAX_KEYS) throw invalid(p, `«${p}»: не больше ${MAX_KEYS} значений за запрос.`);
+      const bad = items.filter((i) => !guidValue(i));
+      if (bad.length) throw invalid(p, `«${p}»: не GUID: ${bad.join(", ")}.`);
+      return items.map((i) => guidValue(i)!).join(",");
+    }
+    default:
+      return value;
+  }
+}
+
+/** Синоним → спецификация фильтра ресурса. */
+function filterIndex(r: ResourceDef): Map<string, { spec: FilterSpec; alias: boolean }> {
+  const index = new Map<string, { spec: FilterSpec; alias: boolean }>();
+  for (const spec of r.filters) index.set(nameKey(spec.name), { spec, alias: false });
+  for (const spec of r.filters)
+    for (const a of spec.aliases) if (!index.has(nameKey(a))) index.set(nameKey(a), { spec, alias: true });
+  return index;
+}
+
+const isRegister = (r: ResourceDef) =>
+  r.kind === "accumulation-register" || r.kind === "information-register" || r.kind === "accounting-entries";
+
+/**
+ * Разбор параметров списка. props — реквизиты объекта по $metadata (пусто — метаданных нет, проверка применимости
+ * пропускается). Ошибки — ProblemError 422 (unknown_filter, invalid_value, conflicting_params, cursor_mismatch).
+ */
+export function parseListQuery(
+  r: ResourceDef,
+  raw: RawQuery,
+  props: ReadonlySet<string> = new Set(),
+): ParsedQuery {
+  const index = filterIndex(r);
+  const filters: Record<string, string> = {};
+  const from: Record<string, string> = {};
+  const attributeFilters: Record<string, string> = {};
+  const warnings: CallWarning[] = [];
+  const unknown: string[] = [];
+  for (const [key, rawValue] of Object.entries(raw)) {
+    if (rawValue === undefined || SERVICE_PARAMS.has(key)) continue;
+    const hit = index.get(nameKey(key));
+    if (!hit) {
+      // Регистры: отбор по измерению/реквизиту именем 1С (план §2.3: «измерения по схеме»).
+      if (isRegister(r) && props.has(key)) {
+        attributeFilters[key] = asText(key, rawValue);
+        continue;
+      }
+      unknown.push(key);
+      continue;
+    }
+    const { spec } = hit;
+    const text = asText(spec.name, rawValue);
+    const value = normalize(spec, aliasValue(spec, key, text));
+    if (Object.hasOwn(filters, spec.name) && filters[spec.name] !== value)
+      throw new ProblemError({
+        code: "conflicting_params",
+        what: `Параметры «${key}» и «${from[spec.name]}» задают ${spec.name} по-разному.`,
+        hint: `Оставьте один: ${spec.name}.`,
+        param: key,
+        status: 422,
+      });
+    filters[spec.name] = value;
+    from[spec.name] = key;
+    if (key !== spec.name)
+      warnings.push({
+        code: "autocorrected",
+        param: key,
+        from: key,
+        to: spec.name,
+        detail: `Параметр «${key}» принят как «${spec.name}${value !== text ? `=${value}` : ""}».`,
+      });
+  }
+  const allowed = r.filters.map((f) => f.name);
+  if (unknown.length)
+    throw new ProblemError({
+      code: "unknown_filter",
+      what:
+        `Параметр${unknown.length > 1 ? "ы" : ""} ${unknown.map((k) => `«${k}»`).join(", ")} не поддерживается ` +
+        `для ${resourcePath(r)} — запрос не выполнен, чтобы отбор не пропал молча.`,
+      hint: `Допустимые параметры: ${allowed.join(", ")}. Схема — GET /v1/schema/${r.name}.`,
+      param: unknown[0]!,
+      allowedValues: allowed,
+      details: { useEndpoint: `/v1/schema/${r.name}` },
+      status: 422,
+    });
+  // Применимость: у фильтра по реквизиту 1С этого реквизита нет у объекта — тоже 422, а не пропуск (7,5 % на проде).
+  if (props.size)
+    for (const name of Object.keys(filters)) {
+      const spec = r.filters.find((f) => f.name === name)!;
+      if (spec.onec?.length && !firstPresent(spec.onec, props))
+        throw new ProblemError({
+          code: "unknown_filter",
+          what: `Фильтр «${name}» неприменим к ${resourcePath(r)}: в объекте 1С нет поля ${spec.onec.join(" / ")}.`,
+          hint: `Допустимые параметры: ${allowed.join(", ")}.`,
+          param: from[name] ?? name,
+          allowedValues: allowed,
+          details: { useEndpoint: `/v1/schema/${r.name}` },
+          status: 422,
+        });
+    }
+  if (filters.from && filters.to && filters.from > filters.to)
+    throw invalid("from", `Период задан наоборот: from=${filters.from} позже to=${filters.to}.`);
+  const limit = filters.limit ? Number(filters.limit) : DEFAULT_LIMIT;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT)
+    throw invalid("limit", `limit — целое от 1 до ${MAX_LIMIT}, получено ${filters.limit}.`);
+  const list = (v: string | undefined) =>
+    v
+      ? v
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+  const numbers = list(filters.numbers);
+  if (numbers.length > MAX_KEYS)
+    throw invalid("numbers", `numbers: не больше ${MAX_KEYS} номеров за запрос.`);
+  const offsetParam = filters.offset ? Number(filters.offset) : 0;
+  if (!Number.isInteger(offsetParam) || offsetParam < 0) throw invalid("offset", "offset — целое ≥ 0.");
+  if (filters.offset !== undefined)
+    warnings.push({
+      code: "deprecated_param",
+      param: "offset",
+      detail: "offset — устаревший способ продолжения: используйте page.nextCursor (cursor=…).",
+    });
+  const parsed: ParsedQuery = {
+    filters: Object.fromEntries(
+      Object.entries(filters).filter(
+        ([k]) => !["limit", "cursor", "offset", "sort", "fields", "ids"].includes(k),
+      ),
+    ),
+    attributeFilters,
+    limit,
+    offset: offsetParam,
+    ...(filters.sort ? { sort: filters.sort } : {}),
+    fields: list(filters.fields),
+    ids: list(filters.ids),
+    warnings,
+  };
+  if (filters.cursor) parsed.offset = decodeCursor(filters.cursor, queryHash(r, parsed));
+  return parsed;
+}
+
+/** Отпечаток запроса для курсора: фильтры, сортировка, поля (не limit и не позиция). */
+export function queryHash(
+  r: ResourceDef,
+  q: Pick<ParsedQuery, "filters" | "attributeFilters" | "sort" | "fields" | "ids">,
+) {
+  const canonical = JSON.stringify([
+    r.name,
+    Object.entries(q.filters).sort(),
+    Object.entries(q.attributeFilters).sort(),
+    q.sort ?? "",
+    [...q.fields].sort(),
+    [...q.ids].sort(),
+  ]);
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+}
+
+/**
+ * Курсор продолжения: «c1.» + base64url {o: позиция, h: отпечаток запроса}. Не подписан: подмена меняет только
+ * позицию в той же выборке (доступ к данным не расширяет). Другие фильтры с этим курсором — 422 cursor_mismatch.
+ */
+export function encodeCursor(offset: number, hash: string): string {
+  return "c1." + Buffer.from(JSON.stringify({ o: offset, h: hash })).toString("base64url");
+}
+
+export function decodeCursor(cursor: string, hash: string): number {
+  let data: { o?: unknown; h?: unknown } | undefined;
+  try {
+    data = cursor.startsWith("c1.")
+      ? JSON.parse(Buffer.from(cursor.slice(3), "base64url").toString("utf8"))
+      : undefined;
+  } catch {
+    data = undefined;
+  }
+  if (!data || !Number.isSafeInteger(data.o) || (data.o as number) < 0 || typeof data.h !== "string")
+    throw invalid(
+      "cursor",
+      "Курсор повреждён или от другой версии API.",
+      "Начните список заново без cursor.",
+    );
+  if (data.h !== hash)
+    throw new ProblemError({
+      code: "cursor_mismatch",
+      what: "Курсор выдан для другого запроса (фильтры, сортировка или поля отличаются).",
+      hint: "Передавайте cursor с теми же параметрами, что и в первом запросе, или начните заново.",
+      param: "cursor",
+      status: 422,
+    });
+  return data.o as number;
+}
+
+/** Сортировка ресурса → $orderby (whitelist, тай-брейк). Нет сортировок у ресурса — без $orderby. */
+export function orderBy(
+  r: ResourceDef,
+  sort: string | undefined,
+  props: ReadonlySet<string>,
+): { orderby: string | undefined; applied: string } {
+  const fields = sortFields(r.sorts, props);
+  if (!Object.keys(fields).length) {
+    if (sort)
+      throw new ProblemError({
+        code: "unknown_sort",
+        what: `Сортировка для ${resourcePath(r)} не поддерживается.`,
+        param: "sort",
+        allowedValues: [],
+        status: 422,
+      });
+    return { orderby: undefined, applied: "" };
+  }
+  const tie = props.size === 0 || props.has("Ref_Key") ? "Ref_Key" : "";
+  const fallback = (r.defaultSort ?? Object.keys(fields)[0]!)
+    .split(",")
+    .filter((s) => fields[s.replace(/^-/, "")])
+    .join(",");
+  const { orderby, applied } = parseSort(sort, fields, fallback || Object.keys(fields)[0]!, tie);
+  return { orderby: orderby.replace(/,$/, ""), applied: applied + (tie ? ",id" : "") };
+}
+
+/** Сортировки ресурса, у которых есть реквизит в объекте: имя → {поле 1С, синонимы}. */
+export function sortFields(
+  sorts: readonly SortSpec[],
+  props: ReadonlySet<string>,
+): Record<string, { field: string; aliases: readonly string[] }> {
+  const out: Record<string, { field: string; aliases: readonly string[] }> = {};
+  for (const s of sorts) {
+    const field = firstPresent(s.onec, props);
+    if (field) out[s.name] = { field, aliases: s.aliases };
+  }
+  return out;
+}

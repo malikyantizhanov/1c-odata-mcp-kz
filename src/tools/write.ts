@@ -74,6 +74,7 @@ import { findDocumentByNumber } from "./print.js";
 import { notWritableMessage } from "../write-status.js";
 import { docDate, kzNow } from "../odata/kz-time.js";
 import { documentPostedProblem } from "./problem.js";
+import { setDeletionMark } from "../core/engine.js";
 
 const COUNTERPARTY_TYPE = "StandardODATA.Catalog_Контрагенты";
 const ORGANIZATION_TYPE = "StandardODATA.Catalog_Организации";
@@ -1678,7 +1679,6 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const conn = ctx.db(database);
         ensurePublished(await conn.available(), entitySet);
         const guid = ref.replace(/[{}']/g, "");
-        const path = `${entitySet}(guid'${guid}')?$format=json`;
         if (!confirm) {
           return ok({
             dryRun: true,
@@ -1688,7 +1688,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             note: "Предпросмотр. Чтобы применить пометку, повторите с confirm=true.",
           });
         }
-        const updated = await conn.client.patch<ODataEntity>(path, { DeletionMark: mark });
+        // Общая функция ядра REST (DELETE /v1/… — та же пометка, физического удаления нет).
+        const updated = await setDeletionMark(conn, entitySet, guid, mark);
         return ok({
           updated: true,
           database: conn.cfg.name,

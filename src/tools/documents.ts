@@ -18,6 +18,7 @@ import { ODataError } from "../odata/errors.js";
 import { locateRef } from "../odata/locate-ref.js";
 import { parseSort } from "../odata/arg-grammar.js";
 import { noteCallWarning } from "./call-log.js";
+import { DOCUMENT_SORTS } from "../core/registry/common.js";
 
 function toSummary(r: ODataEntity, set: string): DocumentSummary {
   return {
@@ -221,14 +222,12 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             allowedValues: ["true", "false", "any"],
           });
         const postedWanted = postedOnly ? true : postedFlag;
-        // Сортировка — whitelist (§4 плана); тай-брейк по ссылке, страницы стабильны.
-        const sortFields: Record<string, { field: string; aliases: string[] }> = {
-          date: { field: DOC_FIELDS.date, aliases: ["дата"] },
-          number: { field: DOC_FIELDS.number, aliases: ["номер"] },
-          ...(props.size === 0 || props.has(DOC_FIELDS.amount)
-            ? { amount: { field: DOC_FIELDS.amount, aliases: ["сумма", "sum"] } }
-            : {}),
-        };
+        // Сортировка — whitelist реестра ядра (§4 плана, DOCUMENT_SORTS); тай-брейк по ссылке, страницы стабильны.
+        const sortFields = Object.fromEntries(
+          DOCUMENT_SORTS.filter(
+            (s) => s.name !== "amount" || props.size === 0 || props.has(DOC_FIELDS.amount),
+          ).map((s) => [s.name, { field: s.onec[0]!, aliases: s.aliases }]),
+        );
         const order = parseSort(sort, sortFields, "-date", DOC_FIELDS.ref);
         // $select — только шапка, которая нужна ответу и отбору на коннекторе: без него 1С отдаёт документ целиком с
         // табличными частями (таймауты > 30 с на проде). Метаданных нет — как раньше, без $select.

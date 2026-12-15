@@ -44,6 +44,11 @@ export interface Problem {
   steps?: readonly ProblemStep[];
   /** HTTP-статус будущего REST-ответа (§5 плана). */
   status?: number;
+  /**
+   * Расширения REST (problem+json, этап 2+): `allow` и `useEndpoint` у 405, `restSteps` и `alternative` у
+   * document_posted, `missing` у missing_fields, `candidates` у ambiguous_reference и т.п.
+   */
+  details?: Record<string, unknown>;
 }
 
 /** Ошибка входных данных со структурой Problem. Наследует InputError: прежние проверки instanceof работают. */

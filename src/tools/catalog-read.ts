@@ -10,6 +10,7 @@ import { fuzzyCandidates } from "../odata/fuzzy.js";
 import { OWNER_CATALOGS, ownerFieldOf, ownerFilter, sameOwner, type OwnerFilter } from "../odata/owner.js";
 import { and, buildQuery, cmp, contains, or, odataString } from "../odata/query.js";
 import { parseSort } from "../odata/arg-grammar.js";
+import { CATALOG_SORTS } from "../core/registry/common.js";
 import { databaseField, guard, ok } from "./_shared.js";
 
 /**
@@ -228,12 +229,13 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
               `У ${entitySet} нет владельца — отбор owner невозможен (есть владельцы у договоров, банковских счетов и контактных лиц).`,
             );
         }
-        // Сортировка — whitelist (§4 плана): name/code; тай-брейк по ссылке.
+        // Сортировка — whitelist реестра ядра (§4 плана, CATALOG_SORTS): name/code; тай-брейк по ссылке.
+        const sortSpec = (name: string) => CATALOG_SORTS.find((s) => s.name === name)!;
         const order = parseSort(
           sort,
           {
-            name: { field: fields.name, aliases: ["наименование", "Description"] },
-            ...(fields.code ? { code: { field: fields.code, aliases: ["код"] } } : {}),
+            name: { field: fields.name, aliases: [...sortSpec("name").aliases, ...sortSpec("name").onec] },
+            ...(fields.code ? { code: { field: fields.code, aliases: sortSpec("code").aliases } } : {}),
           },
           "name",
           fields.ref,

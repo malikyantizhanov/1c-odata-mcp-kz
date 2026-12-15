@@ -1,0 +1,844 @@
+import { randomUUID } from "node:crypto";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { Connection } from "../context.js";
+import { ProblemError } from "../errors.js";
+import { guidValue } from "../odata/guid.js";
+import { locateRef } from "../odata/locate-ref.js";
+import type { CallWarning } from "../tools/call-log.js";
+import {
+  getResourceItem,
+  listLines,
+  listResource,
+  methodNotAllowed,
+  requireResource,
+  resolveTarget,
+  type CoreContext,
+} from "../core/engine.js";
+import { apiIndex, describeResource, groupIndex, resolveName } from "../core/describe.js";
+import { problemDetails } from "../core/problem-details.js";
+import { callToolData, runReport, type ToolCaller } from "../core/reports.js";
+import { parseParams, type RawQuery } from "../core/query.js";
+import {
+  GROUPS,
+  getResource,
+  resolveResource,
+  resourceForEntitySet,
+  resourcePath,
+  subresourcesOf,
+  type GroupName,
+  type Method,
+  type ResourceDef,
+} from "../core/registry/index.js";
+import { buildOpenApi } from "./openapi.js";
+
+/**
+ * Маршрутизатор REST `/v1` (план §2–§5, §8, §10; этап 3 — только чтение). Не зависит от транспорта: его вызывают
+ * HTTP-режим (src/rest/http.ts, за той же аутентификацией, что /mcp) и MCP-шлюз onec.request (DECISIONS #2).
+ *
+ * Только GET: индекс, группы, схема, resolve, OpenAPI, списки и объекты ресурсов первой волны, подресурсы, отчёты,
+ * система. Мутирующие методы: у ресурсов «только чтение» (отчёты, регистры, проводки, план счетов) — 405 с Allow и
+ * подсказкой; у записываемых — 501 (запись через REST — этап 4, сейчас — MCP-инструменты с предпросмотром).
+ * Подтверждение записи POST /v1/operations/{id}/confirm — только токен бэкенда (DECISIONS #3), через шлюз — никогда.
+ */
+
+export interface RestContext {
+  /** Подключение к базе (X-OneC-Connection / database). Нет — только маршруты по реестру (индекс, схема, resolve). */
+  conn?: Connection | undefined;
+  /** Заголовок X-Organization (DECISIONS #7). */
+  organizationHeader?: string | undefined;
+  /** Вызов MCP-инструмента чтения (отчёты, проводки, движения, печать…). */
+  callTool?: ToolCaller | undefined;
+  /** Откуда запрос: HTTP (rag-buh) или MCP-шлюз агента (onec.request) — шлюзу confirm запрещён всегда. */
+  channel: "http" | "gateway";
+  /** Подтверждение записи: задан ли ODATA_REST_CONFIRM_TOKEN и совпал ли он в запросе (только HTTP). */
+  confirm?: { configured: boolean; authorized: boolean } | undefined;
+  traceId?: string | undefined;
+}
+
+export interface RestRequest {
+  method: string;
+  /** Путь с `/v1` (`/v1/documents/sales`) или без него. */
+  path: string;
+  query?: Record<string, unknown> | undefined;
+  body?: unknown;
+}
+
+export interface RestResponse {
+  status: number;
+  headers: Record<string, string>;
+  body?: unknown;
+  /** Двоичный ответ (PDF печатной формы, файл вложения). */
+  binary?: { data: Buffer; contentType: string; fileName?: string | undefined };
+}
+
+const JSON_TYPE = "application/json; charset=utf-8";
+const PROBLEM_TYPE = "application/problem+json; charset=utf-8";
+
+const ENTITY_KINDS = new Set([
+  "catalog",
+  "document",
+  "accumulation-register",
+  "information-register",
+  "chart-of-accounts",
+]);
+
+/** Обработать запрос: любой сбой — problem+json (RFC 9457) с кодом, статусом и traceId. */
+export async function dispatch(ctx: RestContext, req: RestRequest): Promise<RestResponse> {
+  const traceId = ctx.traceId ?? randomUUID();
+  try {
+    const res = await route({ ...ctx, traceId }, req);
+    return { ...res, headers: { "X-Trace-Id": traceId, ...res.headers } };
+  } catch (e) {
+    return problemResponse(e, traceId);
+  }
+}
+
+export function problemResponse(e: unknown, traceId: string): RestResponse {
+  const body = problemDetails(e, traceId);
+  const headers: Record<string, string> = { "Content-Type": PROBLEM_TYPE, "X-Trace-Id": traceId };
+  if (Array.isArray(body.allow)) headers.Allow = (body.allow as string[]).join(", ");
+  if (body.status === 503) headers["Retry-After"] = "30";
+  return { status: body.status, headers, body };
+}
+
+const ok = (body: unknown, headers: Record<string, string> = {}, status = 200): RestResponse => ({
+  status,
+  headers: { "Content-Type": JSON_TYPE, ...headers },
+  body,
+});
+
+function notAllowed(allow: string[], what: string, extra: Record<string, unknown> = {}): ProblemError {
+  return new ProblemError({
+    code: "method_not_allowed",
+    what,
+    allowedValues: allow,
+    details: { allow, ...extra },
+    status: 405,
+  });
+}
+
+const notFound = (what: string, extra: Record<string, unknown> = {}): ProblemError =>
+  new ProblemError({ code: "resource_unknown", what, status: 404, ...extra });
+
+function requireConn(ctx: RestContext): Connection {
+  if (!ctx.conn)
+    throw new ProblemError({
+      code: "malformed_request",
+      what: "Нужно подключение к базе 1С: заголовок X-OneC-Connection (HTTP) или параметр database (MCP).",
+      status: 400,
+    });
+  return ctx.conn;
+}
+
+function requireCaller(ctx: RestContext): ToolCaller {
+  if (!ctx.callTool)
+    throw new ProblemError({ code: "internal_error", what: "Инструменты чтения недоступны.", status: 500 });
+  return ctx.callTool;
+}
+
+const core = (ctx: RestContext): CoreContext => ({
+  conn: requireConn(ctx),
+  organizationHeader: ctx.organizationHeader,
+});
+
+/** Параметры запроса без пустых значений; повтор параметра — массив (грамматика ядра сама решит, ошибка ли это). */
+const queryOf = (req: RestRequest): RawQuery => req.query ?? {};
+
+function noParams(req: RestRequest, allowed: readonly string[] = []): void {
+  const extra = Object.keys(queryOf(req)).filter((k) => !allowed.includes(k));
+  if (extra.length)
+    throw new ProblemError({
+      code: "unknown_filter",
+      what: `Параметры ${extra.join(", ")} здесь не поддерживаются.`,
+      param: extra[0]!,
+      allowedValues: [...allowed],
+      status: 422,
+    });
+}
+
+function segmentsOf(path: string): string[] {
+  const clean = path.split("?")[0]!.replace(/\/+$/, "");
+  const rest = clean.replace(/^\/?v1(?=\/|$)/, "");
+  if (rest === clean && clean !== "" && !clean.startsWith("/v1") && clean.startsWith("/"))
+    throw notFound(`Путь ${path} вне API: все ресурсы — под /v1.`, { details: { useEndpoint: "/v1" } });
+  try {
+    return rest
+      .split("/")
+      .filter(Boolean)
+      .map((s) => decodeURIComponent(s));
+  } catch {
+    throw new ProblemError({
+      code: "malformed_request",
+      what: `Неверная кодировка пути ${path}.`,
+      status: 400,
+    });
+  }
+}
+
+async function route(ctx: RestContext, req: RestRequest): Promise<RestResponse> {
+  const method = req.method.toUpperCase();
+  const segs = segmentsOf(req.path);
+  const get = (handler: () => Promise<RestResponse> | RestResponse, allow = ["GET"]) => {
+    if (method !== "GET" && method !== "HEAD")
+      throw notAllowed(allow, `${method} не поддерживается для ${req.path}: только ${allow.join(", ")}.`);
+    return handler();
+  };
+
+  if (!segs.length) return get(() => ok(apiIndex()));
+  const [head, ...tail] = segs;
+  switch (head) {
+    case "openapi.json":
+      return get(() => ok(buildOpenApi()));
+    case "resolve":
+      return get(() => {
+        noParams(req, ["name"]);
+        const name = String(queryOf(req).name ?? "").trim();
+        if (!name)
+          throw new ProblemError({
+            code: "invalid_value",
+            what: "Нужен параметр name: имя 1С, русское название или алиас.",
+            param: "name",
+            status: 422,
+          });
+        return ok(resolveName(name));
+      });
+    case "schema":
+      return get(async () => {
+        noParams(req);
+        if (!tail.length)
+          throw notFound("Укажите ресурс: /v1/schema/{resource}.", { details: { useEndpoint: "/v1" } });
+        return ok(await describeResource(tail.join("/"), ctx.conn));
+      });
+    case "operations":
+      return operations(ctx, method, tail);
+    case "registers":
+      if (!tail.length)
+        return get(() =>
+          ok({
+            group: "registers",
+            groups: GROUPS.filter((g) => g.name.startsWith("registers/")).map((g) => ({
+              name: g.name,
+              title: g.title,
+              path: `/v1/${g.name}`,
+              hint: g.hint,
+            })),
+          }),
+        );
+      return groupRoute(ctx, req, method, `registers/${tail[0]}`, tail.slice(1));
+    default:
+      return groupRoute(ctx, req, method, head!, tail);
+  }
+}
+
+/** /v1/{group}[/{resource}[/…]] */
+async function groupRoute(
+  ctx: RestContext,
+  req: RestRequest,
+  method: string,
+  group: string,
+  rest: string[],
+): Promise<RestResponse> {
+  const g = GROUPS.find((x) => x.name === group);
+  if (!g) {
+    // /v1/sales, /v1/Document_РеализацияТоваровУслуг — подсказка канонического пути, а не голое 404.
+    const hit = resolveResource([group, ...rest].join("/"), { allowFuzzy: true }) ?? resolveResource(group);
+    throw notFound(`Группы «${group}» нет в API.`, {
+      hint: hit
+        ? `Ресурс — ${resourcePath(hit.resource)}.`
+        : "Группы — GET /v1, поиск — GET /v1/resolve?name=…",
+      param: "group",
+      allowedValues: GROUPS.map((x) => x.name),
+      ...(hit ? { suggestion: resourcePath(hit.resource) } : {}),
+      details: { useEndpoint: hit ? resourcePath(hit.resource) : "/v1/resolve" },
+    });
+  }
+  if (!rest.length) {
+    if (method !== "GET" && method !== "HEAD")
+      throw notAllowed(["GET"], `${method} к группе не применяется.`);
+    noParams(req);
+    return ok(await groupIndex(g.name, ctx.conn));
+  }
+  const { r, warnings } = resourceInGroup(g.name, rest[0]!, method);
+  const sub = rest.slice(1);
+  switch (r.kind) {
+    case "report":
+    case "system":
+      if (sub.length) throw notFound(`У ${resourcePath(r)} нет подресурсов.`);
+      if (method !== "GET" && method !== "HEAD")
+        throw notAllowed(
+          ["GET"],
+          `${resourcePath(r)} — ${r.kind === "report" ? "отчёт" : "системный ресурс"}: только GET.`,
+          r.kind === "report" ? { useEndpoint: "/v1/documents" } : {},
+        );
+      return reportResponse(ctx, r, req, warnings);
+    case "workflow":
+      if (sub.length) throw notFound(`У ${resourcePath(r)} нет подресурсов.`);
+      if (method !== "POST") throw notAllowed(["POST"], `${resourcePath(r)} — сценарий записи: только POST.`);
+      throw writeLater(r, "POST");
+    case "accounting-entries":
+      if (sub.length) throw notFound(`У ${resourcePath(r)} нет подресурсов.`);
+      if (method !== "GET" && method !== "HEAD") throw methodNotAllowed(r, writeMethod(method));
+      return entries(ctx, r, req, warnings);
+    default:
+      if (!ENTITY_KINDS.has(r.kind)) throw notFound(`${resourcePath(r)} не обслуживается REST.`);
+      return entityRoute(ctx, req, method, r, sub, warnings);
+  }
+}
+
+/** Ресурс в группе: каноническое имя; алиас (чтение — ещё и нечёткий) — с предупреждением; из другой группы — 404. */
+function resourceInGroup(
+  group: GroupName,
+  name: string,
+  method: string,
+): { r: ResourceDef; warnings: CallWarning[] } {
+  const direct = getResource(name);
+  if (direct?.group === group) return { r: direct, warnings: [] };
+  let hit: { r: ResourceDef; warnings: CallWarning[] } | undefined;
+  try {
+    hit = requireResource(name, { write: method !== "GET" && method !== "HEAD" });
+  } catch (e) {
+    if (!(e instanceof ProblemError)) throw e;
+    const p = e.problem;
+    throw new ProblemError({
+      ...p,
+      what: `В /v1/${group} нет ресурса «${name}».`,
+      hint: p.hint ?? `Ресурсы группы — GET /v1/${group}.`,
+    });
+  }
+  if (hit.r.group !== group)
+    throw notFound(`В /v1/${group} нет ресурса «${name}»: это ${resourcePath(hit.r)}.`, {
+      param: "resource",
+      suggestion: resourcePath(hit.r),
+      details: { useEndpoint: resourcePath(hit.r) },
+    });
+  return hit;
+}
+
+const HTTP_TO_METHOD: Record<string, Method> = {
+  POST: "create",
+  PUT: "replace",
+  PATCH: "patch",
+  DELETE: "delete",
+};
+const writeMethod = (method: string): Method => HTTP_TO_METHOD[method] ?? "create";
+
+/** Запись через REST — этап 4: 501 с инструментом, которым это делается сейчас. */
+function writeLater(r: ResourceDef, method: string): ProblemError {
+  const tool = r.tools?.find((t) => t.startsWith("write."));
+  return new ProblemError({
+    code: "not_implemented",
+    what: `${method} ${resourcePath(r)}: запись через REST /v1 включается на этапе 4 (предпросмотр → подтверждение бэкендом).`,
+    hint: "Сейчас запись — MCP-инструментами write.* с предпросмотром и согласием пользователя.",
+    useTool:
+      tool ??
+      (r.kind === "document"
+        ? method === "POST"
+          ? "write.document.create_document"
+          : "write.document.update_document"
+        : r.kind === "catalog"
+          ? "write.entity.update_entity"
+          : "write.operation.status"),
+    status: 501,
+  });
+}
+
+const ITEM_PARAMS = ["fields", "expand"] as const;
+
+async function entityRoute(
+  ctx: RestContext,
+  req: RestRequest,
+  method: string,
+  r: ResourceDef,
+  sub: string[],
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  const isGet = method === "GET" || method === "HEAD";
+  // Коллекция: GET — список; POST — создание (этап 4).
+  if (!sub.length) {
+    if (isGet) return list(ctx, r, req, warnings);
+    if (method === "POST" && r.methods.includes("create")) throw writeLater(r, method);
+    throw methodNotAllowed(r, writeMethod(method));
+  }
+  // Действие на коллекции: POST /actions/{name}.
+  if (sub[0] === "actions") {
+    const action = r.actions.find((a) => a.collection && a.name === sub[1]);
+    if (sub.length !== 2 || !action)
+      throw new ProblemError({
+        code: "action_unknown",
+        what: `У ${resourcePath(r)} нет действия на коллекции «${sub[1] ?? ""}».`,
+        allowedValues: r.actions.filter((a) => a.collection).map((a) => a.name),
+        status: 404,
+      });
+    if (method !== "POST") throw notAllowed(["POST"], "Действия вызываются методом POST.");
+    throw writeLater(r, "POST");
+  }
+  const id = sub[0]!;
+  if (sub.length === 1) {
+    if (isGet) {
+      noParams(req, ITEM_PARAMS);
+      const q = queryOf(req);
+      const res = await getResourceItem(core(ctx), r.name, id, {
+        fields: q.fields === undefined ? undefined : String(q.fields),
+        expand: q.expand === undefined ? undefined : String(q.expand),
+      });
+      return ok(
+        {
+          resource: res.resource,
+          path: res.path,
+          warnings: [...warnings, ...res.warnings],
+          data: res.data,
+        },
+        res.etag ? { ETag: res.etag } : {},
+      );
+    }
+    const m = writeMethod(method);
+    if (method !== "POST" && r.methods.includes(m)) throw writeLater(r, method);
+    throw methodNotAllowed(r, m);
+  }
+  const [, kind, ...more] = sub;
+  if (kind === "actions") {
+    const action = r.actions.find((a) => !a.collection && a.name === more[0]);
+    if (more.length !== 1 || !action)
+      throw new ProblemError({
+        code: "action_unknown",
+        what: `У ${resourcePath(r)} нет действия «${more[0] ?? ""}».`,
+        allowedValues: r.actions.filter((a) => !a.collection).map((a) => a.name),
+        status: 404,
+      });
+    if (method !== "POST") throw notAllowed(["POST"], "Действия вызываются методом POST.");
+    if (action.via.startsWith("external:"))
+      throw new ProblemError({
+        code: "external_action",
+        what: `«${action.title}» выполняется вне коннектора (${action.via.slice("external:".length)}): API не считает суммы зарплаты и налогов.`,
+        hint: "Расчёт нажимает onec-calc в rag-buh; после него перечитайте документ (GET).",
+        param: "action",
+        status: 501,
+      });
+    throw writeLater(r, "POST");
+  }
+  const subs = subresourcesOf(r);
+  if (!subs.includes(kind!))
+    throw notFound(`У ${resourcePath(r)} нет подресурса «${kind}».`, {
+      allowedValues: subs,
+      param: "subresource",
+    });
+  if (!isGet) {
+    if (kind === "lines" || kind === "attachments") throw writeLater(r, method); // правка строк и прикрепление файлов — этап 4
+    throw notAllowed(["GET"], `${resourcePath(r)}/{id}/${kind} — только чтение.`);
+  }
+  return subresource(ctx, req, r, id, kind!, more, warnings);
+}
+
+async function list(
+  ctx: RestContext,
+  r: ResourceDef,
+  req: RestRequest,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  const res = await listResource(core(ctx), r.name, queryOf(req));
+  return ok({
+    ...(res.totals ? { totals: res.totals } : {}),
+    page: res.page,
+    resource: res.resource,
+    path: res.path,
+    appliedFilters: res.appliedFilters,
+    sort: res.sort,
+    asOf: res.asOf,
+    warnings: [...warnings, ...res.warnings],
+    traceId: ctx.traceId,
+    data: res.data,
+  });
+}
+
+async function reportResponse(
+  ctx: RestContext,
+  r: ResourceDef,
+  req: RestRequest,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  const conn = requireConn(ctx);
+  const res = await runReport(
+    { conn, organizationHeader: ctx.organizationHeader, callTool: requireCaller(ctx) },
+    r.name,
+    queryOf(req),
+  );
+  return ok({
+    ...(res.totals ? { totals: res.totals } : {}),
+    ...(res.page ? { page: res.page } : {}),
+    resource: res.resource,
+    path: res.path,
+    title: res.title,
+    appliedFilters: res.appliedFilters,
+    asOf: res.asOf,
+    warnings: [...warnings, ...res.warnings],
+    source: res.source,
+    traceId: ctx.traceId,
+    data: res.data,
+  });
+}
+
+/** Ответ инструмента → конверт подресурса. */
+function toolEnvelope(
+  r: ResourceDef,
+  id: string,
+  sub: string,
+  tool: string,
+  data: unknown,
+  warnings: CallWarning[],
+  traceId: string | undefined,
+): RestResponse {
+  return ok({
+    resource: r.name,
+    path: `${resourcePath(r)}/${id}/${sub}`,
+    warnings,
+    source: { tool },
+    traceId,
+    data,
+  });
+}
+
+/** Печатные формы → MCP-инструмент печати (PDF отдаётся как application/pdf). */
+const PRINT: Readonly<
+  Record<string, Readonly<Record<string, { tool: string; args?: Record<string, unknown> }>>>
+> = {
+  "customer-invoices": { invoice: { tool: "read.document.print_invoice" } },
+  sales: {
+    "invoice-waybill": { tool: "read.document.print_sale", args: { form: "waybill" } },
+    "service-act": { tool: "read.document.print_sale", args: { form: "act" } },
+  },
+  "vat-invoices-issued": { "tax-invoice": { tool: "read.document.print_tax_invoice" } },
+  "reconciliation-acts": { reconciliation: { tool: "read.document.print_reconciliation" } },
+  "powers-of-attorney": { "power-of-attorney": { tool: "read.document.print_power_of_attorney" } },
+};
+
+/** Первый двоичный ресурс ответа инструмента (PDF, файл). */
+function binaryOf(result: CallToolResult, fallbackName: string): RestResponse["binary"] {
+  for (const item of result.content) {
+    if (item.type !== "resource") continue;
+    const res = item.resource as { uri?: string; mimeType?: string; blob?: string };
+    if (!res.blob) continue;
+    const name =
+      decodeURIComponent(
+        String(res.uri ?? "")
+          .split("/")
+          .pop() ?? "",
+      ) || fallbackName;
+    return {
+      data: Buffer.from(res.blob, "base64"),
+      contentType: res.mimeType ?? "application/octet-stream",
+      fileName: name,
+    };
+  }
+  return undefined;
+}
+
+async function subresource(
+  ctx: RestContext,
+  req: RestRequest,
+  r: ResourceDef,
+  rawId: string,
+  kind: string,
+  more: string[],
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  const c = core(ctx);
+  if (kind === "lines") {
+    if (more.length > 1) throw notFound("Строка табличной части по номеру — этап 4 (правка строк).");
+    const res = await listLines(c, r.name, rawId, more[0], queryOf(req));
+    return ok({ ...res, warnings: [...warnings, ...("warnings" in res ? res.warnings : [])] });
+  }
+  if (kind === "contact-info") {
+    if (more.length) throw notFound("У contact-info нет подресурсов.");
+    const res = await listResource(c, "contact-info", { ...queryOf(req), object: rawId });
+    return ok({
+      page: res.page,
+      resource: res.resource,
+      path: `${resourcePath(r)}/${rawId}/contact-info`,
+      appliedFilters: res.appliedFilters,
+      asOf: res.asOf,
+      warnings: [...warnings, ...res.warnings],
+      traceId: ctx.traceId,
+      data: res.data,
+    });
+  }
+  const t = await resolveTarget(c, r.name, "get");
+  const id = guidValue(rawId);
+  if (!id)
+    throw new ProblemError({
+      code: "invalid_value",
+      what: `id — GUID объекта, получено «${rawId}».`,
+      param: "id",
+      status: 422,
+    });
+  const callTool = requireCaller(ctx);
+  switch (kind) {
+    case "entries":
+    case "movements":
+    case "history": {
+      if (more.length) throw notFound(`У ${kind} нет подресурсов.`);
+      const tool =
+        kind === "entries"
+          ? "read.accounting.get_document_postings"
+          : kind === "movements"
+            ? "read.document.get_document_movements"
+            : "read.audit.get_document_history";
+      const allowed = kind === "movements" ? ["registers", "limit"] : [];
+      noParams(req, allowed);
+      const q = queryOf(req);
+      const args: Record<string, unknown> = { documentEntity: t.entitySet, documentRef: id };
+      if (kind === "movements" && q.registers !== undefined)
+        args.registers = String(q.registers)
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      if (kind === "movements" && q.limit !== undefined) args.limit = Number(q.limit);
+      const { data, warnings: w } = await callToolData(callTool, tool, args);
+      return toolEnvelope(r, id, kind, tool, data, [...warnings, ...t.warnings, ...w], ctx.traceId);
+    }
+    case "attachments": {
+      if (!more.length) {
+        noParams(req);
+        const tool = "read.files.list_attachments";
+        const { data, warnings: w } = await callToolData(callTool, tool, { entitySet: t.entitySet, ref: id });
+        return toolEnvelope(r, id, kind, tool, data, [...warnings, ...w], ctx.traceId);
+      }
+      if (more.length !== 1) throw notFound("Путь вложения: /attachments/{fileId}.");
+      noParams(req, ["filesCatalog"]);
+      let filesCatalog = queryOf(req).filesCatalog as string | undefined;
+      if (!filesCatalog) {
+        const listed = await callToolData(callTool, "read.files.list_attachments", {
+          entitySet: t.entitySet,
+          ref: id,
+        });
+        filesCatalog = String(listed.data.filesCatalog ?? "");
+      }
+      const { result } = await callToolData(callTool, "read.files.get_attachment", {
+        filesCatalog,
+        ref: more[0],
+      });
+      const binary = binaryOf(result, more[0]!);
+      if (!binary)
+        throw new ProblemError({ code: "object_not_found", what: "У файла нет содержимого.", status: 404 });
+      return { status: 200, headers: {}, binary };
+    }
+    case "print": {
+      const forms = PRINT[r.name] ?? {};
+      const form = more[0];
+      if (!form || more.length > 1 || !forms[form])
+        throw notFound(`Печатная форма «${form ?? ""}» у ${resourcePath(r)} не найдена.`, {
+          allowedValues: Object.keys(forms),
+          param: "form",
+        });
+      noParams(req);
+      const spec = forms[form]!;
+      const { result } = await callToolData(callTool, spec.tool, { ref: id, ...(spec.args ?? {}) });
+      const binary = binaryOf(result, `${r.name}-${form}.pdf`);
+      if (!binary)
+        throw new ProblemError({
+          code: "internal_error",
+          what: "Инструмент печати не вернул PDF.",
+          status: 502,
+        });
+      return { status: 200, headers: {}, binary };
+    }
+    default:
+      throw notFound(`Подресурс «${kind}» не поддерживается.`);
+  }
+}
+
+/**
+ * /v1/accounting/entries (план §2.4): по документу (`document`, обязателен, если нет account+from+to) — проводки
+ * регистратора; по счёту и периоду — карточка счёта. Неизвестный параметр — 422.
+ */
+async function entries(
+  ctx: RestContext,
+  r: ResourceDef,
+  req: RestRequest,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  const conn = requireConn(ctx);
+  const callTool = requireCaller(ctx);
+  const parsed = parseParams(r, queryOf(req));
+  const p = parsed.params;
+  const all = [...warnings, ...parsed.warnings];
+  const unsupported = ["sort", "fields", "offset", "cursor"].filter((k) => p[k] !== undefined);
+  if (unsupported.length)
+    throw new ProblemError({
+      code: "unknown_filter",
+      what: `Параметр ${unsupported.join(", ")} у проводок не поддерживается.`,
+      param: unsupported[0]!,
+      allowedValues: [
+        "document",
+        "documentType",
+        "account",
+        "from",
+        "to",
+        "organization",
+        "counterparty",
+        "limit",
+      ],
+      status: 422,
+    });
+  if (p.document) {
+    const id = guidValue(p.document)!;
+    let entitySet: string | undefined;
+    if (p.documentType) {
+      const target = await resolveTarget({ conn }, p.documentType, "get");
+      entitySet = target.entitySet;
+    } else entitySet = await locateRef(conn, id, "");
+    if (!entitySet || !entitySet.startsWith("Document_"))
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `Не удалось определить вид документа ${id} среди частых документов.`,
+        hint: "Передайте documentType (ресурс, напр. sales) или откройте /v1/documents/{resource}/{id}/entries.",
+        param: "documentType",
+        status: 422,
+      });
+    const tool = "read.accounting.get_document_postings";
+    const { data, warnings: w } = await callToolData(callTool, tool, {
+      documentEntity: entitySet,
+      documentRef: id,
+    });
+    const doc = resourceForEntitySet(entitySet);
+    // Отбор по счёту внутри проводок документа — на коннекторе, явно (в appliedFilters и filtered).
+    type Side = { accountCode?: string } | null | undefined;
+    const sideMatch = (side: Side, prefix: string | undefined) =>
+      !prefix || String(side?.accountCode ?? "").startsWith(prefix);
+    const postings = Array.isArray(data.postings)
+      ? (data.postings as Array<{ debit?: Side; credit?: Side; amount?: number }>)
+      : undefined;
+    const accountFilter = p.account || p.debitAccount || p.creditAccount;
+    const filtered =
+      accountFilter && postings
+        ? postings.filter(
+            (x) =>
+              (!p.account || sideMatch(x.debit, p.account) || sideMatch(x.credit, p.account)) &&
+              sideMatch(x.debit, p.debitAccount) &&
+              sideMatch(x.credit, p.creditAccount),
+          )
+        : undefined;
+    return ok({
+      resource: r.name,
+      path: resourcePath(r),
+      mode: "document",
+      appliedFilters: {
+        document: { id, ...(doc ? { type: resourcePath(doc).slice(4) } : {}), onecType: entitySet },
+        ...(p.account ? { account: p.account } : {}),
+        ...(p.debitAccount ? { debitAccount: p.debitAccount } : {}),
+        ...(p.creditAccount ? { creditAccount: p.creditAccount } : {}),
+      },
+      warnings: [...all, ...w],
+      source: { tool },
+      traceId: ctx.traceId,
+      data: filtered
+        ? {
+            ...data,
+            postings: filtered,
+            filtered: {
+              count: filtered.length,
+              amount: Math.round(filtered.reduce((s, x) => s + Math.round((x.amount ?? 0) * 100), 0)) / 100,
+              note: "Отбор по счёту применён к проводкам документа; итоги debitTotal/creditTotal — по всем проводкам.",
+            },
+          }
+        : data,
+    });
+  }
+  if (p.debitAccount || p.creditAccount)
+    throw new ProblemError({
+      code: "unknown_filter",
+      what: "debitAccount/creditAccount применяются только вместе с document (проводки документа).",
+      hint: "По счёту за период — account, from, to (карточка счёта: обе стороны).",
+      param: p.debitAccount ? "debitAccount" : "creditAccount",
+      allowedValues: ["document", "account", "from", "to", "organization", "counterparty", "limit"],
+      status: 422,
+    });
+  if (p.account && p.from && p.to) {
+    const tool = "read.accounting.get_account_card";
+    const org = p.organization ?? ctx.organizationHeader;
+    const { data, warnings: w } = await callToolData(callTool, tool, {
+      account: p.account,
+      from: p.from,
+      to: p.to,
+      ...(org ? { organization: org } : {}),
+      ...(p.counterparty ? { subconto: p.counterparty } : {}),
+      ...(p.limit ? { limit: Number(p.limit) } : {}),
+    });
+    return ok({
+      resource: r.name,
+      path: resourcePath(r),
+      mode: "account",
+      appliedFilters: {
+        ...p,
+        ...(org && !p.organization ? { organization: { value: org, source: "X-Organization" } } : {}),
+      },
+      warnings: [...all, ...w],
+      source: { tool },
+      traceId: ctx.traceId,
+      data,
+    });
+  }
+  throw new ProblemError({
+    code: "invalid_value",
+    what: "Проводки читаются по документу (document=id) или по счёту за период (account, from, to).",
+    hint: "Без отбора регистр бухгалтерии целиком не отдаётся. По документу удобнее /v1/documents/{resource}/{id}/entries.",
+    param: p.debitAccount || p.creditAccount ? "account" : "document",
+    allowedValues: ["document", "account"],
+    status: 422,
+  });
+}
+
+/**
+ * /v1/operations (план §7): чтение статуса и подтверждение — этап 4. Правило подтверждения действует уже сейчас:
+ * POST …/confirm — только с токеном бэкенда ODATA_REST_CONFIRM_TOKEN (заголовок X-Confirm-Token, сравнение в
+ * постоянное время); не задан — 403 confirm_disabled (запись идёт через MCP-инструменты); MCP-шлюз агента —
+ * 403 всегда.
+ */
+function operations(ctx: RestContext, method: string, rest: string[]): RestResponse {
+  const r = getResource("operations")!;
+  const [id, action, ...extra] = rest;
+  if (extra.length) throw notFound("Нет такого пути операций.");
+  if (action === "confirm") {
+    if (method !== "POST") throw notAllowed(["POST"], "Подтверждение — POST …/confirm без тела.");
+    if (ctx.channel === "gateway")
+      throw new ProblemError({
+        code: "forbidden_scope",
+        what: "Агент не может подтвердить запись: подтверждение — только бэкенд по нажатию пользователя (DECISIONS #3).",
+        hint: "Покажите пользователю карточку предпросмотра; подтверждает бэкенд rag-buh.",
+        status: 403,
+      });
+    if (!ctx.confirm?.configured)
+      throw new ProblemError({
+        code: "confirm_disabled",
+        what: "Подтверждение записи через REST выключено: ODATA_REST_CONFIRM_TOKEN не задан.",
+        hint: "Переходный режим: запись — MCP-инструментами write.* с предпросмотром и согласием.",
+        useTool: "write.operation.status",
+        status: 403,
+      });
+    if (!ctx.confirm.authorized)
+      throw new ProblemError({
+        code: "forbidden_scope",
+        what: "Подтверждение записи — только с токеном бэкенда (заголовок X-Confirm-Token).",
+        status: 403,
+      });
+    throw new ProblemError({
+      code: "not_implemented",
+      what: `Операции записи REST появятся на этапе 4: операции ${id ?? ""} нет.`,
+      useTool: "write.operation.status",
+      status: 501,
+    });
+  }
+  if (action === "cancel") {
+    if (method !== "POST") throw notAllowed(["POST"], "Отмена — POST …/cancel.");
+    throw writeLater(r, "POST");
+  }
+  if (action !== undefined)
+    throw notFound(`У операции нет действия «${action}».`, { allowedValues: ["confirm", "cancel"] });
+  if (method !== "GET" && method !== "HEAD") throw notAllowed(["GET"], "Операции читаются GET.");
+  throw new ProblemError({
+    code: "not_implemented",
+    what: "Журнал операций записи REST — этап 4.",
+    hint: "Статус записи MCP-инструментов — write.operation.status по operationId.",
+    useTool: "write.operation.status",
+    status: 501,
+  });
+}

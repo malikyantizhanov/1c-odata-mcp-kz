@@ -41,7 +41,8 @@ export type Method = "list" | "get" | "create" | "replace" | "patch" | "delete";
 export type Wave = 1 | 2;
 
 /** Тип значения поля или фильтра. */
-export type ValueType = "string" | "text" | "date" | "boolean" | "number" | "ref" | "enum" | "guid-list";
+export type ValueType =
+  "string" | "text" | "date" | "month" | "boolean" | "number" | "ref" | "enum" | "guid-list" | "list";
 
 /** Общее поле ответа (DECISIONS #5): английское имя ↔ реквизит 1С (первый найденный в $metadata). */
 export interface FieldSpec {
@@ -80,6 +81,14 @@ export interface FilterSpec {
   /** Значение по умолчанию (posted=any, deleted=exclude, folders=exclude). */
   default?: string;
   ref?: string;
+  /**
+   * Отчёты и системные ресурсы (обёртки над MCP-инструментами): имя аргумента инструмента, в который уходит
+   * параметр (`counterparty` → `counterpartyRef`). Значения enum — через `argValues` (`legal-entity` → `ЮрЛицо`).
+   */
+  arg?: string;
+  argValues?: Readonly<Record<string, string>>;
+  /** Обязательный параметр отчёта: без него — 422 до вызова 1С. */
+  required?: boolean;
   description: string;
 }
 
@@ -144,6 +153,13 @@ export interface ResourceDef {
   printForms?: readonly string[];
   /** MCP-инструменты, которые сейчас обслуживают ресурс (для отчётов и сценариев — источник данных). */
   tools?: readonly string[];
+  /**
+   * Отчёт листается через offset/nextOffset инструмента: REST принимает `limit` и `cursor` (page.nextCursor), а не
+   * offset (план §4: продолжение — курсором во всех списках).
+   */
+  paged?: boolean;
+  /** Подресурсы объекта, которые отдаёт REST (`GET /{id}/{sub}`): entries, movements, history, lines… */
+  subresources?: readonly string[];
   /**
    * Создание только предпросмотром (DECISIONS #11, корректировка долга): подтверждение отключено до диагностики
    * ошибок; альтернатива — `useInstead`.

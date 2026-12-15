@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import { DOC_FIELDS } from "../config/mapping.js";
 import { ODataError } from "../odata/errors.js";
-import { guidValue, sameRef } from "../odata/guid.js";
+import { EMPTY_GUID, guidValue, sameRef } from "../odata/guid.js";
+import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { locateRef } from "../odata/locate-ref.js";
 import { ownerFilter, sameOwner } from "../odata/owner.js";
 import { publicationHelp } from "../odata/publication.js";
@@ -17,6 +19,7 @@ import { onecFieldOf, SERVICE_WRITE, toApi, toOnec } from "./mapping.js";
 import { requestOrganization } from "./organization.js";
 import {
   COUNTERPARTY_TYPES,
+  decodeCursor,
   encodeCursor,
   firstPresent,
   orderBy,
@@ -72,7 +75,7 @@ const HTTP: Record<Method, string> = {
   delete: "DELETE",
 };
 
-interface Target {
+export interface Target {
   r: ResourceDef;
   path: string;
   entitySet: string;
@@ -182,6 +185,13 @@ async function target(ctx: CoreContext, name: string, method: Method | "action")
     warnings,
   };
 }
+
+/**
+ * Ресурс → опубликованный объект 1С для чтения (GET) или записи: 404 resource_unknown, 501 resource_planned /
+ * not_implemented, 405 method_not_allowed, 424 not_published — как у list/get.
+ */
+export const resolveTarget = (ctx: CoreContext, name: string, method: Method | "action"): Promise<Target> =>
+  target(ctx, name, method);
 
 const collectionProps = (em: EntityMeta | undefined): string[] =>
   (em?.properties ?? []).filter((p) => (p.type ?? "").startsWith("Collection(")).map((p) => p.name);
@@ -484,10 +494,21 @@ async function counterpartyByBin(ctx: CoreContext, bin: string): Promise<string>
   });
 }
 
+export interface ListTotals {
+  /** Документов во всём отборе (не на странице). */
+  count?: number;
+  /** Суммы по валютам документа по всему отбору. */
+  byCurrency?: Array<{ currency: { id: string; name?: string } | null; amount: number; count: number }>;
+  /** false — отбор больше потолка сканирования: итогов нет (выдуманных сумм не бывает). */
+  complete: boolean;
+}
+
 export interface ListResult {
   resource: string;
   path: string;
   entitySet: string;
+  /** Итоги по всему отбору — у документов (план §4: «итоги первыми»). */
+  totals?: ListTotals;
   page: { limit: number; hasMore: boolean; complete: boolean; nextCursor?: string };
   appliedFilters: Record<string, unknown>;
   sort: string;
@@ -528,6 +549,8 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     const maxRows = ctx.conn.behavior.maxRows;
     const scanLimit = built.client.length ? maxRows : q.limit;
     const rows: ODataEntity[] = [];
+    // Позиция каждой отданной строки в выборке 1С — чтобы продолжение после обрезки по размеру не теряло строк.
+    const positions: number[] = [];
     let consumed = 0;
     let hasMore = false;
     for (;;) {
@@ -546,30 +569,204 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
           hasMore = true;
           break;
         }
-        if (match) rows.push(row);
+        if (match) {
+          rows.push(row);
+          positions.push(consumed);
+        }
         consumed++;
       }
       if (hasMore || batch.length < top) break;
     }
     const hash = queryHash(t.r, q);
+    const extraWarnings: CallWarning[] = [];
+    let data = rows.map((row) => toApi(t.r, row, t.props));
+    // Размер ответа (ODATA_MAX_RESPONSE_CHARS): режем по символам JSON, остаток — продолжением, не молча.
+    const maxChars = ctx.conn.behavior.maxResponseChars ?? DEFAULT_MAX_RESPONSE_CHARS;
+    let next = q.offset + consumed;
+    let size = 2;
+    const fit = data.findIndex((item) => (size += JSON.stringify(item).length + 1) > maxChars);
+    if (fit >= 0) {
+      const keep = Math.max(1, fit);
+      if (keep < data.length) {
+        next = q.offset + positions[keep - 1]! + 1;
+        data = data.slice(0, keep);
+        hasMore = true;
+        extraWarnings.push({
+          code: "response_truncated",
+          detail: `Ответ ограничен ${maxChars} символами (ODATA_MAX_RESPONSE_CHARS): отдано ${keep} строк, остальное — по page.nextCursor.`,
+        });
+      }
+    }
+    const totals =
+      t.r.kind === "document" && q.totals
+        ? await documentTotals(ctx, t, built, !hasMore && q.offset === 0 ? rows : undefined)
+        : undefined;
+    if (totals && !totals.complete)
+      extraWarnings.push({
+        code: "totals_incomplete",
+        detail: `Итоги не посчитаны: в отборе больше ${TOTALS_SCAN_ROWS} документов. Сузьте период или фильтры.`,
+      });
+    await attachRefNames(ctx.conn, data);
     return {
       resource: t.r.name,
       path: t.path,
       entitySet: t.entitySet,
+      ...(totals ? { totals } : {}),
       page: {
         limit: q.limit,
         hasMore,
         complete: !hasMore,
-        ...(hasMore ? { nextCursor: encodeCursor(q.offset + consumed, hash) } : {}),
+        ...(hasMore ? { nextCursor: encodeCursor(next, hash) } : {}),
       },
       appliedFilters: built.applied,
       sort: order.applied,
       asOf: new Date().toISOString(),
-      warnings: [...t.warnings, ...q.warnings],
-      data: rows.map((row) => toApi(t.r, row, t.props)),
+      warnings: [...t.warnings, ...q.warnings, ...extraWarnings],
+      data,
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+/** Размер данных ответа списка по умолчанию (символов JSON), если ODATA_MAX_RESPONSE_CHARS не задан. */
+export const DEFAULT_MAX_RESPONSE_CHARS = 200_000;
+/** Потолок строк для итогов списка документов: больше — totals.complete=false без сумм. */
+export const TOTALS_SCAN_ROWS = 5_000;
+
+/**
+ * Итоги по всему отбору документов: число и суммы по валютам (в тиынах, без float-дрейфа). Страница уже вся в
+ * памяти (отбор уместился) — считаем по ней, без второго запроса; иначе — отдельный проход по 1С только с полями
+ * суммы и валюты (до TOTALS_SCAN_ROWS строк). Больше потолка — complete=false и ни одной выдуманной суммы.
+ */
+async function documentTotals(
+  ctx: CoreContext,
+  t: Target,
+  built: Built,
+  pageRows: ODataEntity[] | undefined,
+): Promise<ListTotals> {
+  const amountField = firstPresent(["СуммаДокумента", "СуммаОперации"], t.props);
+  const currencyField = firstPresent(["ВалютаДокумента_Key"], t.props);
+  let rows = pageRows;
+  if (!rows) {
+    const select = [
+      ...new Set(["Ref_Key", amountField, currencyField, ...built.select].filter((f): f is string => !!f)),
+    ].filter((f) => !t.props.size || t.props.has(f));
+    const scanned = await fetchAll(
+      ctx.conn.client,
+      t.entitySet,
+      { ...(built.filter ? { filter: built.filter } : {}), select },
+      Math.min(1000, TOTALS_SCAN_ROWS),
+      TOTALS_SCAN_ROWS + 1,
+    );
+    if (scanned.rows.length > TOTALS_SCAN_ROWS) return { complete: false };
+    rows = scanned.rows.filter((row) => built.client.every((fn) => fn(row)));
+  }
+  if (!amountField) return { count: rows.length, complete: true };
+  const byCurrency = new Map<string, { cents: number; count: number }>();
+  for (const row of rows) {
+    const cur = currencyField ? (guidValue(row[currencyField]) ?? "") : "";
+    const key = cur === EMPTY_GUID ? "" : cur;
+    const acc = byCurrency.get(key) ?? { cents: 0, count: 0 };
+    acc.cents += Math.round((Number(row[amountField]) || 0) * 100);
+    acc.count += 1;
+    byCurrency.set(key, acc);
+  }
+  const currencySet = publishedEntitySet(getResource("currencies")!, await ctx.conn.available());
+  const names = currencySet
+    ? await cachedNames(ctx.conn, currencySet, [...byCurrency.keys()].filter(Boolean)).catch(
+        () => new Map<string, string>(),
+      )
+    : new Map<string, string>();
+  return {
+    count: rows.length,
+    byCurrency: [...byCurrency.entries()]
+      .sort((a, b) => b[1].cents - a[1].cents)
+      .map(([id, v]) => ({
+        currency: id ? { id, ...(names.get(id) ? { name: names.get(id)! } : {}) } : null,
+        amount: Math.round(v.cents) / 100,
+        count: v.count,
+      })),
+    complete: true,
+  };
+}
+
+/** Кеш наименований по подключению: справочники меняются редко, повторные списки не ходят в 1С за именами. */
+const NAME_TTL_MS = 10 * 60_000;
+const nameCache = new WeakMap<Connection, Map<string, { name: string; at: number }>>();
+
+async function cachedNames(conn: Connection, entitySet: string, ids: string[]): Promise<Map<string, string>> {
+  const cache = nameCache.get(conn) ?? new Map<string, { name: string; at: number }>();
+  nameCache.set(conn, cache);
+  const now = Date.now();
+  const out = new Map<string, string>();
+  const missing: string[] = [];
+  for (const id of new Set(ids)) {
+    const hit = cache.get(`${entitySet}/${id}`);
+    if (hit && now - hit.at < NAME_TTL_MS) out.set(id, hit.name);
+    else missing.push(id);
+  }
+  if (missing.length) {
+    const { rows } = await fetchByKeys(conn.client, entitySet, missing, {
+      select: ["Ref_Key", "Description"],
+    });
+    for (const row of rows) {
+      const id = guidValue(row.Ref_Key);
+      if (!id) continue;
+      const name = String(row.Description ?? "");
+      out.set(id, name);
+      cache.set(`${entitySet}/${id}`, { name, at: now });
+    }
+    if (cache.size > 20_000) cache.clear();
+  }
+  return out;
+}
+
+/**
+ * Наименования ссылок общих полей (`{id, type}` → `{id, name, type}`, план §4): пачками по объекту 1С, с кешем.
+ * Сбой чтения имён ответ не ломает — ссылка остаётся без name.
+ */
+export async function attachRefNames(conn: Connection, items: Array<Record<string, unknown>>): Promise<void> {
+  const refs: Array<{ ref: Record<string, unknown>; set: string }> = [];
+  let available: ReadonlySet<string>;
+  try {
+    available = await conn.available();
+  } catch {
+    return;
+  }
+  for (const item of items)
+    for (const value of Object.values(item)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const ref = value as Record<string, unknown>;
+      if (typeof ref.id !== "string" || ref.name !== undefined) continue;
+      const onecType = typeof ref.onecType === "string" ? ref.onecType : undefined;
+      const target =
+        onecType ??
+        (typeof ref.type === "string"
+          ? (() => {
+              const r = getResource(ref.type.split("/").pop() ?? "");
+              return r ? publishedEntitySet(r, available) : undefined;
+            })()
+          : undefined);
+      if (target && available.has(target)) refs.push({ ref, set: target });
+    }
+  const bySet = new Map<string, string[]>();
+  for (const { ref, set } of refs) bySet.set(set, [...(bySet.get(set) ?? []), String(ref.id)]);
+  const names = new Map<string, Map<string, string>>();
+  for (const [set, ids] of bySet) {
+    try {
+      names.set(set, await cachedNames(conn, set, ids));
+    } catch {
+      // имена — удобство: без них ответ остаётся верным
+    }
+  }
+  for (const { ref, set } of refs) {
+    const name = names.get(set)?.get(String(ref.id));
+    if (name !== undefined) {
+      const { id, ...rest } = ref;
+      for (const k of Object.keys(ref)) delete ref[k];
+      Object.assign(ref, { id, name, ...rest });
+    }
+  }
 }
 
 export interface GetResult {
@@ -706,6 +903,7 @@ export async function getResourceItem(
     const rowId = String(guidValue(row.Ref_Key) ?? id);
     if (notExpanded.length && !fields.length)
       data.tableLinks = Object.fromEntries(notExpanded.map((c) => [c, `${t.path}/${rowId}/lines/${c}`]));
+    await attachRefNames(ctx.conn, [data]);
     const etag = entityTag(row);
     return {
       resource: t.r.name,
@@ -717,6 +915,89 @@ export async function getResourceItem(
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+export interface LinesResult {
+  resource: string;
+  path: string;
+  id: string;
+  table: string;
+  page: { limit: number; hasMore: boolean; complete: boolean; nextCursor?: string; total: number };
+  warnings: CallWarning[];
+  data: unknown[];
+}
+
+/**
+ * `GET /{id}/lines` — табличные части объекта (имена и пути); `GET /{id}/lines/{table}` — строки части постранично
+ * (limit до 500, по умолчанию EXPAND_ROWS; продолжение — cursor). Строки — реквизитами 1С как есть (DECISIONS #5).
+ */
+export async function listLines(
+  ctx: CoreContext,
+  name: string,
+  id: string,
+  table: string | undefined,
+  raw: RawQuery,
+): Promise<
+  LinesResult | { resource: string; path: string; id: string; tables: Array<Record<string, string>> }
+> {
+  const t = await target(ctx, name, "get");
+  const collections = collectionProps(t.em);
+  const guid = requireGuid(id);
+  if (!table)
+    return {
+      resource: t.r.name,
+      path: t.path,
+      id: guid,
+      tables: collections.map((c) => ({ name: c, path: `${t.path}/${guid}/lines/${c}` })),
+    };
+  if (t.props.size && !collections.includes(table))
+    throw new ProblemError({
+      code: "resource_unknown",
+      what: `У ${t.entitySet} нет табличной части «${table}».`,
+      param: "table",
+      allowedValues: collections,
+      status: 404,
+    });
+  const unknown = Object.keys(raw).filter((k) => !["limit", "cursor"].includes(k) && raw[k] !== undefined);
+  if (unknown.length)
+    throw new ProblemError({
+      code: "unknown_filter",
+      what: `Параметры ${unknown.join(", ")} не поддерживаются для строк табличной части.`,
+      param: unknown[0]!,
+      allowedValues: ["limit", "cursor"],
+      status: 422,
+    });
+  const limit = raw.limit === undefined ? EXPAND_ROWS : Number(raw.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500)
+    throw new ProblemError({
+      code: "invalid_value",
+      what: `limit — целое от 1 до 500, получено ${String(raw.limit)}.`,
+      param: "limit",
+      status: 422,
+    });
+  const hash = createHash("sha256")
+    .update(JSON.stringify([t.r.name, guid, table]))
+    .digest("hex")
+    .slice(0, 16);
+  const offset = typeof raw.cursor === "string" && raw.cursor ? decodeCursor(raw.cursor, hash) : 0;
+  const row = await readEntity(ctx, t, guid, t.props.size ? ["Ref_Key", table] : undefined);
+  const lines = Array.isArray(row[table]) ? (row[table] as unknown[]) : [];
+  const hasMore = offset + limit < lines.length;
+  return {
+    resource: t.r.name,
+    path: t.path,
+    id: guid,
+    table,
+    page: {
+      limit,
+      hasMore,
+      complete: !hasMore,
+      total: lines.length,
+      ...(hasMore ? { nextCursor: encodeCursor(offset + limit, hash) } : {}),
+    },
+    warnings: t.warnings,
+    data: lines.slice(offset, offset + limit),
+  };
 }
 
 // ─── Запись ────────────────────────────────────────────────────────────────────────────────────────────────────

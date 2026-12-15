@@ -67,6 +67,7 @@ import { registerQuickInvoiceTool } from "../tools/quick-invoice.js";
 import { registerQuickSaleTool } from "../tools/quick-sale.js";
 import { registerTaxInvoiceFromSaleTool } from "../tools/tax-invoice-from-sale.js";
 import { META_LIST, registerGatewayTools, registerKnownWriteTool } from "../tools/gateway.js";
+import { registerRestGatewayTools } from "../tools/rest-gateway.js";
 import { serverVersion as readVersion } from "../version.js";
 import { completePreview, readableResult } from "../tools/readable-result.js";
 import { unwrapRefs } from "../tools/readable-input.js";
@@ -523,6 +524,8 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
   registerTaxInvoiceFromSaleTool(server, ctx);
   registerServicesReceiptTool(server, ctx);
   registerPoaKittingTools(server, ctx);
+  // Шлюз REST /v1 (DECISIONS #2): onec.request / onec.schema — через общую обёртку (журнал, единый формат ошибки).
+  registerRestGatewayTools(server, ctx, (name, config, cb) => registerTool(name, config, cb));
   // Шлюз — последним и в обход обёртки (без префлайта базы): целевой вызов идёт через tools/call целиком.
   if (!opts.toolFilter || opts.toolFilter(META_LIST))
     registerGatewayTools(server, original, readVersion(), ctx.shared);

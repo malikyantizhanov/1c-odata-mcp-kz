@@ -166,6 +166,14 @@ export const PAGE_FILTERS: readonly FilterSpec[] = [
 /** Документы (план §2.2): общие фильтры. */
 export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
   ...PAGE_FILTERS,
+  filter(
+    "totals",
+    "boolean",
+    "special",
+    "Итоги по всему отбору: число документов и суммы по валютам (по умолчанию true; false — не считать)",
+    ["withTotals", "итоги"],
+    { default: "true" },
+  ),
   filter("from", "date", "special", "Дата с (YYYY-MM-DD, включительно)", [
     "dateFrom",
     "date_from",

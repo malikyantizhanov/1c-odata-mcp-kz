@@ -1,7 +1,7 @@
 {
   "name": "1c-odata-mcp",
   "version": "0.7.50",
-  "description": "MCP server for 1C Accounting for Kazakhstan over OData. 103 tools for reports, directories and documents. Read-only by default, with previews and explicit confirmation for writes.",
+  "description": "MCP server for 1C Accounting for Kazakhstan over OData. 105 tools for reports, directories and documents. Read-only by default, with previews and explicit confirmation for writes.",
   "type": "module",
   "bin": {
     "1c-odata-mcp": "dist/index.js",
@@ -41,6 +41,7 @@
     "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\"",
     "prepublishOnly": "npm run build && node --eval \"require('fs').rmSync('dist/scripts',{recursive:true,force:true})\"",
     "manifest": "npm run build && node dist/scripts/gen-manifest.js",
+    "openapi": "npm run build && node dist/scripts/gen-openapi.js",
     "release": "node scripts/release.mjs",
     "test:live": "npm run build && node --env-file=.env dist/scripts/live-write.js"
   },

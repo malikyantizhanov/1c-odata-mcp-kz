@@ -1,0 +1,218 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Duplex, PassThrough } from "node:stream";
+import type { Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Agent } from "undici";
+import type { Behavior } from "../src/config/env.js";
+import { buildHttpServer } from "../src/http.js";
+import { ConnectionPool } from "../src/http/pool.js";
+import { logger } from "../src/logger.js";
+import { restOptionsFrom, secretEquals } from "../src/rest/http.js";
+
+/**
+ * REST /v1 в общем HTTP-режиме: включается ODATA_REST_ENABLED, та же аутентификация (Bearer MCP_HTTP_TOKEN), тот же
+ * пул подключений (X-OneC-Connection), ошибки — problem+json, отчёты — через инструменты чтения в памяти процесса,
+ * confirm — только токеном бэкенда (X-Confirm-Token), секреты не попадают в лог.
+ */
+
+const TOKEN = "t".repeat(32);
+const CONFIRM = "c".repeat(40);
+
+const behavior: Behavior = {
+  timeoutMs: 5_000,
+  retries: 0,
+  pageSize: 100,
+  maxRows: 1_000,
+  analyticsMaxRows: 10_000,
+  readOnly: true,
+  writeOperationMarker: false,
+  writeJournalDir: join(tmpdir(), `1c-rest-journal-${process.pid}`),
+  printDir: join(tmpdir(), `1c-rest-print-${process.pid}`),
+  metadataCache: undefined,
+  safeNetwork: false,
+  printToDisk: false,
+};
+
+const SALES = "Document_РеализацияТоваровУслуг";
+const ROW = {
+  Ref_Key: "00000000-0000-4000-8000-000000000701",
+  Number: "00000000002",
+  Date: "2026-11-02T10:00:00",
+  Posted: true,
+  DeletionMark: false,
+  СуммаДокумента: 2000,
+};
+const prop = (name: string, type = "Edm.String") => `<Property Name="${name}" Type="${type}"/>`;
+const METADATA = `<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
+<edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
+<Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
+<EntityType Name="Catalog_Организации"><Key><PropertyRef Name="Ref_Key"/></Key>${prop("Ref_Key", "Edm.Guid")}${prop("Description")}</EntityType>
+<EntityType Name="${SALES}"><Key><PropertyRef Name="Ref_Key"/></Key>${prop("Ref_Key", "Edm.Guid")}${prop("Number")}${prop("Date", "Edm.DateTime")}${prop("Posted", "Edm.Boolean")}${prop("DeletionMark", "Edm.Boolean")}${prop("СуммаДокумента", "Edm.Decimal")}</EntityType>
+<EntityContainer Name="EnterpriseV8" m:IsDefaultEntityContainer="true">
+<EntitySet Name="Catalog_Организации" EntityType="StandardODATA.Catalog_Организации"/>
+<EntitySet Name="${SALES}" EntityType="StandardODATA.${SALES}"/>
+</EntityContainer>
+</Schema>
+</edmx:DataServices>
+</edmx:Edmx>`;
+
+const header = (c: Record<string, unknown>) => Buffer.from(JSON.stringify(c)).toString("base64url");
+const ALICE = {
+  id: "alice-rest",
+  baseUrl: "https://a.1cfresh.kz/a/ea/1/odata/standard.odata/",
+  username: "Алия",
+  password: "пароль-rest-секрет",
+  label: "ТОО Альфа",
+};
+
+const url = "http://rest.invalid";
+const pool = new ConnectionPool(behavior);
+const calls: Array<{ url: string; auth: string | null }> = [];
+
+function serverWith(rest?: { enabled: boolean; confirmToken?: string }) {
+  const server = buildHttpServer({ token: TOKEN, pool, ...(rest ? { rest } : {}) });
+  server.keepAliveTimeout = 0;
+  return new Agent({
+    connect(_options, ready) {
+      const request = new PassThrough();
+      const response = new PassThrough();
+      server.emit("connection", Duplex.from({ readable: request, writable: response }));
+      const client = Duplex.from({ readable: response, writable: request });
+      queueMicrotask(() => ready(null, client as Socket));
+    },
+  });
+}
+
+const enabled = serverWith({ enabled: true, confirmToken: CONFIRM });
+const noConfirm = serverWith({ enabled: true });
+const disabled = serverWith();
+afterAll(() => Promise.all([enabled, noConfirm, disabled].map((d) => d.destroy())));
+afterEach(() => vi.unstubAllGlobals());
+
+let dispatcher = enabled;
+beforeEach(() => {
+  dispatcher = enabled;
+  calls.length = 0;
+  const real = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    const u = String(input);
+    if (u.startsWith(url)) return real(input, { ...init, dispatcher } as RequestInit);
+    calls.push({ url: u, auth: new Headers(init?.headers).get("authorization") });
+    if (u.endsWith("$metadata")) return new Response(METADATA, { status: 200 });
+    const value = decodeURIComponent(u).includes(SALES) ? [ROW] : [];
+    return new Response(JSON.stringify({ value }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+});
+
+const AUTH = { Authorization: `Bearer ${TOKEN}` };
+const CONN = { ...AUTH, "X-OneC-Connection": header(ALICE) };
+
+describe("REST /v1 в общем HTTP-режиме", () => {
+  it("выключен по умолчанию: /v1 — 404, как любой неизвестный путь", async () => {
+    dispatcher = disabled;
+    const res = await fetch(`${url}/v1`, { headers: AUTH });
+    expect(res.status).toBe(404);
+  });
+
+  it("та же аутентификация, что /mcp: без ключа — 401 problem+json", async () => {
+    const res = await fetch(`${url}/v1/documents/sales`);
+    expect(res.status).toBe(401);
+    expect(res.headers.get("content-type")).toContain("application/problem+json");
+    expect(res.headers.get("www-authenticate")).toBe("Bearer");
+    expect(await res.json()).toMatchObject({ code: "unauthorized", status: 401 });
+    expect((await fetch(`${url}/v1`, { headers: { Authorization: "Bearer nope" } })).status).toBe(401);
+  });
+
+  it("индекс без подключения; данные без X-OneC-Connection — 400", async () => {
+    const index = await fetch(`${url}/v1`, { headers: AUTH });
+    expect(index.status).toBe(200);
+    expect(((await index.json()) as { version: string }).version).toBe("v1");
+    const noConn = await fetch(`${url}/v1/documents/sales`, { headers: AUTH });
+    expect(noConn.status).toBe(400);
+    expect(await noConn.json()).toMatchObject({ code: "malformed_request" });
+    const badConn = await fetch(`${url}/v1/documents/sales`, {
+      headers: { ...AUTH, "X-OneC-Connection": header({ ...ALICE, baseUrl: "http://a.kz/odata/" }) },
+    });
+    expect(badConn.status).toBe(400);
+  });
+
+  it("список документов по учётке из заголовка; секретов нет ни в ответе, ни в логе", async () => {
+    const info = vi.spyOn(logger, "info");
+    const res = await fetch(`${url}/v1/documents/sales?from=2026-11-01&to=2026-11-30`, {
+      headers: { ...CONN, "X-Confirm-Token": CONFIRM },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-trace-id")).toBeTruthy();
+    const text = await res.text();
+    const body = JSON.parse(text) as { data: Array<{ id: string }>; appliedFilters: Record<string, unknown> };
+    expect(body.data.map((d) => d.id)).toEqual([ROW.Ref_Key]);
+    expect(body.appliedFilters).toMatchObject({ from: "2026-11-01", to: "2026-11-30" });
+    const basic = `Basic ${Buffer.from(`${ALICE.username}:${ALICE.password}`).toString("base64")}`;
+    expect(calls.find((c) => decodeURIComponent(c.url).includes(SALES))?.auth).toBe(basic);
+    expect(text).not.toContain(ALICE.password);
+    await new Promise((r) => setTimeout(r, 10));
+    const logged = JSON.stringify(info.mock.calls);
+    expect(logged).toContain("rest request");
+    for (const secret of [TOKEN, CONFIRM, ALICE.password, header(ALICE)])
+      expect(logged).not.toContain(secret);
+    info.mockRestore();
+  });
+
+  it("неизвестный фильтр — 422 problem+json; отчёт не-GET — 405 с Allow", async () => {
+    const bad = await fetch(`${url}/v1/documents/sales?vatRate=16`, { headers: CONN });
+    expect(bad.status).toBe(422);
+    expect(bad.headers.get("content-type")).toContain("application/problem+json");
+    expect(await bad.json()).toMatchObject({ code: "unknown_filter", field: "vatRate" });
+    const post = await fetch(`${url}/v1/reports/debtors`, { method: "POST", headers: CONN, body: "{}" });
+    expect(post.status).toBe(405);
+    expect(post.headers.get("allow")).toBe("GET");
+  });
+
+  it("системный ресурс — через инструмент чтения того же процесса (in-memory MCP)", async () => {
+    const res = await fetch(`${url}/v1/system/databases`, { headers: CONN });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { source: { tool: string }; data: { databases: unknown[] } };
+    expect(body.source.tool).toBe("read.system.list_databases");
+    expect(body.data.databases).toEqual([{ name: "c_alice-rest", label: "ТОО Альфа", isDefault: true }]);
+  });
+
+  it("confirm: только X-Confirm-Token = ODATA_REST_CONFIRM_TOKEN; без токена в окружении — 403 confirm_disabled", async () => {
+    const path = `${url}/v1/operations/op-1/confirm`;
+    const wrong = await fetch(path, {
+      method: "POST",
+      headers: { ...AUTH, "X-Confirm-Token": "x".repeat(40) },
+    });
+    expect(wrong.status).toBe(403);
+    expect(await wrong.json()).toMatchObject({ code: "forbidden_scope" });
+    const right = await fetch(path, { method: "POST", headers: { ...AUTH, "X-Confirm-Token": CONFIRM } });
+    expect(right.status).toBe(501);
+    dispatcher = noConfirm;
+    const off = await fetch(path, { method: "POST", headers: { ...AUTH, "X-Confirm-Token": CONFIRM } });
+    expect(off.status).toBe(403);
+    expect(await off.json()).toMatchObject({ code: "confirm_disabled" });
+  });
+});
+
+describe("настройки REST", () => {
+  it("ODATA_REST_ENABLED и ODATA_REST_CONFIRM_TOKEN: длина и отличие от ключа /mcp", () => {
+    expect(restOptionsFrom({}, TOKEN)).toEqual({ enabled: false });
+    expect(restOptionsFrom({ ODATA_REST_ENABLED: "true" }, TOKEN)).toEqual({ enabled: true });
+    expect(restOptionsFrom({ ODATA_REST_ENABLED: "1", ODATA_REST_CONFIRM_TOKEN: CONFIRM }, TOKEN)).toEqual({
+      enabled: true,
+      confirmToken: CONFIRM,
+    });
+    expect(() => restOptionsFrom({ ODATA_REST_CONFIRM_TOKEN: "short" }, TOKEN)).toThrow(/24/);
+    expect(() => restOptionsFrom({ ODATA_REST_CONFIRM_TOKEN: TOKEN }, TOKEN)).toThrow(/MCP_HTTP_TOKEN/);
+  });
+
+  it("сравнение токенов — в постоянное время и только полное совпадение", () => {
+    expect(secretEquals(CONFIRM, CONFIRM)).toBe(true);
+    expect(secretEquals(CONFIRM.slice(1), CONFIRM)).toBe(false);
+    expect(secretEquals(undefined, CONFIRM)).toBe(false);
+  });
+});

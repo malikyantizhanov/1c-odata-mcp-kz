@@ -1,3 +1,4 @@
+import { ODataError } from "../odata/errors.js";
 import { problemOf } from "../tools/problem.js";
 
 /**
@@ -48,13 +49,34 @@ const TITLES: Readonly<Record<string, string>> = {
   onec_bad_response: "Некорректный ответ 1С",
   too_many_requests: "Слишком много запросов",
   internal_error: "Внутренняя ошибка",
+  unauthorized: "Нужна авторизация",
+  forbidden_scope: "Недостаточно прав",
+  confirm_disabled: "Подтверждение через REST выключено",
+  action_unknown: "Действие не найдено",
+  invalid_input: "Неверные параметры",
+  aggregate_overflow: "Слишком много данных для точного итога",
+  onec_error: "Ошибка 1С",
+  onec_forbidden: "1С отказала в доступе",
 };
 
 export const PROBLEM_TYPE_BASE = "https://github.com/evilbruce666/1c-odata-mcp/blob/main/docs/REST.md#";
 
+/**
+ * Статус REST по коду, а не сырой статус ответа 1С (план §5): сбой 1С — 502, недоступна — 503, не ответила — 504,
+ * лимит — 429. Детерминированный отказ 1С остаётся 422 onec_rejected.
+ */
+const REST_STATUS: Readonly<Record<string, number>> = {
+  onec_error: 502,
+  onec_bad_response: 502,
+  onec_unavailable: 503,
+  onec_timeout: 504,
+  too_many_requests: 429,
+};
+
 export function problemDetails(e: unknown, traceId?: string): ProblemDetails {
   const p = problemOf(e);
-  const status = p.status && p.status >= 400 ? p.status : 500;
+  const status = REST_STATUS[p.code] ?? (p.status && p.status >= 400 ? p.status : 500);
+  const retryable = (e as { retryable?: unknown } | undefined)?.retryable === true ? true : p.retryable;
   return {
     type: PROBLEM_TYPE_BASE + p.code,
     status,
@@ -66,8 +88,11 @@ export function problemDetails(e: unknown, traceId?: string): ProblemDetails {
     ...(p.suggestion !== undefined ? { suggestion: p.suggestion } : {}),
     ...(p.useTool ? { useTool: p.useTool } : {}),
     ...(p.details ?? {}),
+    ...(e instanceof ODataError
+      ? { onec: { ...(e.status ? { status: e.status } : {}), message: e.message } }
+      : {}),
     // Повтор того же запроса имеет смысл только при 429/502/503/504 на чтении (план §5).
-    retryable: p.retryable && [429, 502, 503, 504].includes(status),
+    retryable: retryable && [429, 502, 503, 504].includes(status),
     ...(traceId ? { traceId } : {}),
   };
 }

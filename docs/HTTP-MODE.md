@@ -27,6 +27,9 @@ docker run -d --name onec-connector -e MCP_HTTP_TOKEN=<случайная стр
 | `ODATA_RETRIES` | `1` | Повторы запросов к 1С при сбоях |
 | `ODATA_WRITE_JOURNAL_DIR`, `ODATA_CACHE_DIR` | `/data/…` | Журнал записи и кеш `$metadata` — на томе `/data` |
 | `MCP_LOG_STDERR` | `1` | Логи в stderr (`docker logs`), а не в файл, как под stdio-клиентом |
+| `ODATA_REST_ENABLED` | `false` | `true` — поднять REST `/v1` (только чтение, этап 3) в этом же процессе за тем же ключом `MCP_HTTP_TOKEN`; выключен — `/v1` отдаёт 404. Подробно — [REST.md](REST.md) |
+| `ODATA_REST_CONFIRM_TOKEN` | — | Токен бэкенда для `POST /v1/operations/{id}/confirm` (заголовок `X-Confirm-Token`, ≥ 24 символов, не равен `MCP_HTTP_TOKEN`); не задан — confirm через REST `403` |
+| `ODATA_MAX_RESPONSE_CHARS` | `200000` | Потолок данных одного ответа списка REST (символов JSON): остаток — продолжением `nextCursor` |
 
 Остальные `ODATA_*` (таймаут, размер страницы, лимиты строк) — как в `.env.example`. Переменные баз
 (`ODATA_BASE_URL`, `ODATA_DB_*`, `ODATA_CONFIG`) в этом режиме не читаются.
@@ -48,6 +51,10 @@ docker run -d --name onec-connector -e MCP_HTTP_TOKEN=<случайная стр
 пишущие инструменты, как и в обычном режиме, сначала дают предпросмотр, а пишут при `confirm=true` с `operationId`.
 
 `GET /healthz` — `{ "ok": true, "version": "…" }` без авторизации.
+
+`GET /v1/…` (при `ODATA_REST_ENABLED=true`) — нормализованный REST: те же `Authorization` и `X-OneC-Connection`,
+плюс `X-Organization` (организация по умолчанию). Ошибки — `application/problem+json`. Контракт — `GET /v1/openapi.json`
+и [openapi.json](openapi.json), описание — [REST.md](REST.md).
 
 ## Чем отличается от обычного режима
 

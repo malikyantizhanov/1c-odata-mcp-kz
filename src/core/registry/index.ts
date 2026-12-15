@@ -161,6 +161,27 @@ export function resourceForEntitySet(entitySet: string): ResourceDef | undefined
 export const publishedEntitySet = (r: ResourceDef, available: ReadonlySet<string>): string | undefined =>
   r.onecNames.find((n) => available.has(n));
 
+/**
+ * Подресурсы объекта `GET /{id}/{sub}` (план §2.2): табличные части постранично (lines), проводки, движения, история,
+ * вложения, печатные формы (если есть) у документов; табличные части и вложения у справочников; плюс свои у ресурса
+ * (contact-info контрагента).
+ */
+export function subresourcesOf(r: ResourceDef): string[] {
+  const own = [...(r.subresources ?? [])];
+  if (r.kind === "document")
+    return [
+      "lines",
+      "entries",
+      "movements",
+      "history",
+      "attachments",
+      ...(r.printForms ? ["print"] : []),
+      ...own,
+    ];
+  if (r.kind === "catalog") return ["lines", "attachments", ...own];
+  return own;
+}
+
 export type Availability = "published" | "not_published" | "planned" | "service";
 
 /**

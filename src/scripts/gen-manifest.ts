@@ -5,7 +5,9 @@
  * фиктивным подключением в режиме только-чтения, tools/list к 1С не обращается.
  * Запуск: npm run manifest (после него — npm test: тест согласованности сверит тексты).
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -14,7 +16,11 @@ async function main(): Promise<void> {
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined && !k.startsWith("ODATA_")) env[k] = v;
   }
+  // Файл баз разработчика (~/.1c-odata/databases.json) не читаем: HOME — пустой временный каталог.
+  const home = mkdtempSync(join(tmpdir(), "1c-manifest-home-"));
   Object.assign(env, {
+    HOME: home,
+    USERPROFILE: home,
     ODATA_BASE_URL: "https://example.com/odata/standard.odata/",
     ODATA_USERNAME: "user",
     ODATA_PASSWORD: "pass",
@@ -25,6 +31,7 @@ async function main(): Promise<void> {
   await client.connect(new StdioClientTransport({ command: "node", args: ["dist/index.js"], env }));
   const { tools } = await client.listTools();
   await client.close();
+  rmSync(home, { recursive: true, force: true });
 
   const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
   const manifest = JSON.parse(readFileSync("manifest.json", "utf8")) as Record<string, unknown>;

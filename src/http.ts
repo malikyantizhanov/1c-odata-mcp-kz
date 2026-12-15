@@ -15,6 +15,8 @@ import { KZ_WRITE_TOOLS } from "./tools/write-kz.js";
 import { ConnectionPool, parseConnectionHeader } from "./http/pool.js";
 import { logger } from "./logger.js";
 import { serverVersion } from "./version.js";
+import { PROBLEM_TYPE_BASE } from "./core/problem-details.js";
+import { handleRest, restOptionsFrom, type RestOptions } from "./rest/http.js";
 
 /**
  * Общий HTTP-режим: один коннектор на много пользователей. Учётка базы приходит с каждым запросом в заголовке
@@ -27,6 +29,8 @@ import { serverVersion } from "./version.js";
  * read.document.print_* и вложения read.files.* разрешены: PDF и файлы отдаются ресурсом MCP, на диск коннектора
  * при printToDisk=false ничего не пишется. Пишущие инструменты — только из белого списка
  * ODATA_HTTP_WRITE_TOOLS (пусто — ни одного); write.operation.status — вместе с ними, для сверки после сбоя.
+ *
+ * REST /v1 (ODATA_REST_ENABLED=true, src/rest): тот же ключ, пул и X-OneC-Connection; этап 3 — только чтение.
  */
 const knownWrites: ReadonlySet<string> = new Set(KZ_WRITE_TOOLS);
 
@@ -72,9 +76,11 @@ export interface HttpServerOptions {
   pool: ConnectionPool;
   /** пишущие инструменты общего режима (по умолчанию — ни одного) */
   writeTools?: ReadonlySet<string>;
+  /** REST /v1 (ODATA_REST_ENABLED): по умолчанию выключен — /v1 отдаёт 404, как любой неизвестный путь. */
+  rest?: RestOptions;
 }
 
-/** HTTP-сервер коннектора (без listen): /healthz и POST /mcp. */
+/** HTTP-сервер коннектора (без listen): /healthz, POST /mcp и — если включён — REST /v1 (только чтение). */
 export function buildHttpServer(opts: HttpServerOptions): Server & { inflight: () => number } {
   const ver = serverVersion();
   const writes = new Set([...(opts.writeTools ?? [])].filter((name) => knownWrites.has(name)));
@@ -83,9 +89,30 @@ export function buildHttpServer(opts: HttpServerOptions): Server & { inflight: (
     const started = Date.now();
     const path = (req.url ?? "/").split("?")[0];
     if (path === "/healthz") return json(res, 200, { ok: true, version: ver });
-    if (path !== "/mcp") return json(res, 404, { error: "not found" });
+    const rest = opts.rest?.enabled && (path === "/v1" || path?.startsWith("/v1/"));
+    if (path !== "/mcp" && !rest) return json(res, 404, { error: "not found" });
     if (!tokenMatches(req.headers.authorization, opts.token))
-      return json(res, 401, { error: "unauthorized" });
+      return rest
+        ? json(
+            res,
+            401,
+            {
+              type: `${PROBLEM_TYPE_BASE}unauthorized`,
+              status: 401,
+              code: "unauthorized",
+              title: "Нужна авторизация",
+              detail: "Нужен заголовок Authorization: Bearer <MCP_HTTP_TOKEN> — тот же ключ, что у /mcp.",
+              retryable: false,
+            },
+            { "Content-Type": "application/problem+json; charset=utf-8", "WWW-Authenticate": "Bearer" },
+          )
+        : json(res, 401, { error: "unauthorized" });
+    if (rest) {
+      inflight += 1;
+      res.on("close", () => (inflight -= 1));
+      void handleRest(req, res, { pool: opts.pool, rest: opts.rest! });
+      return;
+    }
     // без сессий: потока сервер → клиент (GET) и закрытия сессии (DELETE) нет
     if (req.method !== "POST") return json(res, 405, { error: "method not allowed" }, { Allow: "POST" });
 
@@ -144,11 +171,18 @@ async function main(): Promise<void> {
   const { behavior } = parseBehavior(process.env);
   const pool = new ConnectionPool(behavior);
   const writeTools = writeToolsFrom(process.env);
-  const server = buildHttpServer({ token, pool, writeTools });
+  const rest = restOptionsFrom(process.env, token);
+  const server = buildHttpServer({ token, pool, writeTools, rest });
   const port = Number(process.env.PORT ?? 8080);
   server.listen(port, "0.0.0.0", () =>
     logger.info(
-      { port, readOnly: behavior.readOnly, writeTools: [...writeTools] },
+      {
+        port,
+        readOnly: behavior.readOnly,
+        writeTools: [...writeTools],
+        rest: rest.enabled,
+        restConfirm: rest.confirmToken ? "configured" : "off",
+      },
       "1c-odata-mcp запущен (общий HTTP-режим)",
     ),
   );

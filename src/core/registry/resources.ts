@@ -274,6 +274,7 @@ const CATALOGS: ResourceDef[] = [
       "read.counterparty.get_counterparty",
       "write.counterparty.create_counterparty",
     ],
+    subresources: ["contact-info"],
   }),
   catalog("contracts", "Catalog_ДоговорыКонтрагентов", "Договоры контрагентов", {
     methods: ALL,
@@ -829,6 +830,13 @@ const ACCOUNTING: ResourceDef[] = [
           "Документ-регистратор: id (обязателен, если нет account и периода)",
           ["documentRef", "recorder", "регистратор"],
         ),
+        specialFilter(
+          "documentType",
+          "string",
+          "special",
+          "Вид документа: ресурс API (sales) или имя 1С — если документ не из частых",
+          ["documentEntity", "entitySet"],
+        ),
         specialFilter("account", "string", "special", "Счёт (код или префикс) в Дт или Кт", [
           "счет",
           "accountCode",
@@ -862,59 +870,361 @@ const ACCOUNTING: ResourceDef[] = [
 ];
 
 // ─── /v1/reports (только GET) ───────────────────────────────────────────────────────────────────────────────────
+/**
+ * Параметр отчёта: каноническое имя REST, тип, аргумент MCP-инструмента, который считает отчёт (`arg`), синонимы.
+ * Неизвестный параметр — 422 unknown_filter, как у списков (план §4): тихого пропуска нет и здесь.
+ */
+const param = (
+  name: string,
+  type: FilterSpec["type"],
+  arg: string | undefined,
+  description: string,
+  aliases: readonly string[] = [],
+  extra: Partial<FilterSpec> = {},
+): FilterSpec => ({
+  name,
+  type,
+  op: "special",
+  description,
+  aliases,
+  ...(arg ? { arg } : {}),
+  ...extra,
+});
+const RP = {
+  organization: param(
+    "organization",
+    "string",
+    "organization",
+    "Организация: название, БИН/ИИН или id (по умолчанию — заголовок X-Organization)",
+    ["организация", "organizationRef", "org", "company"],
+  ),
+  from: (required = true, description = "Период с (YYYY-MM-DD, включительно)") =>
+    param("from", "date", "from", description, ["dateFrom", "startDate", "periodStart", "с"], {
+      ...(required ? { required } : {}),
+    }),
+  to: (required = true, description = "Период по (YYYY-MM-DD, включительно)") =>
+    param("to", "date", "to", description, ["dateTo", "endDate", "periodEnd", "по"], {
+      ...(required ? { required } : {}),
+    }),
+  asOf: param("asOf", "date", "asOf", "На конец даты (YYYY-MM-DD); без параметра — текущее", [
+    "onDate",
+    "balanceDate",
+    "на",
+    "дата",
+  ]),
+  limit: (description = "Сколько строк вернуть") =>
+    param("limit", "number", "limit", description, ["per_page", "perPage", "top", "pageSize"]),
+  cursor: param("cursor", "string", undefined, "Продолжение из page.nextCursor", ["nextCursor", "pageToken"]),
+  counterparty: (required = false) =>
+    param(
+      "counterparty",
+      "ref",
+      required ? "ref" : "counterpartyRef",
+      "Контрагент: id",
+      ["counterpartyRef", "контрагент", "Контрагент_Key", "ref"],
+      { ref: "counterparties", ...(required ? { required } : {}) },
+    ),
+  counterpartyType: param(
+    "counterpartyType",
+    "enum",
+    "counterpartyKind",
+    "Категория контрагента",
+    ["counterpartyKind", "видконтрагента"],
+    {
+      values: ["legal-entity", "sole-proprietor", "individual", "non-resident", "government"],
+      argValues: {
+        "legal-entity": "ЮрЛицо",
+        "sole-proprietor": "ИП",
+        individual: "ФизЛицо",
+        "non-resident": "Нерезидент",
+        government: "Госорган",
+      },
+    },
+  ),
+  contract: param("contract", "ref", "contractRef", "Договор контрагента: id", ["contractRef", "договор"], {
+    ref: "contracts",
+  }),
+  groupBy: (values: readonly string[], fallback: string) =>
+    param(
+      "groupBy",
+      "enum",
+      "groupBy",
+      `Разбивка: ${values.join(" | ")} (по умолчанию ${fallback})`,
+      ["group_by", "разбивка"],
+      { values, default: fallback },
+    ),
+} as const;
+
 const report = (name: string, title: string, tools: readonly string[], opts: Opts = {}) =>
   wrapped("report", "reports", name, title, tools, opts);
 const REPORTS: ResourceDef[] = [
   report("trial-balance", "Оборотно-сальдовая ведомость", ["read.accounting.get_account_turnover"], {
     prod: { read: 49, write: 0 },
+    paged: true,
+    filters: [
+      param(
+        "account",
+        "string",
+        "account",
+        "Код счёта или префикс субсчетов («1210», «31»)",
+        ["accountCode", "счет", "счёт", "codePrefix"],
+        { required: true },
+      ),
+      RP.from(),
+      RP.to(),
+      RP.organization,
+      param("byAnalytics", "boolean", "byAnalytics", "Разбивка по аналитике (субконто 1–2)", [
+        "analytics",
+        "поаналитике",
+      ]),
+      param("currency", "string", "currency", "Только строки в этой валюте (840 или USD)", ["валюта"]),
+      RP.limit("Строк аналитики на страницу при byAnalytics=true"),
+      RP.cursor,
+    ],
   }),
-  report("account-card", "Карточка счёта", ["read.accounting.get_account_card"]),
+  report("account-card", "Карточка счёта", ["read.accounting.get_account_card"], {
+    filters: [
+      param(
+        "account",
+        "string",
+        "account",
+        "Код счёта или префикс («1030»)",
+        ["accountCode", "счет", "счёт"],
+        {
+          required: true,
+        },
+      ),
+      RP.from(),
+      RP.to(),
+      param("subconto", "ref", "subconto", "Значение субконто (контрагент, сотрудник…): id", [
+        "counterparty",
+        "субконто",
+      ]),
+      RP.organization,
+      RP.limit("Сколько последних документов вернуть"),
+    ],
+  }),
   report(
     "debtors",
     "Дебиторы (1210; авансы 3510 — отдельным блоком, без взаимозачёта)",
     ["read.analytics.get_debtors"],
     {
       prod: { read: 1, write: 0 },
+      paged: true,
+      filters: [
+        RP.asOf,
+        RP.organization,
+        param(
+          "includeAdvances",
+          "boolean",
+          undefined,
+          "Показать авансы полученные (3510) отдельным блоком (по умолчанию true); с долгом не сворачиваются",
+          ["advances", "withAdvances", "авансы"],
+          { default: "true" },
+        ),
+        RP.limit("Сколько контрагентов в блоке (по умолчанию 100)"),
+        RP.cursor,
+      ],
+      description:
+        "Долг покупателей — сальдо 1210, авансы полученные — 3510, отдельными блоками. Автозачёта нет: аванс не " +
+        "уменьшает долг ни в отчёте, ни при записи (план §11 п.2).",
     },
   ),
-  report("creditors", "Кредиторы (3310; авансы выданные 1610 — отдельно, без взаимозачёта)", []),
+  report("creditors", "Кредиторы (3310; авансы выданные 1610 — отдельно, без взаимозачёта)", [], {
+    paged: true,
+    filters: [
+      RP.asOf,
+      RP.organization,
+      param(
+        "includeAdvances",
+        "boolean",
+        undefined,
+        "Показать авансы выданные (1610) отдельным блоком (по умолчанию true); с долгом не сворачиваются",
+        ["advances", "withAdvances", "авансы"],
+        { default: "true" },
+      ),
+      RP.limit("Сколько контрагентов в блоке (по умолчанию 100)"),
+      RP.cursor,
+    ],
+    description: "Долг поставщикам — 3310, авансы выданные — 1610, отдельными блоками, без взаимозачёта.",
+  }),
   report("customer-history", "История покупателя", ["read.counterparty.get_customer_history"], {
     prod: { read: 16, write: 0 },
+    filters: [
+      RP.counterparty(true),
+      RP.from(false),
+      RP.to(false),
+      RP.organization,
+      RP.limit("Сколько документов вернуть"),
+    ],
   }),
   report("supplier-history", "История поставщика", ["read.counterparty.get_supplier_history"], {
     prod: { read: 21, write: 0 },
+    filters: [
+      RP.counterparty(true),
+      RP.from(false),
+      RP.to(false),
+      RP.organization,
+      RP.limit("Сколько документов вернуть"),
+    ],
   }),
-  report("inventory", "Остатки товаров", ["read.analytics.get_inventory"], { prod: { read: 16, write: 0 } }),
-  report("revenue", "Выручка за период", ["read.analytics.get_sales"]),
+  report("inventory", "Остатки товаров", ["read.analytics.get_inventory"], {
+    prod: { read: 16, write: 0 },
+    paged: true,
+    filters: [RP.asOf, RP.organization, RP.limit("Сколько позиций вернуть"), RP.cursor],
+  }),
+  report("revenue", "Выручка за период", ["read.analytics.get_sales"], {
+    filters: [RP.from(), RP.to(), RP.organization],
+  }),
   report("sales-breakdown", "Продажи в разрезе", ["read.analytics.get_sales_breakdown"], {
     prod: { read: 1, write: 0 },
+    filters: [
+      RP.from(),
+      RP.to(),
+      RP.organization,
+      RP.counterparty(),
+      RP.counterpartyType,
+      RP.contract,
+      RP.groupBy(["counterparty", "month", "contract", "total"], "counterparty"),
+      RP.limit("Сколько групп вернуть"),
+    ],
   }),
   report("purchases-breakdown", "Закупки в разрезе", ["read.analytics.get_purchases_breakdown"], {
     prod: { read: 1, write: 0 },
+    filters: [
+      RP.from(),
+      RP.to(),
+      RP.organization,
+      RP.counterparty(),
+      RP.counterpartyType,
+      RP.contract,
+      RP.groupBy(["counterparty", "month", "contract", "total"], "counterparty"),
+      RP.limit("Сколько групп вернуть"),
+    ],
   }),
   report("payments-breakdown", "Платежи в разрезе", ["read.analytics.get_payments_breakdown"], {
     prod: { read: 1, write: 0 },
+    filters: [
+      RP.from(),
+      RP.to(),
+      RP.organization,
+      param("direction", "enum", "direction", "in — приход, out — расход, both — оба", ["направление"], {
+        values: ["in", "out", "both"],
+        default: "both",
+      }),
+      RP.counterparty(),
+      RP.counterpartyType,
+      param("cashflowItem", "string", "cashflowItem", "Статья ДДС: код, часть наименования или id", [
+        "статьяддс",
+        "cashFlowItem",
+      ]),
+      param("purpose", "text", "purposeContains", "Подстрока назначения платежа", [
+        "purposeContains",
+        "назначение",
+      ]),
+      param("operationKind", "string", "operationType", "Вид операции (значение 1С)", [
+        "operationType",
+        "видоперации",
+      ]),
+      RP.groupBy(["operation", "month", "counterparty", "cashflowItem", "total"], "operation"),
+    ],
   }),
-  report("cashflow", "Движение денег", ["read.analytics.get_cashflow"]),
-  report("deal-history", "История сделки", ["read.analytics.get_deal_history"]),
+  report("cashflow", "Движение денег", ["read.analytics.get_cashflow"], {
+    filters: [RP.from(), RP.to(), RP.organization],
+  }),
+  report("deal-history", "История сделки", ["read.analytics.get_deal_history"], {
+    filters: [
+      param("dealKey", "string", "dealKey", "Код сделки/контракта в назначении платежа", ["deal", "сделка"]),
+      RP.contract,
+      RP.from(false),
+      RP.to(false),
+      RP.organization,
+      RP.limit("Сколько событий вернуть"),
+    ],
+  }),
   report("currency-rates", "Курсы валют на дату", ["read.currency.get_rates"], {
     prod: { read: 2, write: 0 },
+    filters: [
+      param("date", "date", "date", "Дата курса (по умолчанию — сегодня)", ["asOf", "onDate", "дата"]),
+      RP.from(false, "Начало периода (вместо date)"),
+      RP.to(false, "Конец периода (вместо date)"),
+      param("currencies", "list", "currencies", "Валюты через запятую: 840, USD, EUR или id", [
+        "currency",
+        "валюта",
+        "валюты",
+      ]),
+    ],
   }),
   report("payroll-month-check", "Проверка зарплаты за месяц", ["read.payroll.check_month"], {
     prod: { read: 8, write: 0 },
+    filters: [
+      param("month", "month", "period", "Месяц YYYY-MM", ["period", "месяц"], { required: true }),
+      RP.organization,
+      param("movements", "boolean", "movements", "Сверять строки с движениями регистров (дольше)", [
+        "checkMovements",
+      ]),
+    ],
   }),
   report("payroll-fund-debts", "Долги перед фондами", ["read.payroll.get_fund_debts"], {
     prod: { read: 6, write: 0 },
+    filters: [
+      RP.asOf,
+      RP.organization,
+      param("month", "month", "period", "Месяц налогового периода YYYY-MM", ["period", "месяц"]),
+      param("fund", "enum", "fund", "Фонд: opv, vosms, so, oosms, opvr, oppv, ep, ipn", ["фонд"], {
+        values: ["opv", "vosms", "so", "oosms", "opvr", "oppv", "ep", "ipn"],
+      }),
+      param("byPerson", "boolean", "byPerson", "Показать физлиц", ["perPerson"]),
+    ],
   }),
   report("payroll-salary-debts", "Долги по зарплате", ["read.payroll.get_salary_debts"], {
     prod: { read: 2, write: 0 },
+    filters: [
+      RP.asOf,
+      RP.organization,
+      param("byMonth", "boolean", "byMonth", "Показать месяцы, за которые числится долг", ["perMonth"]),
+    ],
   }),
   report("payroll-accruals", "Начисления зарплаты", ["read.payroll.get_accruals"], {
     prod: { read: 7, write: 0 },
+    filters: [
+      RP.from(true, "Начало периода (месяц регистрации), YYYY-MM-DD"),
+      RP.to(true, "Конец периода (месяц регистрации), YYYY-MM-DD"),
+      RP.organization,
+    ],
   }),
-  report("payroll-vacations", "Отпуска", ["read.payroll.get_vacations"], { prod: { read: 11, write: 0 } }),
-  report("vat-unoffset-esf", "ЭСФ без извещения о зачёте НДС", ["read.vat.find_unoffset_esf"]),
-  report("regulated", "Регламентированные отчёты (ФНО)", ["read.reports.regulated_report"]),
+  report("payroll-vacations", "Отпуска", ["read.payroll.get_vacations"], {
+    prod: { read: 11, write: 0 },
+    filters: [
+      RP.from(),
+      RP.to(),
+      param("employee", "string", "employee", "Сотрудник: id или часть ФИО", ["сотрудник", "employeeRef"]),
+      RP.organization,
+    ],
+  }),
+  report("vat-unoffset-esf", "ЭСФ без извещения о зачёте НДС", ["read.vat.find_unoffset_esf"], {
+    filters: [
+      param("quarter", "string", "quarter", "Квартал «ГГГГ/К», напр. 2026/1", ["квартал"]),
+      RP.from(false, "Начало периода по дате оборота ЭСФ"),
+      RP.to(false, "Конец периода по дате оборота ЭСФ"),
+      { ...RP.counterparty(), description: "Поставщик: id" },
+      param("includeOffset", "boolean", "includeOffset", "Показать и отнесённые ЭСФ", ["withOffset"]),
+      RP.organization,
+      RP.limit("Максимум строк в каждой группе"),
+    ],
+  }),
+  report("regulated", "Регламентированные отчёты (ФНО)", ["read.reports.regulated_report"], {
+    filters: [
+      param("id", "ref", "ref", "Отчёт: id (без него — список)", ["ref"]),
+      param("number", "string", "number", "Номер отчёта", ["номер"]),
+      param("form", "string", "nameContains", "Форма или часть названия («200.00»)", [
+        "nameContains",
+        "форма",
+      ]),
+      param("section", "string", "section", "Только этот раздел (приложение), «200.01»", ["раздел"]),
+      RP.limit("Сколько отчётов в списке"),
+    ],
+  }),
 ];
 
 // ─── /v1/e-docs (DECISIONS #4) ──────────────────────────────────────────────────────────────────────────────────
@@ -1230,14 +1540,26 @@ const OPERATIONS: ResourceDef[] = [
   },
 ];
 
-const system = (name: string, title: string, tools: readonly string[]) =>
-  wrapped("system", "system", name, title, tools);
+const system = (name: string, title: string, tools: readonly string[], opts: Opts = {}) =>
+  wrapped("system", "system", name, title, tools, opts);
 const SYSTEM: ResourceDef[] = [
   system("health", "Доступность 1С", ["read.system.health_check"]),
   system("capabilities", "Профиль KZ и режим записи", ["read.system.capabilities"]),
   system("databases", "Настроенные базы", ["read.system.list_databases"]),
   system("publication", "Что из реестра опубликовано в этой базе", []),
-  system("kz-guide", "Руководство по документам KZ", ["read.system.kz_document_guide"]),
+  system("kz-guide", "Руководство по документам KZ", ["read.system.kz_document_guide"], {
+    filters: [
+      param(
+        "resource",
+        "string",
+        "entitySet",
+        "Документ: ресурс API, имя 1С или алиас (sales, Реализация…)",
+        ["entitySet", "document", "документ"],
+      ),
+      param("block", "string", "block", "Блок флоу, напр. «деньги»", ["блок"]),
+      param("withRates", "boolean", "withRates", "Добавить ставки 2026, КНП и КБК", ["rates"]),
+    ],
+  }),
 ];
 
 export const RESOURCES: readonly ResourceDef[] = [

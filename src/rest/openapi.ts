@@ -1,0 +1,657 @@
+import {
+  GROUPS,
+  RESOURCES,
+  resourcePath,
+  subresourcesOf,
+  type FilterSpec,
+  type GroupName,
+  type ResourceDef,
+} from "../core/registry/index.js";
+
+/**
+ * OpenAPI 3.1 из реестра (план §10, DECISIONS #8): контракт /v1 генерируется, а не пишется руками. Файл
+ * docs/openapi.json — снимок этого вывода (npm run openapi); тест сверяет его с реестром и проверяет валидность.
+ *
+ * В контракт попадают ресурсы первой волны и только реализованные операции (этап 3 — чтение). Полный набор полей
+ * объекта зависит от базы — его отдаёт GET /v1/schema/{resource}; здесь — общий конверт, параметры, ключевые поля.
+ * Подресурсы объекта (lines, entries, movements…) описаны на группу с перечнем ресурсов ({resource}), общие
+ * параметры и ответы — в components. Версия документа — версия контракта (не пакета): ломающие изменения — /v2.
+ */
+
+export const OPENAPI_VERSION = "1.0.0";
+
+type Json = Record<string, unknown>;
+
+const ref = (name: string): Json => ({ $ref: `#/components/schemas/${name}` });
+const problem = (description: string): Json => ({
+  description,
+  content: { "application/problem+json": { schema: ref("Problem") } },
+});
+const json = (schema: Json, description = "OK"): Json => ({
+  description,
+  content: { "application/json": { schema } },
+});
+
+function paramSchema(f: FilterSpec): Json {
+  switch (f.type) {
+    case "date":
+      return { type: "string", format: "date" };
+    case "month":
+      return { type: "string", pattern: "^\\d{4}-\\d{2}$" };
+    case "boolean":
+      return { type: "boolean", ...(f.default ? { default: f.default === "true" } : {}) };
+    case "number":
+      return { type: "number" };
+    case "ref":
+      return { type: "string", description: "GUID" };
+    case "enum":
+      return {
+        type: "string",
+        ...(f.values?.length && !f.onec?.length ? { enum: [...f.values] } : {}),
+        ...(f.default ? { default: f.default } : {}),
+      };
+    case "guid-list":
+    case "list":
+      return { type: "string", description: "Значения через запятую" };
+    default:
+      return { type: "string", ...(f.default ? { default: f.default } : {}) };
+  }
+}
+
+/**
+ * Параметры запросов — в components.parameters (одинаковые фильтры разных ресурсов — один компонент): документ
+ * остаётся компактным. Имя компонента — имя фильтра + короткий хеш определения.
+ */
+class ParamRegistry {
+  readonly components: Record<string, Json> = {};
+  ref(f: FilterSpec): Json {
+    const body: Json = {
+      name: f.name,
+      in: "query",
+      required: f.required === true,
+      description:
+        f.description +
+        (f.aliases.length ? `. Синонимы (принимаются с предупреждением): ${f.aliases.join(", ")}` : ""),
+      schema: paramSchema(f),
+    };
+    const text = JSON.stringify(body);
+    let hash = 0;
+    for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+    const key = `q_${f.name.replace(/[^A-Za-z0-9]/g, "_")}_${hash.toString(36)}`;
+    this.components[key] = body;
+    return { $ref: `#/components/parameters/${key}` };
+  }
+}
+
+const queryParams = (params: ParamRegistry, r: ResourceDef, skip: readonly string[] = []): Json[] =>
+  r.filters.filter((f) => !skip.includes(f.name)).map((f) => params.ref(f));
+
+const query = (name: string, description: string, type = "string"): Json => ({
+  name,
+  in: "query",
+  required: false,
+  description,
+  schema: { type },
+});
+const pathParam = (name: string, description: string, schema: Json = { type: "string" }): Json => ({
+  name,
+  in: "path",
+  required: true,
+  description,
+  schema,
+});
+
+const HEADERS: Json[] = [
+  { $ref: "#/components/parameters/XOneCConnection" },
+  { $ref: "#/components/parameters/XOrganization" },
+];
+
+const RESPONSES: Record<string, Json> = {
+  BadRequest: problem("Некорректный запрос (malformed_request)"),
+  Unauthorized: problem("Нет или неверный Bearer-токен (unauthorized)"),
+  NotFound: problem(
+    "Ресурс или объект не найден (resource_unknown, object_not_found) — с подсказкой useEndpoint",
+  ),
+  MethodNotAllowed: problem("Метод не поддерживается (method_not_allowed, заголовок Allow)"),
+  Unprocessable: problem("Неизвестный фильтр, неверное значение (unknown_filter, invalid_value, …)"),
+  NotPublished: problem("Объект не опубликован в OData этой базы (not_published)"),
+  BadGateway: problem("1С вернула ошибку или мусор (onec_error, onec_bad_response)"),
+  Unavailable: problem("1С недоступна (onec_unavailable)"),
+  Timeout: problem("1С не ответила вовремя (onec_timeout)"),
+};
+const resp = (name: string): Json => ({ $ref: `#/components/responses/${name}` });
+
+const ERRORS: Json = {
+  "400": resp("BadRequest"),
+  "401": resp("Unauthorized"),
+  "404": resp("NotFound"),
+  "422": resp("Unprocessable"),
+  "424": resp("NotPublished"),
+  "502": resp("BadGateway"),
+  "503": resp("Unavailable"),
+  "504": resp("Timeout"),
+};
+
+const opId = (...parts: string[]) => parts.join("_").replace(/[^A-Za-z0-9_]+/g, "_");
+
+const ID_DESCRIPTION = "Ref_Key (GUID)";
+
+function entityPaths(params: ParamRegistry, r: ResourceDef): Record<string, Json> {
+  const base = resourcePath(r);
+  const out: Record<string, Json> = {};
+  if (r.methods.includes("list"))
+    out[base] = {
+      get: {
+        operationId: opId("list", r.group, r.name),
+        tags: [r.group],
+        summary: `${r.title}: список`,
+        description: [r.description, `Объект 1С: ${r.onecNames.join(" | ")}.`].filter(Boolean).join(" "),
+        parameters: [...HEADERS, ...queryParams(params, r)],
+        responses: { "200": json(ref("ListEnvelope")), ...ERRORS },
+      },
+    };
+  if (r.methods.includes("get"))
+    out[`${base}/{id}`] = {
+      get: {
+        operationId: opId("get", r.group, r.name),
+        tags: [r.group],
+        summary: `${r.title}: объект`,
+        parameters: [
+          ...HEADERS,
+          pathParam("id", r.kind === "chart-of-accounts" ? "Ref_Key или код счёта («1210»)" : ID_DESCRIPTION),
+          { $ref: "#/components/parameters/Fields" },
+          { $ref: "#/components/parameters/Expand" },
+        ],
+        responses: {
+          "200": {
+            ...json(ref("ItemEnvelope")),
+            headers: { ETag: { description: 'W/"DataVersion"', schema: { type: "string" } } },
+          },
+          ...ERRORS,
+        },
+      },
+    };
+  if (subresourcesOf(r).includes("contact-info"))
+    out[`${base}/{id}/contact-info`] = {
+      get: {
+        operationId: opId("get", r.group, r.name, "contact_info"),
+        tags: [r.group],
+        summary: `${r.title}: контактная информация`,
+        parameters: [...HEADERS, pathParam("id", ID_DESCRIPTION)],
+        responses: { "200": json(ref("ListEnvelope")), ...ERRORS },
+      },
+    };
+  return out;
+}
+
+/** Подресурсы объекта на группу: /v1/{group}/{resource}/{id}/{sub}, resource — перечень ресурсов группы. */
+function subresourcePaths(group: GroupName): Record<string, Json> {
+  const resources = RESOURCES.filter((r) => r.group === group && r.wave === 1 && r.methods.includes("get"));
+  const out: Record<string, Json> = {};
+  const withSub = (sub: string) =>
+    resources.filter((r) => subresourcesOf(r).includes(sub)).map((r) => r.name);
+  const op = (sub: string, path: string, summary: string, extra: Json[], response: Json, name = sub) => {
+    const names = withSub(sub);
+    if (!names.length) return;
+    out[`/v1/${group}/{resource}/{id}${path}`] = {
+      get: {
+        operationId: opId("get", group, "resource", name),
+        tags: [group],
+        summary,
+        parameters: [
+          ...HEADERS,
+          pathParam("resource", "Ресурс группы", { type: "string", enum: names }),
+          pathParam("id", ID_DESCRIPTION),
+          ...extra,
+        ],
+        responses: { "200": response, ...ERRORS },
+      },
+    };
+  };
+  const envelope = json(ref("Envelope"));
+  op("lines", "/lines", "Табличные части объекта", [], envelope);
+  op(
+    "lines",
+    "/lines/{table}",
+    "Строки табличной части постранично",
+    [
+      pathParam("table", "Имя табличной части 1С"),
+      query("limit", "Строк на страницу (1–500, по умолчанию 100)", "integer"),
+      query("cursor", "Продолжение из page.nextCursor"),
+    ],
+    envelope,
+    "lines_table",
+  );
+  op("entries", "/entries", "Проводки документа (регистр «Типовой»)", [], envelope);
+  op(
+    "movements",
+    "/movements",
+    "Движения документа по регистрам",
+    [query("registers", "Имена регистров через запятую"), query("limit", "Строк на регистр", "integer")],
+    envelope,
+  );
+  op("history", "/history", "История документа (что доказуемо по OData)", [], envelope);
+  op("attachments", "/attachments", "Присоединённые файлы", [], envelope);
+  op(
+    "attachments",
+    "/attachments/{fileId}",
+    "Файл вложения",
+    [
+      pathParam("fileId", "Ref_Key файла"),
+      query("filesCatalog", "Справочник файлов из списка вложений (иначе определяется сам)"),
+    ],
+    {
+      description: "Файл",
+      content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } },
+    },
+    "attachment",
+  );
+  const forms = [
+    ...new Set(resources.flatMap((r) => (subresourcesOf(r).includes("print") ? (r.printForms ?? []) : []))),
+  ];
+  op(
+    "print",
+    "/print/{form}",
+    "Печатная форма (PDF)",
+    [
+      pathParam("form", "Печатная форма ресурса (см. /v1/schema/{resource} → printForms)", {
+        type: "string",
+        enum: forms,
+      }),
+    ],
+    { description: "PDF", content: { "application/pdf": { schema: { type: "string", format: "binary" } } } },
+  );
+  return out;
+}
+
+function reportPath(params: ParamRegistry, r: ResourceDef): Record<string, Json> {
+  return {
+    [resourcePath(r)]: {
+      get: {
+        operationId: opId("get", r.group, r.name),
+        tags: [r.group],
+        summary: r.title,
+        description: [
+          r.description,
+          r.tools?.length ? `Источник — MCP-инструмент ${r.tools[0]} (тот же расчёт).` : undefined,
+          "Только GET: прочие методы — 405.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        parameters: [...HEADERS, ...queryParams(params, r)],
+        responses: { "200": json(ref("ReportEnvelope")), ...ERRORS, "405": resp("MethodNotAllowed") },
+      },
+    },
+  };
+}
+
+function entriesPath(params: ParamRegistry, r: ResourceDef): Record<string, Json> {
+  return {
+    [resourcePath(r)]: {
+      get: {
+        operationId: opId("list", r.group, r.name),
+        tags: [r.group],
+        summary: r.title,
+        description:
+          "По документу (document) или по счёту за период (account, from, to). Только чтение: прочие методы — 405.",
+        parameters: [...HEADERS, ...queryParams(params, r, ["sort", "fields", "offset", "cursor"])],
+        responses: { "200": json(ref("Envelope")), ...ERRORS, "405": resp("MethodNotAllowed") },
+      },
+    },
+  };
+}
+
+const SCHEMAS: Json = {
+  Problem: {
+    type: "object",
+    description: "RFC 9457 problem+json с расширениями (план §5).",
+    required: ["type", "status", "code", "title", "detail"],
+    properties: {
+      type: { type: "string" },
+      status: { type: "integer" },
+      code: { type: "string" },
+      title: { type: "string" },
+      detail: { type: "string" },
+      field: { type: "string" },
+      allowedValues: { type: "array", items: { type: "string" } },
+      suggestion: {},
+      useEndpoint: { type: "string" },
+      useTool: { type: "string" },
+      allow: { type: "array", items: { type: "string" } },
+      restSteps: { type: "array", items: { type: "object" } },
+      retryable: { type: "boolean" },
+      traceId: { type: "string" },
+      onec: { type: "object", properties: { status: { type: "integer" }, message: { type: "string" } } },
+    },
+  },
+  Warning: {
+    type: "object",
+    required: ["code"],
+    properties: {
+      code: { type: "string", description: "autocorrected, response_truncated, totals_incomplete, …" },
+      param: { type: "string" },
+      from: {},
+      to: {},
+      detail: { type: "string" },
+    },
+  },
+  Ref: {
+    type: ["object", "null"],
+    required: ["id"],
+    properties: {
+      id: { type: "string" },
+      name: { type: "string" },
+      type: { type: "string", description: "Путь ресурса без /v1 (catalogs/counterparties)" },
+      onecType: { type: "string" },
+    },
+  },
+  Page: {
+    type: "object",
+    required: ["hasMore", "complete"],
+    properties: {
+      limit: { type: "integer" },
+      hasMore: { type: "boolean" },
+      complete: { type: "boolean", description: "true — продолжения нет (пусто = data:[] и complete:true)" },
+      nextCursor: { type: "string" },
+    },
+  },
+  Totals: {
+    type: "object",
+    required: ["complete"],
+    properties: {
+      count: { type: "integer" },
+      byCurrency: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { currency: ref("Ref"), amount: { type: "number" }, count: { type: "integer" } },
+        },
+      },
+      complete: {
+        type: "boolean",
+        description: "false — итогов нет (отбор больше потолка), сумм не выдумываем",
+      },
+    },
+  },
+  Item: {
+    type: "object",
+    description:
+      "Общие поля по-английски (id, number, date, organization, counterparty, contract, amount, currency, vat, posted, deleted…), прочие реквизиты — именами 1С в attributes, табличные части — tables (DECISIONS #5).",
+    properties: {
+      id: { type: "string" },
+      number: { type: "string" },
+      date: { type: "string" },
+      posted: { type: "boolean" },
+      deleted: { type: "boolean" },
+      organization: ref("Ref"),
+      counterparty: ref("Ref"),
+      contract: ref("Ref"),
+      amount: { type: "number" },
+      currency: ref("Ref"),
+      vat: { type: "number" },
+      attributes: { type: "object" },
+      tables: { type: "object" },
+      tableLinks: { type: "object" },
+    },
+    additionalProperties: true,
+  },
+  ListEnvelope: {
+    type: "object",
+    required: ["page", "appliedFilters", "warnings", "data"],
+    properties: {
+      totals: ref("Totals"),
+      page: ref("Page"),
+      resource: { type: "string" },
+      path: { type: "string" },
+      appliedFilters: { type: "object" },
+      sort: { type: "string" },
+      asOf: { type: "string", format: "date-time" },
+      warnings: { type: "array", items: ref("Warning") },
+      traceId: { type: "string" },
+      data: { type: "array", items: ref("Item") },
+    },
+  },
+  ItemEnvelope: {
+    type: "object",
+    required: ["data"],
+    properties: {
+      resource: { type: "string" },
+      path: { type: "string" },
+      warnings: { type: "array", items: ref("Warning") },
+      data: ref("Item"),
+    },
+  },
+  ReportEnvelope: {
+    type: "object",
+    required: ["appliedFilters", "warnings", "data"],
+    properties: {
+      totals: { type: "object" },
+      page: ref("Page"),
+      resource: { type: "string" },
+      path: { type: "string" },
+      title: { type: "string" },
+      appliedFilters: { type: "object" },
+      asOf: { type: "string" },
+      warnings: { type: "array", items: ref("Warning") },
+      source: { type: "object", properties: { tool: { type: "string" }, native: { type: "string" } } },
+      traceId: { type: "string" },
+      data: {},
+    },
+  },
+  Envelope: {
+    type: "object",
+    properties: {
+      resource: { type: "string" },
+      path: { type: "string" },
+      warnings: { type: "array", items: ref("Warning") },
+      data: {},
+    },
+    additionalProperties: true,
+  },
+  ApiIndex: {
+    type: "object",
+    required: ["version", "groups"],
+    properties: {
+      version: { type: "string" },
+      groups: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            title: { type: "string" },
+            path: { type: "string" },
+            resources: { type: "integer" },
+            planned: { type: "integer" },
+            hint: { type: "string" },
+          },
+        },
+      },
+      start: { type: "string" },
+    },
+  },
+  GroupIndex: {
+    type: "object",
+    required: ["group", "resources"],
+    properties: {
+      group: { type: "string" },
+      title: { type: "string" },
+      path: { type: "string" },
+      resources: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            path: { type: "string" },
+            title: { type: "string" },
+            onecName: { type: "string" },
+            methods: { type: "array", items: { type: "string" } },
+            actions: { type: "array", items: { type: "string" } },
+            wave: { type: "integer", enum: [1, 2] },
+            status: { type: "string", enum: ["published", "not_published", "planned", "service"] },
+            published: { type: "boolean" },
+          },
+        },
+      },
+    },
+  },
+  ResourceSchema: { type: "object", additionalProperties: true },
+  Resolved: {
+    type: "object",
+    required: ["resource", "path", "match"],
+    properties: {
+      resource: { type: "string" },
+      path: { type: "string" },
+      onecName: { type: "string" },
+      match: { type: "string", enum: ["name", "path", "onec", "alias", "title", "fuzzy"] },
+      score: { type: "number" },
+      wave: { type: "integer" },
+    },
+  },
+};
+
+const ENTITY = new Set([
+  "catalog",
+  "document",
+  "information-register",
+  "accumulation-register",
+  "chart-of-accounts",
+]);
+
+/** Документ OpenAPI 3.1 по реестру. Детерминирован: один и тот же реестр — один и тот же JSON. */
+export function buildOpenApi(): Json {
+  const params = new ParamRegistry();
+  const paths: Record<string, Json> = {
+    "/v1": {
+      get: {
+        operationId: "api_index",
+        tags: ["meta"],
+        summary: "Индекс групп",
+        responses: { "200": json(ref("ApiIndex")), "401": resp("Unauthorized") },
+      },
+    },
+    "/v1/openapi.json": {
+      get: {
+        operationId: "openapi",
+        tags: ["meta"],
+        summary: "Этот документ OpenAPI 3.1",
+        responses: { "200": json({ type: "object" }) },
+      },
+    },
+    "/v1/resolve": {
+      get: {
+        operationId: "resolve",
+        tags: ["meta"],
+        summary: "Имя 1С, русское название или алиас → канонический ресурс",
+        parameters: [{ name: "name", in: "query", required: true, schema: { type: "string" } }],
+        responses: { "200": json(ref("Resolved")), "404": resp("NotFound"), "422": resp("Unprocessable") },
+      },
+    },
+    "/v1/schema/{resource}": {
+      get: {
+        operationId: "schema",
+        tags: ["meta"],
+        summary: "Поля, фильтры, сортировки, действия ресурса (поля — для этой базы)",
+        parameters: [
+          { $ref: "#/components/parameters/XOneCConnection" },
+          pathParam("resource", "Ресурс, путь или имя 1С"),
+        ],
+        responses: { "200": json(ref("ResourceSchema")), "404": resp("NotFound") },
+      },
+    },
+    "/v1/registers": {
+      get: {
+        operationId: "group_registers",
+        tags: ["meta"],
+        summary: "Группы регистров",
+        responses: { "200": json({ type: "object" }) },
+      },
+    },
+  };
+  for (const g of GROUPS) {
+    if (g.name === "operations") continue;
+    paths[`/v1/${g.name}`] = {
+      get: {
+        operationId: opId("group", g.name),
+        tags: ["meta"],
+        summary: `${g.title}: ресурсы (published/planned)`,
+        parameters: [{ $ref: "#/components/parameters/XOneCConnection" }],
+        responses: { "200": json(ref("GroupIndex")), "404": resp("NotFound") },
+      },
+    };
+    Object.assign(paths, subresourcePaths(g.name));
+  }
+  for (const r of RESOURCES) {
+    if (r.wave !== 1) continue;
+    if (r.kind === "report" || r.kind === "system") Object.assign(paths, reportPath(params, r));
+    else if (r.kind === "accounting-entries") Object.assign(paths, entriesPath(params, r));
+    else if (ENTITY.has(r.kind)) Object.assign(paths, entityPaths(params, r));
+  }
+  paths["/v1/operations/{operationId}/confirm"] = {
+    post: {
+      operationId: "operations_confirm",
+      tags: ["operations"],
+      summary: "Подтвердить запись (только бэкенд)",
+      description:
+        "Только с токеном бэкенда ODATA_REST_CONFIRM_TOKEN в заголовке X-Confirm-Token (DECISIONS #3). Не задан — 403 confirm_disabled; MCP-шлюз агента — 403 всегда. Журнал операций REST — этап 4 (сейчас 501).",
+      parameters: [
+        pathParam("operationId", "operationId предпросмотра"),
+        { name: "X-Confirm-Token", in: "header", required: true, schema: { type: "string" } },
+      ],
+      responses: {
+        "401": resp("Unauthorized"),
+        "403": problem("confirm_disabled / forbidden_scope"),
+        "501": problem("Операции записи REST — этап 4"),
+      },
+    },
+  };
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "1c-odata-mcp-kz REST /v1",
+      version: OPENAPI_VERSION,
+      description:
+        "Нормализованный REST над 1С:Бухгалтерией для Казахстана (OData). Только внутренняя сеть, та же аутентификация, что /mcp. " +
+        "Этап 3 — чтение. Пустой список — 200 и []; неизвестный фильтр — 422; ошибки — application/problem+json. " +
+        "Суммы зарплаты и налогов считает только 1С; дебиторка: долг 1210 и авансы 3510 раздельно, без автозачёта.",
+    },
+    servers: [{ url: "/" }],
+    security: [{ bearer: [] }],
+    tags: [
+      { name: "meta", description: "Индекс, группы, схема, resolve" },
+      ...GROUPS.map((g) => ({ name: g.name, description: g.title })),
+    ],
+    paths: Object.fromEntries(Object.entries(paths).sort(([a], [b]) => a.localeCompare(b))),
+    components: {
+      securitySchemes: {
+        bearer: { type: "http", scheme: "bearer", description: "MCP_HTTP_TOKEN — тот же ключ, что у /mcp" },
+      },
+      parameters: {
+        XOneCConnection: {
+          name: "X-OneC-Connection",
+          in: "header",
+          required: false,
+          description:
+            "Подключение к базе: base64url от JSON {id, baseUrl, username, password, writable, label} (как у /mcp). Обязателен для данных.",
+          schema: { type: "string" },
+        },
+        XOrganization: {
+          name: "X-Organization",
+          in: "header",
+          required: false,
+          description: "Организация по умолчанию: id, БИН/ИИН или наименование (DECISIONS #7)",
+          schema: { type: "string" },
+        },
+        Fields: query("fields", "Только эти реквизиты шапки (имена 1С через запятую)"),
+        Expand: query(
+          "expand",
+          "tables — все табличные части или их имена через запятую (до 100 строк на часть)",
+        ),
+        ...Object.fromEntries(Object.entries(params.components).sort(([a], [b]) => a.localeCompare(b))),
+      },
+      responses: RESPONSES,
+      schemas: SCHEMAS,
+    },
+  };
+}

@@ -91,6 +91,11 @@ export interface Behavior {
    * на диске коннектора, пользователю его оттуда не отдать — PDF идёт только ресурсом MCP, поля path в ответе нет.
    */
   printToDisk?: boolean | undefined;
+  /**
+   * Потолок размера данных одного ответа списка REST `/v1` в символах JSON (ODATA_MAX_RESPONSE_CHARS, по умолчанию
+   * 200 000): страница режется по размеру, а не по числу строк вслепую — остаток идёт продолжением (nextCursor).
+   */
+  maxResponseChars?: number | undefined;
 }
 
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal";
@@ -130,6 +135,7 @@ const BehaviorSchema = z.object({
   ODATA_PAGE_SIZE: z.coerce.number().int().positive().max(5_000).default(100),
   ODATA_MAX_ROWS: z.coerce.number().int().positive().max(100_000).default(1_000),
   ODATA_ANALYTICS_MAX_ROWS: z.coerce.number().int().positive().max(1_000_000).default(200_000),
+  ODATA_MAX_RESPONSE_CHARS: z.coerce.number().int().min(1_000).max(50_000_000).optional(),
   ODATA_WRITE_JOURNAL_DIR: z.string().min(1).optional(),
   ODATA_PRINT_DIR: z.string().min(1).optional(),
   ODATA_PRINT_TO_DISK: z.enum(["true", "false"]).default("true"),
@@ -312,6 +318,7 @@ function behaviorOf(b: z.infer<typeof BehaviorSchema>): Behavior {
     writeJournalDir: resolve(b.ODATA_WRITE_JOURNAL_DIR ?? join(homedir(), ".1c-odata-mcp", "write-journal")),
     printDir: resolve(b.ODATA_PRINT_DIR ?? DEFAULT_PRINT_DIR),
     printToDisk: b.ODATA_PRINT_TO_DISK === "true",
+    ...(b.ODATA_MAX_RESPONSE_CHARS ? { maxResponseChars: b.ODATA_MAX_RESPONSE_CHARS } : {}),
     metadataCache:
       b.ODATA_METADATA_CACHE_TTL_HOURS > 0
         ? {

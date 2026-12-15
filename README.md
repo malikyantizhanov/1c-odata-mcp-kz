@@ -273,7 +273,7 @@ exec npx -y "github:malikyantizhanov/1c-odata-mcp-kz#$SHA"
 
 ## Инструменты
 
-103 инструмента (56 чтение/аналитика + 45 записей + 2 служебных `meta.*`). У инструментов 1С есть необязательный параметр **`database`** (какая база 1С — см. `read.system.list_databases`); у аналитических — ещё и **`organization`** (фильтр по юрлицу — см. `read.system.list_organizations`).
+105 инструментов (56 чтение/аналитика + 45 записей + 2 служебных `meta.*` + 2 шлюза REST `onec.*`). У инструментов 1С есть необязательный параметр **`database`** (какая база 1С — см. `read.system.list_databases`); у аналитических — ещё и **`organization`** (фильтр по юрлицу — см. `read.system.list_organizations`).
 
 **Служебные (имена и схемы не меняются между версиями):**
 
@@ -283,6 +283,13 @@ exec npx -y "github:malikyantizhanov/1c-odata-mcp-kz#$SHA"
 | `meta.call_tool` | Вызов инструмента по имени тем же путём, что прямой вызов (валидация, `READ_ONLY`, `writable`, dry-run → `confirm`, `operationId`); ответ — как у прямого вызова, включая ошибки. Для `write.*` действуют те же ограничения; `meta.*` через шлюз не вызываются. Пример: `{"name": "read.system.health_check", "arguments": {}}` |
 
 Нужны клиентам, которые запоминают список инструментов в начале разговора: новые инструменты после обновления сервера видны через `meta.list_tools` и вызываются через `meta.call_tool`. Шлюз есть и в общем HTTP-режиме — только для опубликованных там инструментов, без обхода `ODATA_HTTP_WRITE_TOOLS`. Какая версия запущена и вышла ли новее — блок `server` в `read.system.health_check` / `read.system.capabilities` («Запущена vX, доступна vY — перезапустите подключение 1С»; проверка по GitHub ≈2 с с кешем, отключается `ODATA_UPDATE_CHECK=false`).
+
+**Шлюз REST `/v1` (нормализованный API, [docs/REST.md](docs/REST.md)):**
+
+| Инструмент | Что делает |
+|---|---|
+| `onec.request` | Запрос к REST `/v1` тем же маршрутизатором, что HTTP: `method`, `path` (`/v1/documents/sales`, `/v1/reports/debtors`…), `query`, `body`; `database`, `organization` (как заголовок `X-Organization`). Ответ — HTTP-статус и JSON: список — `totals`, `page` (`complete`, `nextCursor`), `appliedFilters`, `warnings`, `data`; ошибка — problem+json (`code`, `detail`, `allowedValues`). Сейчас только чтение; подтвердить запись через шлюз нельзя никогда |
+| `onec.schema` | Самоописание `/v1`: без `path` — группы; группа — её ресурсы (`published`/`planned` для этой базы); ресурс или имя 1С/русское — поля, фильтры, сортировки, действия |
 
 **Чтение и аналитика:**
 
@@ -537,7 +544,7 @@ src/
 
 - **`+` vs `%20` в OData 1С.** 1С не декодирует `+` в пробел внутри `$filter` (отвечает 400), поэтому query-string собирается через `encodeURIComponent` (пробел → `%20`), а не `URLSearchParams`.
 - **Логи и stderr.** `stdout` занят JSON-RPC, поэтому логи идут в `stderr` — но только в терминале. Под MCP-клиентом (когда `stdin` — pipe) логи пишутся в файл `<tmpdir>/1c-odata-mcp/server.log`, чтобы не сломать клиентов, трактующих любой вывод в `stderr` как фатальную ошибку. Вернуть логи в `stderr`: `MCP_LOG_STDERR=1`.
-- **Типизированные ответы.** У всех 103 инструментов объявлен `outputSchema` — клиенты, поддерживающие `structuredContent` (не только текстовый JSON), могут типизировать ответ, не парсить текст.
+- **Типизированные ответы.** У всех 105 инструментов объявлен `outputSchema` — клиенты, поддерживающие `structuredContent` (не только текстовый JSON), могут типизировать ответ, не парсить текст.
 - **Имена инструментов.** Трёхсегментный `dot-notation`: `<read|write>.<категория>.<имя>` (напр. `read.analytics.get_debtors`, `write.sales.quick_sale`) — группирует инструменты по категории и сразу видно, чтение это или запись.
 
 ---

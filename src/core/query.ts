@@ -25,6 +25,8 @@ export interface ParsedQuery {
   sort?: string;
   fields: string[];
   ids: string[];
+  /** Считать итоги по всему отбору (документы; totals=false — не считать). */
+  totals: boolean;
   warnings: CallWarning[];
 }
 
@@ -124,6 +126,18 @@ function normalize(spec: FilterSpec, value: string): string {
         throw invalid(p, `«${p}»: дата в формате YYYY-MM-DD, получено «${value}».`);
       return day;
     }
+    case "month": {
+      const month = value.slice(0, 7);
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || (value.length > 7 && !DATE_RE.test(value.slice(0, 10))))
+        throw invalid(p, `«${p}»: месяц в формате YYYY-MM, получено «${value}».`);
+      return month;
+    }
+    case "list":
+      return value
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join(",");
     case "number": {
       const n = Number(value.replace(",", "."));
       if (!value || !Number.isFinite(n)) throw invalid(p, `«${p}»: ожидается число, получено «${value}».`);
@@ -285,7 +299,7 @@ export function parseListQuery(
   const parsed: ParsedQuery = {
     filters: Object.fromEntries(
       Object.entries(filters).filter(
-        ([k]) => !["limit", "cursor", "offset", "sort", "fields", "ids"].includes(k),
+        ([k]) => !["limit", "cursor", "offset", "sort", "fields", "ids", "totals"].includes(k),
       ),
     ),
     attributeFilters,
@@ -294,10 +308,104 @@ export function parseListQuery(
     ...(filters.sort ? { sort: filters.sort } : {}),
     fields: list(filters.fields),
     ids: list(filters.ids),
+    totals: filters.totals !== "false",
     warnings,
   };
   if (filters.cursor) parsed.offset = decodeCursor(filters.cursor, queryHash(r, parsed));
   return parsed;
+}
+
+export interface ParsedParams {
+  /** Канонический параметр → нормализованное значение (строкой); без cursor. */
+  params: Record<string, string>;
+  /** Позиция продолжения из cursor (отчёты с paged). */
+  offset: number;
+  warnings: CallWarning[];
+}
+
+/**
+ * Параметры отчёта или системного ресурса (обёртки над MCP-инструментами): та же грамматика, что у списков —
+ * синонимы с предупреждением, неизвестный параметр — 422 unknown_filter, типы — 422 invalid_value; обязательный без
+ * значения — 422 invalid_value; cursor — только у отчётов с продолжением (paged).
+ */
+export function parseParams(r: ResourceDef, raw: RawQuery): ParsedParams {
+  const index = filterIndex(r);
+  const params: Record<string, string> = {};
+  const from: Record<string, string> = {};
+  const warnings: CallWarning[] = [];
+  const unknown: string[] = [];
+  for (const [key, rawValue] of Object.entries(raw)) {
+    if (rawValue === undefined || SERVICE_PARAMS.has(key)) continue;
+    const hit = index.get(nameKey(key));
+    if (!hit) {
+      unknown.push(key);
+      continue;
+    }
+    const { spec } = hit;
+    const text = asText(spec.name, rawValue);
+    if (text === "") continue;
+    const value = normalize(spec, aliasValue(spec, key, text));
+    if (Object.hasOwn(params, spec.name) && params[spec.name] !== value)
+      throw new ProblemError({
+        code: "conflicting_params",
+        what: `Параметры «${key}» и «${from[spec.name]}» задают ${spec.name} по-разному.`,
+        hint: `Оставьте один: ${spec.name}.`,
+        param: key,
+        status: 422,
+      });
+    params[spec.name] = value;
+    from[spec.name] = key;
+    if (key !== spec.name)
+      warnings.push({
+        code: "autocorrected",
+        param: key,
+        from: key,
+        to: spec.name,
+        detail: `Параметр «${key}» принят как «${spec.name}${value !== text ? `=${value}` : ""}».`,
+      });
+  }
+  const allowed = r.filters.map((f) => f.name);
+  if (unknown.length)
+    throw new ProblemError({
+      code: "unknown_filter",
+      what:
+        `Параметр${unknown.length > 1 ? "ы" : ""} ${unknown.map((k) => `«${k}»`).join(", ")} не поддерживается ` +
+        `для ${resourcePath(r)} — запрос не выполнен, чтобы отбор не пропал молча.`,
+      hint: allowed.length
+        ? `Допустимые параметры: ${allowed.join(", ")}. Схема — GET /v1/schema/${r.name}.`
+        : `У ${resourcePath(r)} нет параметров.`,
+      param: unknown[0]!,
+      allowedValues: allowed,
+      details: { useEndpoint: `/v1/schema/${r.name}` },
+      status: 422,
+    });
+  const missing = r.filters.filter((f) => f.required && !params[f.name]).map((f) => f.name);
+  if (missing.length)
+    throw new ProblemError({
+      code: "invalid_value",
+      what: `Не хватает обязательных параметров ${resourcePath(r)}: ${missing.join(", ")}.`,
+      hint: `Схема — GET /v1/schema/${r.name}.`,
+      param: missing[0]!,
+      allowedValues: missing,
+      details: { missing },
+      status: 422,
+    });
+  if (params.from && params.to && params.from > params.to)
+    throw invalid("from", `Период задан наоборот: from=${params.from} позже to=${params.to}.`);
+  if (params.limit !== undefined && (!Number.isInteger(Number(params.limit)) || Number(params.limit) < 1))
+    throw invalid("limit", `limit — целое ≥ 1, получено ${params.limit}.`);
+  const { cursor, ...rest } = params;
+  const offset = cursor ? decodeCursor(cursor, paramsHash(r, rest)) : 0;
+  return { params: rest, offset, warnings };
+}
+
+/** Отпечаток параметров отчёта для курсора (без limit и cursor). */
+export function paramsHash(r: ResourceDef, params: Record<string, string>): string {
+  const rest = Object.entries(params).filter(([k]) => k !== "limit" && k !== "cursor");
+  return createHash("sha256")
+    .update(JSON.stringify([r.name, rest.sort()]))
+    .digest("hex")
+    .slice(0, 16);
 }
 
 /** Отпечаток запроса для курсора: фильтры, сортировка, поля (не limit и не позиция). */

@@ -174,7 +174,9 @@ export async function preflightTool(ctx: ServerContext, name: string, args: Reco
     name.startsWith("read.schema.") ||
     name === "read.system.health_check" ||
     name === "read.system.capabilities" ||
-    name === "write.operation.status"
+    name === "write.operation.status" ||
+    // Шлюз REST: маршрутизатор сам отвечает 424/404 по реестру; инструменты, которые он вызывает, проходят префлайт.
+    name.startsWith("onec.")
   )
     return;
   if (

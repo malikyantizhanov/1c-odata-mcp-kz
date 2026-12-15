@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { WriteReport } from "./write-verification.js";
 import type { Connection } from "../context.js";
+import { noteCallDatabase } from "../tools/call-log.js";
 
 /**
  * Подключения, к которым обратился текущий вызов инструмента (через ServerContext.db). Нужны guard(): отказ
@@ -18,6 +19,7 @@ export function withCallScope<T>(fn: () => Promise<T>): Promise<T> {
 
 export function noteConnection(conn: Connection): void {
   scope.getStore()?.connections.add(conn);
+  noteCallDatabase(conn.cfg.name);
 }
 
 export function scopeConnections(): Connection[] {

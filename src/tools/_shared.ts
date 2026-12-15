@@ -7,6 +7,7 @@ import { InputError } from "../errors.js";
 import { logger } from "../logger.js";
 import { WriteReview } from "../odata/write-verification.js";
 import { scopeConnections, withCallScope, writeReport } from "../odata/call-scope.js";
+import { currentTraceId, noteCallError, withToolCall } from "./call-log.js";
 
 /** Общее поле выбора базы — добавляется во все инструменты. */
 export const databaseField = z
@@ -69,8 +70,25 @@ export function fail(message: string): CallToolResult {
 /**
  * Оборачивает тело инструмента: ловит ODataError/прочие и превращает
  * в аккуратный isError-результат. Сервер не должен падать из-за одного вызова.
+ * Каждый вызов пишется в журнал вызовов (call-log.ts): самый внешний guard/обёртка — одна строка лога на вызов.
  */
 export async function guard(toolName: string, fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
+  return withToolCall(toolName, undefined, () => guarded(toolName, fn));
+}
+
+/**
+ * Самая внешняя обёртка вызова (registerTool в mcp/server.ts): открывает запись журнала с аргументами вызова,
+ * вложенные guard() того же инструмента пишут в неё код ошибки.
+ */
+export function loggedCall(
+  toolName: string,
+  args: Record<string, unknown> | undefined,
+  fn: () => Promise<CallToolResult>,
+): Promise<CallToolResult> {
+  return withToolCall(toolName, args, fn);
+}
+
+async function guarded(toolName: string, fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
   return withCallScope(async () => {
     try {
       const result = await fn();
@@ -157,7 +175,23 @@ function reviewResult(data: Record<string, unknown>): CallToolResult {
   };
 }
 
+/** Код и класс ошибки для журнала вызовов (метрики: доля ошибок по классам). */
+export function errorClass(e: unknown): { code: string; kind: string } {
+  if (e instanceof WriteReview) return { code: "write_review", kind: "write" };
+  if (e instanceof NotPublishedError)
+    return {
+      code: e.missing.every((m) => m.similar?.length) ? "resource_unknown" : "not_published",
+      kind: "publication",
+    };
+  if (e instanceof InputError) return { code: "invalid_input", kind: "input" };
+  if (e instanceof AggregateOverflowError) return { code: "aggregate_overflow", kind: "limit" };
+  if (e instanceof UncertainWrite) return { code: "outcome_unknown", kind: "write" };
+  if (e instanceof ODataError) return { code: `onec_${e.kind}`, kind: "onec" };
+  return { code: "internal_error", kind: "internal" };
+}
+
 function failure(toolName: string, e: unknown): CallToolResult {
+  noteCallError({ ...errorClass(e), message: e instanceof Error ? e.message : String(e) });
   if (e instanceof WriteReview) {
     const [conn] = scopeConnections();
     return reviewResult({
@@ -171,28 +205,23 @@ function failure(toolName: string, e: unknown): CallToolResult {
     });
   }
   if (e instanceof NotPublishedError) {
-    logger.warn({ tool: toolName, missing: e.missing.map((m) => m.label) }, "not published");
     return fail(publicationHelp(e.missing));
   }
   if (e instanceof InputError) {
     // Неверные аргументы вызова — отдаём текст как есть: это чинится уточнением
-    // запроса, а не разбирательством с сервером.
-    logger.info({ tool: toolName }, e.message);
+    // запроса, а не разбирательством с сервером. В лог её пишет журнал вызовов (call-log.ts).
     return fail(e.message);
   }
   if (e instanceof AggregateOverflowError) {
     // Громкий, но аккуратный отказ — лучше явная ошибка, чем неполная сумма.
-    logger.warn({ tool: toolName, entitySet: e.entitySet, cap: e.cap }, "aggregate overflow");
     return fail(e.message);
   }
   if (e instanceof UncertainWrite)
     return reviewResult({ operationId: e.operationId, outcome: "outcome_unknown", problem: e.message });
-  if (e instanceof ODataError) {
-    logger.warn({ tool: toolName, kind: e.kind }, e.message);
-    return fail(`[${e.kind}] ${e.message}`);
-  }
+  if (e instanceof ODataError) return fail(`[${e.kind}] ${e.message}`);
   const msg = e instanceof Error ? e.message : String(e);
-  logger.error({ tool: toolName }, msg);
+  // Сбой самого сервера: стек — отдельной строкой, исход вызова — в журнале вызовов.
+  logger.error({ tool: toolName, traceId: currentTraceId(), stack: (e as Error)?.stack }, msg);
   return fail(`Внутренняя ошибка инструмента ${toolName}: ${msg}`);
 }
 

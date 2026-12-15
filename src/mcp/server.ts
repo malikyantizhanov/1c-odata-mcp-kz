@@ -68,7 +68,7 @@ import { META_LIST, registerGatewayTools, registerKnownWriteTool } from "../tool
 import { serverVersion as readVersion } from "../version.js";
 import { completePreview, readableResult } from "../tools/readable-result.js";
 import { unwrapRefs } from "../tools/readable-input.js";
-import { READ_HINTS, WRITE_HINTS, DESTRUCTIVE_HINTS, fail, guard, ok } from "../tools/_shared.js";
+import { READ_HINTS, WRITE_HINTS, DESTRUCTIVE_HINTS, fail, guard, loggedCall, ok } from "../tools/_shared.js";
 
 const INSTRUCTIONS =
   "Доступ к данным 1С:Предприятие через OData. По умолчанию только чтение " +
@@ -203,11 +203,16 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
           };
         return asReadable(ctx, title, args, result);
       };
+    // Журнал вызовов: одна строка на вызов с аргументами, исходом и длительностью (tools/call-log.ts).
+    const logged =
+      (handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>) =>
+      (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> =>
+        loggedCall(name, args, () => handler(args, extra));
     const isCreateTool =
       name.startsWith("write.") &&
       (config.outputSchema === createResultSchema || config.outputSchema === createDocumentResultSchema);
     if (!isCreateTool && !EDIT_OPERATION_TOOLS.has(name))
-      return original(name, annotatedConfig, readable(normalized(cb)));
+      return original(name, annotatedConfig, logged(readable(normalized(cb))));
 
     const inputSchema = {
       ...(config.inputSchema as Record<string, unknown>),
@@ -377,7 +382,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         return { ...result, content, structuredContent };
       });
     };
-    return original(name, { ...annotatedConfig, inputSchema }, readable(normalized(wrapped)));
+    return original(name, { ...annotatedConfig, inputSchema }, logged(readable(normalized(wrapped))));
   };
   // Ссылка из читаемого ответа ({guid, name}) — в любой параметр-ссылку как есть: до проверки по схеме → guid.
   const validate = Reflect.get(server, "validateToolInput") as (

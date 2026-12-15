@@ -69,7 +69,9 @@ const TITLES: Readonly<Record<string, string>> = {
   post_not_applied: "Проведение не применилось",
 };
 
-export const PROBLEM_TYPE_BASE = "https://github.com/evilbruce666/1c-odata-mcp/blob/main/docs/REST.md#";
+/** Основа поля `type` problem+json — документация этого репозитория (не апстрима). Единственное место. */
+export const PROBLEM_TYPE_BASE =
+  "https://github.com/malikyantizhanov/1c-odata-mcp-kz/blob/main/docs/REST.md#";
 
 /**
  * Статус REST по коду, а не сырой статус ответа 1С (план §5): сбой 1С — 502, недоступна — 503, не ответила — 504,

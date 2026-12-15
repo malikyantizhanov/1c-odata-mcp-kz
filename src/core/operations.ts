@@ -4,6 +4,7 @@ import { ProblemError } from "../errors.js";
 import { logger } from "../logger.js";
 import { isLostWriteResponse, ODataError, UncertainWrite } from "../odata/errors.js";
 import type { CallWarning } from "../tools/call-log.js";
+import { uuidV1 } from "../odata/uuid-v1.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { entityTag, WriteReview } from "../odata/write-verification.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -409,7 +410,8 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   let plannedId: string | undefined;
   if (plan.kind === "create") {
     // Ссылка назначается заранее: confirm после потерянного ответа досверяет по ней, а не создаёт второй объект.
-    plannedId = randomUUID();
+    // UUID v1 — как у ссылок самой 1С и у Ref_Key, которые задаёт MCP (src/odata/uuid-v1.ts).
+    plannedId = uuidV1();
     plan.payload = { Ref_Key: plannedId, ...(plan.payload ?? {}) };
   }
   const tools = writeToolsFor(plan, r);

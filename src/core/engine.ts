@@ -1176,6 +1176,29 @@ function advanceOffset(r: ResourceDef, input: Record<string, unknown>): CallWarn
   ];
 }
 
+/**
+ * Номера строк табличных частей. 1С на строку без LineNumber отвечает 500 «внутренняя ошибка OData» (живой прогон на
+ * Aru Market, 16.12.2026: тот же POST со строкой «Услуги» без номера — 500, с "1" — 201). Номера — "1", "2", … по
+ * порядку массива, как normalizeTables у write.document.create_document; табличная часть записывается целиком, поэтому
+ * присланный номер порядок не задаёт: расхождение перенумеровывается с предупреждением lines_renumbered.
+ */
+function numberLines(tables: Record<string, Array<Record<string, unknown>>>): CallWarning[] {
+  const warnings: CallWarning[] = [];
+  for (const [name, rows] of Object.entries(tables)) {
+    const renumbered = rows.some(
+      (row, i) => row.LineNumber != null && String(row.LineNumber) !== String(i + 1),
+    );
+    tables[name] = rows.map((row, i) => ({ ...row, LineNumber: String(i + 1) }));
+    if (renumbered)
+      warnings.push({
+        code: "lines_renumbered",
+        param: `tables.${name}`,
+        detail: `${name}: номера строк проставлены по порядку строк (1…${rows.length}); присланные LineNumber с ним не совпадали.`,
+      });
+  }
+  return warnings;
+}
+
 function payloadOf(body: { fields: Record<string, unknown>; tables: Record<string, unknown[]> }) {
   return { ...body.fields, ...body.tables };
 }
@@ -1208,6 +1231,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     }
     const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false });
     checkCalculated(t, mapped.tables);
+    const lines = numberLines(mapped.tables);
     const notes = [
       ...(orgNote ? [orgNote] : []),
       ...(t.r.kind === "document"
@@ -1228,7 +1252,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
       steps: [{ op: "create" as const, method: "POST", path: t.path, title: `Создать: ${t.r.title}` }],
       writable: writableDb(ctx),
       ...(t.r.createPreviewOnly ? { previewOnly: true } : {}),
-      warnings: [...t.warnings, ...offset, ...mapped.warnings],
+      warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
       notes,
     };
   });
@@ -1308,6 +1332,7 @@ export async function prepareUpdate(
         status: 422,
       });
     checkCalculated(t, mapped.tables);
+    const lines = numberLines(mapped.tables);
     const obj = objectPath(t, guid);
     const change: WriteStep = { op: "patch", method: "PATCH", path: obj, title: "Изменить поля" };
     const repost = posted && policy === "repost";
@@ -1334,7 +1359,7 @@ export async function prepareUpdate(
       ...(opts.ifMatch ? { ifMatch: opts.ifMatch } : {}),
       posted,
       writable: writableDb(ctx),
-      warnings: [...t.warnings, ...offset, ...mapped.warnings],
+      warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
       notes: repost
         ? [
             "Документ проведён: одна операция из трёх шагов (отменить проведение → изменить → провести). Документ временно будет непроведён.",

@@ -254,6 +254,107 @@ describe("REST /v1 запись: сценарий create → confirm → post �
   });
 });
 
+describe("REST /v1 запись: исправления по живому прогону на Aru Market", () => {
+  /** Как 1С на Aru Market: строка табличной части без LineNumber в POST/PATCH — 500 «внутренняя ошибка OData». */
+  function strictLines(f: ReturnType<typeof setup>["f"]) {
+    const request = f.conn.client.request as unknown as MockInstance<(...a: unknown[]) => Promise<unknown>>;
+    const real = request.getMockImplementation()!;
+    request.mockImplementation((...a: unknown[]) => {
+      const sent = a[2] as Record<string, unknown> | undefined;
+      const unnumbered =
+        (a[1] === "POST" || a[1] === "PATCH") &&
+        sent &&
+        Object.values(sent).some(
+          (v) =>
+            Array.isArray(v) && v.some((row) => row && typeof row === "object" && row.LineNumber == null),
+        );
+      return unnumbered
+        ? Promise.reject(
+            new ODataError({
+              kind: "server",
+              status: 500,
+              message: "Внутренняя ошибка OData",
+              deterministic: true,
+            }),
+          )
+        : real(...a);
+    });
+  }
+  const line = (n: number) => ({ Номенклатура_Key: SERVICE, Количество: n, Цена: 100, Сумма: 100 * n });
+
+  it("POST с табличной частью без LineNumber: строки нумеруются «1», «2» — 1С принимает (201)", async () => {
+    const { f, store, call, confirm } = setup();
+    strictLines(f);
+    const res = await call("POST", "/v1/documents/sales", {
+      body: { counterparty: BUYER, comment: "ZZ-TEST", tables: { Товары: [line(1), line(2)] } },
+    });
+    expect(res.status).toBe(202);
+    const p = body(res);
+    expect(p.payload.Товары.map((r: any) => r.LineNumber)).toEqual(["1", "2"]);
+    expect(p.card.warnings.map((w: any) => w.code)).not.toContain("lines_renumbered");
+    const done = await confirm(p.operationId);
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    expect(salesRow(store, p.plannedId).Товары).toEqual([
+      expect.objectContaining({ LineNumber: "1", Количество: 1 }),
+      expect.objectContaining({ LineNumber: "2", Количество: 2 }),
+    ]);
+  });
+
+  it("PATCH с заменой табличной части: свои LineNumber клиента перенумеровываются по порядку с предупреждением", async () => {
+    const { f, store, call, confirm } = setup();
+    strictLines(f);
+    const res = await call("PATCH", `/v1/documents/sales/${DOC.draft}`, {
+      body: { tables: { Товары: [{ ...line(3), LineNumber: 5 }, line(4)] } },
+    });
+    expect(res.status).toBe(202);
+    const p = body(res);
+    expect(p.payload.Товары.map((r: any) => r.LineNumber)).toEqual(["1", "2"]);
+    expect(p.card.warnings).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "lines_renumbered", param: "tables.Товары" })]),
+    );
+    expect((await confirm(p.operationId)).status).toBe(200);
+    expect(salesRow(store, DOC.draft).Товары).toEqual([
+      expect.objectContaining({ LineNumber: "1", Количество: 3 }),
+      expect.objectContaining({ LineNumber: "2", Количество: 4 }),
+    ]);
+  });
+
+  it("PUT с табличными частями: строки тоже нумеруются", async () => {
+    const { f, store, call, confirm } = setup();
+    strictLines(f);
+    const etag = (await call("GET", `/v1/documents/sales/${DOC.draft}`)).headers.ETag!;
+    const row = salesRow(store, DOC.draft);
+    const attributes = Object.fromEntries(
+      Object.entries(row).filter(
+        ([k, v]) => !Array.isArray(v) && !["Ref_Key", "DataVersion", "Posted", "DeletionMark"].includes(k),
+      ),
+    );
+    const res = await call("PUT", `/v1/documents/sales/${DOC.draft}`, {
+      body: { attributes, tables: { Товары: [line(7)] } },
+      headers: { ifMatch: etag },
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    expect(body(res).payload.Товары).toEqual([expect.objectContaining({ LineNumber: "1", Количество: 7 })]);
+    expect((await confirm(body(res).operationId)).status).toBe(200);
+    expect(salesRow(store, DOC.draft).Товары).toEqual([expect.objectContaining({ LineNumber: "1" })]);
+  });
+
+  it("plannedId — UUID версии 1 (как ссылки 1С и Ref_Key MCP)", async () => {
+    const { call } = setup();
+    const p = body(await call("POST", "/v1/documents/sales", { body: { counterparty: BUYER } }));
+    expect(p.plannedId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-1[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(p.payload.Ref_Key).toBe(p.plannedId);
+  });
+
+  it("type в problem+json — документация этого репозитория, не апстрима", async () => {
+    const { call } = setup();
+    const res = await call("PATCH", `/v1/documents/sales/${DOC.posted}`, { body: { comment: "x" } });
+    expect(body(res).type).toBe(
+      "https://github.com/malikyantizhanov/1c-odata-mcp-kz/blob/main/docs/REST.md#document_posted",
+    );
+  });
+});
+
 describe("REST /v1 запись: действие «провести» без эффекта", () => {
   it("1С ответила 2xx, а Posted не изменился — 409 post_not_applied, а не «исход неизвестен»", async () => {
     const { f, store, call, confirm } = setup();

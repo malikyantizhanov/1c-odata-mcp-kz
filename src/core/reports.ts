@@ -15,6 +15,7 @@ import {
   type ResourceDef,
 } from "./registry/index.js";
 import { settlementsReport } from "./settlements.js";
+import { kzNow } from "../odata/kz-time.js";
 
 /**
  * Отчёты `/v1/reports/{report}` и системные ресурсы `/v1/system/{name}` (план §2.5, §2.9; только GET). Источник
@@ -128,7 +129,8 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
   const params = { ...parsed.params };
   // ОСВ: без периода — с 1 января текущего года по сегодня (агент бухгалтера часто не указывает даты).
   if (r.name === "trial-balance") {
-    const today = new Date().toISOString().slice(0, 10);
+    // «Сегодня» — по Алматы (UTC+5): с 00:00 до 05:00 по Алматы дата в UTC ещё вчерашняя.
+    const today = kzNow(new Date()).date;
     const yearStart = `${today.slice(0, 4)}-01-01`;
     const missingFrom = !params.from;
     const missingTo = !params.to;

@@ -7,7 +7,10 @@ import {
   guardObject,
   headerFromTemplate,
   guardRows,
+  importReceiptBody,
+  isCreatePath,
   isDocument16,
+  kzLocalNow,
   ownerIdOf,
   previousMonth,
   rowFromTemplate,
@@ -122,7 +125,38 @@ describe("стенд live-rest: защиты", () => {
     expect(previousMonth(new Date("2026-01-05T10:00:00Z"))).toEqual({ from: "2025-12-01", to: "2025-12-31" });
   });
 
+  it("PR 5: ЭДВС — только предпросмотр; copy-import-item — создание с ZZ-TEST в наименовании; тело импорта", () => {
+    expect(workflowGuard("/v1/workflows/kitting-edvs", { basisRef: "x" })).toMatchObject({
+      previewOnly: expect.stringMatching(/только предпросмотр/),
+    });
+    const copy = "/v1/catalogs/items/actions/copy-import-item";
+    expect(isCreatePath("POST", copy)).toBe(true);
+    expect(guardCreateBody({ name: "ZZ-TEST товар (ZZT1)", article: "ZZT1" })).toBeUndefined();
+    expect(guardCreateBody({ name: "Клапан (200)", article: "200" })).toMatch(/ZZ-TEST/);
+    expect(isCreatePath("POST", "/v1/workflows/import-receipt")).toBe(true);
+    expect(isCreatePath("POST", "/v1/catalogs/items/actions/create-folder")).toBe(false);
+    expect(isCreatePath("POST", "/v1/documents/sales/x/actions/post")).toBe(false);
+    expect(isCreatePath("PATCH", "/v1/catalogs/items")).toBe(false);
+    const body = importReceiptBody({
+      tag: "ZZ-TEST live-rest 2026-12-16T10:00 (удалить)",
+      stamp: "ABC",
+      date: "2026-12-16",
+      supplier: "s1",
+      contractNumber: "T-1",
+      sampleRef: "i1",
+    });
+    expect(body).toMatchObject({ invoiceNumber: "ZZ-TEST-ABC", total: 1, supplierRef: "s1" });
+    expect(body.organizationRef).toBeUndefined();
+    const [row] = body.lines as Array<Record<string, unknown>>;
+    expect(row).toMatchObject({ article: "ZZTABC", sampleRef: "i1", quantity: 1, price: 1, amount: 1 });
+    expect(String(row!.name)).toMatch(/^ZZ-TEST .*\(ZZTABC\)$/);
+    expect(guardCreateBody(body)).toBeUndefined();
+    expect(kzLocalNow(new Date("2026-12-16T20:30:00Z"))).toBe("2026-12-17T01:30:00");
+  });
+
   it("сценарии размечены по PR плана; импорт модуля ничего не запускает", () => {
-    expect(SCENARIOS.map((s) => s.pr)).toEqual(expect.arrayContaining(["PR 1", "PR 2", "PR 3", "PR 4"]));
+    expect(SCENARIOS.map((s) => s.pr)).toEqual(
+      expect.arrayContaining(["PR 1", "PR 2", "PR 3", "PR 4", "PR 5"]),
+    );
   });
 });

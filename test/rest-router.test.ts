@@ -363,7 +363,7 @@ describe("REST /v1: методы и границы записи", () => {
     return dispatch(ctx(extra), { method, path });
   };
 
-  it("не-GET на отчёты, регистры, проводки — 405 с Allow; запись без тела — 400; сценарии — 501 с инструментом", async () => {
+  it("не-GET на отчёты, регистры, проводки — 405 с Allow; запись без тела — 400; действие-инструмент вне объёма — 501", async () => {
     const report = await call("POST", "/v1/reports/debtors");
     expect(report.status).toBe(405);
     expect(report.headers.Allow).toBe("GET");
@@ -375,7 +375,7 @@ describe("REST /v1: методы и границы записи", () => {
     const create = await call("POST", "/v1/documents/sales");
     expect(create.status).toBe(400);
     expect(body(create)).toMatchObject({ code: "malformed_request" });
-    const workflow = await call("POST", "/v1/workflows/kitting-edvs");
+    const workflow = await call("POST", `/v1/documents/sales/${id(9)}/actions/copy`);
     expect(workflow.status).toBe(501);
     expect(body(workflow)).toMatchObject({ code: "not_implemented" });
     const readOnly = await call("PATCH", `/v1/catalogs/vat-rates/${id(9)}`);

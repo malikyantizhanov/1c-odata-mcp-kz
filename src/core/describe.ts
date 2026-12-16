@@ -16,7 +16,7 @@ import {
   type ResourceDef,
 } from "./registry/index.js";
 import { requireResource } from "./engine.js";
-import { workflowBodySchema, workflowOf } from "./workflows.js";
+import { workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
 
 /**
  * Самоописание API из реестра (план §10): индекс групп `GET /v1`, ресурсы группы `GET /v1/{group}` (с published для
@@ -133,6 +133,7 @@ function workflowSchema(r: ResourceDef): Record<string, unknown> {
   if (!def) return {};
   return {
     tool: def.tool,
+    ...(def.prepare ? { prepareTool: def.prepare.tool } : {}),
     body: workflowBodySchema(def),
     forbiddenFields: Object.fromEntries(Object.entries(def.forbidden)),
     result: {
@@ -224,13 +225,24 @@ export async function describeResource(name: string, conn?: Connection) {
     })),
     sorts: r.sorts.map((s) => s.name),
     ...(r.defaultSort ? { defaultSort: r.defaultSort } : {}),
-    actions: r.actions.map((a) => ({
-      name: a.name,
-      title: a.title,
-      via: a.via,
-      ...(a.collection ? { collection: true } : {}),
-      ...(a.description ? { description: a.description } : {}),
-    })),
+    actions: r.actions.map((a) => {
+      // Действие через MCP-инструмент (PLAN2 PR 5): тело — аргументы инструмента, как у сценария.
+      const def = workflowOf(r.name, a.name);
+      return {
+        name: a.name,
+        title: a.title,
+        via: a.via,
+        ...(a.collection ? { collection: true } : {}),
+        ...(a.description ? { description: a.description } : {}),
+        ...(def
+          ? {
+              path: workflowPath(def),
+              body: workflowBodySchema(def),
+              forbiddenFields: { ...def.forbidden },
+            }
+          : {}),
+      };
+    }),
     ...(r.printForms ? { printForms: r.printForms } : {}),
     ...(r.tools ? { mcpTools: r.tools } : {}),
     ...(r.oftenUnpublished

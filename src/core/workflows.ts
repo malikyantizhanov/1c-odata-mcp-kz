@@ -3,6 +3,13 @@ import { z } from "zod";
 import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import type { CallWarning } from "../tools/call-log.js";
+import { KITTING_EDVS_TOOL, PREPARE_KITTING_TOOL, prepareKittingInput } from "../tools/edvs-kitting.js";
+import {
+  COPY_IMPORT_ITEM_TOOL,
+  IMPORT_RECEIPT_TOOL,
+  copyImportItemInput,
+  receiptSchema,
+} from "../tools/import-receipt.js";
 import { QUICK_INVOICE_TOOL, quickInvoiceInput } from "../tools/quick-invoice.js";
 import { QUICK_RECONCILIATION_TOOL, quickReconciliationInput } from "../tools/quick-reconciliation.js";
 import { QUICK_SALE_TOOL, quickSaleInput } from "../tools/quick-sale.js";
@@ -22,11 +29,37 @@ import { toolProblem } from "./reports.js";
  * batchKey — 422 (DECISIONS2 #6). Суммы и НДС строк инструмент считает как форма 1С — в карточке пометка (DECISIONS2 #4).
  */
 
+/** Ответ подготовки (инструмент чтения) → аргументы пишущего инструмента, needs_input или «уже есть». */
+export type PrepareNext =
+  { args: Record<string, unknown> } | { needsInput: NeedsInputParts } | { existing: Record<string, unknown> };
+
+/** Части ответа needs_input помимо общих (варианты, вопросы, подсказка). */
+export interface NeedsInputParts {
+  choices?: unknown[];
+  questions?: unknown[];
+  fields?: Record<string, unknown>;
+  hint?: string;
+}
+
 export interface WorkflowDef {
-  /** Ресурс реестра (`quick-invoice`). */
+  /** Ресурс реестра (`quick-invoice`; у действия — ресурс коллекции, `items`). */
   resource: string;
+  /**
+   * Действие на коллекции ресурса (`POST /v1/catalogs/items/actions/copy-import-item`) вместо сценария
+   * /v1/workflows/{resource}: тот же механизм, что у сценария (PLAN2 PR 5).
+   */
+  action?: string;
   /** Пишущий MCP-инструмент сценария. */
   tool: string;
+  /**
+   * Подготовка инструментом чтения до предпросмотра записи (ЭДВС: prepare_kitting_edvs отвечает вопросами и планом с
+   * basisVersion): тело — аргументы подготовки; пока план не готов — needs_input без операции; готов — `next` даёт
+   * аргументы пишущего инструмента (план подготовки как есть).
+   */
+  prepare?: {
+    tool: string;
+    next: (args: Record<string, unknown>, sc: Record<string, unknown>) => PrepareNext;
+  };
   /** Что создаёт сценарий — для заголовка карточки. */
   title: string;
   /** Документ-результат: Location, печать. */
@@ -64,6 +97,18 @@ export interface WorkflowDef {
   duplicateRule: string;
   /** Пометки карточки (всегда). */
   notes: readonly string[];
+  /** Шаги карточки после основного (источник изделия, согласованная правка номенклатуры у ЭДВС). */
+  extraSteps?: (sc: Record<string, unknown>) => WriteStep[];
+  /** needs_input по ответу инструмента: свои поля и подсказка (новые товары импорта и действие к ним). */
+  needsInputParts?: (sc: Record<string, unknown>) => NeedsInputParts | undefined;
+  /** Поля ответа инструмента, которые переходят в результат confirm (data). */
+  resultFields?: readonly string[];
+  /**
+   * Инструмент исключён из ветки повтора server.ts (create_kitting_edvs): после неизвестного исхода повтор confirm
+   * его не вызывает — только write.operation.status; создано — результат по журналу, ничего не ушло (prepared) —
+   * обычный confirm, иначе — 409 operation_conflict без повторной отправки (PLAN2 PR 5).
+   */
+  noToolReplay?: boolean;
 }
 
 /** Поля, которыми в REST управляет сервер (у всех сценариев). */
@@ -180,26 +225,221 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
       "Поступление создаётся без проведения; провести — POST /v1/documents/purchases/{id}/actions/post (отдельное согласие).",
     ],
   },
+  {
+    // PLAN2 PR 5. Новые артикулы инструмент не создаёт: предпросмотр перечисляет их (pendingItems) — needs_input
+    // с действием copy-import-item на каждый; после создания — новый предпросмотр с тем же телом.
+    resource: "import-receipt",
+    tool: IMPORT_RECEIPT_TOOL,
+    title: "Поступление «Импорт» по ТОРГ-12",
+    target: "purchases",
+    input: receiptSchema,
+    organizationArg: "organizationRef",
+    forbidden: SERVER_FIELDS,
+    stepResource: (step) => (step === "receipt" ? "purchases" : undefined),
+    singleStep: "receipt",
+    createTitle: "Поступление товаров и услуг, вид операции «Импорт» (без проведения)",
+    printForms: [],
+    duplicateRule: "поступление того же поставщика по той же ТОРГ-12 или с теми же товарами и итогом",
+    notes: [
+      "Строки и итог — как в ТОРГ-12 (quantity × price = amount, сумма строк = total): коннектор их не считает; курс RUB — из курсов валют 1С на дату поступления.",
+      "Поступление создаётся без проведения; провести — POST /v1/documents/purchases/{id}/actions/post (отдельное согласие).",
+    ],
+    needsInputParts: pendingImportItems,
+    resultFields: ["currency", "foundArticles"],
+  },
+  {
+    // PLAN2 PR 5. Действие на коллекции номенклатуры: новый артикул импорта по образцу (единица, группа, ТН ВЭД и
+    // ставка импорта образца; код нацкаталога не переносится). Его просит import-receipt (pendingItems).
+    resource: "items",
+    action: "copy-import-item",
+    tool: COPY_IMPORT_ITEM_TOOL,
+    title: "Номенклатура для импорта по образцу",
+    target: "items",
+    input: copyImportItemInput,
+    forbidden: SERVER_FIELDS,
+    stepResource: (step) => (step === "item" ? "items" : undefined),
+    singleStep: "item",
+    createTitle: "Номенклатура: товар по образцу (единица, группа, ТН ВЭД, ставка импорта образца)",
+    printForms: [],
+    duplicateRule: "карточка с тем же артикулом или наименованием",
+    notes: [
+      "Код национального каталога из образца не переносится. После создания повторите POST /v1/workflows/import-receipt с тем же телом.",
+    ],
+    resultFields: ["code", "description"],
+  },
+  {
+    // PLAN2 PR 5. prepare_kitting_edvs подбирает партии и отвечает вопросами: пока план не готов — needs_input.
+    // create_kitting_edvs многошаговый (черновик → источник изделия → согласованные поля номенклатуры) и исключён из
+    // ветки повтора server.ts: повтор confirm — только по журналу инструмента (noToolReplay).
+    resource: "kitting-edvs",
+    tool: KITTING_EDVS_TOOL,
+    prepare: { tool: PREPARE_KITTING_TOOL, next: kittingNext },
+    title: "ЭДВС по комплектации",
+    target: "virtual-warehouse-docs",
+    input: prepareKittingInput,
+    organizationArg: "organizationRef",
+    forbidden: SERVER_FIELDS,
+    stepResource: (step) => (step === "edvs" ? "virtual-warehouse-docs" : undefined),
+    singleStep: "edvs",
+    createTitle: "ЭДВС, детализация «Комплектация» (черновик, без проведения)",
+    printForms: [],
+    duplicateRule: "действующий ЭДВС по той же комплектации",
+    notes: [
+      "Партии, количество и стоимость комплектующих — из данных 1С (проводки комплектации и остатки виртуального склада на дату ЭДВС): коннектор ничего не считает.",
+      "ЭДВС создаётся черновиком; проводит бухгалтер в 1С.",
+    ],
+    extraSteps: kittingSteps,
+    resultFields: ["productSourceRef", "catalogUpdates"],
+    noToolReplay: true,
+  },
 ];
 
-export function workflowOf(resource: string): WorkflowDef | undefined {
-  return WORKFLOWS.find((w) => w.resource === resource);
+/** Сценарий /v1/workflows/{resource} или действие на коллекции ресурса (`action`). */
+export function workflowOf(resource: string, action?: string): WorkflowDef | undefined {
+  return WORKFLOWS.find((w) => w.resource === resource && w.action === action);
+}
+
+/** Путь запроса сценария или действия. */
+export function workflowPath(def: WorkflowDef): string {
+  const base = resourcePath(getResource(def.resource)!);
+  return def.action ? `${base}/actions/${def.action}` : base;
+}
+
+/** Новые артикулы импорта: needs_input с действием copy-import-item на каждый (тело — из pendingItems инструмента). */
+function pendingImportItems(sc: Record<string, unknown>): NeedsInputParts | undefined {
+  const pending = Array.isArray(sc.pendingItems) ? (sc.pendingItems as Array<Record<string, unknown>>) : [];
+  if (!pending.length) return undefined;
+  const path = `${resourcePath(getResource("items")!)}/actions/copy-import-item`;
+  return {
+    questions: pending.map((p) => ({
+      field: "pendingItems",
+      text: `В 1С нет артикула ${String(p.article)} «${String(p.name)}»: создать карточку по образцу ${String(p.sampleRef)}?`,
+    })),
+    fields: {
+      pendingItems: pending,
+      actions: pending.map((p) => ({
+        method: "POST",
+        path,
+        body: { name: p.name, article: p.article, sampleRef: p.sampleRef },
+      })),
+    },
+    hint:
+      `Поступление не подготовлено: сначала создайте новые артикулы — POST ${path} на каждый (тело — из actions; ` +
+      "предпросмотр и confirm, как у любой записи), затем повторите POST /v1/workflows/import-receipt с тем же телом.",
+  };
+}
+
+const KITTING_WRITE_FIELDS = ["basisRef", "organizationRef", "date", "warehouseRef", "lotChoices", "answers"];
+
+/**
+ * Ответ prepare_kitting_edvs: ready — аргументы create_kitting_edvs (план подготовки как есть, с basisVersion);
+ * existing — ЭДВС по комплектации уже есть; иначе — вопросы (склад, партии, реквизиты) или пересмотр карточки.
+ */
+function kittingNext(args: Record<string, unknown>, sc: Record<string, unknown>): PrepareNext {
+  if (sc.status === "ready" && isObject(sc.plan))
+    return {
+      args: {
+        ...Object.fromEntries(
+          KITTING_WRITE_FIELDS.filter((k) => args[k] !== undefined).map((k) => [k, args[k]]),
+        ),
+        plan: sc.plan,
+      },
+    };
+  if (sc.status === "existing") return { existing: { documents: sc.documents ?? [] } };
+  const choices = Array.isArray(sc.choices) ? (sc.choices as Array<Record<string, unknown>>) : [];
+  // Варианты партий (origin) — в lotChoices, ответы формы (review) — в answers, по полю вопроса.
+  const answerIn = sc.status === "origin" ? "lotChoices" : "answers";
+  const questions: Array<Record<string, unknown>> = choices.map((c) => ({
+    field: c.field,
+    text: c.question,
+    answerIn,
+    ...(Array.isArray(c.options) ? { options: c.options } : {}),
+    ...(c.allow_custom ? { allowCustom: true } : {}),
+  }));
+  if (sc.status === "warehouse")
+    questions.push({
+      field: "warehouseRef",
+      text: "Какой виртуальный склад указать отправителем ЭДВС?",
+      answerIn: "warehouseRef",
+      options: (Array.isArray(sc.warehouses) ? (sc.warehouses as Array<Record<string, unknown>>) : []).map(
+        (w) => ({ value: w.ref, label: w.name }),
+      ),
+    });
+  if (sc.status === "review" && !choices.length)
+    questions.push({
+      field: "proposedPlan",
+      text: typeof sc.message === "string" ? sc.message : "Пересмотрите карточку ЭДВС.",
+      answerIn: "proposedPlan",
+    });
+  return {
+    needsInput: {
+      choices,
+      questions,
+      fields: {
+        prepareStatus: sc.status,
+        ...(typeof sc.message === "string" ? { message: sc.message } : {}),
+        ...(isObject(sc.currentPlan) ? { currentPlan: sc.currentPlan } : {}),
+        ...(Array.isArray(sc.warehouses) ? { warehouses: sc.warehouses } : {}),
+      },
+      hint:
+        "ЭДВС не подготовлен — ничего не создано и операции нет. Ответьте на вопросы (поле тела — answerIn: " +
+        "answers / lotChoices — {поле вопроса: значение}, warehouseRef — склад) и повторите POST /v1/workflows/kitting-edvs; " +
+        "пересмотренную карточку (currentPlan, с её basisVersion) — в proposedPlan.",
+    },
+  };
+}
+
+/** Шаги ЭДВС после черновика: источник изделия и согласованные поля номенклатуры (catalogChanges плана). */
+function kittingSteps(sc: Record<string, unknown>): WriteStep[] {
+  const items = resourcePath(getResource("items")!);
+  const changes = Array.isArray(sc.catalogChanges)
+    ? (sc.catalogChanges as Array<Record<string, unknown>>)
+    : [];
+  return [
+    {
+      op: "create",
+      method: "POST",
+      path: resourcePath(getResource("origin-sources")!),
+      title:
+        "Источник изделия (справочник «Источники происхождения»): найти или создать по изделию и этому ЭДВС и указать в черновике",
+    },
+    ...changes.map((c): WriteStep => ({
+      op: "patch",
+      method: "PATCH",
+      path: `${items}/${String(c.item)}`,
+      title: `Номенклатура «${String(c.name)}»: ${String(c.field)} → ${String(c.value)} (согласованное поле, после черновика)`,
+    })),
+  ];
 }
 
 /**
  * Пишущие MCP-инструменты, которые REST вызывает в памяти процесса (src/rest/tool-caller.ts, toolWriteCaller): только
- * инструменты сценариев и статус операции. Всё прочее пишущему вызывающему недоступно; маршруты чтения его не получают.
+ * инструменты сценариев (и их подготовка — prepare_kitting_edvs, только чтение) и статус операции. Всё прочее
+ * пишущему вызывающему недоступно; маршруты чтения его не получают.
  */
 export const REST_TOOL_WRITES: readonly string[] = [
-  ...new Set([...WORKFLOWS.map((w) => w.tool), "write.operation.status"]),
+  ...new Set([
+    ...WORKFLOWS.flatMap((w) => (w.prepare ? [w.prepare.tool, w.tool] : [w.tool])),
+    "write.operation.status",
+  ]),
 ];
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 
-/** Поля тела сценария: входная схема инструмента без полей сервера. */
+/**
+ * Поля тела сценария: входная схема инструмента без полей сервера. Обязательная ссылка на организацию инструмента
+ * (organizationRef) в теле необязательна и принимает id, БИН/ИИН или наименование: ссылку подставляет коннектор.
+ */
 function bodyShape(def: WorkflowDef): z.ZodRawShape {
-  return Object.fromEntries(Object.entries(def.input).filter(([k]) => !(k in def.forbidden)));
+  const org = def.organizationArg;
+  return Object.fromEntries(
+    Object.entries(def.input)
+      .filter(([k]) => !(k in def.forbidden))
+      .map(([k, v]) =>
+        k === org && !z.safeParse(v, undefined).success ? [k, z.string().trim().min(1).optional()] : [k, v],
+      ),
+  );
 }
 
 /** JSON Schema тела (OpenAPI 3.1, /v1/schema/{workflow}) — из входной схемы инструмента. */
@@ -217,7 +457,11 @@ export function workflowBodySchema(def: WorkflowDef): Record<string, unknown> {
       "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).";
   return {
     ...schema,
-    description: `Аргументы ${def.tool} (имена — как у инструмента). Не принимаются: ${Object.keys(def.forbidden).join(", ")}.`,
+    description:
+      (def.prepare
+        ? `Аргументы ${def.prepare.tool} (подготовка; план записи ${def.tool} — из её ответа, как есть).`
+        : `Аргументы ${def.tool} (имена — как у инструмента).`) +
+      ` Не принимаются: ${Object.keys(def.forbidden).join(", ")}.`,
   };
 }
 
@@ -245,7 +489,7 @@ export function workflowArgs(def: WorkflowDef, body: unknown): Record<string, un
     if (!(key in shape))
       throw new ProblemError({
         code: "unknown_field",
-        what: `Поля «${key}» у сценария ${def.resource} нет.`,
+        what: `Поля «${key}» у ${def.action ? `действия ${def.action}` : `сценария ${def.resource}`} нет.`,
         hint: `Поля — GET /v1/schema/${def.resource} (имена — как у ${def.tool}).`,
         param: key,
         allowedValues: allowed,
@@ -287,6 +531,7 @@ const SERVICE_KEYS = new Set([
   "warnings",
   "writeAttempted",
   "writeReport",
+  "pendingItems",
 ]);
 
 const summaryOf = (sc: Record<string, unknown>) =>
@@ -303,26 +548,100 @@ export function needsInput(
   def: WorkflowDef,
   sc: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
+  const parts = def.needsInputParts?.(sc);
   const choices = Array.isArray(sc.choices) ? (sc.choices as Array<Record<string, unknown>>) : [];
   const asked = Array.isArray(sc.questions) ? (sc.questions as unknown[]) : [];
-  if (sc.ready !== false && !choices.length && !asked.length) return undefined;
+  if (!parts && sc.ready !== false && !choices.length && !asked.length) return undefined;
   const questions = asked.length
     ? asked
-    : choices.map((c) => ({
+    : (parts?.questions ??
+      choices.map((c) => ({
         field: c.field,
         text: [c.reason, c.howTo].filter((s) => typeof s === "string" && s).join(" "),
         ...(Array.isArray(c.options) ? { options: c.options } : {}),
-      }));
+      })));
+  return needsInputBody(
+    def,
+    {
+      choices,
+      questions,
+      fields: {
+        ...(Array.isArray(sc.possibleDuplicates) ? { possibleDuplicates: sc.possibleDuplicates } : {}),
+        ...parts?.fields,
+      },
+      ...(parts?.hint ? { hint: parts.hint } : {}),
+    },
+    sc,
+  );
+}
+
+/** Тело 200 needs_input: операции нет, подтверждать нечего (DECISIONS2 #5). */
+export function needsInputBody(
+  def: WorkflowDef,
+  parts: NeedsInputParts,
+  sc: Record<string, unknown>,
+): Record<string, unknown> {
+  const path = workflowPath(def);
   return {
     status: "needs_input",
     resource: def.resource,
-    path: resourcePath(getResource(def.resource)!),
-    choices,
-    questions,
-    ...(Array.isArray(sc.possibleDuplicates) ? { possibleDuplicates: sc.possibleDuplicates } : {}),
+    ...(def.action ? { action: def.action } : {}),
+    path,
+    choices: parts.choices ?? [],
+    questions: parts.questions ?? [],
+    ...parts.fields,
     summary: summaryOf(sc),
     notes: strings(sc.notes),
-    hint: `Ничего не создано и операции нет: уточните поля тела (варианты — в choices) и повторите POST ${resourcePath(getResource(def.resource)!)}.`,
+    hint:
+      parts.hint ??
+      `Ничего не создано и операции нет: уточните поля тела (варианты — в choices) и повторите POST ${path}.`,
+  };
+}
+
+/**
+ * Предпросмотр нашёл уже созданный объект (поступление по той же ТОРГ-12, карточку того же артикула, ЭДВС по той же
+ * комплектации) — 200 already_applied без операции: второй объект не создаётся. Расхождения с запросом — warnings.
+ */
+export function alreadyExists(
+  def: WorkflowDef,
+  sc: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  // Перечень документов — ответ подготовки («ЭДВС по комплектации уже есть»).
+  const documents =
+    def.prepare && Array.isArray(sc.documents) ? (sc.documents as Array<Record<string, unknown>>) : undefined;
+  const id =
+    typeof sc.ref === "string"
+      ? sc.ref
+      : documents?.length === 1 && typeof documents[0]!.Ref_Key === "string"
+        ? documents[0]!.Ref_Key
+        : undefined;
+  if (!documents && (sc.existing !== true || sc.created !== false || !id)) return undefined;
+  const target = getResource(def.target)!;
+  const problem = typeof sc.problem === "string" && sc.problem ? sc.problem : undefined;
+  const differs = documents?.filter((d) => d.incomplete === true) ?? [];
+  return {
+    status: "already_applied",
+    outcome: "already_applied",
+    resource: target.name,
+    ...(id ? { id, path: `${resourcePath(target)}/${id}` } : { path: resourcePath(target) }),
+    existing: documents
+      ? { documents }
+      : isObject(sc.existingReceipt)
+        ? sc.existingReceipt
+        : Object.fromEntries(
+            ["ref", "number", "date", "code", "description", "posted"]
+              .filter((k) => sc[k] !== undefined)
+              .map((k) => [k, sc[k]]),
+          ),
+    notes: [
+      typeof sc.note === "string" && sc.note
+        ? sc.note
+        : `${def.title}: такой объект в 1С уже есть — новый не создаётся.`,
+    ],
+    warnings: [
+      ...(problem ? [{ code: "existing_differs", detail: problem }] : []),
+      ...differs.map((d) => ({ code: "existing_differs", detail: String(d.warning ?? "") })),
+    ],
   };
 }
 
@@ -390,6 +709,7 @@ export function toolCard(def: WorkflowDef, sc: Record<string, unknown>, planned:
       ...(step.plannedId ? { plannedId: step.plannedId } : {}),
     };
   });
+  if (titles.length && def.extraSteps) steps.push(...def.extraSteps(sc));
   const duplicates = Array.isArray(sc.possibleDuplicates) ? (sc.possibleDuplicates as unknown[]) : undefined;
   const warnings: CallWarning[] = [
     ...(Array.isArray(sc.warnings) ? (sc.warnings as CallWarning[]) : []),
@@ -405,7 +725,7 @@ export function toolCard(def: WorkflowDef, sc: Record<string, unknown>, planned:
   const notes = [...def.notes, ...strings(sc.notes)];
   const doc = named.find((s) => s.name && def.stepResource(s.name) === def.target);
   return {
-    title: `${def.title}: создать (без проведения)`,
+    title: `${def.title}: создать${getResource(def.target)!.kind === "document" ? " (без проведения)" : ""}`,
     steps,
     planned: named,
     plannedId: doc?.plannedId,
@@ -431,7 +751,7 @@ export function staleProblem(def: WorkflowDef, text: string): ProblemError {
     what:
       `Данные в 1С изменились после предпросмотра (${text.replace(/\s+$/, "")}) — в 1С ничего не записано.` +
       " Нужен новый предпросмотр.",
-    hint: `Повторите POST ${resourcePath(getResource(def.resource)!)} с тем же телом и покажите новую карточку пользователю.`,
+    hint: `Повторите POST ${workflowPath(def)} с тем же телом и покажите новую карточку пользователю.`,
     details: { writeAttempted: false },
     status: 412,
   });
@@ -477,6 +797,55 @@ export function uncertainProblem(what: string, details: Record<string, unknown> 
   });
 }
 
+/**
+ * Повтор confirm инструмента без ветки повтора server.ts (noToolReplay, create_kitting_edvs) — исход по журналу
+ * (write.operation.status), запись не вызывается: создано и подтверждено чтением (succeeded, found_reconciled) —
+ * результат по ссылке журнала; ничего не ушло (prepared) — undefined, обычный confirm; иначе — 409 operation_conflict
+ * без повторной отправки (операция остаётся outcome_unknown).
+ */
+export function journalOutcome(
+  def: WorkflowDef,
+  plan: ToolCallPlan,
+  status: Record<string, unknown>,
+): ToolOutcome | undefined {
+  const state = String(status.status ?? "");
+  if (state === "prepared") return undefined;
+  if ((state === "succeeded" || state === "found_reconciled") && typeof status.ref === "string")
+    return toolOutcome(def, plan, {
+      content: [],
+      structuredContent: {
+        created: true,
+        reconciled: true,
+        ...Object.fromEntries(
+          ["ref", "number", "posted", "catalogUpdates"]
+            .filter((k) => status[k] !== undefined)
+            .map((k) => [k, status[k]]),
+        ),
+      },
+    });
+  const saved = typeof status.savedRef === "string" ? status.savedRef : undefined;
+  const problem = typeof status.problem === "string" && status.problem ? status.problem : undefined;
+  return {
+    status: "outcome_unknown",
+    problem: new ProblemError({
+      code: "operation_conflict",
+      what:
+        `Исход записи не подтверждён журналом ${def.tool} (${state || "состояние неизвестно"}${problem ? `: ${problem}` : ""}).` +
+        " Повторно не отправляем: этот инструмент повтор сам не досверяет.",
+      hint:
+        `Сверьте документ в 1С${saved ? ` (${resourcePath(getResource(def.target)!)}/${saved})` : ""} и при необходимости ` +
+        "исправьте его там; нужна новая запись — новый предпросмотр.",
+      details: {
+        toolStatus: state,
+        resend: false,
+        ...(saved ? { savedRef: saved } : {}),
+        ...(Array.isArray(status.catalogUpdates) ? { catalogUpdates: status.catalogUpdates } : {}),
+      },
+      status: 409,
+    }),
+  };
+}
+
 /** Шаги групповой записи из ответа инструмента — без внутренних id журнала (имя, состояние, ссылка). */
 const stepsView = (v: unknown) =>
   Array.isArray(v)
@@ -491,18 +860,53 @@ const stepsView = (v: unknown) =>
 export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallToolResult): ToolOutcome {
   const sc = (result.structuredContent ?? {}) as Record<string, unknown>;
   const steps = stepsView(sc.operationSteps);
-  if (result.isError || sc.created !== true) {
-    if (sc.needsNewCard === true) return { status: "failed", problem: staleProblem(def, textOf(result)) };
-    if (UNCERTAIN.has(String(sc.outcome)) || sc.incomplete === true || sc.unknown === true)
+  // Назначенная в предпросмотре ссылка документа-результата (журнал инструмента).
+  const plannedDoc = plan.steps.find((s) => s.name && def.stepResource(s.name) === def.target)?.plannedId;
+  // Уже есть объект по той же накладной / артикулу / комплектации: наш (назначенная ссылка) — запись дошла раньше.
+  const existingOwn =
+    !result.isError &&
+    sc.created === false &&
+    sc.existing === true &&
+    !sc.problem &&
+    sc.incomplete !== true &&
+    typeof sc.ref === "string" &&
+    !!plannedDoc &&
+    sc.ref.toLowerCase() === plannedDoc.toLowerCase();
+  if (result.isError || (sc.created !== true && !existingOwn)) {
+    // Сначала — «запись могла дойти»: черновик ЭДВС уже записан, а карточка изменилась (needsNewCard + incomplete),
+    // ручная сверка (manualReview) — это не «в 1С ничего не ушло».
+    if (
+      UNCERTAIN.has(String(sc.outcome)) ||
+      sc.incomplete === true ||
+      sc.unknown === true ||
+      sc.manualReview === true
+    )
       return {
         status: "outcome_unknown",
         problem: uncertainProblem(
           (typeof sc.problem === "string" && sc.problem) || textOf(result) || "Исход записи неизвестен.",
           {
             ...(sc.outcome ? { toolOutcome: sc.outcome } : {}),
+            ...(typeof sc.savedRef === "string" ? { savedRef: sc.savedRef } : {}),
             ...(steps ? { operationSteps: steps } : {}),
           },
         ),
+      };
+    if (sc.needsNewCard === true) return { status: "failed", problem: staleProblem(def, textOf(result)) };
+    if (!result.isError && sc.existing === true && typeof sc.ref === "string")
+      // Объект уже был в 1С (другая запись): новый не создан, повторять нечего.
+      return {
+        status: "failed",
+        problem: new ProblemError({
+          code: "operation_conflict",
+          what:
+            ((typeof sc.problem === "string" && sc.problem) ||
+              (typeof sc.note === "string" && sc.note) ||
+              "Такой объект в 1С уже есть.") + " Новый объект не создан.",
+          hint: `Откройте существующий: GET ${resourcePath(getResource(def.target)!)}/${sc.ref}.`,
+          details: { existing: { ref: sc.ref, ...(sc.number ? { number: sc.number } : {}) } },
+          status: 409,
+        }),
       };
     if (!result.isError)
       return {
@@ -518,7 +922,7 @@ export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallTo
       ? (sc[def.resultKey] as Record<string, unknown>)
       : {}
     : Object.fromEntries(
-        ["ref", "number", "date", "total", "posted"]
+        ["ref", "number", "date", "total", "posted", "code", "description"]
           .filter((k) => sc[k] !== undefined)
           .map((k) => [k, sc[k]]),
       );
@@ -544,7 +948,7 @@ export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallTo
   });
   return {
     status: "applied",
-    reconciled: sc.reconciled === true || sc.replayed === true,
+    reconciled: sc.reconciled === true || sc.replayed === true || existingOwn,
     result: {
       outcome: "applied",
       resource: def.target,
@@ -563,7 +967,11 @@ export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallTo
           form,
           path: `${resourcePath(target)}/${id}/print/${form}`,
         })),
+        ...Object.fromEntries(
+          (def.resultFields ?? []).filter((k) => sc[k] !== undefined).map((k) => [k, sc[k]]),
+        ),
         ...(strings(sc.notes).length ? { notes: strings(sc.notes) } : {}),
+        ...(existingOwn ? { existing: true } : {}),
         ...(sc.replayed === true ? { toolReplayed: true } : {}),
       },
     },

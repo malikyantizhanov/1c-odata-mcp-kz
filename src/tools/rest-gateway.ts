@@ -104,8 +104,9 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
         "(complete, nextCursor), appliedFilters, warnings, data; ошибка — problem+json (code, detail, allowedValues). " +
         "Неизвестный фильтр — 422, пусто — 200 и []. Запись (POST коллекции, PATCH/PUT/DELETE объекта, " +
         "POST …/{id}/actions/post|unpost|restore, сценарии POST /v1/workflows/quick-invoice|quick-sale|reconciliation|" +
-        "services-receipt — тело как аргументы их MCP-инструмента (поля — GET /v1/schema/{сценарий}); не хватает " +
-        "данных — 200 needs_input с вариантами) — только предпросмотр: 202 и operationId с карточкой (шаги, " +
+        "services-receipt|import-receipt|kitting-edvs и POST /v1/catalogs/items/actions/copy-import-item — тело как " +
+        "аргументы их MCP-инструмента (поля — GET /v1/schema/{сценарий}); не хватает данных — 200 needs_input с " +
+        "вариантами, объект уже есть — 200 already_applied) — только предпросмотр: 202 и operationId с карточкой (шаги, " +
         "изменения). Покажите карточку пользователю: подтверждает бэкенд по его нажатию, этот инструмент " +
         "подтвердить запись не может (confirm — 403). Проведённый документ: 409 document_posted или ?postedPolicy=repost.",
       inputSchema: {

@@ -810,6 +810,92 @@ quick-sale: по счёту (организация из основания, `X-
 перезапуск на журнале на диске; схема и OpenAPI трёх сценариев. `rest-workflows.test.ts` — `REST_TOOL_WRITES` (пять
 инструментов), `501` — у `import-receipt`. `live-rest.test.ts` — `workflowGuard`, `previousMonth`.
 
+### Волна 2, PR 5 — `import-receipt` (+ `copy-import-item`) и `kitting-edvs`
+
+Тот же механизм PR 3–4 (описание в `WORKFLOWS`, инструмент в `REST_TOOL_WRITES`); MCP-инструменты не менялись — у
+`create_import_receipt`, `copy_import_item` и `prepare_kitting_edvs` входные схемы вынесены в экспортируемые константы
+(`receiptSchema`, `copyImportItemInput`, `prepareKittingInput`). Новое в `WorkflowDef`: `action` (действие на коллекции
+вместо сценария), `prepare` (инструмент чтения до предпросмотра записи), `extraSteps` (шаги карточки после основного),
+`needsInputParts` (свои поля `needs_input`), `resultFields` (поля ответа инструмента → `data` результата),
+`noToolReplay` (инструмент вне ветки повтора `server.ts`).
+
+| Запрос | Инструмент | Тело | Результат |
+|---|---|---|---|
+| `POST /v1/workflows/import-receipt` | `write.purchase.create_import_receipt` | аргументы инструмента: `supplierRef`, `contractNumber`, `invoiceNumber`, `invoiceDate`, `date`, `lines[]` (`name` с артикулом в скобках, `article`, `quantity`, `price`, `amount`, `grossKg`, `itemRef`, `sampleRef`), `total`, `answers`, `lineDecisions`, `checkSnt`, `inspectExisting`, `separateFrom`, `warehouseSampleRef`, `supplierName`/`supplierInn`, `organizationRef` | `purchases` (`data.document`, `currency`, `foundArticles`), печати нет |
+| `POST /v1/catalogs/items/actions/copy-import-item` | `write.catalog.copy_import_item` | `name`, `article`, `sampleRef` | `items` (`data.document`: `ref`, `code`, `description`) |
+| `POST /v1/workflows/kitting-edvs` | `read.warehouse.prepare_kitting_edvs` → `write.warehouse.create_kitting_edvs` | аргументы подготовки: `basisRef`, `date` (`YYYY-MM-DDTHH:MM:SS`), `warehouseRef`/`warehouse`, `lotChoices`, `answers`, `proposedPlan`, `organizationRef` | `virtual-warehouse-docs` (`data.document`, `productSourceRef`, `catalogUpdates`), печати нет |
+
+`organizationRef` (у инструментов — обязательная ссылка) в теле REST необязателен и принимает id, БИН/ИИН или
+наименование: ссылку подставляет коннектор (поле → `X-Organization` → единственная организация, DECISIONS #7).
+
+**import-receipt.** Новые артикулы инструмент сам не создаёт: предпросмотр с `pendingItems` → `200 needs_input` без
+операции, с `pendingItems`, вопросом на каждый товар и готовыми запросами `actions: [{method: "POST", path:
+"/v1/catalogs/items/actions/copy-import-item", body: {name, article, sampleRef}}]`. Каждое действие — обычная операция
+(предпросмотр `202` → confirm `201`, `Location: /v1/catalogs/items/{id}`, повтор — `replayed`); после создания —
+новый предпросмотр `import-receipt` с тем же телом → `202`: шаг «Поступление товаров и услуг, вид операции «Импорт»
+(без проведения)» с `plannedId`, `card.summary` — `payload` документа (строки, курс RUB из 1С), `view`, `foundArticles`,
+`sntPreview` (при `checkSnt`). Вопросы формы (`answers`: договор, склад, валюта, счета — у поставщика без прошлого
+импорта; ТН ВЭД, раздел, происхождение — при `checkSnt`) — `200 needs_input` с `questions` инструмента. Пометки:
+строки и итог — как в ТОРГ-12 (коннектор не считает), документ — без проведения.
+
+**Уже есть.** Предпросмотр нашёл объект — поступление по той же ТОРГ-12, карточку того же артикула, ЭДВС по той же
+комплектации — `200 already_applied` без операции (`id`, `path`, `existing`; расхождения с запросом — `warnings[]
+existing_differs`): второй объект не создаётся. На confirm инструмент ответил «уже есть»: тот же Ref_Key, что назначен в
+предпросмотре, — запись дошла раньше (`applied`, `reconciled`, `data.existing`); другой объект — `409
+operation_conflict` («новый объект не создан», `details.existing`).
+
+**kitting-edvs.** `POST` вызывает `prepare_kitting_edvs` с телом. Не `ready` — `200 needs_input` без операции:
+`prepareStatus` (`warehouse`, `origin`, `review`), `questions` (`field`, `text`, `options`, `answerIn` — куда положить
+ответ: `answers`, `lotChoices`, `warehouseRef` или `proposedPlan`), `currentPlan` (пересмотренная карточка с
+`basisVersion`), `warehouses`, `message`. ЭДВС по комплектации уже есть (`existing`) — `200 already_applied` с
+`existing.documents`. `ready` (с `proposedPlan` или без) — предпросмотр `create_kitting_edvs` с планом подготовки как
+есть → `202`. Шаги карточки — в порядке инструмента: 1) ЭДВС, детализация «Комплектация» (черновик, `plannedId`);
+2) источник изделия (справочник «Источники происхождения»: найти или создать по изделию и этому ЭДВС, указать в
+черновике); 3…) согласованные поля номенклатуры (`catalogChanges` плана — `PATCH /v1/catalogs/items/{id}`: `КодТНВЭД`,
+`ГСВС_Key`, `ПризнакУчетаНаВиртуальномСкладе`). Пометки: партии и стоимость — из данных 1С (коннектор не считает),
+проводит бухгалтер в 1С. Остатки или стоимость изменились до confirm — инструмент отвечает `needsNewCard` → `412`, ЭДВС
+не записан.
+
+**Повтор ЭДВС без инструмента.** `create_kitting_edvs` исключён из ветки повтора `server.ts` (сам перечитывает 1С и
+дозаполняет). Поэтому `noToolReplay`: повтор завершённой операции — сохранённый результат REST (`replayed`), без
+вызова; после `outcome_unknown` повтор confirm зовёт только `write.operation.status`: `succeeded` / `found_reconciled` —
+результат по журналу (`201`, `reconciled`), `prepared` (ничего не ушло) — обычный confirm, всё прочее (`unverifiable`,
+`incomplete`, `not_found`, ошибка статуса) — `409 operation_conflict` (`resend: false`, `savedRef`), операция остаётся
+`outcome_unknown` (видна в `?status=outcome_unknown`), повторной отправки нет. Ответ инструмента «черновик записан,
+карточка изменилась» (`needsNewCard` + `incomplete`) и `manualReview` — `outcome_unknown`, а не `412`.
+
+**Описание:** `GET /v1/schema/{import-receipt|kitting-edvs}` (у ЭДВС — `prepareTool`), у `GET /v1/schema/items` в
+`actions[]` действия `copy-import-item` — `path`, `body`, `forbiddenFields`; OpenAPI — три новых пути
+(`docs/openapi.json`, 255 путей), `200` сценариев — `NeedsInput` или `AlreadyApplied`. Описание `onec.request`
+перечисляет все сценарии и действие. В реестре `copy-import-item` — действие на коллекции (`collection: true`).
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 5»; в `ODATA_HTTP_WRITE_TOOLS` стенда — `create_import_receipt` и
+`copy_import_item`, `create_kitting_edvs` — нет):
+1. Образец импорта — только чтение: первое проведённое поступление «Импорт» (не № 16) — организация, поставщик, номер
+   договора, товар с 10-значным ТН ВЭД из его строк.
+2. Есть образец — ТОРГ-12 `ZZ-TEST-<метка>` на 1 RUB с новым артикулом `ZZT<метка>` «ZZ-TEST … PR5 товар» (`sampleRef` —
+   товар образца) → `200 needs_input` с действием → `copy-import-item` → confirm `201` (карточка «ZZ-TEST …») → повтор
+   `replayed` → тот же `import-receipt` → `202` → confirm `201` (непроведено, «Импорт», строка — новый товар, комментарий
+   с ТОРГ-12 ZZ-TEST) → повтор `replayed` → ещё раз та же ТОРГ-12 — `200 already_applied`. Уборка помечает поступление и
+   карточку.
+3. Нет образца — только предпросмотр (`answers: {}` → `needs_input` или `422`), операции и записи нет.
+4. ЭДВС — только предпросмотр по первой проведённой комплектации базы (`needs_input` / `already_applied` / `202` с шагами
+   ЭДВС и источника изделия; `202` стенд отменяет); confirm стенд не отправит (`workflowGuard` → `previewOnly`).
+   Комплектации нет — предпросмотр по несуществующему основанию → ошибка без операции.
+
+**Тесты:** `rest-workflows-import.test.ts` (обе реализации хранилища, подставная 1С + настоящий `toolWriteCaller` и
+инструменты): import-receipt — `202` → `201` (`Location`, «Импорт», без проведения) → `replayed`, та же ТОРГ-12 —
+`already_applied`; новый артикул — `needs_input` с `actions` → `copy-import-item` `202` → `201` → `replayed`, повтор
+артикула — `already_applied` → новый предпросмотр → поступление с новым товаром; курс изменился — `412`, ничего не
+записано; потерянный ответ — `outcome_unknown` → досверка без второй записи (и после перезапуска); запрещённые и
+лишние поля — `422`, шлюз `403`, белый список `write_not_allowed`; в файле операции нет открытых аргументов.
+kitting-edvs — `202` (шаги, план подготовки с `basisVersion`, организация подставлена) → `201` (`productSourceRef`,
+POST ЭДВС и источника) → повтор без вызова инструмента → `already_applied`; склад не определён — `needs_input`
+(`warehouseRef`) → ответ → `202`; остатки изменились — `412`; потерянный ответ → повтор по журналу без вызова записи;
+черновик записан без источника → повтор — `409 operation_conflict` без отправки, операция `outcome_unknown`; шлюз и
+read-only база. Схема и OpenAPI. `rest-workflows.test.ts` — `REST_TOOL_WRITES` (девять инструментов), `501` — у
+действий вне объёма (`copy`). `live-rest.test.ts` — `previewOnly`, `isCreatePath`, `importReceiptBody`, `kzLocalNow`.
+
 ## 6. Отклонения от плана
 
 1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
@@ -1028,6 +1114,41 @@ quick-sale: по счёту (организация из основания, `X-
     менять только ZZ-TEST); услуга — номенклатура ZZ-TEST из PR 3 (без неё сценарий пропускается с отметкой). Акт сверки
     и реализация по счёту меток в теле не несут — стенд принимает основание и контрагента только Ref_Key и перечитывает их
     до предпросмотра (счёт — «ZZ-TEST» во всех строках, контрагент — в наименовании).
+75. **`copy-import-item` — действие на коллекции** (`POST /v1/catalogs/items/actions/copy-import-item`, как в плане): в
+    реестре волны 1 оно было действием объекта (`…/items/{id}/actions/…`) — теперь `collection: true` (создаёт новую
+    карточку, а не меняет существующую). Тело и исполнение — как у сценария (`WorkflowDef` с `action`).
+76. **`200 already_applied` без операции, если предпросмотр инструмента нашёл уже созданный объект** (поступление по той
+    же ТОРГ-12, карточку артикула, ЭДВС по комплектации) — в плане не описано; форма — как у `already_applied` ядра
+    (`id`, `path`, `existing`), расхождения с запросом — `warnings[] existing_differs`. На confirm «уже есть» с другим
+    Ref_Key — `409 operation_conflict` (новый объект не создан), с назначенным — `applied` (`reconciled`).
+77. **kitting-edvs: `ready` с первого запроса — сразу `202`** с планом подготовки (план PR 5: «когда тело содержит ответы и
+    `proposedPlan`»). `proposedPlan` нужен только для пересмотренной карточки (`review` → `currentPlan`); куда класть
+    ответ на вопрос — поле `answerIn` (`answers` / `lotChoices` / `warehouseRef` / `proposedPlan`).
+78. **`organizationRef` импорта и ЭДВС в теле необязателен и принимает id, БИН/ИИН или наименование** (у инструментов —
+    обязательный GUID): ссылку подставляет коннектор, как `organization` прочих сценариев (отклонение 60).
+79. **Повтор ЭДВС после неизвестного исхода не продолжает запись**: только `write.operation.status`; неясно (в т.ч.
+    `incomplete` — черновик записан без источника изделия) — `409 operation_conflict` при статусе операции
+    `outcome_unknown` (хранится год, видна в `?status=outcome_unknown`). «Продолжите исходную операцию» инструмента
+    (дозаполнение) через REST не выполняется — сверка и исправление черновика в 1С (`details.savedRef`); `operationId`
+    инструмента REST не показывает (как PR 3).
+80. **Порядок разбора ответа confirm**: признаки «запись могла дойти» (`outcome` неопределённый, `incomplete`, `unknown`,
+    `manualReview`) проверяются раньше `needsNewCard` — у ЭДВС «черновик записан, карточка изменилась» приходит с обоими
+    флагами и это `outcome_unknown`, а не `412`. Для PR 3–4 ничего не меняется (там флаги вместе не приходят).
+81. **Шаги карточки ЭДВС — в порядке инструмента** (черновик → источник изделия → поля номенклатуры), а не «PATCH
+    номенклатуры → POST ЭДВС → дозаполнение» плана: так их выполняет `create_kitting_edvs`. Шаг источника — «найти или
+    создать» (1С может заполнить его сама при записи черновика).
+82. **`Location` ЭДВС — `/v1/e-docs/virtual-warehouse-docs/{id}`**: ресурс второй волны, `GET` по нему — `501
+    resource_planned` до PR 8 (чтение уровня B). Реквизиты созданного ЭДВС — в `data.document` результата.
+83. **В `REST_TOOL_WRITES` — и инструмент чтения `read.warehouse.prepare_kitting_edvs`**: подготовку ЭДВС вызывает тот же
+    вызывающий сценариев (другого у `previewTool` нет); записи он не делает.
+84. **`200` сценариев в OpenAPI — `oneOf` `NeedsInput` / `AlreadyApplied`** (у всех сценариев, не только PR 5).
+85. **Стенд PR 5: ЭДВС — только предпросмотр** при любых данных Aru (основание — комплектация базы, а не ZZ-TEST; запись
+    меняет номенклатуру и справочник источников; ЭДВС — ресурс второй волны, через REST его не пометить): `previewOnly`
+    в `workflowGuard`, `create_kitting_edvs` нет в `ODATA_HTTP_WRITE_TOOLS` стенда. Импорт — по реальному поставщику
+    с проведённым «Импортом» (инструмент берёт образец его прошлого импорта, ZZ-TEST-поставщик без истории даёт только
+    вопросы формы); создаются только поступление с ТОРГ-12 «ZZ-TEST-…» и карточка «ZZ-TEST …», поставщик и договор не
+    меняются. Проверить данные Aru чтением до PR (план) из бокса нельзя (нет доступа к 1С) — стенд проверяет их сам и
+    без данных ограничивается предпросмотром.
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
@@ -1116,6 +1237,14 @@ quick-sale: по счёту (организация из основания, `X-
    создаётся непроведённым, провести — отдельная операция `…/actions/post`. Поступление по образцу (`sampleRef`) после
    перезапуска коннектора — `412`, новый предпросмотр. В `ODATA_HTTP_WRITE_TOOLS` — `write.sales.quick_sale`,
    `write.counterparty.quick_reconciliation`, `write.purchase.create_services_receipt`.
+   *Сценарии (волна 2, PR 5):* `POST /v1/workflows/import-receipt` (аргументы `create_import_receipt`); `200
+   needs_input` с `pendingItems` — сначала создать товары запросами из `actions` (`POST
+   /v1/catalogs/items/actions/copy-import-item`, каждая — своя карточка и confirm), затем повторить тот же POST.
+   `POST /v1/workflows/kitting-edvs` (`basisRef`, `date`, …): `needs_input` — показать `questions`, ответ положить в поле
+   `answerIn`, пересмотренную карточку `currentPlan` — в `proposedPlan`. `200 already_applied` — объект уже есть,
+   подтверждать нечего. ЭДВС после `outcome_unknown`: повтор confirm безопасен, но может ответить `409
+   operation_conflict` — тогда сверить черновик в 1С, автоматически не повторять. В `ODATA_HTTP_WRITE_TOOLS` —
+   `write.purchase.create_import_receipt`, `write.catalog.copy_import_item`, `write.warehouse.create_kitting_edvs`.
 7. *Отмена:* `POST /v1/operations/{id}/cancel` (пользователь отказался) — операция `cancelled`, confirm по ней — `409`.
 8. *Хранение (волна 2, PR 1):* операции — в журнале на томе коннектора (`/data/rest-operations`): предпросмотр 30 мин,
    результат 7 дней, неопределённый исход — год; перезапуск коннектора их не стирает (confirm прежнего предпросмотра
@@ -1142,9 +1271,9 @@ quick-sale: по счёту (организация из основания, `X-
   `balance` / `turnover` / `slice-last`; живая проверка на Aru Market (`published` всех ресурсов В1, `424` для
   неопубликованных) и теневой режим rag-buh на боевых базах (`writable:false`) — вне репозитория, нужен доступ к 1С;
   замер p95 REST против MCP.
-- Этап 4 (хвост): сценарии `/v1/workflows/*` import-receipt, kitting-edvs (quick-invoice — волна 2, PR 3;
-  quick-sale, reconciliation, services-receipt — PR 4; механизм тот же); действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`,
-  `link-invoice`, `set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`); прикрепление файлов
+- Этап 4 (хвост): все сценарии `/v1/workflows/*` подключены (волна 2, PR 3–5) и действие `copy-import-item` (PR 5);
+  остальные действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`, `link-invoice`, `set-basis`,
+  `create-import`, `link-import-receipt`) — `501` с `useTool` (PR 10 не делается, DECISIONS2 #12); прикрепление файлов
   `POST …/attachments`; запись проводок `PUT
   /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам). Не делаются:
   `X-Batch-Key`/`batchKey` (DECISIONS2 #6 — в REST `422`), `409 preview_stale` (смена данных сценария —
@@ -1152,10 +1281,10 @@ quick-sale: по счёту (организация из основания, `X-
   экземпляров коннектора за пределами одного тома (Redis/БД — вне объёма: в проде один контейнер; на одном томе —
   файловые замки, волна 2 PR 1); таблица токенов со scope / `X-Consent-Token` (план §8, риск R5).
 - Волна 2 (PLAN2, DECISIONS2): PR 1 (журнал на диске), PR 2 (построчная правка `/lines`), PR 3 (операция через
-  MCP-инструмент, сценарий `quick-invoice`) и PR 4 (`quick-sale`, `reconciliation`, `services-receipt`) сделаны; PR 5 —
-  `import-receipt` (+ `copy-import-item`) и `kitting-edvs` (описание в `WORKFLOWS`, `src/core/workflows.ts`, инструмент
-  в `REST_TOOL_WRITES`; у `create_kitting_edvs` нет ветки повтора server.ts — повтор отдаёт REST); PR 6–8 — ресурсы второй волны (чтение уровня A, запись уровня A, остальное —
-  чтение); PR 9 — вложения `POST …/attachments`. PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
+  MCP-инструмент, сценарий `quick-invoice`), PR 4 (`quick-sale`, `reconciliation`, `services-receipt`) и PR 5
+  (`import-receipt` + `copy-import-item`, `kitting-edvs`) сделаны; PR 6–8 — ресурсы второй волны (чтение уровня A,
+  запись уровня A, остальное — чтение; PR 8 делает читаемым и `virtual-warehouse-docs` — `Location` ЭДВС, отклонение
+  82); PR 9 — вложения `POST …/attachments`. PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
   `npm run test:live:rest` на Aru Market после всех этапов — оркестратор (нужен доступ к 1С); неопубликованные на Aru
   объекты не публикуются самостоятельно (DECISIONS2 #8б) — только юнит-тесты.
 - Этап 5 (вне репозитория): rag-buh — карточка согласования по операции REST и confirm своим токеном (раздел 7),

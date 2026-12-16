@@ -13,7 +13,7 @@ import { REST_TOOL_WRITES, VAT_NOTE } from "../src/core/workflows.js";
 import { dispatch, type RestContext, type RestRequest, type RestResponse } from "../src/rest/router.js";
 import { buildOpenApi } from "../src/rest/openapi.js";
 import { toolWriteCaller } from "../src/rest/tool-caller.js";
-import { baseStore, BUYER, CONTRACT, fake1C, ORG, SERVICE_NAME, type Store } from "./support/fake-1c.js";
+import { baseStore, BUYER, CONTRACT, fake1C, id, ORG, SERVICE_NAME, type Store } from "./support/fake-1c.js";
 
 /**
  * Сценарии REST /v1 через проверенный MCP-инструмент (PLAN2 PR 3, DECISIONS2 #4–#6) на подставной 1С:
@@ -447,13 +447,13 @@ function suite(kind: "memory" | "file"): void {
       expect(f.posts).toEqual([]);
     });
 
-    it("ещё не подключённые сценарии — 501 с useTool; GET — 405", async () => {
+    it("действия-инструменты вне объёма (copy документа, PR 10) — 501 с useTool; GET сценария — 405", async () => {
       const { call } = setup();
-      const later = await call("POST", "/v1/workflows/import-receipt", { body: {} });
+      const later = await call("POST", `/v1/documents/sales/${id(30)}/actions/copy`, { body: {} });
       expect(later.status).toBe(501);
       expect(body(later)).toMatchObject({
         code: "not_implemented",
-        useTool: "write.purchase.create_import_receipt",
+        useTool: expect.stringMatching(/^write\./),
       });
       const get = await call("GET", PATH);
       expect(get.status).toBe(405);
@@ -496,6 +496,10 @@ describe("REST /v1/workflows: безопасность и самоописани
         "write.sales.quick_sale",
         "write.counterparty.quick_reconciliation",
         "write.purchase.create_services_receipt",
+        "write.purchase.create_import_receipt",
+        "write.catalog.copy_import_item",
+        "read.warehouse.prepare_kitting_edvs",
+        "write.warehouse.create_kitting_edvs",
         "write.operation.status",
       ].sort(),
     );
@@ -552,7 +556,8 @@ describe("REST /v1/workflows: безопасность и самоописани
     const op = doc.paths[PATH].post;
     expect(Object.keys(op.responses)).toEqual(expect.arrayContaining(["200", "202", "403", "412", "422"]));
     expect(op.requestBody.content["application/json"].schema.properties.batchKey).toBeUndefined();
-    expect(doc.paths["/v1/workflows/import-receipt"]).toBeUndefined();
+    // Все сценарии подключены (PLAN2 PR 3–5): в контракте каждый сценарий из реестра.
+    expect(doc.paths["/v1/workflows/import-receipt"].post.operationId).toBe("workflow_import_receipt");
     expect(doc.components.schemas.Operation.properties.kind.enum).toContain("tool");
   });
 });

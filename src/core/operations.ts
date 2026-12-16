@@ -37,7 +37,10 @@ import { getResource, resourcePath } from "./registry/index.js";
 import type { ResourceDef } from "./registry/types.js";
 import { toolProblem, type ToolCaller } from "./reports.js";
 import {
+  alreadyExists,
+  journalOutcome,
   needsInput,
+  needsInputBody,
   plannedSteps,
   staleCandidate,
   staleProblem,
@@ -47,6 +50,7 @@ import {
   uncertainProblem,
   workflowArgs,
   workflowOf,
+  workflowPath,
   type ToolOutcome,
   type WorkflowDef,
 } from "./workflows.js";
@@ -102,9 +106,11 @@ export interface OperationsContext {
   traceId?: string | undefined;
 }
 
-/** Сценарий /v1/workflows/{name} (PLAN2 PR 3): тело — аргументы MCP-инструмента. */
+/** Сценарий /v1/workflows/{name} (PLAN2 PR 3) или действие-инструмент (PR 5): тело — аргументы MCP-инструмента. */
 export interface ToolRequest {
   resource: string;
+  /** Действие на коллекции ресурса (copy-import-item); нет — сценарий /v1/workflows/{resource}. */
+  action?: string | undefined;
   body: unknown;
   idempotencyKey?: string | undefined;
   method: string;
@@ -223,7 +229,11 @@ async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Recor
     case "delete":
       return [{ field: "DeletionMark", from: false, to: true }];
     case "tool":
-      return plan.steps.map((s) => ({ op: s.op, path: s.path, text: `Создать: ${s.title}` }));
+      return plan.steps.map((s) => ({
+        op: s.op,
+        path: s.path,
+        text: `${s.op === "patch" ? "Изменить" : "Создать"}: ${s.title}`,
+      }));
     case "action":
       return plan.action === "restore"
         ? [{ field: "DeletionMark", from: true, to: false }]
@@ -441,12 +451,12 @@ function writeCaller(ctx: OperationsContext): ToolCaller {
  * операция, инструмент повторно не вызывается.
  */
 export async function previewTool(ctx: OperationsContext, req: ToolRequest): Promise<OpResponse> {
-  const def = workflowOf(req.resource);
+  const def = workflowOf(req.resource, req.action);
   const r = getResource(req.resource)!;
   if (!def)
     throw new ProblemError({
       code: "not_implemented",
-      what: `POST ${resourcePath(r)}: сценарий через REST /v1 пока не выполняется.`,
+      what: `POST ${resourcePath(r)}${req.action ? `/actions/${req.action}` : ""}: через REST /v1 пока не выполняется.`,
       hint: "Сейчас — MCP-инструментом write.* с предпросмотром и согласием пользователя.",
       useTool: r.tools?.find((t) => t.startsWith("write.")) ?? "write.operation.status",
       status: 501,
@@ -458,6 +468,7 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
   const fingerprint = fingerprintWriteInput("rest:tool", {
     connKey,
     resource: def.resource,
+    ...(def.action ? { action: def.action } : {}),
     body: args,
     organization: ctx.organizationHeader ?? null,
   });
@@ -484,16 +495,33 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
       organization = { id: org.organization.ref, name: org.organization.name, source: org.source };
     }
   }
-  const result = await call(def.tool, args);
+  const answer = (body: Record<string, unknown>): OpResponse => ({
+    status: 200,
+    headers: { "Content-Type": JSON_TYPE },
+    body: {
+      ...body,
+      warnings: [...(req.warnings ?? []), ...((body.warnings as CallWarning[] | undefined) ?? [])],
+      traceId: ctx.traceId,
+    },
+  });
+  // Подготовка инструментом чтения (ЭДВС): пока план не готов — needs_input; готов — аргументы записи из её ответа.
+  let toolArgs = args;
+  if (def.prepare) {
+    const prepared = await call(def.prepare.tool, args);
+    if (prepared.isError) throw toolProblem(prepared);
+    const next = def.prepare.next(args, (prepared.structuredContent ?? {}) as Record<string, unknown>);
+    if ("needsInput" in next) return answer(needsInputBody(def, next.needsInput, {}));
+    if ("existing" in next) return answer(alreadyExists(def, next.existing)!);
+    toolArgs = next.args;
+  }
+  const result = await call(def.tool, toolArgs);
   if (result.isError) throw toolProblem(result);
   const sc = (result.structuredContent ?? {}) as Record<string, unknown>;
+  // Объект уже есть (та же ТОРГ-12, тот же артикул) — операции нет, второй не создаётся.
+  const existing = alreadyExists(def, sc);
+  if (existing) return answer(existing);
   const asked = needsInput(def, sc);
-  if (asked)
-    return {
-      status: 200,
-      headers: { "Content-Type": JSON_TYPE },
-      body: { ...asked, warnings: req.warnings ?? [], traceId: ctx.traceId },
-    };
+  if (asked) return answer(asked);
   const toolOperationId = typeof sc.operationId === "string" ? sc.operationId : "";
   if (!toolOperationId)
     throw new ProblemError({
@@ -507,13 +535,15 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
   const plan: WritePlan = {
     kind: "tool",
     resource: def.resource,
-    path: resourcePath(r),
+    ...(def.action ? { action: def.action } : {}),
+    path: workflowPath(def),
     entitySet: "",
     steps: c.steps,
     writable: !block,
     warnings: [...(req.warnings ?? []), ...c.warnings],
     notes: orgNote ? [...c.notes, orgNote] : c.notes,
-    tool: { name: def.tool, args, operationId: toolOperationId, steps: c.planned },
+    // Confirm зовёт инструмент записи с теми же аргументами, что у предпросмотра (у ЭДВС — с планом подготовки).
+    tool: { name: def.tool, args: toolArgs, operationId: toolOperationId, steps: c.planned },
   };
   const target = getResource(def.target)!;
   const now = store.now();
@@ -540,6 +570,7 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
       path: req.path,
       resource: def.resource,
       kind: "tool",
+      ...(def.action ? { action: def.action } : {}),
       ...(c.plannedId ? { plannedId: c.plannedId, location: `${resourcePath(target)}/${c.plannedId}` } : {}),
       card: {
         title: c.title,
@@ -995,12 +1026,14 @@ async function runTool(
         }))
       : undefined;
     if (status.isError)
-      return {
-        status: "outcome_unknown",
-        problem: uncertainProblem(
-          `Досверка по журналу ${def.tool} не удалась: ${toolProblem(status).problem.what}`,
-        ),
-      };
+      return def.noToolReplay
+        ? journalOutcome(def, plan, { status: "unverifiable", problem: toolProblem(status).problem.what })!
+        : {
+            status: "outcome_unknown",
+            problem: uncertainProblem(
+              `Досверка по журналу ${def.tool} не удалась: ${toolProblem(status).problem.what}`,
+            ),
+          };
     if (state === "rejected")
       return {
         status: "failed",
@@ -1012,7 +1045,11 @@ async function runTool(
           status: 422,
         }),
       };
-    if (!["prepared", "succeeded", "found_reconciled"].includes(state))
+    // Инструмент вне ветки повтора server.ts (ЭДВС): исход — только по журналу; prepared — обычный confirm ниже.
+    if (def.noToolReplay) {
+      const settled = journalOutcome(def, plan, sc);
+      if (settled) return settled;
+    } else if (!["prepared", "succeeded", "found_reconciled"].includes(state))
       return {
         status: "outcome_unknown",
         problem: uncertainProblem(
@@ -1037,7 +1074,7 @@ async function runTool(
 }
 
 async function executeTool(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
-  const def = workflowOf(op.plan.resource);
+  const def = workflowOf(op.plan.resource, op.plan.action);
   const plan = op.plan.tool;
   let outcome: ToolOutcome;
   if (!def || !plan || !ctx.callWriteTool)
@@ -1240,6 +1277,13 @@ function confirmResponse(op: Operation, replayed: boolean): OpResponse {
       body: { ...op.problem, operationId: op.id, operationStatus: op.status, replayed },
     };
   const base = { operationId: op.id, status: op.status, replayed, resource: r.name };
+  // Сценарий без повтора (ЭДВС): журнал инструмента исход не подтвердил — 409, повторной отправки не будет.
+  if (op.status === "outcome_unknown" && op.plan.kind === "tool" && op.problem?.code === "operation_conflict")
+    return {
+      status: 409,
+      headers: { "Content-Type": PROBLEM_TYPE },
+      body: { ...op.problem, operationId: op.id, operationStatus: op.status, replayed },
+    };
   if (op.status === "outcome_unknown")
     return {
       status: 200,

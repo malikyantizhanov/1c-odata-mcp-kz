@@ -333,6 +333,8 @@ const CATALOGS: ResourceDef[] = [
         name: "copy-import-item",
         title: "Создать артикул по образцу импортного",
         via: "tool:write.catalog.copy_import_item",
+        // Новая карточка, а не действие над существующей: POST /v1/catalogs/items/actions/copy-import-item (PLAN2 PR 5).
+        collection: true,
       },
     ],
     tools: [
@@ -1513,7 +1515,10 @@ const WORKFLOWS: ResourceDef[] = [
   workflow("services-receipt", "Поступление услуг", ["write.purchase.create_services_receipt"], {
     prod: { read: 0, write: 47 },
   }),
-  workflow("import-receipt", "Поступление по импорту", ["write.purchase.create_import_receipt"]),
+  workflow("import-receipt", "Поступление по импорту", [
+    "write.purchase.create_import_receipt",
+    "write.catalog.copy_import_item",
+  ]),
   workflow("kitting-edvs", "Комплектация ЭДВС", [
     "read.warehouse.prepare_kitting_edvs",
     "write.warehouse.create_kitting_edvs",

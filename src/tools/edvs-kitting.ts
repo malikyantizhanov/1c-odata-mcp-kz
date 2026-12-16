@@ -40,6 +40,7 @@ import { confirmField } from "./write.js";
 
 const READ = "read.warehouse.prepare_kitting_edvs";
 const WRITE = "write.warehouse.create_kitting_edvs";
+export { READ as PREPARE_KITTING_TOOL, WRITE as KITTING_EDVS_TOOL };
 const requestFields = {
   basisRef: z.string().uuid().toLowerCase(),
   organizationRef: z.string().uuid().toLowerCase(),
@@ -633,6 +634,14 @@ async function handleEdvs(work: () => Promise<CallToolResult>) {
   }
 }
 
+/** Входная схема prepare_kitting_edvs; она же — тело REST-сценария kitting-edvs (src/core/workflows.ts). */
+export const prepareKittingInput = {
+  database: databaseField,
+  ...requestFields,
+  warehouse: z.string().optional(),
+  proposedPlan: planSchema.optional(),
+};
+
 export function registerEdvsKitting(server: McpServer, ctx: ServerContext) {
   server.registerTool(
     READ,
@@ -640,12 +649,7 @@ export function registerEdvsKitting(server: McpServer, ctx: ServerContext) {
       title: "Подготовить ЭДВС по комплектации",
       description:
         "Подбирает партии ЭДВС. answers — ответы формы, proposedPlan — исправленная карточка с исходной basisVersion для проверки до подтверждения.",
-      inputSchema: {
-        database: databaseField,
-        ...requestFields,
-        warehouse: z.string().optional(),
-        proposedPlan: planSchema.optional(),
-      },
+      inputSchema: prepareKittingInput,
       outputSchema: z.object({
         status: z.enum(["ready", "existing", "warehouse", "origin", "review"]),
         plan: planSchema.optional(),

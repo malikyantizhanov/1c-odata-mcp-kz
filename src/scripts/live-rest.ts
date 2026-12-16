@@ -13,6 +13,10 @@
  *    «ZZ-TEST» во всех строках, договор «б/н» и акт сверки — только у контрагента ZZ-TEST;
  *  - сценарий без метки в теле (PR 4): quick-sale — основание только Ref_Key счёта ZZ-TEST, акт сверки — только для
  *    контрагента ZZ-TEST (оба перечитываются до предпросмотра);
+ *  - PR 5: новая номенклатура (copy-import-item) — только «ZZ-TEST …» в наименовании (DECISIONS2 #11), поступление
+ *    импорта — ТОРГ-12 «ZZ-TEST-…» со строкой этого товара; ЭДВС по комплектации — только предпросмотр (confirm стенд
+ *    не отправит, create_kitting_edvs нет в ODATA_HTTP_WRITE_TOOLS стенда); нет данных импорта на базе — тоже только
+ *    предпросмотр;
  *  - в конце всё созданное непроводится и помечается на удаление (физически не удаляется);
  *  - документы с номером 16 читаются до и после прогона: версия (ETag) должна совпасть;
  *  - журнал записи MCP и журнал операций REST — во временном каталоге (рабочие не трогаются).
@@ -69,8 +73,15 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * Сценарий, у которого метка не в теле, а в объекте 1С (PR 4): quick-sale по счёту — сам счёт ZZ-TEST (основание —
  * только Ref_Key); акт сверки — только для контрагента ZZ-TEST (Ref_Key). Ответ — объект, который стенд перечитает и
  * проверит до предпросмотра, или отказ; undefined — обычная проверка тела (guardCreateBody).
+ *
+ * ЭДВС по комплектации (PR 5) — только предпросмотр (previewOnly): основание — комплектация базы, а не ZZ-TEST, запись
+ * меняла бы номенклатуру и справочник источников, а ЭДВС (ресурс второй волны) через REST не пометить на удаление.
+ * Подтвердить такую операцию стенд откажется.
  */
-export function workflowGuard(path: string, body: Json): { path: string } | { refusal: string } | undefined {
+export function workflowGuard(
+  path: string,
+  body: Json,
+): { path: string } | { refusal: string } | { previewOnly: string } | undefined {
   if (path === "/v1/workflows/quick-sale" && body.basis !== undefined)
     return GUID.test(String(body.basis))
       ? { path: `/v1/documents/customer-invoices/${String(body.basis)}` }
@@ -79,7 +90,19 @@ export function workflowGuard(path: string, body: Json): { path: string } | { re
     return GUID.test(String(body.counterparty ?? ""))
       ? { path: `/v1/catalogs/counterparties/${String(body.counterparty)}` }
       : { refusal: `акт сверки — только для контрагента ${ZZ} по Ref_Key` };
+  if (path === "/v1/workflows/kitting-edvs")
+    return { previewOnly: "ЭДВС по комплектации на стенде — только предпросмотр (confirm запрещён)" };
   return undefined;
+}
+
+/**
+ * Запрос создаёт новый объект (защита — «ZZ-TEST» в теле): POST коллекции или сценария и действие на коллекции,
+ * которое создаёт карточку (copy-import-item, PR 5: наименование товара — «ZZ-TEST …», DECISIONS2 #11).
+ */
+export function isCreatePath(method: string, path: string): boolean {
+  if (method !== "POST") return false;
+  if (/^\/v1\/catalogs\/items\/actions\/copy-import-item$/.test(path)) return true;
+  return !/\/actions\//.test(path) && path.split("/").length <= 4;
 }
 
 /** Строки документа (GET …/lines/{table} → data): все с «ZZ-TEST» в содержании — документ создан стендом. */
@@ -250,6 +273,91 @@ export function previousMonth(now = new Date()): { from: string; to: string } {
   const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
   const last = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
   return { from: first.toISOString().slice(0, 10), to: last.toISOString().slice(0, 10) };
+}
+
+/** Дата и время по Казахстану (UTC+5) без зоны — формат даты ЭДВС (YYYY-MM-DDTHH:MM:SS). */
+export function kzLocalNow(now = new Date()): string {
+  return new Date(now.getTime() + 5 * 3_600_000).toISOString().slice(0, 19);
+}
+
+/**
+ * Тело import-receipt PR 5: ТОРГ-12 «ZZ-TEST-…» на 1 RUB с одним новым артикулом «ZZ-TEST …» (артикул — явно: в
+ * метке стенда есть свои скобки), образец товара — из проведённого импорта базы (только чтение).
+ */
+export function importReceiptBody(o: {
+  tag: string;
+  stamp: string;
+  date: string;
+  organization?: string | undefined;
+  supplier: string;
+  contractNumber: string;
+  sampleRef?: string | undefined;
+}): Json {
+  const article = `ZZT${o.stamp}`;
+  return {
+    ...(o.organization ? { organizationRef: o.organization } : {}),
+    supplierRef: o.supplier,
+    contractNumber: o.contractNumber,
+    invoiceNumber: `${ZZ}-${o.stamp}`,
+    invoiceDate: o.date,
+    date: o.date,
+    lines: [
+      {
+        name: `${o.tag} PR5 товар (${article})`,
+        article,
+        quantity: 1,
+        price: 1,
+        amount: 1,
+        grossKg: 1,
+        ...(o.sampleRef ? { sampleRef: o.sampleRef } : {}),
+      },
+    ],
+    total: 1,
+  };
+}
+
+/** Ссылка из ответа GET ({id, name} или GUID) → id. */
+const refId = (v: unknown): string | undefined =>
+  typeof v === "string" && v
+    ? v
+    : typeof (v as Json | null)?.id === "string"
+      ? String((v as Json).id)
+      : undefined;
+
+/**
+ * Образец импорта PR 5 (только чтение): проведённое поступление «Импорт» базы (не № 16) — организация, поставщик,
+ * номер договора и товар с ТН ВЭД из его строк. Нет — undefined (тогда сценарий только предпросматривает).
+ */
+async function importSample(
+  t: Stand,
+): Promise<
+  { organization: string; supplier: string; contractNumber: string; sampleRef: string } | undefined
+> {
+  const list = await t.rest("GET", "/v1/documents/purchases", { query: { posted: "true", limit: "50" } });
+  for (const d of ((list.body.data as Json[] | undefined) ?? []).slice(0, 30)) {
+    if (isDocument16(d.number)) continue;
+    const got = await t.rest("GET", `/v1/documents/purchases/${String(d.id)}`);
+    const doc = (got.body.data ?? {}) as Json;
+    if ((doc.attributes as Json | undefined)?.ВидОперации !== "Импорт") continue;
+    const [organization, supplier, contract] = [doc.organization, doc.counterparty, doc.contract].map(refId);
+    if (!organization || !supplier || !contract) continue;
+    const c = await t.rest("GET", `/v1/catalogs/contracts/${contract}`);
+    const terms = (c.body.data as Json | undefined)?.attributes as Json | undefined;
+    const number = String(terms?.НомерДоговора ?? "").trim();
+    if (!number) continue;
+    const rows = await t.rest("GET", `/v1/documents/purchases/${String(d.id)}/lines/Товары`, {
+      query: { limit: "20" },
+    });
+    for (const row of (rows.body.data as Json[] | undefined) ?? []) {
+      const item = refId(row.Номенклатура_Key);
+      if (!item) continue;
+      const card = await t.rest("GET", `/v1/catalogs/items/${item}`);
+      const attrs = ((card.body.data as Json | undefined)?.attributes ?? {}) as Json;
+      if (/^\d{10}$/.test(String(attrs.КодТНВЭД ?? "")) && attrs.Услуга !== true)
+        return { organization, supplier, contractNumber: number, sampleRef: item };
+    }
+  }
+  return undefined;
 }
 
 /** Сценарии по PR плана волны 2. */
@@ -638,6 +746,147 @@ export const SCENARIOS: Scenario[] = [
         );
     },
   },
+  {
+    pr: "PR 5",
+    name: "import-receipt (+ copy-import-item) и kitting-edvs: запись ZZ-TEST по данным Aru или только предпросмотр",
+    async run(t, { counterparty }) {
+      const IMPORT = "/v1/workflows/import-receipt";
+      const COPY = "/v1/catalogs/items/actions/copy-import-item";
+      const stamp = Date.now().toString(36).toUpperCase();
+      const today = kzLocalNow().slice(0, 10);
+      const noOperation = (r: Reply) => typeof r.body.operationId !== "string";
+      const statusOf = (r: Reply) =>
+        `${r.status} ${String(r.body.status ?? r.body.code ?? "")} ${String(r.body.detail ?? "")}`.trim();
+
+      // ── 1. import-receipt. Образец — проведённое поступление «Импорт» базы (только чтение).
+      const sample = await importSample(t);
+      if (!sample) {
+        // Данных импорта на Aru нет — только предпросмотр (форма вопросов answers): ни операции, ни записи.
+        const p = await t.preview("POST", IMPORT, {
+          ...importReceiptBody({
+            tag: t.tag,
+            stamp,
+            date: today,
+            supplier: counterparty,
+            contractNumber: ZZ,
+          }),
+          answers: {},
+        });
+        t.check(
+          "import-receipt без импорта на Aru: только предпросмотр — needs_input или 422, операции нет",
+          ((p.status === 200 && p.body.status === "needs_input") || p.status === 422) && noOperation(p),
+          statusOf(p),
+        );
+      } else {
+        const body = importReceiptBody({ tag: t.tag, stamp, date: today, ...sample });
+        const asked = await t.preview("POST", IMPORT, body);
+        const action = ((asked.body.actions as Json[] | undefined) ?? [])[0];
+        t.check(
+          "import-receipt с новым артикулом ZZ-TEST → 200 needs_input с действием copy-import-item",
+          asked.status === 200 &&
+            asked.body.status === "needs_input" &&
+            action?.path === COPY &&
+            noOperation(asked),
+          statusOf(asked),
+        );
+        if (action) {
+          const copy = await t.preview("POST", COPY, action.body as Json);
+          const copied = copy.status === 202 ? await t.confirm(String(copy.body.operationId)) : copy;
+          const item = String(copied.body.id ?? "");
+          if (copied.status === 201) t.track(`/v1/catalogs/items/${item}`);
+          t.check(
+            "copy-import-item (наименование ZZ-TEST) → 202 → confirm 201, Location карточки",
+            copy.status === 202 &&
+              copied.status === 201 &&
+              copied.headers.get("location") === `/v1/catalogs/items/${item}`,
+            `${copy.status} → ${statusOf(copied)}`,
+          );
+          const replay = copied.status === 201 ? await t.confirm(String(copy.body.operationId)) : undefined;
+          t.check("copy-import-item: повторный confirm → replayed", replay?.body.replayed === true);
+          if (copied.status === 201) {
+            const p = await t.preview("POST", IMPORT, body);
+            const done = p.status === 202 ? await t.confirm(String(p.body.operationId)) : p;
+            const id = String(done.body.id ?? "");
+            if (done.status === 201) t.track(`/v1/documents/purchases/${id}`);
+            t.check(
+              "import-receipt после создания товара → 202 → confirm 201, не проведено",
+              p.status === 202 &&
+                done.status === 201 &&
+                done.body.posted === false &&
+                id === p.body.plannedId,
+              `${p.status} → ${statusOf(done)}`,
+            );
+            if (done.status === 201) {
+              const rows = await t.rest("GET", `/v1/documents/purchases/${id}/lines/Товары`);
+              const doc = await t.rest("GET", `/v1/documents/purchases/${id}`);
+              const attrs = ((doc.body.data as Json | undefined)?.attributes ?? {}) as Json;
+              const goods = (rows.body.data as Json[] | undefined) ?? [];
+              t.check(
+                "поступление: «Импорт», строка — созданный товар ZZ-TEST, комментарий с ТОРГ-12 ZZ-TEST",
+                attrs.ВидОперации === "Импорт" &&
+                  goods.length === 1 &&
+                  refId(goods[0]?.Номенклатура_Key) === item &&
+                  String(attrs.Комментарий ?? "").includes(ZZ),
+                `${String(attrs.ВидОперации)}; строк ${goods.length}`,
+              );
+              const replayed = await t.confirm(String(p.body.operationId));
+              const again = await t.preview("POST", IMPORT, body);
+              t.check(
+                "повтор confirm → replayed; та же ТОРГ-12 ещё раз → 200 already_applied, без операции",
+                replayed.body.replayed === true &&
+                  again.status === 200 &&
+                  again.body.status === "already_applied" &&
+                  again.body.id === id &&
+                  noOperation(again),
+                `replayed=${String(replayed.body.replayed)}; ${statusOf(again)}`,
+              );
+            }
+          }
+        }
+      }
+
+      // ── 2. kitting-edvs — только предпросмотр (основание — комплектация базы, не ZZ-TEST; confirm стенд не шлёт).
+      const KITTING = "/v1/workflows/kitting-edvs";
+      const kits = await t.rest("GET", "/v1/documents/kitting", { query: { posted: "true", limit: "20" } });
+      const kit = ((kits.body.data as Json[] | undefined) ?? []).find((d) => !isDocument16(d.number));
+      if (!kit) {
+        const p = await t.preview("POST", KITTING, {
+          basisRef: "7a3f0000-0000-4000-8000-000000000005",
+          date: kzLocalNow(),
+        });
+        t.check(
+          "kitting-edvs без комплектации на Aru: предпросмотр по несуществующему основанию — ошибка, операции нет",
+          p.status >= 400 && noOperation(p),
+          statusOf(p),
+        );
+        return;
+      }
+      const organization = refId(kit.organization);
+      const p = await t.preview("POST", KITTING, {
+        basisRef: String(kit.id),
+        ...(organization ? { organizationRef: organization } : {}),
+        date: kzLocalNow(),
+      });
+      const steps = ((p.body.card as Json | undefined)?.steps as Json[] | undefined) ?? [];
+      t.check(
+        "kitting-edvs по комплектации базы → 200 needs_input / already_applied или 202 (черновик + источник изделия)",
+        (p.status === 200 && ["needs_input", "already_applied"].includes(String(p.body.status))) ||
+          (p.status === 202 &&
+            p.body.kind === "tool" &&
+            steps[0]?.path === "/v1/e-docs/virtual-warehouse-docs" &&
+            steps.some((s) => s.path === "/v1/catalogs/origin-sources")),
+        statusOf(p),
+      );
+      if (p.status === 202) {
+        const cancel = await t.rest("POST", `/v1/operations/${String(p.body.operationId)}/cancel`);
+        t.check(
+          "kitting-edvs: предпросмотр отменён (confirm на стенде запрещён)",
+          cancel.status === 200 && cancel.body.status === "cancelled",
+          statusOf(cancel),
+        );
+      }
+    },
+  },
 ];
 
 async function main(): Promise<number> {
@@ -694,6 +943,8 @@ async function main(): Promise<number> {
         "write.sales.quick_sale",
         "write.counterparty.quick_reconciliation",
         "write.purchase.create_services_receipt",
+        "write.purchase.create_import_receipt",
+        "write.catalog.copy_import_item",
       ].join(","),
     },
     port,
@@ -712,6 +963,8 @@ async function main(): Promise<number> {
   const tag = `${ZZ} live-rest ${new Date().toISOString().slice(0, 16)} (удалить)`;
   const rows: Array<[string, boolean, string]> = [];
   const made: string[] = [];
+  /** Операции «только предпросмотр» (ЭДВС PR 5): confirm стенд не отправит. */
+  const previewOnly = new Set<string>();
 
   const rest: Stand["rest"] = async (method, path, opts = {}) => {
     const url = new URL(path, `http://127.0.0.1:${port}`);
@@ -768,12 +1021,14 @@ async function main(): Promise<number> {
     tag,
     rest,
     async preview(method, path, body, query) {
-      const isCreate = method === "POST" && !/\/actions\//.test(path) && path.split("/").length <= 4;
+      const isCreate = isCreatePath(method, path);
       const wf = isCreate ? workflowGuard(path, body ?? {}) : undefined;
       const refusal = wf
         ? "refusal" in wf
           ? wf.refusal
-          : await guardPath(wf.path)
+          : "path" in wf
+            ? await guardPath(wf.path)
+            : undefined
         : isCreate
           ? guardCreateBody(body ?? {})
           : await guardPath(path);
@@ -787,10 +1042,17 @@ async function main(): Promise<number> {
           res = await rest(method, path, { ...(body ? { body } : {}), ...(query ? { query } : {}) });
         }
       }
+      if (wf && "previewOnly" in wf && typeof res.body.operationId === "string")
+        previewOnly.add(res.body.operationId);
       return res;
     },
-    confirm: (operationId) =>
-      rest("POST", `/v1/operations/${operationId}/confirm`, { headers: { "X-Confirm-Token": confirmToken } }),
+    confirm: (operationId) => {
+      if (previewOnly.has(operationId))
+        throw new Error(`защита стенда: операция ${operationId} — только предпросмотр, confirm запрещён`);
+      return rest("POST", `/v1/operations/${operationId}/confirm`, {
+        headers: { "X-Confirm-Token": confirmToken },
+      });
+    },
     restart: () => connector.restart(),
     track: (path) => void made.push(path),
     check: (name, ok, detail = "") => void rows.push([name, ok, detail]),

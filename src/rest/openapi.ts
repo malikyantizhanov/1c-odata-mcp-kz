@@ -7,7 +7,7 @@ import {
   type GroupName,
   type ResourceDef,
 } from "../core/registry/index.js";
-import { workflowBodySchema, workflowOf } from "../core/workflows.js";
+import { workflowBodySchema, workflowOf, type WorkflowDef } from "../core/workflows.js";
 
 /**
  * OpenAPI 3.1 из реестра (план §10, DECISIONS #8): контракт /v1 генерируется, а не пишется руками. Файл
@@ -271,30 +271,59 @@ function actionPaths(group: GroupName): Record<string, Json> {
 function workflowPath(r: ResourceDef): Record<string, Json> {
   const def = workflowOf(r.name);
   if (!def) return {};
+  return { [resourcePath(r)]: { post: toolOperation(def, opId("workflow", r.name), [r.group], r.title) } };
+}
+
+/** Действия на коллекции через MCP-инструмент (copy-import-item, PLAN2 PR 5): тот же механизм, что у сценария. */
+function toolActionPaths(r: ResourceDef): Record<string, Json> {
+  const out: Record<string, Json> = {};
+  for (const a of r.actions) {
+    const def = a.collection ? workflowOf(r.name, a.name) : undefined;
+    if (def)
+      out[`${resourcePath(r)}/actions/${a.name}`] = {
+        post: toolOperation(
+          def,
+          opId("action", r.group, r.name, a.name),
+          [r.group],
+          `${r.title}: ${a.title}`,
+        ),
+      };
+  }
+  return out;
+}
+
+function toolOperation(def: WorkflowDef, operationId: string, tags: string[], title: string): Json {
   return {
-    [resourcePath(r)]: {
-      post: {
-        operationId: opId("workflow", r.name),
-        tags: [r.group],
-        summary: `${r.title} (предпросмотр через ${def.tool})`,
-        description:
-          `Тело — аргументы ${def.tool} (имена — как у инструмента); организация — из X-Organization, если в теле её нет. ` +
-          `Не принимаются (422 unknown_field): ${Object.keys(def.forbidden).join(", ")} — batchKey (пакеты) через REST запрещён. ` +
-          "Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), " +
-          "possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input " +
-          "без операции. Записывает только POST /v1/operations/{operationId}/confirm с токеном бэкенда: 201, Location " +
-          "документа, ids шагов, ссылки на печать; данные в 1С изменились после предпросмотра — 412 version_mismatch.",
-        parameters: WRITE_HEADERS,
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: workflowBodySchema(def) } },
-        },
-        responses: {
-          "200": json(ref("NeedsInput"), "Не хватает данных: варианты и вопросы, операции нет"),
-          "202": resp("OperationAccepted"),
-          ...WRITE_ERRORS,
-        },
-      },
+    operationId,
+    tags,
+    summary: `${title} (предпросмотр через ${def.tool})`,
+    description:
+      (def.prepare
+        ? `Тело — аргументы ${def.prepare.tool} (подготовка): пока план не готов — 200 needs_input (вопросы, склад, ` +
+          `пересмотр карточки); готов — предпросмотр ${def.tool} с планом подготовки. `
+        : `Тело — аргументы ${def.tool} (имена — как у инструмента). `) +
+      (def.organizationArg ? "Организация — из X-Organization, если в теле её нет. " : "") +
+      `Не принимаются (422 unknown_field): ${Object.keys(def.forbidden).join(", ")} — batchKey (пакеты) через REST запрещён. ` +
+      "Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), " +
+      "possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input " +
+      "без операции; объект уже есть — 200 already_applied. Записывает только POST /v1/operations/{operationId}/confirm " +
+      "с токеном бэкенда: 201, Location документа, ids шагов, ссылки на печать; данные в 1С изменились после " +
+      "предпросмотра — 412 version_mismatch." +
+      (def.noToolReplay
+        ? " Повтор confirm после неизвестного исхода инструмент не вызывает: исход — по его журналу, неясно — 409 operation_conflict без повторной отправки."
+        : ""),
+    parameters: WRITE_HEADERS,
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: workflowBodySchema(def) } },
+    },
+    responses: {
+      "200": json(
+        { oneOf: [ref("NeedsInput"), ref("AlreadyApplied")] },
+        "Не хватает данных (needs_input: варианты и вопросы) или объект уже есть (already_applied): операции нет",
+      ),
+      "202": resp("OperationAccepted"),
+      ...WRITE_ERRORS,
     },
   };
 }
@@ -401,6 +430,7 @@ function entityPaths(params: ParamRegistry, r: ResourceDef): Record<string, Json
         },
       },
     };
+  Object.assign(out, toolActionPaths(r));
   const writes = writeOps(r);
   if (Object.keys(writes.collection).length) out[base] = { ...(out[base] ?? {}), ...writes.collection };
   if (Object.keys(writes.item).length)

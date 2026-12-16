@@ -51,10 +51,11 @@ import { buildOpenApi } from "./openapi.js";
  *
  * GET: индекс, группы, схема, resolve, OpenAPI, списки и объекты ресурсов первой волны, подресурсы, отчёты, система,
  * операции. Запись (этап 4): POST коллекции, PUT/PATCH/DELETE объекта, строки …/lines/{table}[/{n}] (волна 2, PR 2)
- * и actions post/unpost/restore, сценарии /v1/workflows/* через MCP-инструмент (волна 2, PR 3) — только предпросмотр
- * (202, operationId, src/core/operations.ts); записывает POST /v1/operations/{id}/confirm — только с токеном бэкенда
- * (DECISIONS #3), через шлюз — никогда. Ресурсы «только чтение» — 405 с Allow и подсказкой; записи, которые REST пока
- * не выполняет (ещё не подключённые сценарии, вложения, действия-инструменты), — 501 с useTool.
+ * и actions post/unpost/restore, сценарии /v1/workflows/* и действие items/actions/copy-import-item через
+ * MCP-инструмент (волна 2, PR 3–5) — только предпросмотр (202, operationId, src/core/operations.ts); записывает
+ * POST /v1/operations/{id}/confirm — только с токеном бэкенда (DECISIONS #3), через шлюз — никогда. Ресурсы «только
+ * чтение» — 405 с Allow и подсказкой; записи, которые REST пока не выполняет (вложения, прочие действия-инструменты:
+ * copy, move, create-folder…), — 501 с useTool.
  */
 
 export interface RestContext {
@@ -442,9 +443,21 @@ async function workflow(
   warnings: CallWarning[],
 ): Promise<RestResponse> {
   if (!workflowOf(r.name)) throw writeLater(r, "POST");
+  return toolAction(ctx, req, r, undefined, warnings);
+}
+
+/** Сценарий или действие на коллекции через MCP-инструмент (PLAN2 PR 3–5): тело — аргументы инструмента. */
+async function toolAction(
+  ctx: RestContext,
+  req: RestRequest,
+  r: ResourceDef,
+  action: string | undefined,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
   noParams(req);
   const res = await previewTool(opsCtx(ctx), {
     resource: r.name,
+    ...(action ? { action } : {}),
     body: req.body,
     idempotencyKey: req.headers?.idempotencyKey,
     method: "POST",
@@ -483,6 +496,8 @@ async function entityRoute(
         status: 404,
       });
     if (method !== "POST") throw notAllowed(["POST"], "Действия вызываются методом POST.");
+    // Действие-инструмент (copy-import-item, PLAN2 PR 5) — механизм сценариев: предпросмотр → операция tool.
+    if (workflowOf(r.name, action.name)) return toolAction(ctx, req, r, action.name, warnings);
     throw writeLater(r, "POST", `действие «${action.title}» через REST пока не выполняется`);
   }
   const id = sub[0]!;

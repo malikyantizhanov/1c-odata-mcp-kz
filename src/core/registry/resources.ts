@@ -604,6 +604,10 @@ const DOCUMENTS: ResourceDef[] = [
     prod: { read: 12, write: 45 },
     ...print("reconciliation"),
     tools: ["write.counterparty.quick_reconciliation", "read.document.print_reconciliation"],
+    writeNotes: [
+      "Новый акт — POST /v1/workflows/reconciliation (поля тела и где взять их значения — GET /v1/schema/reconciliation, x-values): сальдо и строки считает 1С-регистр, как «Заполнить». Прямой POST сюда строк не заполняет.",
+      "Правка готового акта (PATCH) — реквизиты и колонки с допустимыми значениями — в attributes и tables[].columns этой схемы.",
+    ],
   }),
   document("debt-adjustments", "Document_КорректировкаДолга", "Корректировка долга", {
     prod: { read: 7, write: 14 },

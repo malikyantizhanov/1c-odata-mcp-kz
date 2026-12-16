@@ -18,8 +18,9 @@ import {
 } from "./registry/index.js";
 import { KZ_FLOW_BY_SET, type KzFlowDoc } from "../tools/kz-flow.js";
 import { recordsEntitySet, requireResource, rowFilterTarget } from "./engine.js";
-import { workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
+import { workflowBodyWithValues, workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
 import { ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES } from "./attachments.js";
+import { enumsOf, fieldValuesOf, tableColumns } from "./field-values.js";
 
 /**
  * Самоописание API из реестра (план §10): индекс групп `GET /v1`, ресурсы группы `GET /v1/{group}` (с published для
@@ -153,13 +154,13 @@ export function resolveName(name: string) {
 }
 
 /** Сценарий (PLAN2 PR 3): тело — аргументы MCP-инструмента (JSON Schema из его входной схемы), запрещённые поля. */
-function workflowSchema(r: ResourceDef): Record<string, unknown> {
+async function workflowSchema(r: ResourceDef, conn?: Connection): Promise<Record<string, unknown>> {
   const def = r.kind === "workflow" ? workflowOf(r.name) : undefined;
   if (!def) return {};
   return {
     tool: def.tool,
     ...(def.prepare ? { prepareTool: def.prepare.tool } : {}),
-    body: workflowBodySchema(def),
+    body: await workflowBodyWithValues(def, conn),
     forbiddenFields: Object.fromEntries(Object.entries(def.forbidden)),
     result: {
       resource: def.target,
@@ -264,6 +265,8 @@ export async function describeResource(name: string, conn?: Connection) {
     }));
   const used = new Set(common.map((f) => f.onecName));
   const collections = (em?.properties ?? []).filter((p) => (p.type ?? "").startsWith("Collection("));
+  // Допустимые значения реквизитов и колонок (ссылка → ресурс и поиск вариантов, перечисление → значения).
+  const enums = em ? await enumsOf(conn) : undefined;
   const attributes: SchemaField[] = (em?.properties ?? [])
     .filter((p) => !used.has(p.name) && !p.name.endsWith("_Type") && !collections.includes(p))
     .map((p) => ({
@@ -274,6 +277,7 @@ export async function describeResource(name: string, conn?: Connection) {
       writable: writableResource && !SERVICE_WRITE.has(p.name),
       filterable: filterFields.has(p.name) || (r.kind.endsWith("register") && !SERVICE_WRITE.has(p.name)),
       sortable: sortFields.has(p.name),
+      ...(em ? fieldValuesOf(p, em, enums) : {}),
     }));
   return {
     ...summarize(r, available),
@@ -281,11 +285,16 @@ export async function describeResource(name: string, conn?: Connection) {
     fields: common,
     attributes,
     tables: em
-      ? collections.map((c) => ({
-          name: c.name,
-          onecType: c.type,
-          calculatedBy1c: !!r.calculatedTables?.includes(c.name),
-        }))
+      ? collections.map((c) => {
+          const columns =
+            entities && entitySet ? tableColumns(entities, entitySet, c.name, enums) : undefined;
+          return {
+            name: c.name,
+            onecType: c.type,
+            calculatedBy1c: !!r.calculatedTables?.includes(c.name),
+            ...(columns ? { columns } : {}),
+          };
+        })
       : (r.tables ?? []).map((t) => ({ name: t, calculatedBy1c: !!r.calculatedTables?.includes(t) })),
     filters: r.filters.map((f) => {
       const header = props.size ? firstPresent(f.onec, props) : undefined;
@@ -342,7 +351,7 @@ export async function describeResource(name: string, conn?: Connection) {
     ...(r.createPreviewOnly
       ? { createNote: `Создание — только предпросмотр (DECISIONS #11); вместо — ${r.useInstead}.` }
       : {}),
-    ...workflowSchema(r),
+    ...(await workflowSchema(r, conn)),
     ...(warnings.length ? { warnings } : {}),
   };
 }

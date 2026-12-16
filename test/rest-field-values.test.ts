@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import { fieldValuesOf, tableColumns } from "../src/core/field-values.js";
+import { workflowBodySchema, workflowBodyWithValues, workflowOf } from "../src/core/workflows.js";
+import { dispatch } from "../src/rest/router.js";
+import type { EntityMeta } from "../src/types/odata.js";
+import { fake1C, ORG } from "./support/fake-1c.js";
+
+/**
+ * Допустимые значения полей в схеме REST (акт сверки — первый документ, переведённый с MCP-инструментов на REST):
+ * реквизит-ссылка — ресурс API и путь поиска вариантов, перечисление — значения, составное поле — поле типа;
+ * колонки табличных частей; x-values полей тела сценария /v1/workflows/reconciliation и организации базы.
+ */
+
+const ACT = "Document_АктСверкиВзаиморасчетов";
+type Props = Record<string, Record<string, Record<string, unknown>>>;
+const meta = (
+  entitySet: string,
+  props: Array<[string, string]>,
+  navs: Array<[string, string]> = [],
+): EntityMeta => ({
+  entitySet,
+  entityType: entitySet,
+  class: "Document",
+  shortName: entitySet,
+  keys: ["Ref_Key"],
+  properties: props.map(([name, type]) => ({ name, type, nullable: true })),
+  navigations: navs.map(([name, toType]) => ({ name, toType, collection: false })),
+});
+
+describe("допустимые значения реквизитов (field-values)", () => {
+  const head = meta(
+    ACT,
+    [
+      ["Ref_Key", "Edm.Guid"],
+      ["Ответственный_Key", "Edm.Guid"],
+      ["ПредставительКонтрагента_Key", "Edm.Guid"],
+      ["Неизвестный_Key", "Edm.Guid"],
+      ["СверкаСогласована", "Edm.Boolean"],
+      ["ВидОперации", "StandardODATA.ВидыОпераций"],
+    ],
+    [
+      ["Ответственный", "Catalog_Пользователи"],
+      ["ПредставительКонтрагента", "Catalog_КонтактныеЛица"],
+      ["Неизвестный", "Catalog_НетТакогоВРеестре"],
+    ],
+  );
+  const enums = new Map([["ВидыОпераций", ["Первая", "Вторая"]]]);
+  const prop = (name: string) => head.properties.find((p) => p.name === name)!;
+
+  it("ссылка на справочник реестра — ресурс API, где искать варианты и что передавать", () => {
+    expect(fieldValuesOf(prop("Ответственный_Key"), head, enums)).toMatchObject({
+      ref: "catalogs/users",
+      valuesFrom: "GET /v1/catalogs/users?q=<название или код>",
+    });
+    expect(fieldValuesOf(prop("ПредставительКонтрагента_Key"), head, enums).ref).toBe(
+      "catalogs/contact-persons",
+    );
+  });
+
+  it("ссылка вне реестра — EntitySet 1С; перечисление — allowedValues; простой тип — без значений", () => {
+    expect(fieldValuesOf(prop("Неизвестный_Key"), head, enums)).toMatchObject({
+      refOnec: "Catalog_НетТакогоВРеестре",
+    });
+    expect(fieldValuesOf(prop("ВидОперации"), head, enums)).toEqual({
+      enum: "ВидыОпераций",
+      allowedValues: ["Первая", "Вторая"],
+    });
+    expect(fieldValuesOf(prop("СверкаСогласована"), head, enums)).toEqual({});
+  });
+
+  it("колонки табличной части: ссылка на договор, составной «Документ», LineNumber только чтение", () => {
+    const row = meta(
+      `${ACT}_ПоДаннымОрганизации`,
+      [
+        ["Ref_Key", "Edm.Guid"],
+        ["LineNumber", "Edm.Int64"],
+        ["Документ", "Edm.String"],
+        ["Документ_Type", "Edm.String"],
+        ["Дебет", "Edm.Double"],
+        ["Договор_Key", "Edm.Guid"],
+      ],
+      [["Договор", "Catalog_ДоговорыКонтрагентов"]],
+    );
+    const cols = tableColumns(new Map([[row.entitySet, row]]), ACT, "ПоДаннымОрганизации", enums)!;
+    expect(cols.map((c) => c.name)).toEqual(["LineNumber", "Документ", "Дебет", "Договор_Key"]);
+    expect(cols[0]).toMatchObject({ writable: false });
+    expect(cols[1]).toMatchObject({ composite: { typeField: "Документ_Type" } });
+    expect(cols[3]).toMatchObject({ ref: "catalogs/contracts" });
+    expect(tableColumns(new Map(), ACT, "Нет", enums)).toBeUndefined();
+  });
+});
+
+describe("сценарий /v1/workflows/reconciliation: x-values полей тела", () => {
+  const def = workflowOf("reconciliation")!;
+
+  it("контрагент, договор (после контрагента и организации), организация и период — с подсказками", () => {
+    const props = workflowBodySchema(def).properties as Record<
+      string,
+      Record<string, Record<string, unknown>>
+    >;
+    expect(props.counterparty!["x-values"]).toMatchObject({
+      ref: "catalogs/counterparties",
+      lookup: { method: "GET", path: "/v1/catalogs/counterparties" },
+    });
+    expect(props.contract!["x-values"]).toMatchObject({
+      ref: "catalogs/contracts",
+      dependsOn: ["counterparty", "organization"],
+      lookup: { query: { owner: "{counterparty}", organization: "{organization}" } },
+    });
+    expect(props.organization!["x-values"]).toMatchObject({ ref: "catalogs/organizations" });
+    expect(props.organization!["x-values"].liveOrganizations).toBeUndefined();
+    expect(props.to!["x-values"].default).toMatch(/Алмат/);
+  });
+
+  it("с подключением — организации базы списком (allowedValues и options с id)", async () => {
+    const f = fake1C();
+    const props = (await workflowBodyWithValues(def, f.conn)).properties as Props;
+    expect(props.organization!["x-values"].allowedValues).toEqual(["Aru Market ИП"]);
+    expect(props.organization!["x-values"].options).toEqual([
+      expect.objectContaining({ id: ORG, name: "Aru Market ИП" }),
+    ]);
+    // Без подключения — та же схема без списка.
+    const bare = (await workflowBodyWithValues(def, undefined)).properties as Props;
+    expect(bare.organization!["x-values"].allowedValues).toBeUndefined();
+  });
+
+  it("GET /v1/schema/reconciliation отдаёт x-values в теле", async () => {
+    const res = await dispatch({ channel: "http" }, { method: "GET", path: "/v1/schema/reconciliation" });
+    expect(res.status).toBe(200);
+    const body = res.body as { body: { properties: Record<string, Record<string, unknown>> } };
+    expect(body.body.properties.counterparty!["x-values"]).toBeDefined();
+  });
+});

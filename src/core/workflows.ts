@@ -16,6 +16,7 @@ import { QUICK_SALE_TOOL, quickSaleInput } from "../tools/quick-sale.js";
 import { SERVICES_RECEIPT_TOOL, servicesReceiptInput } from "../tools/services-receipt.js";
 import type { ToolCallPlan, WriteResult, WriteStep } from "./engine.js";
 import { getResource, resourcePath } from "./registry/index.js";
+import { listOrganizations } from "../odata/orgs.js";
 import { toolProblem } from "./reports.js";
 
 /**
@@ -41,6 +42,22 @@ export interface NeedsInputParts {
   hint?: string;
 }
 
+/** Допустимые значения поля тела сценария (x-values в JSON Schema). */
+export interface WorkflowFieldValues {
+  /** Ресурс API, из которого берётся значение (`catalogs/counterparties`). */
+  ref?: string;
+  /** Что принимает поле. */
+  accepts: string;
+  /** Как получить варианты: GET-путь и параметры; {поле} — значение уже выбранного поля тела. */
+  lookup?: { method: "GET"; path: string; query?: Readonly<Record<string, string>> };
+  /** Поля, которые нужно выбрать раньше (договор — после контрагента и организации). */
+  dependsOn?: readonly string[];
+  /** Что будет, если поле не передать. */
+  default?: string;
+  /** Подставить список организаций базы (allowedValues) при подключении. */
+  liveOrganizations?: boolean;
+}
+
 export interface WorkflowDef {
   /** Ресурс реестра (`quick-invoice`; у действия — ресурс коллекции, `items`). */
   resource: string;
@@ -60,6 +77,12 @@ export interface WorkflowDef {
     tool: string;
     next: (args: Record<string, unknown>, sc: Record<string, unknown>) => PrepareNext;
   };
+  /**
+   * Допустимые значения полей тела для агента (JSON Schema, ключ `x-values`): ссылка на ресурс API, где взять варианты
+   * (GET с подстановкой уже известных полей), зависимость от других полей, значение по умолчанию. Организации базы
+   * подставляются списком в `GET /v1/schema/{сценарий}` при подключении (workflowBodyWithValues).
+   */
+  fieldValues?: Readonly<Record<string, WorkflowFieldValues>>;
   /** Что создаёт сценарий — для заголовка карточки. */
   title: string;
   /** Документ-результат: Location, печать. */
@@ -190,6 +213,35 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
     // не начисляет и не пересчитывает.
     resource: "reconciliation",
     tool: QUICK_RECONCILIATION_TOOL,
+    fieldValues: {
+      organization: {
+        ref: "catalogs/organizations",
+        accepts: "id, БИН/ИИН или наименование организации",
+        lookup: { method: "GET", path: "/v1/catalogs/organizations" },
+        default:
+          "заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required",
+        liveOrganizations: true,
+      },
+      counterparty: {
+        ref: "catalogs/counterparties",
+        accepts: "id контрагента, БИН/ИИН (12 цифр) или наименование",
+        lookup: { method: "GET", path: "/v1/catalogs/counterparties", query: { q: "<название или БИН>" } },
+        default: "обязательно; несколько похожих — 200 needs_input с вариантами (choices.options)",
+      },
+      contract: {
+        ref: "catalogs/contracts",
+        accepts: "id, номер или наименование договора этого контрагента с этой организацией",
+        lookup: {
+          method: "GET",
+          path: "/v1/catalogs/contracts",
+          query: { owner: "{counterparty}", organization: "{organization}" },
+        },
+        dependsOn: ["counterparty", "organization"],
+        default: "не передан — сверка по всем договорам контрагента",
+      },
+      from: { accepts: "дата YYYY-MM-DD", default: "с начала учёта, сальдо на начало 0" },
+      to: { accepts: "дата YYYY-MM-DD, не раньше from", default: "сегодня по Алматы" },
+    },
     title: "Акт сверки взаиморасчётов",
     target: "reconciliation-acts",
     input: quickReconciliationInput,
@@ -455,6 +507,13 @@ export function workflowBodySchema(def: WorkflowDef): Record<string, unknown> {
   if (org)
     org.description =
       "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).";
+  const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  for (const [key, v] of Object.entries(def.fieldValues ?? {})) {
+    const prop = props[key];
+    if (!prop) continue;
+    const { liveOrganizations: _live, ...values } = v;
+    prop["x-values"] = values;
+  }
   return {
     ...schema,
     description:
@@ -463,6 +522,31 @@ export function workflowBodySchema(def: WorkflowDef): Record<string, unknown> {
         : `Аргументы ${def.tool} (имена — как у инструмента).`) +
       ` Не принимаются: ${Object.keys(def.forbidden).join(", ")}.`,
   };
+}
+
+/**
+ * Схема тела для `GET /v1/schema/{сценарий}` с подключением: к x-values полей с liveOrganizations — организации этой
+ * базы (allowedValues — наименования, options — id, наименование, БИН). Не прочитались — схема без списка.
+ */
+export async function workflowBodyWithValues(
+  def: WorkflowDef,
+  conn: Connection | undefined,
+): Promise<Record<string, unknown>> {
+  const schema = workflowBodySchema(def);
+  const live = Object.entries(def.fieldValues ?? {}).filter(([, v]) => v.liveOrganizations);
+  if (!conn || !live.length) return schema;
+  const orgs = await listOrganizations(conn).catch(() => undefined);
+  if (!orgs?.length) return schema;
+  const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  for (const [key] of live) {
+    const values = props[key]?.["x-values"] as Record<string, unknown> | undefined;
+    if (!values) continue;
+    values.allowedValues = orgs.slice(0, 50).map((o) => o.name);
+    values.options = orgs
+      .slice(0, 50)
+      .map((o) => ({ id: o.ref, name: o.name, ...(o.inn ? { bin: o.inn } : {}) }));
+  }
+  return schema;
 }
 
 /** Тело запроса → аргументы инструмента: запрещённые и неизвестные поля — 422 unknown_field, неверные значения — 422. */

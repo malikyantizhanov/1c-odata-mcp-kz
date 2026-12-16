@@ -1234,6 +1234,29 @@ DELETE файла, PATCH списка); шлюз — confirm `403`; белый �
 тестом, всегда. Других тестов, где дочерний процесс импортирует `.ts` напрямую, нет (`review-1211` запускает vitest,
 он сам транслирует TS; `startup` — `dist/index.js`; остальные — `pdftotext`, `git`, Python).
 
+### Допустимые значения полей в схеме (17.12.2026) — акт сверки целиком через REST
+
+Цель — чтобы агент проводил акт сверки только через `onec.request` / `onec.schema`, не через `write.*` / `read.*`, и по
+схеме видел, что можно передать в каждое поле.
+
+- `GET /v1/schema/{ресурс}` с подключением: у реквизитов (`attributes`) и у колонок табличных частей
+  (`tables[].columns`, новое) — допустимые значения из `$metadata` этой базы (`src/core/field-values.ts`):
+  ссылка — `ref` (ресурс API цели, напр. `catalogs/users`), `valuesFrom` (GET-путь поиска вариантов) и `accepts`;
+  ссылка на объект без ресурса — `refOnec`; перечисление — `enum` и `allowedValues`; составное поле — `composite`
+  (поле `<имя>_Type`). Запросов к данным нет, только `$metadata`. Общее для всех ресурсов, не только для акта.
+- Сценарии: у полей тела — `x-values` (`WorkflowDef.fieldValues`): `ref`, `accepts`, `lookup` (GET и параметры;
+  `{поле}` — значение уже выбранного поля), `dependsOn`, `default`. Для `reconciliation`: `organization` (с
+  подключением — организации базы в `allowedValues` и `options` с id и БИН), `counterparty`
+  (`GET /v1/catalogs/counterparties?q=`), `contract` (`GET /v1/catalogs/contracts?owner={counterparty}&organization={organization}`,
+  после контрагента и организации), `from` / `to` (умолчания). Попадает и в `docs/openapi.json`.
+- У `reconciliation-acts` — `writeNotes`: новый акт — `POST /v1/workflows/reconciliation`, прямой POST строк не
+  заполняет; правка готового — по `attributes` и `tables[].columns`.
+
+Путь агента для акта сверки: `GET /v1/schema/reconciliation` → (при необходимости) `GET /v1/catalogs/counterparties?q=`
+и `GET /v1/catalogs/contracts?owner=…&organization=…` → `POST /v1/workflows/reconciliation` (202 и карточка; 200
+`needs_input` с вариантами) → confirm бэкендом по нажатию → `GET /v1/documents/reconciliation-acts/{id}` и
+`GET …/{id}/print/reconciliation`.
+
 ## 6. Отклонения от плана
 
 1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо

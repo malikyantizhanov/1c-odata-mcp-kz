@@ -1,0 +1,479 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- разбор structuredContent в проверках */
+import { readdirSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { prepareDocumentDraft } from "../src/core/prepare/index.js";
+import { withReadOnlyCall } from "../src/odata/read-only-scope.js";
+import {
+  baseStore,
+  BUYER,
+  CONTRACT,
+  fake1C,
+  id,
+  KZT,
+  ORG,
+  SERVICE,
+  SERVICE_NAME,
+  VAT16,
+  type Row,
+  type Store,
+} from "./support/fake-1c.js";
+
+/**
+ * read.document.prepare_document на подставной 1С: три вида × сценарии (всё найдено, неоднозначный контрагент,
+ * нет номенклатуры, договор будет создан / нет у поставщика, НДС, статья затрат по образцу), полный цикл
+ * «prepare → create_nomenclature → prepare», читаемый вид (TOON) и гарантия «только чтение»: ни POST/PATCH,
+ * ни записи в журнал операций.
+ */
+
+const TOOL = "read.document.prepare_document";
+const PUPKI_A = id(101);
+const PUPKI_B = id(102);
+const SUPPLIER = id(103);
+const RECEIPT = "Document_ПоступлениеТоваровУслуг";
+const SALES = "Document_РеализацияТоваровУслуг";
+const ACC_7210 = id(241);
+const ART = id(211);
+const DATE = "2026-12-16";
+
+function store(opts: { vatPayer?: boolean } = {}): Store {
+  const s = baseStore();
+  if (opts.vatPayer) s.Catalog_Организации![0]!.НомерСвидетельстваПоНДС = "12345";
+  s.Catalog_БанковскиеСчета![0]!.DeletionMark = false;
+  s.Catalog_Контрагенты!.push(
+    {
+      Ref_Key: PUPKI_A,
+      Description: 'ТОО "Пупки"',
+      НаименованиеПолное: "",
+      ИдентификационныйКодЛичности: "180840012345",
+      ОсновнойДоговорКонтрагента_Key: "00000000-0000-0000-0000-000000000000",
+      DeletionMark: false,
+    },
+    {
+      Ref_Key: PUPKI_B,
+      Description: "ТОО «Пупки»",
+      НаименованиеПолное: "",
+      ИдентификационныйКодЛичности: "231140098765",
+      ОсновнойДоговорКонтрагента_Key: "00000000-0000-0000-0000-000000000000",
+      DeletionMark: false,
+    },
+    {
+      Ref_Key: SUPPLIER,
+      Description: "ТОО Альфа Сервис",
+      НаименованиеПолное: "",
+      ИдентификационныйКодЛичности: "990440001122",
+      ОсновнойДоговорКонтрагента_Key: "00000000-0000-0000-0000-000000000000",
+      DeletionMark: false,
+    },
+  );
+  s.Catalog_ДоговорыКонтрагентов!.push({
+    ...s.Catalog_ДоговорыКонтрагентов![0]!,
+    Ref_Key: id(104),
+    Description: "Договор поставки № 5",
+    НомерДоговора: "5",
+    Owner_Key: SUPPLIER,
+    ВидДоговора: "СПоставщиком",
+  });
+  s.Catalog_СтатьиЗатрат = [
+    { Ref_Key: ART, Code: "000000104", Description: "Прочие расходы", IsFolder: false, DeletionMark: false },
+    {
+      Ref_Key: id(212),
+      Code: "000000105",
+      Description: "Комиссия банка",
+      IsFolder: false,
+      DeletionMark: false,
+    },
+  ];
+  s.ChartOfAccounts_Типовой = [{ Ref_Key: ACC_7210, Code: "7210", Description: "Административные расходы" }];
+  s[RECEIPT] = [
+    {
+      Ref_Key: id(300),
+      Number: "00000000012",
+      Date: "2026-11-20T10:00:00",
+      Posted: true,
+      DeletionMark: false,
+      ВидОперации: "Услуги",
+      Организация_Key: ORG,
+      Контрагент_Key: SUPPLIER,
+      Услуги: [
+        {
+          LineNumber: "1",
+          Номенклатура_Key: SERVICE,
+          СчетЗатратБУ_Key: ACC_7210,
+          СубконтоЗатратБУ1: ART,
+          СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+        },
+      ],
+    },
+  ];
+  s[SALES] = [];
+  return s;
+}
+
+function setup(opts: { vatPayer?: boolean; readOnly?: boolean; store?: Store } = {}) {
+  const f = fake1C({ store: opts.store ?? store(opts), readOnly: opts.readOnly ?? false });
+  const prepare = async (args: Row) => {
+    const r = await f.call(TOOL, { date: DATE, ...args });
+    expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+    return {
+      data: r.structuredContent as Record<string, any>,
+      text: (r.content[0] as { text: string }).text,
+    };
+  };
+  return { f, prepare };
+}
+
+/** После prepare: в 1С ничего не ушло, журнал операций пуст. */
+function expectNothingWritten(f: ReturnType<typeof fake1C>) {
+  expect(f.posts).toEqual([]);
+  expect(f.patches).toEqual([]);
+  expect(f.sets).toEqual([]);
+  expect(f.actions).toEqual([]);
+  expect(readdirSync(f.conn.behavior.writeJournalDir!)).toEqual([]);
+}
+
+const field = (data: Record<string, any>, name: string) =>
+  (data.fields as Array<Record<string, any>>).find((x) => x.field === name);
+
+describe("счёт на оплату (invoice)", () => {
+  it("«тоо „пупки“» и «разработка по»: два контрагента, договор ждёт, услуга — вариант по сокращению", async () => {
+    const { f, prepare } = setup();
+    const { data, text } = await prepare({
+      documentType: "invoice",
+      draft: {
+        counterparty: "тоо „пупки“",
+        services: [{ nomenclature: "разработка по", quantity: 1, price: 5000 }],
+      },
+    });
+    expect(data).toMatchObject({
+      ready: false,
+      nextStep: "ask_user",
+      documentType: "invoice",
+      entitySet: "Document_СчетНаОплатуПокупателю",
+      organization: { guid: ORG, name: "Aru Market ИП", vatPayer: false },
+    });
+    expect(field(data, "organization")).toMatchObject({ status: "found", note: "единственная в базе" });
+    expect(field(data, "counterparty")).toMatchObject({ status: "choose" });
+    expect(field(data, "contract")).toMatchObject({ status: "blocked" });
+    expect(field(data, "currency")).toMatchObject({ status: "default", guid: KZT, name: "KZT" });
+    expect(field(data, "bank_account")).toMatchObject({
+      status: "default",
+      note: "основной счёт организации",
+    });
+    expect(field(data, "services[0].nomenclature")).toMatchObject({ status: "choose" });
+    expect(field(data, "services[0].price")).toMatchObject({ status: "found", value: 5000 });
+    expect(data.candidates.counterparty.map((c: any) => c.bin).sort()).toEqual([
+      "180840012345",
+      "231140098765",
+    ]);
+    expect(data.candidates["services[0].nomenclature"][0]).toMatchObject({ guid: SERVICE, kind: "service" });
+    expect(data.questions.map((q: any) => q.field)).toEqual(["counterparty", "services[0].nomenclature"]);
+    expect(data.questions[0].text).toMatch(/БИН 180840012345 или 231140098765/);
+    expect(data.actions).toBeUndefined();
+    expect(data.writeWith).toBeUndefined();
+    expect(text.split("\n")[0]).toBe("# Подготовить документ");
+    expect(text).toMatch(/fields\[\d+\]\{field,label,required,status,guid,name,note,value\}:/);
+    expect(text.length).toBeLessThan(6000);
+    expect(text.replace(/elapsed_ms: \d+/, "elapsed_ms: <ms>")).toMatchSnapshot();
+    expectNothingWritten(f);
+  });
+
+  it("услуги нет в базе → create_missing и действие create_nomenclature (args как есть); договор будет создан", async () => {
+    const { f, prepare } = setup();
+    const { data, text } = await prepare({
+      documentType: "счёт на оплату",
+      draft: {
+        counterparty: "180840012345",
+        services: [{ nomenclature: "настройка 1с-битрикс", price: 5000 }],
+      },
+    });
+    expect(data).toMatchObject({ ready: false, nextStep: "create_missing" });
+    expect(field(data, "counterparty")).toMatchObject({ status: "found", guid: PUPKI_A });
+    expect(field(data, "contract")).toMatchObject({ status: "will_create", name: "Договор б/н" });
+    expect(field(data, "services[0].nomenclature")).toMatchObject({ status: "not_found" });
+    expect(data.actions).toEqual([
+      {
+        tool: "write.catalog.create_nomenclature",
+        args: { name: "Настройка 1с-битрикс", isService: true },
+        consent: expect.stringMatching(/confirm=false.*«да».*read\.document\.prepare_document/s),
+      },
+    ]);
+    expect(data.notes).toContain("Ничего не создано.");
+    // Аргументы действия — как есть (isService, не is_service).
+    expect(text).toMatch(/args\{name,isService\}/);
+    expect(text).not.toMatch(/is_service/);
+    expect(text.replace(/elapsed_ms: \d+/, "elapsed_ms: <ms>")).toMatchSnapshot();
+    expectNothingWritten(f);
+  });
+
+  it("всё найдено → ready, write_with для quick_invoice; его предпросмотр с этими args — ready", async () => {
+    const { f, prepare } = setup();
+    const { data, text } = await prepare({
+      documentType: "СчетНаОплатуПокупателю",
+      draft: {
+        counterparty: "tradespace",
+        services: [{ nomenclature: SERVICE_NAME.toLowerCase(), price: 5000 }],
+      },
+    });
+    expect(data).toMatchObject({ ready: true, nextStep: "write_preview", questions: [], candidates: {} });
+    expect(field(data, "contract")).toMatchObject({ status: "found", guid: CONTRACT });
+    expect(data.writeWith).toEqual({
+      tool: "write.sales.quick_invoice",
+      args: {
+        organization: ORG,
+        buyer: BUYER,
+        contract: CONTRACT,
+        date: DATE,
+        lines: [{ ref: SERVICE, kind: "service", quantity: 1, price: 5000 }],
+      },
+    });
+    // В тексте аргументы — как есть: ref и buyer не превращаются в {guid, name}.
+    expect(text).toMatch(/lines\[1\]\{ref,kind,quantity,price\}:/);
+    expect(text).toContain(`buyer: ${BUYER}`);
+    expect(text.replace(/elapsed_ms: \d+/, "elapsed_ms: <ms>")).toMatchSnapshot();
+    expectNothingWritten(f);
+    const preview = await f.call(data.writeWith.tool, { ...data.writeWith.args, confirm: false });
+    expect(preview.isError, JSON.stringify(preview.content)).toBeFalsy();
+    expect(preview.structuredContent).toMatchObject({ dryRun: true, ready: true });
+    expect(f.posts).toEqual([]);
+  });
+
+  it("плательщик НДС: ставка строки обязательна — по умолчанию 16%, в write_with — vatRate", async () => {
+    const { prepare } = setup({ vatPayer: true });
+    const { data } = await prepare({
+      documentType: "invoice",
+      draft: { counterparty: BUYER, services: [{ nomenclature: SERVICE, quantity: 2, price: 100 }] },
+    });
+    expect(data.organization.vatPayer).toBe(true);
+    expect(field(data, "services[0].vat_rate")).toMatchObject({
+      required: true,
+      status: "default",
+      guid: VAT16,
+      name: "16%",
+    });
+    expect(data.writeWith.args.lines).toEqual([
+      { ref: SERVICE, kind: "service", quantity: 2, price: 100, vatRate: "16%" },
+    ]);
+    const nonPayer = await setup().prepare({
+      documentType: "invoice",
+      draft: { counterparty: BUYER, services: [{ nomenclature: SERVICE, price: 100 }] },
+    });
+    expect(field(nonPayer.data, "services[0].vat_rate")).toBeUndefined();
+    expect(nonPayer.data.notes).toContain("НДС не начисляется: организация не плательщик НДС (по карточке).");
+  });
+
+  it("контрагента нет → create_counterparty с запросом БИН; probable — подставлено с вопросом", async () => {
+    const { prepare } = setup();
+    const none = await prepare({
+      documentType: "invoice",
+      draft: { counterparty: "ТОО Омега Логистикс", services: [{ nomenclature: SERVICE, price: 1 }] },
+    });
+    expect(field(none.data, "counterparty")).toMatchObject({ status: "not_found" });
+    expect(field(none.data, "contract")).toMatchObject({ status: "blocked" });
+    expect(none.data.actions).toEqual([
+      expect.objectContaining({
+        tool: "write.counterparty.create_counterparty",
+        args: { name: "ТОО Омега Логистикс" },
+      }),
+    ]);
+    expect(none.data.questions[0].text).toMatch(/БИН\/ИИН/);
+    expect(none.data.nextStep).toBe("create_missing");
+    const partial = await prepare({
+      documentType: "invoice",
+      draft: { counterparty: "Альфа", services: [{ nomenclature: SERVICE, price: 1 }] },
+    });
+    expect(field(partial.data, "counterparty")).toMatchObject({ status: "probable", guid: SUPPLIER });
+    expect(partial.data.ready).toBe(false);
+    expect(partial.data.questions[0]).toMatchObject({ field: "counterparty" });
+    expect(partial.data.questions[0].text).toMatch(/«ТОО Альфа Сервис» \(БИН 990440001122\)\?/);
+    // опечатка, оценка 0.87 — только вариант
+    const typo = await prepare({
+      documentType: "invoice",
+      draft: { counterparty: "Альфа Сервиз", services: [{ nomenclature: SERVICE, price: 1 }] },
+    });
+    expect(field(typo.data, "counterparty")).toMatchObject({ status: "choose" });
+    expect(typo.data.candidates.counterparty[0]).toMatchObject({ guid: SUPPLIER });
+  });
+
+  it("полный цикл: prepare → create_nomenclature (предпросмотр → confirm) → prepare → found", async () => {
+    const { f, prepare } = setup();
+    const first = await prepare({
+      documentType: "invoice",
+      draft: { counterparty: BUYER, services: [{ nomenclature: "Настройка 1С-Битрикс", price: 5000 }] },
+    });
+    const action = first.data.actions[0];
+    expect(action.tool).toBe("write.catalog.create_nomenclature");
+    const preview = await f.call(action.tool, { ...action.args, confirm: false });
+    expect(preview.isError, JSON.stringify(preview.content)).toBeFalsy();
+    const created = await f.call(action.tool, {
+      ...action.args,
+      confirm: true,
+      operationId: preview.structuredContent!.operationId,
+    });
+    expect(created.isError, JSON.stringify(created.content)).toBeFalsy();
+    const again = await prepare({
+      documentType: "invoice",
+      draft: { counterparty: BUYER, services: [{ nomenclature: "Настройка 1С-Битрикс", price: 5000 }] },
+    });
+    expect(field(again.data, "services[0].nomenclature")).toMatchObject({
+      status: "found",
+      guid: created.structuredContent!.ref,
+    });
+    expect(again.data.ready).toBe(true);
+  });
+
+  it("одинаковые запросы в строках делят один список вариантов; не больше 60 строк вариантов", async () => {
+    const s = store();
+    for (let i = 0; i < 40; i++)
+      s.Catalog_Номенклатура!.push({
+        Ref_Key: id(500 + i),
+        Code: String(500 + i),
+        Description: `Консультация юриста ${i}`,
+        НаименованиеПолное: "",
+        Услуга: true,
+        IsFolder: false,
+        DeletionMark: false,
+      });
+    const { prepare } = setup({ store: s });
+    const texts = [
+      "консультация",
+      "консультация юриста",
+      "юриста",
+      "консультации",
+      "юрист",
+      "консультацию",
+      "юристы",
+    ];
+    const { data } = await prepare({
+      documentType: "invoice",
+      limit: 10,
+      draft: {
+        counterparty: BUYER,
+        services: [...texts, "консультация"].map((nomenclature) => ({ nomenclature, price: 1 })),
+      },
+    });
+    expect(data.candidates["services[7].nomenclature"]).toBeUndefined();
+    expect(field(data, "services[7].nomenclature")!.note).toMatch(
+      /варианты — как у services\[0\]\.nomenclature/,
+    );
+    const rows = Object.values(data.candidates as Record<string, unknown[]>).reduce(
+      (n, l) => n + l.length,
+      0,
+    );
+    expect(rows).toBeLessThanOrEqual(60);
+    expect(data.notes.join(" ")).toMatch(/не больше 60/);
+  });
+});
+
+describe("акт (services_sale) и поступление услуг (services_receipt)", () => {
+  it("реализация услуг: write_with — quick_sale; образца нет — заметка", async () => {
+    const { prepare } = setup();
+    const { data } = await prepare({
+      documentType: "акт",
+      draft: { counterparty: BUYER, services: [{ nomenclature: SERVICE_NAME, price: 700 }] },
+    });
+    expect(data).toMatchObject({ ready: true, documentType: "services_sale", entitySet: SALES });
+    expect(data.writeWith).toEqual({
+      tool: "write.sales.quick_sale",
+      args: {
+        organization: ORG,
+        buyer: BUYER,
+        contract: CONTRACT,
+        date: DATE,
+        lines: [{ ref: SERVICE, kind: "service", quantity: 1, price: 700 }],
+      },
+    });
+    expect(data.notes.join(" ")).toMatch(/Образца проведённой реализации услуг/);
+  });
+
+  it("поступление: договор поставщика, статья и счёт затрат по образцу → create_services_receipt", async () => {
+    const { prepare } = setup();
+    const { data } = await prepare({
+      documentType: "services_receipt",
+      draft: {
+        counterparty: "Альфа Сервис",
+        incoming_number: "А-17",
+        services: [{ nomenclature: SERVICE_NAME, price: 125000 }],
+      },
+    });
+    expect(field(data, "counterparty")).toMatchObject({
+      status: "found",
+      guid: SUPPLIER,
+      label: "Поставщик",
+    });
+    expect(field(data, "contract")).toMatchObject({ status: "found", guid: id(104) });
+    expect(field(data, "services[0].cost_article")).toMatchObject({
+      status: "default",
+      guid: ART,
+      name: "Прочие расходы",
+      required: true,
+    });
+    expect(data.writeWith).toEqual({
+      tool: "write.purchase.create_services_receipt",
+      args: {
+        organization: ORG,
+        counterpartyRef: SUPPLIER,
+        contractRef: id(104),
+        date: DATE,
+        incomingNumber: "А-17",
+        sampleRef: id(300),
+        expenseAccount: "7210",
+        costArticle: ART,
+        lines: [{ nomenclatureRef: SERVICE, quantity: 1, price: 125000 }],
+      },
+    });
+  });
+
+  it("поставщик без договора — not_found, вопрос о виде и действие create_contract без kind", async () => {
+    const { prepare } = setup();
+    const { data } = await prepare({
+      documentType: "поступление услуг",
+      draft: {
+        counterparty: BUYER,
+        services: [{ nomenclature: SERVICE_NAME, price: 1, cost_article: "комиссия банка" }],
+      },
+    });
+    expect(field(data, "contract")).toMatchObject({ status: "not_found" });
+    expect(field(data, "services[0].cost_article")).toMatchObject({ status: "found", guid: id(212) });
+    expect(data.actions).toEqual([
+      expect.objectContaining({
+        tool: "write.catalog.create_contract",
+        args: { counterpartyRef: BUYER, organization: ORG },
+        consent: expect.stringMatching(/Вид договора \(kind\) спросите/),
+      }),
+    ]);
+    expect(data.questions.find((q: any) => q.field === "contract").text).toMatch(/вид договора/);
+    expect(data.nextStep).toBe("create_missing");
+  });
+});
+
+describe("только чтение", () => {
+  it("внутри вызова запись запрещена клиентом и журналом; prepare работает при READ_ONLY=true", async () => {
+    const { f, prepare } = setup({ readOnly: true });
+    const { data } = await prepare({
+      documentType: "invoice",
+      draft: { counterparty: BUYER, services: [{ nomenclature: SERVICE, price: 1 }] },
+    });
+    expect(data.ready).toBe(true);
+    await expect(
+      withReadOnlyCall(TOOL, () => f.conn.client.create("Catalog_Номенклатура", { Description: "x" })),
+    ).rejects.toThrow(/только для чтения/);
+    await expect(
+      withReadOnlyCall(TOOL, () => f.conn.client.prepareCreate("Catalog_Номенклатура", { Description: "x" })),
+    ).rejects.toThrow(/только для чтения/);
+    await expect(
+      withReadOnlyCall(TOOL, () => f.conn.client.writeStep("Post", undefined, async () => 1)),
+    ).rejects.toThrow(/только для чтения/);
+    expectNothingWritten(f);
+  });
+
+  it("неизвестный вид — invalid_value со списком; аннотация readOnlyHint", async () => {
+    const { f } = setup();
+    const r = await f.call(TOOL, { documentType: "платёжка", draft: {} });
+    expect(r.isError).toBe(true);
+    expect(r.structuredContent?.error).toMatchObject({
+      code: "invalid_value",
+      allowedValues: ["invoice", "services_sale", "services_receipt"],
+    });
+    await expect(prepareDocumentDraft(f.conn, { documentType: "x", draft: {} })).rejects.toThrow(/не знает/);
+  });
+});

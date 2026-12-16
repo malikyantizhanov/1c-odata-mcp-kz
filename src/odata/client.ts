@@ -18,6 +18,7 @@ import {
 } from "./errors.js";
 import { notWritableMessage, readOnlyMessage } from "../write-status.js";
 import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.js";
+import { assertNotReadOnlyCall } from "./read-only-scope.js";
 import {
   currentCreateGuard,
   checkingPreview,
@@ -140,6 +141,7 @@ export class ODataClient {
    */
   private assertWritable(method: string): void {
     if (READ_METHODS.has(method)) return;
+    assertNotReadOnlyCall(method);
     if (checkingPreview()) throw new InputError("При сверке предпросмотра запись запрещена.");
     // Тексты — в write-status.ts: кто и как включает запись (READ_ONLY, файл баз, env, командный режим).
     if (this.behavior.readOnly) {
@@ -622,6 +624,7 @@ export class ODataClient {
       edvsCatalog?: JournalEntry["edvsCatalog"];
     } = {},
   ): Promise<void> {
+    assertNotReadOnlyCall("prepareCreate");
     // Предпросмотр при выключенной записи ничего не пишет на диск (READ_ONLY=true или база без writable).
     if (this.behavior.readOnly || !this.conn.writable) return;
     const id = currentWriteOperationId();
@@ -650,6 +653,7 @@ export class ODataClient {
   }
 
   legacyEditId(requestHash: string, prepare: () => Promise<string>) {
+    assertNotReadOnlyCall("legacyEditId");
     this.assertWritable("PATCH");
     return this.writeJournal.legacyEditId(requestHash, prepare);
   }
@@ -662,6 +666,7 @@ export class ODataClient {
     steps: { name: string; operationId: string }[],
     batch?: BatchPlan,
   ) {
+    assertNotReadOnlyCall("prepareGroup");
     if (this.behavior.readOnly || !this.conn.writable) return;
     const prepare = async (viewHash?: string) => {
       await this.writeJournal.prepare(
@@ -740,6 +745,7 @@ export class ODataClient {
     payload?: ODataEntity,
     agreedBasis?: string,
   ): Promise<T> {
+    assertNotReadOnlyCall("withImportClaim");
     const id = currentWriteOperationId();
     const hash = currentWriteRequestHash();
     if (confirm && (!id || !hash))
@@ -978,6 +984,7 @@ export class ODataClient {
     work: () => Promise<T>,
     check?: OperationCheck,
   ): Promise<T> {
+    assertNotReadOnlyCall("writeStep");
     const id = currentWriteOperationId();
     if (id) await this.writeJournal.setStep(id, name, "executing", check);
     try {
@@ -1078,6 +1085,7 @@ export class ODataClient {
     send: (command: ODataEntity) => Promise<T>,
     check?: OperationCheck,
   ): Promise<T> {
+    assertNotReadOnlyCall("editOnce");
     this.assertWritable("PATCH");
     const operationId = currentWriteOperationId();
     if (!operationId) return send(fields as ODataEntity);

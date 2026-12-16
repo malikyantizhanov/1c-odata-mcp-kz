@@ -707,3 +707,77 @@ export const operationStatusSchema = z
     note: z.string().optional(),
   })
   .passthrough();
+
+/**
+ * read.document.prepare_document: поля документа со статусами, варианты из базы, вопросы бухгалтеру, действия
+ * создания и готовые аргументы инструмента записи. Своя схема, не createResultSchema: по ней обёртка сервера
+ * узнаёт запись (журнал операций, operationId) — prepare только читает.
+ */
+export const documentPreparationSchema = z
+  .object({
+    ready: z.boolean(),
+    nextStep: z.enum(["ask_user", "create_missing", "write_preview"]),
+    documentType: z.enum(["invoice", "services_sale", "services_receipt"]),
+    entitySet: z.string(),
+    title: z.string(),
+    date: z.string(),
+    organization: z
+      .object({ guid: z.string(), name: z.string(), vatPayer: z.boolean() })
+      .passthrough()
+      .optional(),
+    fields: z.array(
+      z
+        .object({
+          field: z.string(),
+          label: z.string(),
+          required: z.boolean(),
+          status: z.enum([
+            "found",
+            "probable",
+            "choose",
+            "not_found",
+            "blocked",
+            "default",
+            "will_create",
+            "missing",
+          ]),
+          guid: z.string().optional(),
+          name: z.string().optional(),
+          value: z.union([z.number(), z.string()]).optional(),
+          note: z.string().optional(),
+        })
+        .passthrough(),
+    ),
+    candidates: z.record(
+      z.string(),
+      z.array(
+        z
+          .object({
+            guid: z.string(),
+            name: z.string(),
+            bin: z.string().optional(),
+            code: z.string().optional(),
+            number: z.string().optional(),
+            date: z.string().optional(),
+            kind: z.enum(["service", "goods"]).optional(),
+            score: z.number(),
+          })
+          .passthrough(),
+      ),
+    ),
+    questions: z.array(z.object({ field: z.string(), text: z.string() }).passthrough()),
+    actions: z
+      .array(
+        z
+          .object({ tool: z.string(), args: z.record(z.string(), z.unknown()), consent: z.string() })
+          .passthrough(),
+      )
+      .optional(),
+    writeWith: z
+      .object({ tool: z.string(), args: z.record(z.string(), z.unknown()) })
+      .passthrough()
+      .optional(),
+    notes: z.array(z.string()),
+    elapsedMs: z.number(),
+  })
+  .passthrough();

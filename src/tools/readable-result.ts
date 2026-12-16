@@ -273,6 +273,12 @@ function shapeObject(
     if (v === null || v === undefined || v === "" || emptyDate(v)) continue;
     if (typeof v === "string" && norm(v) === EMPTY) continue;
     const name = keyName(k);
+    // Аргументы инструмента ({tool, args}: write_with, actions[] у prepare_document) — как есть: агент передаёт их
+    // в вызов без правок (isService, counterpartyRef, lines[].ref — не переименовываем и не превращаем в {guid, name}).
+    if (k === "args" && typeof o["tool"] === "string" && isObj(v)) {
+      put(name, structuredClone(v), k);
+      continue;
+    }
     if ((k === "КодНазначенияПлатежа" || k === "knp") && typeof v === "string") {
       const code = v.trim();
       put(name, KNP_NAMES[code] ? { code, name: KNP_NAMES[code] } : { code }, k);

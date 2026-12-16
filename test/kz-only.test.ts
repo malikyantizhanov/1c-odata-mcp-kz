@@ -49,7 +49,7 @@ describe("Реестр БК Казахстана", () => {
       const gateway = listed.structuredContent?.tools as { name: string }[];
       expect(gateway.map((t) => t.name).sort()).toEqual(direct);
       expect(direct.filter((n) => n.startsWith("write."))).toEqual([...KZ_WRITE_TOOLS].sort());
-      expect(tools.filter((t) => t.name.startsWith("read."))).toHaveLength(56);
+      expect(tools.filter((t) => t.name.startsWith("read."))).toHaveLength(57);
       for (const name of removed) {
         expect(direct).not.toContain(name);
         const denied = await client.callTool({

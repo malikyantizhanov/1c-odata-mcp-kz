@@ -98,8 +98,8 @@ async function findRef(
       (similar.length
         ? ` Похожие: ${similar.map((h) => `${h.name} (${h.ref}, score ${h.score})`).join("; ")}.`
         : ""),
-    hint: "Передайте guid или точное название (уточните у пользователя); список — read.catalog.list_catalog.",
-    useTool: "read.catalog.list_catalog",
+    hint: "Передайте guid или точное название (уточните у пользователя); варианты из базы — read.document.prepare_document.",
+    useTool: "read.document.prepare_document",
     param,
     details: { candidates: similar.map((h) => ({ ...option(h), score: h.score })) },
     status: 422,

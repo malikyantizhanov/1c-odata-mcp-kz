@@ -108,7 +108,8 @@ export function abbreviationAliases(text: string): string[] {
 
 /** Двенадцать цифр внутри строки — БИН/ИИН («ТОО Пупки, БИН 180840012345»). */
 export function embeddedTaxId(text: string): string | undefined {
-  const m = /(?:^|\D)(\d{12})(?:\D|$)/.exec(text);
+  if (guidValue(text)) return undefined; // хвост guid — тоже 12 цифр
+  const m = /(?:^|[^\d-])(\d{12})(?:[^\d-]|$)/.exec(text);
   return m && text.replace(/\s+/g, "") !== m[1] ? m[1] : undefined;
 }
 

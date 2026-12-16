@@ -64,6 +64,7 @@ import { registerReconciliationPrintTools } from "../tools/print-reconciliation.
 import { registerPowerOfAttorneyPrintTools } from "../tools/print-power-of-attorney.js";
 import { registerQuickReconciliationTool } from "../tools/quick-reconciliation.js";
 import { registerQuickInvoiceTool } from "../tools/quick-invoice.js";
+import { registerDocumentPrepareTool } from "../tools/document-prepare.js";
 import { registerQuickSaleTool } from "../tools/quick-sale.js";
 import { registerTaxInvoiceFromSaleTool } from "../tools/tax-invoice-from-sale.js";
 import { META_LIST, registerGatewayTools, registerKnownWriteTool } from "../tools/gateway.js";
@@ -519,6 +520,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
   registerWriteTools(server, ctx);
   registerBankTools(server, ctx);
   registerDocumentWriteTools(server, ctx);
+  registerDocumentPrepareTool(server, ctx);
   registerQuickInvoiceTool(server, ctx);
   registerQuickSaleTool(server, ctx);
   registerTaxInvoiceFromSaleTool(server, ctx);

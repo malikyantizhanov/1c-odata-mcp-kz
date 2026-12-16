@@ -4,7 +4,7 @@
   "display_name": "1С:Бухгалтерия для Казахстана через OData",
   "version": "0.7.52",
   "description": "MCP-сервер для 1С:Бухгалтерии для Казахстана через OData: аналитика (дебиторка, остатки, продажи, деньги, ОСВ, проводки) и создание/изменение документов — на естественном языке.",
-  "long_description": "105 инструментов для 1С:Бухгалтерии для Казахстана через OData. Справочники, продажи, закупки, банк и касса, ОСВ, проводки, зарплата, ЭСФ и ЭАВР. По умолчанию доступно чтение. Запись требует предпросмотра и явного подтверждения.",
+  "long_description": "106 инструментов для 1С:Бухгалтерии для Казахстана через OData. Справочники, продажи, закупки, банк и касса, ОСВ, проводки, зарплата, ЭСФ и ЭАВР. По умолчанию доступно чтение. Запись требует предпросмотра и явного подтверждения.",
   "author": {
     "name": "malikyantizhanov",
     "url": "https://github.com/malikyantizhanov"
@@ -18028,6 +18028,521 @@
       }
     },
     {
+      "name": "read.document.prepare_document",
+      "title": "Подготовить документ",
+      "description": "Вызывайте ПЕРЕД созданием счёта на оплату, акта (реализации услуг) или поступления услуг: по виду документа и черновику из запроса бухгалтера возвращает обязательные поля, 5–10 вариантов из базы на каждое поле-ссылку (контрагент, договор, услуга, статья затрат) и следующий шаг. Ничего не пишет и не создаёт. Статусы полей: found — найдено точно; probable — подставлено ближайшее, но спросите бухгалтера; choose — несколько вариантов, спросите; not_found — нет в базе; blocked — ждёт другого поля; default — по умолчанию; will_create — создаст инструмент записи (договор «б/н»); missing — не хватает данных. next_step: ask_user — задайте вопросы из questions; create_missing — предложите создать недостающее из actions; write_preview — вызовите write_with.tool с write_with.args (confirm=false). Действия из actions (create_nomenclature, create_counterparty, create_contract) — только через предпросмотр и явное «да» бухгалтера; после создания вызовите prepare_document снова. Суммы и НДС не считает — их покажет предпросмотр записи.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию.",
+            "type": "string"
+          },
+          "organization": {
+            "description": "Организация: guid, БИН/ИИН или название; не указана — единственная в базе",
+            "type": "string"
+          },
+          "documentType": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Вид: invoice (счёт на оплату покупателю) | services_sale (акт, реализация услуг) | services_receipt (поступление услуг); можно имя 1С (СчетНаОплатуПокупателю, Document_РеализацияТоваровУслуг) или словами («счёт на оплату», «акт», «поступление услуг»)"
+          },
+          "date": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+            "description": "Дата документа; по умолчанию сегодня (Алматы) (YYYY-MM-DD)"
+          },
+          "draft": {
+            "type": "object",
+            "properties": {
+              "counterparty": {
+                "description": "Покупатель / поставщик: guid, БИН/ИИН, название (как сказал бухгалтер)",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "guid": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "code": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              },
+              "contract": {
+                "description": "Договор: guid, номер или название («б/н»); не указан — подберётся",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "guid": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "code": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              },
+              "currency": {
+                "description": "Валюта: 398, KZT, USD; не указана — из договора, иначе тенге",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "guid": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "code": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              },
+              "bank_account": {
+                "description": "Банковский счёт организации (счёт на оплату): номер, название или guid",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "guid": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "code": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              },
+              "knp": {
+                "description": "КНП (счёт на оплату)",
+                "type": "string"
+              },
+              "incoming_number": {
+                "description": "Входящий номер (поступление)",
+                "type": "string"
+              },
+              "incoming_date": {
+                "description": "Входящая дата YYYY-MM-DD (поступление)",
+                "type": "string"
+              },
+              "services": {
+                "description": "Строки услуг (до 20)",
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "nomenclature": {
+                      "description": "Услуга: guid, код или название (как сказал бухгалтер)",
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "guid": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "code": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": {}
+                        }
+                      ]
+                    },
+                    "description": {
+                      "description": "Содержание строки",
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "description": "Количество, по умолчанию 1",
+                      "type": "number"
+                    },
+                    "price": {
+                      "description": "Цена за единицу",
+                      "type": "number"
+                    },
+                    "sum": {
+                      "description": "Сумма строки (если цены нет)",
+                      "type": "number"
+                    },
+                    "vat_rate": {
+                      "description": "Ставка НДС: «16%», «без НДС» (для плательщика НДС)",
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "guid": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "code": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": {}
+                        }
+                      ]
+                    },
+                    "cost_article": {
+                      "description": "Статья затрат (поступление): название, код или guid",
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "guid": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "code": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": {}
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            },
+            "additionalProperties": {},
+            "description": "Черновик в понятных полях, как у write.document.create_document: шапка + services[]. Ссылка — guid, {guid}, {name}, название; у контрагента — и БИН/ИИН. Можно и реквизитами 1С (Контрагент_Key)."
+          },
+          "limit": {
+            "default": 7,
+            "description": "Сколько вариантов на поле (по умолчанию 7, не больше 10)",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "documentType",
+          "draft"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "ready": {
+            "type": "boolean"
+          },
+          "nextStep": {
+            "type": "string",
+            "enum": [
+              "ask_user",
+              "create_missing",
+              "write_preview"
+            ]
+          },
+          "documentType": {
+            "type": "string",
+            "enum": [
+              "invoice",
+              "services_sale",
+              "services_receipt"
+            ]
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "organization": {
+            "type": "object",
+            "properties": {
+              "guid": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "vatPayer": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "guid",
+              "name",
+              "vatPayer"
+            ],
+            "additionalProperties": {}
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "found",
+                    "probable",
+                    "choose",
+                    "not_found",
+                    "blocked",
+                    "default",
+                    "will_create",
+                    "missing"
+                  ]
+                },
+                "guid": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": [
+                    "number",
+                    "string"
+                  ]
+                },
+                "note": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "label",
+                "required",
+                "status"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "candidates": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "guid": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "bin": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "number": {
+                    "type": "string"
+                  },
+                  "date": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "service",
+                      "goods"
+                    ]
+                  },
+                  "score": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "guid",
+                  "name",
+                  "score"
+                ],
+                "additionalProperties": {}
+              }
+            }
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "text"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tool": {
+                  "type": "string"
+                },
+                "args": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "consent": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tool",
+                "args",
+                "consent"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "writeWith": {
+            "type": "object",
+            "properties": {
+              "tool": {
+                "type": "string"
+              },
+              "args": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "tool",
+              "args"
+            ],
+            "additionalProperties": {}
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "elapsedMs": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "ready",
+          "nextStep",
+          "documentType",
+          "entitySet",
+          "title",
+          "date",
+          "fields",
+          "candidates",
+          "questions",
+          "notes",
+          "elapsedMs"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "write.sales.quick_invoice",
       "title": "Счёт на оплату в один вызов (Казахстан)",
       "description": "Счёт на оплату покупателю за один-два вызова вместо 6–8. Обязательно: buyer (БИН/ИИН, Ref_Key из read.counterparty.find_counterparty или название — похожие придут вариантами со score; единственный сильный кандидат подставится с пометкой counterpartyMatch) и lines (name или ref номенклатуры, price). contract — Ref_Key, номер или название; «Без договора»/«б/н» — договор без номера; не указан или не найден, а подходящих несколько — подставится основной договор контрагента, иначе последний «С покупателем» (contractAutoSelected: ref, name, reason, alternatives — покажите «можно сменить»). confirm=false (по умолчанию) — один вызов: сам находит организацию (статус НДС — по карточке; неплательщик — «без НДС»), покупателя по БИН/ИИН, действующий договор «С покупателем», номенклатуру по наименованию, валюту (по умолчанию — валюта договора; currency — явно) и курс на дату счёта из регистра «Курсы валют» (с кратностью; rate — явно), банковский счёт организации в валюте счёта — и возвращает компактный план: что найдено, что будет создано («создать» — договор/услуга), итоги, notes и operationId. Ничего не пишет. Неоднозначность (похожие покупатели или услуги) — варианты в choices, без догадок. План проверяет дубли: счета того же покупателя за тот же день на ту же сумму (проведённые и нет; помеченные на удаление не считаются) — в possibleDuplicates (номер, дата, ref, сумма, posted, linesMatch). Не пуст — ОБЯЗАТЕЛЬНО покажите его пользователю до подтверждения: «используй №N» (PDF — read.document.print_invoice) или «создай ещё». confirm=true с тем же operationId и теми же аргументами — создаёт недостающее и счёт БЕЗ проведения, перечитывает его из базы и сразу печатает PDF: PDF идёт ресурсом MCP в ответе записи, при записи на диск — путь в pdf.path (в общем режиме printToDisk=false — только ресурсом, поля path нет). При изменении possibleDuplicates требуется новый план и новое согласие. Повтор после сбоя с тем же operationId не создаёт дубликатов. Показывайте план пользователю и подтверждайте только с его согласия.",
@@ -20834,7 +21349,7 @@
     {
       "name": "onec.request",
       "title": "Запрос к REST API /v1",
-      "description": "Нормализованный REST над 1С (тот же, что HTTP /v1): один инструмент на все ресурсы. Пути — /v1 (группы), /v1/{группа}/{ресурс} (список), /v1/{группа}/{ресурс}/{id} (объект), /v1/reports/{отчёт}, /v1/resolve?name=…, /v1/schema/{ресурс}. Пример: {\"method\":\"GET\",\"path\":\"/v1/documents/sales\",\"query\":{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"counterparty\":\"<id или БИН>\"}}. Ответ — HTTP-статус и JSON: список — totals, page (complete, nextCursor), appliedFilters, warnings, data; ошибка — problem+json (code, detail, allowedValues). Неизвестный фильтр — 422, пусто — 200 и []. Запись (POST коллекции, PATCH/PUT/DELETE объекта, POST …/{id}/actions/post|unpost|restore) — только предпросмотр: 202 и operationId с карточкой (шаги, изменения). Покажите карточку пользователю: подтверждает бэкенд по его нажатию, этот инструмент подтвердить запись не может (confirm — 403). Проведённый документ: 409 document_posted или ?postedPolicy=repost.",
+      "description": "Нормализованный REST над 1С (тот же, что HTTP /v1): один инструмент на все ресурсы. Пути — /v1 (группы), /v1/{группа}/{ресурс} (список), /v1/{группа}/{ресурс}/{id} (объект), /v1/reports/{отчёт}, /v1/resolve?name=…, /v1/schema/{ресурс}. Пример: {\"method\":\"GET\",\"path\":\"/v1/documents/sales\",\"query\":{\"from\":\"2026-11-01\",\"to\":\"2026-11-30\",\"counterparty\":\"<id или БИН>\"}}. Ответ — HTTP-статус и JSON: список — totals, page (complete, nextCursor), appliedFilters, warnings, data; ошибка — problem+json (code, detail, allowedValues). Неизвестный фильтр — 422, пусто — 200 и []. Запись (POST коллекции, PATCH/PUT/DELETE объекта, POST …/{id}/actions/post|unpost|restore, сценарии POST /v1/workflows/quick-invoice|quick-sale|reconciliation|services-receipt|import-receipt|kitting-edvs и POST /v1/catalogs/items/actions/copy-import-item — тело как аргументы их MCP-инструмента (поля — GET /v1/schema/{сценарий}); не хватает данных — 200 needs_input с вариантами, объект уже есть — 200 already_applied; файл к объекту — POST …/{id}/attachments с телом {\"name\":\"Счёт.pdf\",\"contentBase64\":\"…\",\"description\":\"…\"}: pdf, jpg, png, xls/xlsx, doc/docx, xml, zip, txt до 10 МБ) — только предпросмотр: 202 и operationId с карточкой (шаги, изменения). Покажите карточку пользователю: подтверждает бэкенд по его нажатию, этот инструмент подтвердить запись не может (confirm — 403). Проведённый документ: 409 document_posted или ?postedPolicy=repost.",
       "inputSchema": {
         "type": "object",
         "properties": {

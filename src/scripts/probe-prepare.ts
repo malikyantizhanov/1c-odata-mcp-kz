@@ -279,8 +279,12 @@ export async function probePrepare(ctx: ServerContext, opts: ProbeOptions = {}):
     timings.push({ ms, chars: r.text.length, requests: Number(r.sc["requests"] ?? 0) });
     return r.sc;
   };
-  const statusOf = (sc: Json | undefined, field: string) =>
-    ((sc?.["fields"] as Json[] | undefined) ?? []).find((f) => f["field"] === field);
+  // Поле шапки — из fields, строка услуги (services[i].nomenclature) — из lines.
+  const statusOf = (sc: Json | undefined, field: string) => {
+    const row = /^services\[(\d+)\]\.nomenclature$/.exec(field);
+    if (row) return ((sc?.["lines"] as Json[] | undefined) ?? [])[Number(row[1])];
+    return ((sc?.["fields"] as Json[] | undefined) ?? []).find((f) => f["field"] === field);
+  };
   const topScore = (sc: Json | undefined, field: string) =>
     ((sc?.["candidates"] as Record<string, Json[]> | undefined)?.[field] ?? [])[0]?.["score"];
   const brief = (sc: Json | undefined, field: string) => {

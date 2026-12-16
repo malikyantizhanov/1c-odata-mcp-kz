@@ -13,7 +13,6 @@ import {
   ORG,
   SERVICE,
   SERVICE_NAME,
-  VAT16,
   type Row,
   type Store,
 } from "./support/fake-1c.js";
@@ -133,6 +132,9 @@ function expectNothingWritten(f: ReturnType<typeof fake1C>) {
 
 const field = (data: Record<string, any>, name: string) =>
   (data.fields as Array<Record<string, any>>).find((x) => x.field === name);
+/** Строка «Услуги» ответа (lines, с 1). */
+const line = (data: Record<string, any>, n: number) =>
+  (data.lines as Array<Record<string, any>>).find((x) => x.line === n);
 
 describe("счёт на оплату (invoice)", () => {
   it("«тоо „пупки“» и «разработка по»: два контрагента, договор ждёт, услуга — вариант по сокращению", async () => {
@@ -159,8 +161,10 @@ describe("счёт на оплату (invoice)", () => {
       status: "default",
       note: "основной счёт организации",
     });
-    expect(field(data, "services[0].nomenclature")).toMatchObject({ status: "choose" });
-    expect(field(data, "services[0].price")).toMatchObject({ status: "found", value: 5000 });
+    // строки — таблицей lines; в fields — только шапка
+    expect(line(data, 1)).toMatchObject({ status: "choose", quantity: 1, price: 5000 });
+    expect(line(data, 1)!.note).toMatch(/по расшифровке сокращения/);
+    expect(field(data, "services[0].nomenclature")).toBeUndefined();
     expect(data.candidates.counterparty.map((c: any) => c.bin).sort()).toEqual([
       "180840012345",
       "231140098765",
@@ -171,7 +175,8 @@ describe("счёт на оплату (invoice)", () => {
     expect(data.actions).toBeUndefined();
     expect(data.writeWith).toBeUndefined();
     expect(text.split("\n")[0]).toBe("# Подготовить документ");
-    expect(text).toMatch(/fields\[\d+\]\{field,label,required,status,guid,name,note,value\}:/);
+    expect(text).toMatch(/fields\[\d+\]\{field,label,required,status,guid,name,note\}:/);
+    expect(text).toMatch(/lines\[1\]\{line,status,quantity,price,note\}:/);
     expect(text.length).toBeLessThan(6000);
     expect(text.replace(/elapsed_ms: \d+/, "elapsed_ms: <ms>")).toMatchSnapshot();
     expectNothingWritten(f);
@@ -189,7 +194,7 @@ describe("счёт на оплату (invoice)", () => {
     expect(data).toMatchObject({ ready: false, nextStep: "create_missing" });
     expect(field(data, "counterparty")).toMatchObject({ status: "found", guid: PUPKI_A });
     expect(field(data, "contract")).toMatchObject({ status: "will_create", name: "Договор б/н" });
-    expect(field(data, "services[0].nomenclature")).toMatchObject({ status: "not_found" });
+    expect(line(data, 1)).toMatchObject({ status: "not_found", price: 5000 });
     expect(data.actions).toEqual([
       {
         tool: "write.catalog.create_nomenclature",
@@ -244,12 +249,16 @@ describe("счёт на оплату (invoice)", () => {
       draft: { counterparty: BUYER, services: [{ nomenclature: SERVICE, quantity: 2, price: 100 }] },
     });
     expect(data.organization.vatPayer).toBe(true);
-    expect(field(data, "services[0].vat_rate")).toMatchObject({
-      required: true,
-      status: "default",
-      guid: VAT16,
-      name: "16%",
+    expect(line(data, 1)).toMatchObject({
+      status: "found",
+      guid: SERVICE,
+      quantity: 2,
+      price: 100,
+      vatRate: "16%",
     });
+    expect(data.notes).toContain(
+      "НДС: организация — плательщик НДС (по карточке); ставка строки по умолчанию 16% — уточните, если иная.",
+    );
     expect(data.writeWith.args.lines).toEqual([
       { ref: SERVICE, kind: "service", quantity: 2, price: 100, vatRate: "16%" },
     ]);
@@ -257,7 +266,7 @@ describe("счёт на оплату (invoice)", () => {
       documentType: "invoice",
       draft: { counterparty: BUYER, services: [{ nomenclature: SERVICE, price: 100 }] },
     });
-    expect(field(nonPayer.data, "services[0].vat_rate")).toBeUndefined();
+    expect(line(nonPayer.data, 1)!.vatRate).toBeUndefined();
     expect(nonPayer.data.notes).toContain("НДС не начисляется: организация не плательщик НДС (по карточке).");
   });
 
@@ -314,7 +323,7 @@ describe("счёт на оплату (invoice)", () => {
       documentType: "invoice",
       draft: { counterparty: BUYER, services: [{ nomenclature: "Настройка 1С-Битрикс", price: 5000 }] },
     });
-    expect(field(again.data, "services[0].nomenclature")).toMatchObject({
+    expect(line(again.data, 1)).toMatchObject({
       status: "found",
       guid: created.structuredContent!.ref,
     });
@@ -352,9 +361,7 @@ describe("счёт на оплату (invoice)", () => {
       },
     });
     expect(data.candidates["services[7].nomenclature"]).toBeUndefined();
-    expect(field(data, "services[7].nomenclature")!.note).toMatch(
-      /варианты — как у services\[0\]\.nomenclature/,
-    );
+    expect(line(data, 8)!.note).toBe("как строка 1");
     const rows = Object.values(data.candidates as Record<string, unknown[]>).reduce(
       (n, l) => n + l.length,
       0,
@@ -420,6 +427,53 @@ describe("скорость: число запросов к 1С", () => {
     expect(new Set(many.gets).size).toBe(many.gets.length);
   });
 
+  it("акт на 15 строк — ответ ≤ 5000 символов: строки одной таблицей, повторы — «как строка N», всё нужное есть", async () => {
+    const s = withServices(12);
+    const services = [
+      ...Array.from({ length: 12 }, (_, k) => ({
+        nomenclature: `Услуга по договору ${k + 1}`,
+        quantity: k + 1,
+        price: 1000 * (k + 1),
+      })),
+      { nomenclature: "Настройка квантового телепорта", price: 500 },
+      { nomenclature: "настройка квантового телепорта", price: 700 },
+      { nomenclature: "разработка по", price: 900 },
+    ];
+    const { data, text } = await run(s, services);
+    expect(text.length).toBeLessThanOrEqual(5000);
+    expect(data.lines).toHaveLength(15);
+    expect(data.fields.map((f: Row) => f.field)).toEqual([
+      "organization",
+      "counterparty",
+      "contract",
+      "currency",
+    ]);
+    // найденные — guid и название, без примечаний
+    expect(line(data, 3)).toEqual({
+      line: 3,
+      status: "found",
+      guid: id(803),
+      name: "Услуга по договору 3",
+      quantity: 3,
+      price: 3000,
+    });
+    // одинаковое не найденное — один вопрос, одно действие, вторая строка ссылается на первую
+    expect(line(data, 13)).toMatchObject({ status: "not_found", price: 500 });
+    expect(line(data, 14)).toMatchObject({ status: "not_found", price: 700, note: "как строка 13" });
+    expect(data.actions.map((a: Row) => (a.args as Row).name)).toEqual(["Настройка квантового телепорта"]);
+    expect(
+      data.questions
+        .map((q: Row) => q.field)
+        .filter((f: string) => ["services[12].nomenclature", "services[13].nomenclature"].includes(f)),
+    ).toEqual(["services[12].nomenclature"]);
+    // вариант по сокращению — с кандидатом и вопросом
+    expect(line(data, 15)).toMatchObject({ status: "choose" });
+    expect(data.candidates["services[14].nomenclature"][0]).toMatchObject({ guid: SERVICE });
+    expect(text).toMatch(/lines\[15\]\{line,status,guid,name,quantity,price,note\}:/);
+    // заметки не повторяются
+    expect(new Set(data.notes).size).toBe(data.notes.length);
+  });
+
   it("образцы документов — только нужные поля ($select), не документы целиком", async () => {
     const { gets } = await run(withServices(1), [{ nomenclature: "Услуга по договору 1", price: 1 }]);
     const sample = gets.find((g) => g.startsWith(SALES));
@@ -464,12 +518,8 @@ describe("акт (services_sale) и поступление услуг (services_
       label: "Поставщик",
     });
     expect(field(data, "contract")).toMatchObject({ status: "found", guid: id(104) });
-    expect(field(data, "services[0].cost_article")).toMatchObject({
-      status: "default",
-      guid: ART,
-      name: "Прочие расходы",
-      required: true,
-    });
+    expect(line(data, 1)).toMatchObject({ status: "found", costArticle: "Прочие расходы" });
+    expect(data.notes.join(" ")).toMatch(/Счёт затрат 7210, статья затрат «Прочие расходы» .* по образцу/);
     expect(data.writeWith).toEqual({
       tool: "write.purchase.create_services_receipt",
       args: {
@@ -496,7 +546,7 @@ describe("акт (services_sale) и поступление услуг (services_
       },
     });
     expect(field(data, "contract")).toMatchObject({ status: "not_found" });
-    expect(field(data, "services[0].cost_article")).toMatchObject({ status: "found", guid: id(212) });
+    expect(line(data, 1)).toMatchObject({ costArticle: "Комиссия банка" });
     expect(data.actions).toEqual([
       expect.objectContaining({
         tool: "write.catalog.create_contract",

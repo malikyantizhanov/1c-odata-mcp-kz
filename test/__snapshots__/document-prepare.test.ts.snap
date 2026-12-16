@@ -12,14 +12,14 @@ organization:
   guid: 00000000-0000-4000-8000-000000000001
   name: Aru Market ИП
   vat_payer: false
-fields[7]{field,label,required,status,guid,name,note,value}:
-  organization,Организация,true,found,00000000-0000-4000-8000-000000000001,Aru Market ИП,единственная в базе,null
-  counterparty,Покупатель,true,choose,null,null,"«тоо „пупки“»: 2 контрагента с этим названием, разные БИН",null
-  contract,Договор,true,blocked,null,null,"ждёт выбора: покупатель",null
-  currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию,null
-  bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации,null
-  "services[0].nomenclature",Услуга,true,choose,null,null,"«разработка по»: точного совпадения нет, варианты — по расшифровке сокращения",null
-  "services[0].price",Цена,true,found,null,null,из запроса; количество 1,5000
+fields[5]{field,label,required,status,guid,name,note}:
+  organization,Организация,true,found,00000000-0000-4000-8000-000000000001,Aru Market ИП,единственная в базе
+  counterparty,Покупатель,true,choose,null,null,"«тоо „пупки“»: 2 контрагента с этим названием, разные БИН"
+  contract,Договор,true,blocked,null,null,"ждёт выбора: покупатель"
+  currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию
+  bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации
+lines[1]{line,status,quantity,price,note}:
+  1,choose,1,5000,"«разработка по»: точного совпадения нет, варианты — по расшифровке сокращения"
 candidates:
   counterparty[2]{guid,name,bin,score}:
     00000000-0000-4000-8000-000000000101,"ТОО \\"Пупки\\"","180840012345",1
@@ -46,14 +46,14 @@ organization:
   guid: 00000000-0000-4000-8000-000000000001
   name: Aru Market ИП
   vat_payer: false
-fields[7]{field,label,required,status,guid,name,note,value}:
-  organization,Организация,true,found,00000000-0000-4000-8000-000000000001,Aru Market ИП,единственная в базе,null
-  counterparty,Покупатель,true,found,00000000-0000-4000-8000-000000000002,"ТОО \\"TRADESPACE\\"","«tradespace»: то же название",null
-  contract,Договор,true,found,00000000-0000-4000-8000-000000000003,Договор б/н,единственный действующий «С покупателем»,null
-  currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию,null
-  bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации,null
-  "services[0].nomenclature",Услуга,true,found,00000000-0000-4000-8000-000000000004,Разработка программного обеспечения,точное название,null
-  "services[0].price",Цена,true,found,null,null,из запроса; количество 1 (по умолчанию),5000
+fields[5]{field,label,required,status,guid,name,note}:
+  organization,Организация,true,found,00000000-0000-4000-8000-000000000001,Aru Market ИП,единственная в базе
+  counterparty,Покупатель,true,found,00000000-0000-4000-8000-000000000002,"ТОО \\"TRADESPACE\\"","«tradespace»: то же название"
+  contract,Договор,true,found,00000000-0000-4000-8000-000000000003,Договор б/н,единственный действующий «С покупателем»
+  currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию
+  bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации
+lines[1]{line,status,guid,name,quantity,price}:
+  1,found,00000000-0000-4000-8000-000000000004,Разработка программного обеспечения,1,5000
 questions: []
 write_with:
   tool: write.sales.quick_invoice
@@ -64,7 +64,7 @@ write_with:
     date: 2026-12-16
     lines[1]{ref,kind,quantity,price}:
       00000000-0000-4000-8000-000000000004,service,1,5000
-notes[3]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Суммы и НДС API не считает — их покажет предпросмотр записи.,"Дальше — предпросмотр записи (confirm=false), согласие бухгалтера, confirm=true с operationId."
+notes[4]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Количество не указано — 1.,Суммы и НДС API не считает — их покажет предпросмотр записи.,"Дальше — предпросмотр записи (confirm=false), согласие бухгалтера, confirm=true с operationId."
 elapsed_ms: <ms>
 requests: 10"
 `;
@@ -81,19 +81,19 @@ organization:
   guid: 00000000-0000-4000-8000-000000000001
   name: Aru Market ИП
   vat_payer: false
-fields[7]{field,label,required,status,guid,name,note,value}:
-  organization,Организация,true,found,00000000-0000-4000-8000-000000000001,Aru Market ИП,единственная в базе,null
-  counterparty,Покупатель,true,found,00000000-0000-4000-8000-000000000101,"ТОО \\"Пупки\\"",по БИН/ИИН 180840012345,null
-  contract,Договор,true,will_create,null,Договор б/н,договора «С покупателем» нет — инструмент записи создаст «Договор б/н» в том же согласии,null
-  currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию,null
-  bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации,null
-  "services[0].nomenclature",Услуга,true,not_found,null,null,«настройка 1с-битрикс» в справочнике нет,null
-  "services[0].price",Цена,true,found,null,null,из запроса; количество 1 (по умолчанию),5000
+fields[5]{field,label,required,status,guid,name,note}:
+  organization,Организация,true,found,00000000-0000-4000-8000-000000000001,Aru Market ИП,единственная в базе
+  counterparty,Покупатель,true,found,00000000-0000-4000-8000-000000000101,"ТОО \\"Пупки\\"",по БИН/ИИН 180840012345
+  contract,Договор,true,will_create,null,Договор б/н,договора «С покупателем» нет — инструмент записи создаст «Договор б/н» в том же согласии
+  currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию
+  bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации
+lines[1]{line,status,quantity,price,note}:
+  1,not_found,1,5000,«настройка 1с-битрикс» в справочнике нет
 questions[1]{field,text}:
   "services[0].nomenclature",Услуги «Настройка 1с-битрикс» в базе нет. Завести новую услугу с этим названием?
 actions[1]{tool,args{name,isService},consent}:
   write.catalog.create_nomenclature,Настройка 1с-битрикс,true,"Сначала предпросмотр (confirm=false), покажите карточку бухгалтеру; confirm=true с operationId — только после его явного «да». Затем снова вызовите read.document.prepare_document с точным названием или guid."
-notes[3]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Суммы и НДС API не считает — их покажет предпросмотр записи.,Ничего не создано.
+notes[4]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Количество не указано — 1.,Суммы и НДС API не считает — их покажет предпросмотр записи.,Ничего не создано.
 elapsed_ms: <ms>
 requests: 10"
 `;

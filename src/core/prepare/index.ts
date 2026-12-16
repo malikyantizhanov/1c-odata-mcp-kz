@@ -62,6 +62,22 @@ export interface PreparedField {
   note?: string | undefined;
 }
 
+/**
+ * Строка «Услуги» в ответе: номенклатура (статус, guid, название), количество, цена, ставка НДС (плательщику),
+ * статья затрат (поступление) и примечание — только когда есть что сказать (не найдено, повтор, нет цены).
+ */
+export interface PreparedLine {
+  line: number;
+  status: PrepareStatus;
+  guid?: string | undefined;
+  name?: string | undefined;
+  quantity: number;
+  price?: number | undefined;
+  vatRate?: string | undefined;
+  costArticle?: string | undefined;
+  note?: string | undefined;
+}
+
 export interface PrepareAction {
   tool: string;
   args: Record<string, unknown>;
@@ -76,7 +92,9 @@ export interface DocumentPreparation {
   title: string;
   date: string;
   organization?: { guid: string; name: string; vatPayer: boolean } | undefined;
+  /** Поля шапки (и «services», если строк нет). */
   fields: PreparedField[];
+  lines: PreparedLine[];
   candidates: Record<string, Hit[]>;
   questions: Array<{ field: string; text: string }>;
   actions?: PrepareAction[] | undefined;
@@ -576,28 +594,41 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
   }
 
   // ── Строки «Услуги» ──
+  // В ответе строки — одной таблицей lines (услуга, количество, цена, ставка, статья, примечание); поля строк для
+  // проверки готовности (services[i].nomenclature и т.д.) остаются внутри, вопросы и варианты — под теми же ключами.
   if (!draft.rows.length) {
     add("services", "Услуги", true, { status: "missing", note: "в черновике нет строк services" });
     questions.push({ field: "services", text: "Какие услуги, в каком количестве и по какой цене?" });
   }
-  const shared = new Map<string, string>(); // ключ запроса → поле, где уже лежат варианты
+  const shared = new Map<string, number>(); // ключ запроса → номер строки, где уже лежат варианты
   const lines: ResolvedDraft["lines"] = [];
+  const lineRows: PreparedLine[] = [];
   let articleRef: string | undefined;
   for (const [i, row] of draft.rows.entries()) {
     const at = `services[${i}]`;
     const nomField = `${at}.nomenclature`;
+    const out: PreparedLine = { line: i + 1, status: "missing", quantity: row.quantity };
+    const lineNotes: string[] = [];
+    lineRows.push(out);
     let ref: string | undefined;
     if (!row.nomenclature) {
       add(nomField, "Услуга", true, { status: "missing", note: "не указана" });
+      lineNotes.push("услуга не указана");
       questions.push({ field: nomField, text: `Строка ${i + 1}: какая услуга?` });
     } else {
       const key = nomKey(row.nomenclature);
       const pick = noms.get(key)!;
       const first = shared.get(key);
       add(nomField, "Услуга", true, first ? { ...pick, candidates: [] } : pick);
-      if (first && fields.at(-1))
-        fields.at(-1)!.note = `${pick.note ? pick.note + "; " : ""}варианты — как у ${first}`;
-      if (!first) shared.set(key, nomField);
+      Object.assign(out, {
+        status: pick.status,
+        ...(pick.guid ? { guid: pick.guid } : {}),
+        ...(pick.name ? { name: pick.name } : {}),
+      });
+      // Найдено точно — без примечания; повтор запроса — ссылка на строку с вариантами и вопросом.
+      if (first) lineNotes.push(`как строка ${first}`);
+      else if (pick.note && pick.status !== "found") lineNotes.push(pick.note);
+      if (!first) shared.set(key, i + 1);
       ref = pick.status === "found" || pick.status === "probable" ? pick.guid : undefined;
       if (!first) {
         const name = capitalize(row.nomenclature);
@@ -630,16 +661,15 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
     const priceField = `${at}.price`;
     if (row.price === undefined) {
       add(priceField, "Цена", true, { status: "missing", note: `количество ${row.quantity}` });
+      lineNotes.push("цена не указана");
       questions.push({
         field: priceField,
         text: `Строка ${i + 1}: какая цена${row.nomenclature ? ` «${row.nomenclature}»` : ""}?`,
       });
-    } else
-      add(priceField, "Цена", true, {
-        status: "found",
-        value: row.price,
-        note: `из запроса; количество ${row.quantity}${row.quantityGiven ? "" : " (по умолчанию)"}`,
-      });
+    } else {
+      add(priceField, "Цена", true, { status: "found", value: row.price });
+      out.price = row.price;
+    }
     let vatRate: string | undefined;
     let vatRateRef: string | undefined;
     if (vatPayer) {
@@ -648,18 +678,15 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       add(`${at}.vat_rate`, "Ставка НДС", true, {
         ...rp,
         status: rp.status === "found" && !row.vatRate ? "default" : rp.status,
-        note:
-          rp.status === "found"
-            ? row.vatRate
-              ? "из запроса"
-              : "базовая 16% — уточните, если иная"
-            : rp.note,
       });
-      if (rp.status !== "found")
+      out.vatRate = rate;
+      if (rp.status !== "found") {
+        lineNotes.push(rp.note ?? "ставка НДС не найдена");
         questions.push({
           field: `${at}.vat_rate`,
           text: `Строка ${i + 1}: ставка НДС? ${rp.note ?? ""}`.trim(),
         });
+      }
       vatRate = rate;
       vatRateRef = rp.guid;
     }
@@ -668,31 +695,35 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       const given = row.costArticle ? articles.get(row.costArticle) : undefined;
       if (given) {
         add(field, "Статья затрат", !!sample?.costSubconto, given);
-        if (given.status === "found" || given.status === "probable") articleRef ??= given.guid;
-        if (given.status !== "found")
+        if (given.status === "found" || given.status === "probable") {
+          articleRef ??= given.guid;
+          out.costArticle = given.name;
+        }
+        if (given.status !== "found") {
+          lineNotes.push(`статья затрат: ${given.note ?? given.status}`);
           questions.push({
             field,
             text: given.candidates.length
               ? `Статья затрат «${row.costArticle}»: ${listText(given.candidates)}?`
               : `Статьи затрат «${row.costArticle}» нет — назовите существующую.`,
           });
+        }
       } else if (sample?.article) {
         add(field, "Статья затрат", true, {
           status: "default",
           guid: sample.article.guid,
           name: sample.article.name,
-          note: `из образца № ${sample.number} от ${sample.date}`,
           candidates: [],
         });
+        out.costArticle = sample.article.name;
         articleRef ??= sample.article.guid;
       } else if (sample?.costSubconto) {
-        add(field, "Статья затрат", true, {
-          status: "missing",
-          note: "у счёта затрат есть субконто «Статьи затрат»",
-        });
+        add(field, "Статья затрат", true, { status: "missing" });
+        lineNotes.push("нужна статья затрат (у счёта затрат есть субконто «Статьи затрат»)");
         questions.push({ field, text: `Строка ${i + 1}: какая статья затрат?` });
       }
     }
+    if (lineNotes.length) out.note = lineNotes.join("; ");
     if (ref && row.price !== undefined)
       lines.push({
         ref,
@@ -707,11 +738,19 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
   // ── Заметки ──
   notes.push(
     vatPayer
-      ? "НДС: организация — плательщик НДС (по карточке); ставка строки по умолчанию 16%."
+      ? "НДС: организация — плательщик НДС (по карточке); ставка строки по умолчанию 16%" +
+          (draft.rows.some((r) => !r.vatRate) ? " — уточните, если иная." : ".")
       : card
         ? "НДС не начисляется: организация не плательщик НДС (по карточке)."
         : "Статус НДС определится после выбора организации.",
   );
+  const noQuantity = lineRows.filter((_, i) => !draft.rows[i]!.quantityGiven).map((l) => l.line);
+  if (noQuantity.length)
+    notes.push(
+      noQuantity.length === draft.rows.length
+        ? "Количество не указано — 1."
+        : `Количество не указано в строках ${noQuantity.join(", ")} — 1.`,
+    );
   if (!vatPayer && card && draft.rows.some((r) => r.vatRate))
     notes.push("Ставка НДС в строках задана, но организация не плательщик НДС — проверьте статус в 1С.");
   if (spec.kind === "services_sale" && !saleSample)
@@ -721,7 +760,11 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
   if (spec.kind === "services_receipt")
     notes.push(
       sample
-        ? `Счёт затрат${sample.expenseAccount ? ` ${sample.expenseAccount}` : ""} и настройки учёта — по образцу: поступление № ${sample.number} от ${sample.date}.`
+        ? `Счёт затрат${sample.expenseAccount ? ` ${sample.expenseAccount}` : ""}` +
+            (sample.article && draft.rows.some((r) => !r.costArticle)
+              ? `, статья затрат «${sample.article.name}»`
+              : "") +
+            ` и настройки учёта — по образцу: поступление № ${sample.number} от ${sample.date}.`
         : "Проведённого поступления услуг этой организации нет — счёт затрат (expenseAccount) и статью затрат уточните у бухгалтера.",
     );
   notes.push("Суммы и НДС API не считает — их покажет предпросмотр записи.");
@@ -788,12 +831,25 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
     title: spec.title,
     date,
     ...(orgRef ? { organization: { guid: orgRef, name: orgPick.name ?? "", vatPayer } } : {}),
-    fields,
+    // шапка; строки — таблицей lines
+    fields: fields.filter((f) => !f.field.startsWith("services[")),
+    // один порядок колонок: строка, статус, услуга, количество, цена, ставка, статья, примечание
+    lines: lineRows.map((l) => ({
+      line: l.line,
+      status: l.status,
+      ...(l.guid ? { guid: l.guid } : {}),
+      ...(l.name ? { name: l.name } : {}),
+      quantity: l.quantity,
+      ...(l.price !== undefined ? { price: l.price } : {}),
+      ...(l.vatRate ? { vatRate: l.vatRate } : {}),
+      ...(l.costArticle ? { costArticle: l.costArticle } : {}),
+      ...(l.note ? { note: l.note } : {}),
+    })),
     candidates,
     questions,
     ...(actions.length ? { actions } : {}),
     ...(writeWith ? { writeWith } : {}),
-    notes,
+    notes: [...new Set(notes)],
     elapsedMs: Math.round(performance.now() - started),
   };
 }

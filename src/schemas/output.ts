@@ -748,6 +748,30 @@ export const documentPreparationSchema = z
         })
         .passthrough(),
     ),
+    lines: z.array(
+      z
+        .object({
+          line: z.number().int(),
+          status: z.enum([
+            "found",
+            "probable",
+            "choose",
+            "not_found",
+            "blocked",
+            "default",
+            "will_create",
+            "missing",
+          ]),
+          guid: z.string().optional(),
+          name: z.string().optional(),
+          quantity: z.number(),
+          price: z.number().optional(),
+          vatRate: z.string().optional(),
+          costArticle: z.string().optional(),
+          note: z.string().optional(),
+        })
+        .passthrough(),
+    ),
     candidates: z.record(
       z.string(),
       z.array(

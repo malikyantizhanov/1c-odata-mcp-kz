@@ -17358,6 +17358,12 @@
                     "guid": {
                       "type": "string"
                     },
+                    "ref": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
                     "name": {
                       "type": "string"
                     },
@@ -17371,7 +17377,7 @@
                 }
               ]
             },
-            "description": "Реквизиты шапки — в понятных полях, как в read.document.get_document: {\"counterparty\":\"ИП Алексеев\",\"contract\":{\"name\":\"Договор №2\"},\"currency\":\"KZT\",\"knp\":\"859\",\"comment\":\"…\"}; ссылка — guid, {guid}, {name} или просто название (контрагент — и БИН/ИИН): найдётся в справочнике. Можно и реквизитами 1С: {\"Контрагент_Key\":\"<GUID>\"}. Даты — YYYY-MM-DD."
+            "description": "Реквизиты шапки — в понятных полях, как в read.document.get_document: {\"counterparty\":\"ИП Алексеев\",\"contract\":{\"name\":\"Договор №2\"},\"currency\":\"KZT\",\"knp\":\"859\",\"comment\":\"…\"}; ссылка — guid, {guid}, {ref}, {name} или просто название (контрагент — и БИН/ИИН): найдётся в справочнике; понятное имя ляжет в реквизит этого документа (currency — Валюта или ВалютаДокумента). Можно и реквизитами 1С: {\"Контрагент_Key\":\"<GUID>\"}. Даты — YYYY-MM-DD."
           },
           "tables": {
             "default": {},
@@ -17400,6 +17406,12 @@
                       "type": "object",
                       "properties": {
                         "guid": {
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": "string"
+                        },
+                        "id": {
                           "type": "string"
                         },
                         "name": {
@@ -17741,6 +17753,12 @@
                     "guid": {
                       "type": "string"
                     },
+                    "ref": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
                     "name": {
                       "type": "string"
                     },
@@ -17754,7 +17772,7 @@
                 }
               ]
             },
-            "description": "Реквизиты шапки — в понятных полях, как в read.document.get_document: {\"counterparty\":\"ИП Алексеев\",\"contract\":{\"name\":\"Договор №2\"},\"currency\":\"KZT\",\"knp\":\"859\",\"comment\":\"…\"}; ссылка — guid, {guid}, {name} или просто название (контрагент — и БИН/ИИН): найдётся в справочнике. Можно и реквизитами 1С: {\"Контрагент_Key\":\"<GUID>\"}. Даты — YYYY-MM-DD."
+            "description": "Реквизиты шапки — в понятных полях, как в read.document.get_document: {\"counterparty\":\"ИП Алексеев\",\"contract\":{\"name\":\"Договор №2\"},\"currency\":\"KZT\",\"knp\":\"859\",\"comment\":\"…\"}; ссылка — guid, {guid}, {ref}, {name} или просто название (контрагент — и БИН/ИИН): найдётся в справочнике; понятное имя ляжет в реквизит этого документа (currency — Валюта или ВалютаДокумента). Можно и реквизитами 1С: {\"Контрагент_Key\":\"<GUID>\"}. Даты — YYYY-MM-DD."
           },
           "tables": {
             "default": {},
@@ -17783,6 +17801,12 @@
                       "type": "object",
                       "properties": {
                         "guid": {
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": "string"
+                        },
+                        "id": {
                           "type": "string"
                         },
                         "name": {
@@ -18030,7 +18054,7 @@
     {
       "name": "read.document.prepare_document",
       "title": "Подготовить документ",
-      "description": "Вызывайте ПЕРЕД созданием счёта на оплату, акта (реализации услуг) или поступления услуг: по виду документа и черновику из запроса бухгалтера возвращает обязательные поля, 5–10 вариантов из базы на каждое поле-ссылку (контрагент, договор, услуга, статья затрат) и следующий шаг. Ничего не пишет и не создаёт. Статусы полей: found — найдено точно; probable — подставлено ближайшее, но спросите бухгалтера; choose — несколько вариантов, спросите; not_found — нет в базе; blocked — ждёт другого поля; default — по умолчанию; will_create — создаст инструмент записи (договор «б/н»); missing — не хватает данных. next_step: ask_user — задайте вопросы из questions; create_missing — предложите создать недостающее из actions; write_preview — вызовите write_with.tool с write_with.args (confirm=false). Действия из actions (create_nomenclature, create_counterparty, create_contract) — только через предпросмотр и явное «да» бухгалтера; после создания вызовите prepare_document снова. Суммы и НДС не считает — их покажет предпросмотр записи.",
+      "description": "Вызывайте ПЕРЕД созданием счёта на оплату, акта (реализации услуг) или поступления услуг: по виду документа и черновику из запроса бухгалтера возвращает обязательные поля, 5–10 вариантов из базы на каждое поле-ссылку (контрагент, договор, услуга, статья затрат) и следующий шаг. Ничего не пишет и не создаёт. Шапка — fields, строки — таблица lines (статус, guid и название услуги, количество, цена; примечание — у не найденных и повторов); варианты строки — candidates['services[i].nomenclature']. Статусы полей: found — найдено точно; probable — подставлено ближайшее, но спросите бухгалтера; choose — несколько вариантов, спросите; not_found — нет в базе; blocked — ждёт другого поля; default — по умолчанию; will_create — создаст инструмент записи (договор «б/н»); missing — не хватает данных. next_step: ask_user — задайте вопросы из questions; create_missing — предложите создать недостающее из actions; write_preview — вызовите write_with.tool с write_with.args (confirm=false). Действия из actions (create_nomenclature, create_counterparty, create_contract) — только через предпросмотр и явное «да» бухгалтера; после создания вызовите prepare_document снова. Суммы и НДС не считает — их покажет предпросмотр записи.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -18397,6 +18421,59 @@
               "additionalProperties": {}
             }
           },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "line": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "found",
+                    "probable",
+                    "choose",
+                    "not_found",
+                    "blocked",
+                    "default",
+                    "will_create",
+                    "missing"
+                  ]
+                },
+                "guid": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "number"
+                },
+                "price": {
+                  "type": "number"
+                },
+                "vatRate": {
+                  "type": "string"
+                },
+                "costArticle": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "line",
+                "status",
+                "quantity"
+              ],
+              "additionalProperties": {}
+            }
+          },
           "candidates": {
             "type": "object",
             "propertyNames": {
@@ -18519,6 +18596,11 @@
           },
           "elapsedMs": {
             "type": "number"
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -18529,6 +18611,7 @@
           "title",
           "date",
           "fields",
+          "lines",
           "candidates",
           "questions",
           "notes",

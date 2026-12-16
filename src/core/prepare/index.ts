@@ -6,6 +6,9 @@ import { kzNow } from "../../odata/kz-time.js";
 import { fetchAll } from "../../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../../odata/query.js";
 import { withReadOnlyCall } from "../../odata/read-only-scope.js";
+import { withReadScope } from "../../odata/read-scope.js";
+import { orgBankAccountsWithCurrency } from "../../tools/currency-kz.js";
+import { tengeRef } from "../../tools/write-kz.js";
 import type { ODataEntity } from "../../types/odata.js";
 import {
   bankAccountPick,
@@ -13,7 +16,7 @@ import {
   contractCandidates,
   counterpartyCandidates,
   currencyPick,
-  nomenclatureCandidates,
+  nomenclatureBatch,
   organizationCandidates,
   organizationCard,
   vatRatePick,
@@ -80,6 +83,8 @@ export interface DocumentPreparation {
   writeWith?: { tool: string; args: Record<string, unknown> } | undefined;
   notes: string[];
   elapsedMs: number;
+  /** Сколько запросов к 1С сделал вызов (одинаковые чтения — один раз). */
+  requests?: number;
 }
 
 const CONSENT =
@@ -235,9 +240,15 @@ const refOf = (v: unknown): string | undefined => {
   return g && g !== EMPTY_GUID ? g : undefined;
 };
 
-/** Последние проведённые документы организации (целиком, как образцы quick_sale: перечисление и табличную часть
- * на сервере не отбираем — вид операции и строки проверяются здесь). */
-async function recentPosted(conn: Connection, set: string, org: string, top: number): Promise<ODataEntity[]> {
+/** Последние проведённые документы организации: только нужные поля (select) — перечисление и табличную часть
+ * на сервере не отбираем (как образцы quick_sale), вид операции и строки проверяются здесь. */
+async function recentPosted(
+  conn: Connection,
+  set: string,
+  org: string,
+  top: number,
+  select: string[],
+): Promise<ODataEntity[]> {
   const { rows } = await fetchAll(
     conn.client,
     set,
@@ -248,6 +259,7 @@ async function recentPosted(conn: Connection, set: string, org: string, top: num
         cmp("DeletionMark", "eq", "false"),
       ),
       orderby: "Date desc",
+      select,
     },
     top,
     top,
@@ -259,9 +271,14 @@ const hasServices = (r: ODataEntity) => Array.isArray(r["Услуги"]) && (r["
 
 /** Последнее проведённое поступление услуг организации (из 10 последних): счёт затрат и статья — умолчания. */
 async function receiptSample(conn: Connection, set: string, org: string): Promise<ReceiptSample | undefined> {
-  const doc = (await recentPosted(conn, set, org, 10)).find(
-    (r) => r["ВидОперации"] === "Услуги" && hasServices(r),
-  );
+  const recent = await recentPosted(conn, set, org, 10, [
+    "Ref_Key",
+    "Number",
+    "Date",
+    "ВидОперации",
+    "Услуги",
+  ]);
+  const doc = recent.find((r) => r["ВидОперации"] === "Услуги" && hasServices(r));
   if (!doc) return undefined;
   const line = ((doc["Услуги"] as ODataEntity[] | undefined) ?? [])[0];
   const account = refOf(line?.["СчетЗатратБУ_Key"]);
@@ -290,7 +307,7 @@ async function receiptSample(conn: Connection, set: string, org: string): Promis
 
 /** Есть ли проведённая реализация услуг организации — образец счетов строк для quick_sale. */
 async function hasSaleSample(conn: Connection, set: string, org: string): Promise<boolean> {
-  return (await recentPosted(conn, set, org, 10)).some(hasServices);
+  return (await recentPosted(conn, set, org, 10, ["Ref_Key", "Услуги"])).some(hasServices);
 }
 
 // ─── Разбор ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -308,9 +325,15 @@ const optionText = (h: Hit) =>
 const listText = (hits: Hit[]) =>
   hits.slice(0, 3).map(optionText).join(", ") + (hits.length > 3 ? " или другой из вариантов" : "");
 
-/** Подготовить черновик документа: только чтение, без записи и без журнала операций. */
+/**
+ * Подготовить черновик документа: только чтение, без записи и без журнала операций. Чтения вызова — с кэшем и не
+ * больше 5 одновременно; requests — сколько запросов ушло в 1С.
+ */
 export function prepareDocumentDraft(conn: Connection, input: PrepareInput): Promise<DocumentPreparation> {
-  return withReadOnlyCall(PREPARE_TOOL, () => prepare(conn, input));
+  return withReadOnlyCall(PREPARE_TOOL, async () => {
+    const { value, requests } = await withReadScope(conn.client, () => prepare(conn, input));
+    return { ...value, requests };
+  });
 }
 
 async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentPreparation> {
@@ -362,70 +385,100 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       candidates[field] = p.candidates;
   };
 
-  // Волна 1: организация, контрагент, строки, статьи затрат — независимы.
+  // Запросы к 1С — по готовности того, от чего зависят (не волнами): карточка организации, образец и счета
+  // банка — сразу после организации; договор — после организации и контрагента; валюта из черновика — сразу,
+  // иначе после договора; банковский счёт — после валюты. Номенклатура строк — пакетом, параллельно со всем.
+  // Одинаковые чтения в вызове — один раз, одновременно — не больше 5 (odata/read-scope.ts).
   const nomTexts = [...new Set(draft.rows.map((r) => r.nomenclature).filter((t): t is string => !!t))];
   const nomKey = (t: string) => catalogNameKey(t);
   const articleTexts = [...new Set(draft.rows.map((r) => r.costArticle).filter((t): t is string => !!t))];
-  const [orgPick, cpPick, nomList, articleList] = await Promise.all([
-    organizationCandidates(conn, input.organization ?? draft.organization),
-    draft.counterparty ? counterpartyCandidates(conn, draft.counterparty, limit) : undefined,
-    Promise.all(
-      [...new Map(nomTexts.map((t) => [nomKey(t), t])).values()].map(
-        async (t) => [nomKey(t), await nomenclatureCandidates(conn, t, { service: true, limit })] as const,
-      ),
-    ),
+  const ok = (p: FieldPick | undefined) =>
+    p && (p.status === "found" || p.status === "probable") ? p.guid : undefined;
+  const orgP = organizationCandidates(conn, input.organization ?? draft.organization);
+  const orgRefP = orgP.then(ok);
+  const cpP = draft.counterparty
+    ? counterpartyCandidates(conn, draft.counterparty, limit)
+    : Promise.resolve(undefined);
+  const nomP = nomTexts.length
+    ? nomenclatureBatch(conn, [...new Map(nomTexts.map((t) => [nomKey(t), t])).values()], {
+        service: true,
+        limit,
+      }).then((m) => new Map([...m].map(([t, pick]) => [nomKey(t), pick])))
+    : Promise.resolve(new Map<string, FieldPick>());
+  const articleP =
     spec.kind === "services_receipt"
       ? Promise.all(
           articleTexts.map(
             async (t) => [t, await catalogPick(conn, "Catalog_СтатьиЗатрат", t, limit)] as const,
           ),
-        )
-      : [],
-  ]);
-  const noms = new Map(nomList);
-  const articles = new Map(articleList);
-  const orgRef = orgPick.status === "found" || orgPick.status === "probable" ? orgPick.guid : undefined;
-  const cpRef =
-    cpPick && (cpPick.status === "found" || cpPick.status === "probable") ? cpPick.guid : undefined;
-  const card = orgRef ? await organizationCard(conn, orgRef, date) : undefined;
-  const vatPayer = card?.vatPayer ?? false;
-
-  // Волна 2: договор, ставки НДС, образец — после организации и контрагента.
+        ).then((x) => new Map(x))
+      : Promise.resolve(new Map<string, FieldPick>());
+  const cardP = orgRefP.then((o) => (o ? organizationCard(conn, o, date) : undefined));
+  const sampleP = orgRefP.then((o) =>
+    spec.kind === "services_receipt" && o ? receiptSample(conn, spec.entitySet, o) : undefined,
+  );
+  const saleSampleP = orgRefP.then((o) =>
+    spec.kind === "services_sale" && o ? hasSaleSample(conn, spec.entitySet, o) : true,
+  );
   const contractSpec = headerSpec("contract")!;
-  const rates = [...new Set(draft.rows.map((r) => r.vatRate ?? "16%"))];
-  const [contractPick, ratePicks, sample, saleSample] = await Promise.all([
-    cpRef && orgRef
+  const contractP = Promise.all([orgRefP, cpP]).then(([o, cp]) => {
+    const c = ok(cp);
+    return c && o
       ? contractCandidates(conn, {
-          counterparty: cpRef,
-          organization: orgRef,
+          counterparty: c,
+          organization: o,
           kind: contractSpec.contractKind!,
           date,
           text: draft.contract,
-          mainContract: cpPick?.mainContract,
+          mainContract: cp?.mainContract,
           limit,
         })
-      : undefined,
-    vatPayer
+      : undefined;
+  });
+  const rates = [...new Set(draft.rows.map((r) => r.vatRate ?? "16%"))];
+  const ratesP = cardP.then((card) =>
+    card?.vatPayer
       ? Promise.all(rates.map(async (r) => [r, await vatRatePick(conn, r)] as const)).then((x) => new Map(x))
       : new Map<string, FieldPick>(),
-    spec.kind === "services_receipt" && orgRef ? receiptSample(conn, spec.entitySet, orgRef) : undefined,
-    spec.kind === "services_sale" && orgRef ? hasSaleSample(conn, spec.entitySet, orgRef) : true,
-  ]);
-
-  // Волна 3: валюта (черновик → договор → тенге), банковский счёт организации в этой валюте.
-  const hasCurrency = !!headerSpec("currency");
-  const currency = hasCurrency
-    ? await currencyPick(conn, { text: draft.currency, contract: contractPick?.guid })
-    : undefined;
-  const bank =
-    headerSpec("bank_account") && orgRef
-      ? await bankAccountPick(conn, {
-          organization: orgRef,
-          currency: currency?.currency,
-          mainBank: card?.mainBank,
-          text: draft.bankAccount,
-        })
-      : undefined;
+  );
+  const currencyP = headerSpec("currency")
+    ? draft.currency
+      ? currencyPick(conn, { text: draft.currency })
+      : contractP.then((c) => currencyPick(conn, { contract: c?.guid }))
+    : Promise.resolve(undefined);
+  const bankP = headerSpec("bank_account")
+    ? Promise.all([orgRefP, cardP, currencyP]).then(([o, card, currency]) =>
+        o
+          ? bankAccountPick(conn, {
+              organization: o,
+              currency: currency?.currency,
+              mainBank: card?.mainBank,
+              text: draft.bankAccount,
+            })
+          : undefined,
+      )
+    : Promise.resolve(undefined);
+  // Счета организации и тенге нужны выбору счёта и валюты — читаем заранее, пока ждём договор (кэш вызова).
+  if (headerSpec("bank_account"))
+    void orgRefP.then((o) => (o ? orgBankAccountsWithCurrency(conn, o) : undefined)).catch(() => undefined);
+  if (headerSpec("currency") && !draft.currency) void tengeRef(conn).catch(() => undefined);
+  const [orgPick, cpPick, noms, articles, card, contractPick, ratePicks, sample, saleSample, currency, bank] =
+    await Promise.all([
+      orgP,
+      cpP,
+      nomP,
+      articleP,
+      cardP,
+      contractP,
+      ratesP,
+      sampleP,
+      saleSampleP,
+      currencyP,
+      bankP,
+    ]);
+  const orgRef = ok(orgPick);
+  const cpRef = ok(cpPick);
+  const vatPayer = card?.vatPayer ?? false;
 
   // ── Шапка ──
   add("organization", "Организация", true, orgPick);

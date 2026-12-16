@@ -364,6 +364,69 @@ describe("счёт на оплату (invoice)", () => {
   });
 });
 
+describe("скорость: число запросов к 1С", () => {
+  /** Store с n услугами «Услуга по договору k» (k = 1..n). */
+  function withServices(n: number) {
+    const s = store();
+    for (let k = 1; k <= n; k++)
+      s.Catalog_Номенклатура!.push({
+        Ref_Key: id(800 + k),
+        Code: String(800 + k),
+        Description: `Услуга по договору ${k}`,
+        НаименованиеПолное: "",
+        Услуга: true,
+        IsFolder: false,
+        DeletionMark: false,
+      });
+    return s;
+  }
+  const run = async (s: Store, services: Row[]) => {
+    const { f, prepare } = setup({ store: s });
+    const before = f.gets.length;
+    const { data, text } = await prepare({ documentType: "акт", draft: { counterparty: BUYER, services } });
+    // requests в ответе — ровно столько GET ушло в подставную 1С
+    expect(data.requests).toBe(f.gets.length - before);
+    return { data, text, gets: f.gets.slice(before) };
+  };
+
+  it("N одинаковых строк — запросов столько же, сколько у одной строки", async () => {
+    const line = { nomenclature: "услуга по договору 1", price: 100 };
+    const one = await run(withServices(1), [line]);
+    const ten = await run(
+      withServices(1),
+      Array.from({ length: 10 }, () => line),
+    );
+    expect(ten.data.ready).toBe(true);
+    expect(ten.data.requests).toBe(one.data.requests);
+  });
+
+  it("15 разных найденных услуг — точные названия пакетом: запросов меньше, чем строк, и почти как у одной", async () => {
+    const s = withServices(15);
+    const one = await run(s, [{ nomenclature: "Услуга по договору 1", price: 100 }]);
+    const many = await run(
+      s,
+      Array.from({ length: 15 }, (_, k) => ({ nomenclature: `услуга по договору ${k + 1}`, price: 100 })),
+    );
+    expect(many.data.ready).toBe(true);
+    expect(many.data.writeWith.args.lines.map((l: Row) => l.ref)).toEqual(
+      Array.from({ length: 15 }, (_, k) => id(801 + k)),
+    );
+    // одна строка — один запрос номенклатуры; 15 — несколько пакетов (URL ≤ 8 КБ), а не 15 и больше
+    expect(many.data.requests - one.data.requests).toBeLessThanOrEqual(4);
+    expect(many.data.requests).toBeLessThan(15);
+    const nomenclature = many.gets.filter((g) => g.startsWith("Catalog_Номенклатура"));
+    expect(nomenclature.length).toBeLessThanOrEqual(5);
+    // повторов одного и того же чтения нет
+    expect(new Set(many.gets).size).toBe(many.gets.length);
+  });
+
+  it("образцы документов — только нужные поля ($select), не документы целиком", async () => {
+    const { gets } = await run(withServices(1), [{ nomenclature: "Услуга по договору 1", price: 1 }]);
+    const sample = gets.find((g) => g.startsWith(SALES));
+    expect(sample).toMatch(/\$select=Ref_Key,Услуги/);
+  });
+});
+
 describe("акт (services_sale) и поступление услуг (services_receipt)", () => {
   it("реализация услуг: write_with — quick_sale; образца нет — заметка", async () => {
     const { prepare } = setup();

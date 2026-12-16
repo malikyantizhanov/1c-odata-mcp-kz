@@ -19,6 +19,7 @@ import {
 import { notWritableMessage, readOnlyMessage } from "../write-status.js";
 import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.js";
 import { assertNotReadOnlyCall } from "./read-only-scope.js";
+import { scopedRead } from "./read-scope.js";
 import {
   currentCreateGuard,
   checkingPreview,
@@ -285,14 +286,14 @@ export class ODataClient {
 
   /** Запрос коллекции (массив в поле value). */
   async getCollection<T extends ODataEntity = ODataEntity>(path: string): Promise<ODataCollection<T>> {
-    const page = await this.request<ODataCollection<T>>(path);
+    const page = await scopedRead(this, path, () => this.request<ODataCollection<T>>(path));
     notePreviewRead(this, path, page.value ?? []);
     return page;
   }
 
   /** Запрос одной сущности по полному пути с ключом. */
   async getEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T> {
-    const row = await this.request<T>(path);
+    const row = await scopedRead(this, path, () => this.request<T>(path));
     notePreviewRead(this, path, [row]);
     return row;
   }
@@ -303,7 +304,9 @@ export class ODataClient {
    */
   async findEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T | undefined> {
     try {
-      const row = await this.request<T>(path, "GET", undefined, undefined, { missingOk: true });
+      const row = await scopedRead(this, path, () =>
+        this.request<T>(path, "GET", undefined, undefined, { missingOk: true }),
+      );
       notePreviewRead(this, path, [row]);
       return row;
     } catch (e) {

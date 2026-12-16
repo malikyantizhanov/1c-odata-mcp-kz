@@ -75,6 +75,8 @@ export interface CatalogCandidatesOptions {
   aliases?: string[];
   /** Сколько строк вхождения читать (по умолчанию 21). */
   scan?: number;
+  /** Шаг «точное название» уже выполнен пакетом (catalogExactBatch) и ничего не дал. */
+  skipExact?: boolean;
 }
 
 /** Для буквального сравнения: регистр, ё/е, кавычки и пробелы не важны. */
@@ -92,14 +94,8 @@ export function quotedPart(text: string): string | undefined {
   return m?.[1]?.trim() || undefined;
 }
 
-export async function catalogCandidates(
-  conn: Connection,
-  entity: string,
-  value: string,
-  opts: CatalogCandidatesOptions = {},
-): Promise<CatalogCandidates> {
-  const text = value.trim();
-  const limit = opts.limit ?? 10;
+/** Общее для подбора: поля справочника, отбор «живых» элементов, $select и кандидат из строки для запроса text. */
+async function lookupBase(conn: Connection, entity: string, opts: CatalogCandidatesOptions) {
   const fields = await catalogFields(conn, entity);
   const props = (await conn.getMetadata()).entities.get(entity)?.properties ?? [];
   const has = (n: string) => props.some((p) => p.name === n);
@@ -111,14 +107,89 @@ export async function catalogCandidates(
   const select = [
     ...new Set([fields.ref, fields.name, ...(opts.select ?? []).filter((f) => !props.length || has(f))]),
   ];
-  const hit = (row: ODataEntity, score: number, viaAlias = false): CatalogHit => ({
-    row,
-    ref: String(guidValue(row[fields.ref]) ?? row[fields.ref]),
-    name: String(row[fields.name] ?? ""),
-    score,
-    literal: literalKey(String(row[fields.name] ?? "")) === literalKey(text),
-    ...(viaAlias ? { viaAlias } : {}),
-  });
+  const hitFor =
+    (text: string) =>
+    (row: ODataEntity, score: number, viaAlias = false): CatalogHit => ({
+      row,
+      ref: String(guidValue(row[fields.ref]) ?? row[fields.ref]),
+      name: String(row[fields.name] ?? ""),
+      score,
+      literal: literalKey(String(row[fields.name] ?? "")) === literalKey(text),
+      ...(viaAlias ? { viaAlias } : {}),
+    });
+  return { fields, has, live, select, hitFor };
+}
+
+/** Шаг «точное название» сразу для многих запросов: столько названий в одном отборе (5 вариантов регистра на каждое). */
+const EXACT_BATCH = 12;
+
+/**
+ * Точные названия нескольких запросов одним чтением на EXACT_BATCH названий (строки prepare: 15 услуг — 2 запроса
+ * вместо 15). По каждому тексту — результат шага «точное название» catalogCandidates (found — одно, choose —
+ * несколько) или undefined: точного нет, дальше обычный подбор с skipExact. guid, БИН и только цифры (код) сюда не
+ * попадают — у них свои шаги.
+ */
+export async function catalogExactBatch(
+  conn: Connection,
+  entity: string,
+  texts: readonly string[],
+  opts: CatalogCandidatesOptions = {},
+): Promise<Map<string, CatalogCandidates | undefined>> {
+  const { fields, live, select, hitFor } = await lookupBase(conn, entity, opts);
+  const limit = opts.limit ?? 10;
+  const todo = [...new Set(texts.map((t) => t.trim()))].filter(
+    (t) =>
+      t &&
+      !guidValue(t) &&
+      !(opts.code !== false && /^\d+$/.test(t)) &&
+      !(opts.taxId && fields.inn && /^\d[\d\s]*$/.test(t)),
+  );
+  const chunks: string[][] = [];
+  for (let i = 0; i < todo.length; i += EXACT_BATCH) chunks.push(todo.slice(i, i + EXACT_BATCH));
+  const found = await Promise.all(
+    chunks.map((chunk) =>
+      withTextFilter((term) =>
+        fetchCatalogMatches(
+          conn.client,
+          entity,
+          {
+            terms: chunk.flatMap((t) => exactNameTerms(fields.name, t, term)),
+            filter: live || undefined,
+            select,
+          },
+          50,
+        ),
+      ),
+    ),
+  );
+  const rows = found.flat();
+  const out = new Map<string, CatalogCandidates | undefined>();
+  for (const t of todo) {
+    const hit = hitFor(t);
+    const exact = rows.filter((r) => literalKey(String(r[fields.name] ?? "")) === literalKey(t));
+    const hits = exact.map((r) => hit(r, 1));
+    out.set(
+      t,
+      hits.length === 1
+        ? { status: "found", how: "exact", match: hits[0], candidates: hits, total: 1 }
+        : hits.length > 1
+          ? { status: "choose", how: "exact", candidates: hits.slice(0, limit), total: hits.length }
+          : undefined,
+    );
+  }
+  return out;
+}
+
+export async function catalogCandidates(
+  conn: Connection,
+  entity: string,
+  value: string,
+  opts: CatalogCandidatesOptions = {},
+): Promise<CatalogCandidates> {
+  const text = value.trim();
+  const limit = opts.limit ?? 10;
+  const { fields, has, live, select, hitFor } = await lookupBase(conn, entity, opts);
+  const hit = hitFor(text);
   const scoreOf = (row: ODataEntity) =>
     Math.max(
       ...[fields.name, fields.fullName].filter(Boolean).map((f) => nameScore(text, String(row[f] ?? ""))),
@@ -191,14 +262,17 @@ export async function catalogCandidates(
     if (hits.length) return result("code", "choose", hits);
   }
   // 4. Точное название (варианты регистра). НаименованиеПолное eq не используем: в БК КЗ это 500.
-  const exact = await withTextFilter((term) =>
-    fetchCatalogMatches(
-      conn.client,
-      entity,
-      { terms: exactNameTerms(fields.name, text, term), filter: live || undefined, select },
-      50,
-    ),
-  ).then((rows) => rows.filter((r) => literalKey(String(r[fields.name] ?? "")) === literalKey(text)));
+  // skipExact — шаг уже сделан пакетом (catalogExactBatch) и точного нет.
+  const exact = opts.skipExact
+    ? []
+    : await withTextFilter((term) =>
+        fetchCatalogMatches(
+          conn.client,
+          entity,
+          { terms: exactNameTerms(fields.name, text, term), filter: live || undefined, select },
+          50,
+        ),
+      ).then((rows) => rows.filter((r) => literalKey(String(r[fields.name] ?? "")) === literalKey(text)));
   if (exact.length === 1) return result("exact", "found", [hit(exact[0]!, 1)], hit(exact[0]!, 1));
   if (exact.length > 1)
     return result(

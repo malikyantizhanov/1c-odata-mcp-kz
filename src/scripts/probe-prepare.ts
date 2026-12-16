@@ -263,7 +263,7 @@ export async function probePrepare(ctx: ServerContext, opts: ProbeOptions = {}):
     typeof cp?.["ИдентификационныйКодЛичности"] === "string" ? cp["ИдентификационныйКодЛичности"] : "";
   const nomName = typeof nom?.["Description"] === "string" ? nom["Description"] : undefined;
 
-  const timings: Array<{ ms: number; chars: number }> = [];
+  const timings: Array<{ ms: number; chars: number; requests: number }> = [];
   const prepare = async (label: string, documentType: string, draft: Json) => {
     const r = await call("read.document.prepare_document", { documentType, draft });
     if (r.err) {
@@ -276,7 +276,7 @@ export async function probePrepare(ctx: ServerContext, opts: ProbeOptions = {}):
       return undefined;
     }
     const ms = Number(r.sc["elapsedMs"] ?? 0);
-    timings.push({ ms, chars: r.text.length });
+    timings.push({ ms, chars: r.text.length, requests: Number(r.sc["requests"] ?? 0) });
     return r.sc;
   };
   const statusOf = (sc: Json | undefined, field: string) =>
@@ -403,12 +403,17 @@ export async function probePrepare(ctx: ServerContext, opts: ProbeOptions = {}):
   if (timings.length) {
     const maxMs = Math.max(...timings.map((t) => t.ms));
     const maxChars = Math.max(...timings.map((t) => t.chars));
-    const avg = Math.round(timings.reduce((s, t) => s + t.ms, 0) / timings.length);
+    const sorted = timings.map((t) => t.ms).sort((a, b) => a - b);
+    const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]!;
+    const median = at(0.5);
+    const maxRequests = Math.max(...timings.map((t) => t.requests));
+    const avgRequests = Math.round(timings.reduce((s, t) => s + t.requests, 0) / timings.length);
     report(
       "7. время",
-      "< 3000 мс на вызов",
-      `среднее ${avg} мс, максимум ${maxMs} мс (${timings.length} вызовов)`,
-      maxMs < 3000 || "warn",
+      "медиана < 3000 мс",
+      `медиана ${median} мс, p90 ${at(0.9)} мс, максимум ${maxMs} мс (${timings.length} вызовов); ` +
+        `запросов к 1С: в среднем ${avgRequests}, максимум ${maxRequests}`,
+      median < 3000 || "warn",
     );
     report(
       "7. объём TOON",

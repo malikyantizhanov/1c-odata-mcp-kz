@@ -14,7 +14,12 @@ import { listOrganizations, orgKey } from "../../odata/orgs.js";
 import { requireEntity } from "../../odata/publication.js";
 import { buildQuery } from "../../odata/query.js";
 import type { ODataEntity } from "../../types/odata.js";
-import { catalogCandidates, type CatalogCandidates, type CatalogHit } from "../../tools/catalog-lookup.js";
+import {
+  catalogCandidates,
+  catalogExactBatch,
+  type CatalogCandidates,
+  type CatalogHit,
+} from "../../tools/catalog-lookup.js";
 import {
   contractCurrencyRef,
   currencyByRef,
@@ -179,19 +184,27 @@ export async function counterpartyCandidates(
   };
 }
 
-/** Номенклатура строки: того же вида (услуга/товар) подставляется, другого — только вариантом. */
+const NOMENCLATURE_SELECT = ["Code", "Услуга", "НаименованиеПолное"];
+
+/**
+ * Номенклатура строки: того же вида (услуга/товар) подставляется, другого — только вариантом. known — результат
+ * пакетного шага «точное название» (nomenclatureBatch): найдено — без запросов, null — точного нет, остальные шаги.
+ */
 export async function nomenclatureCandidates(
   conn: Connection,
   text: string,
-  opts: { service: boolean; limit?: number },
+  opts: { service: boolean; limit?: number; known?: CatalogCandidates | null },
 ): Promise<FieldPick> {
   const set = await requireEntity(conn, CATALOGS.nomenclature, "Справочник «Номенклатура»");
   const q = text.trim();
-  const r = await catalogCandidates(conn, set, q, {
-    select: ["Code", "Услуга", "НаименованиеПолное"],
-    aliases: abbreviationAliases(q),
-    limit: opts.limit ?? 7,
-  });
+  const r =
+    opts.known ??
+    (await catalogCandidates(conn, set, q, {
+      select: NOMENCLATURE_SELECT,
+      aliases: abbreviationAliases(q),
+      limit: opts.limit ?? 7,
+      ...(opts.known === null ? { skipExact: true } : {}),
+    }));
   const kindOf = (h: CatalogHit): "service" | "goods" => (h.row["Услуга"] === true ? "service" : "goods");
   const wanted = opts.service ? "service" : "goods";
   const toHit = (h: CatalogHit): Hit => ({
@@ -213,6 +226,28 @@ export async function nomenclatureCandidates(
       candidates: ordered.candidates.map(toHit),
     };
   return pickOf(ordered, toHit, foundNote(r, q, "Элемент"));
+}
+
+/**
+ * Номенклатура всех строк: точные названия — пакетом (catalogExactBatch, 15 строк — 2–3 запроса), остальные —
+ * обычным подбором без повторного шага «точное» (параллельно; одновременных запросов к 1С в prepare не больше 5).
+ */
+export async function nomenclatureBatch(
+  conn: Connection,
+  texts: readonly string[],
+  opts: { service: boolean; limit?: number },
+): Promise<Map<string, FieldPick>> {
+  const set = await requireEntity(conn, CATALOGS.nomenclature, "Справочник «Номенклатура»");
+  const limit = opts.limit ?? 7;
+  const exact = await catalogExactBatch(conn, set, texts, { select: NOMENCLATURE_SELECT, limit });
+  const picks = await Promise.all(
+    texts.map(async (t) => {
+      const key = t.trim();
+      const known = exact.has(key) ? (exact.get(key) ?? null) : undefined;
+      return [t, await nomenclatureCandidates(conn, t, { ...opts, limit, known })] as const;
+    }),
+  );
+  return new Map(picks);
 }
 
 /** Элемент любого справочника (статья затрат и т.п.). */

@@ -779,5 +779,6 @@ export const documentPreparationSchema = z
       .optional(),
     notes: z.array(z.string()),
     elapsedMs: z.number(),
+    requests: z.number().int().optional(),
   })
   .passthrough();

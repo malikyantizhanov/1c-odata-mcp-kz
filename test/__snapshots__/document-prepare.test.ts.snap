@@ -30,7 +30,8 @@ questions[2]{field,text}:
   counterparty,"Какое «ТОО \\"Пупки\\"» — БИН 180840012345 или 231140098765?"
   "services[0].nomenclature","«разработка по»: «Разработка программного обеспечения» (код 00000000013) подходит? Если нужна другая услуга — назовите точное название."
 notes[2]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Суммы и НДС API не считает — их покажет предпросмотр записи.
-elapsed_ms: <ms>"
+elapsed_ms: <ms>
+requests: 13"
 `;
 
 exports[`счёт на оплату (invoice) > всё найдено → ready, write_with для quick_invoice; его предпросмотр с этими args — ready 1`] = `
@@ -64,7 +65,8 @@ write_with:
     lines[1]{ref,kind,quantity,price}:
       00000000-0000-4000-8000-000000000004,service,1,5000
 notes[3]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Суммы и НДС API не считает — их покажет предпросмотр записи.,"Дальше — предпросмотр записи (confirm=false), согласие бухгалтера, confirm=true с operationId."
-elapsed_ms: <ms>"
+elapsed_ms: <ms>
+requests: 10"
 `;
 
 exports[`счёт на оплату (invoice) > услуги нет в базе → create_missing и действие create_nomenclature (args как есть); договор будет создан 1`] = `
@@ -92,5 +94,6 @@ questions[1]{field,text}:
 actions[1]{tool,args{name,isService},consent}:
   write.catalog.create_nomenclature,Настройка 1с-битрикс,true,"Сначала предпросмотр (confirm=false), покажите карточку бухгалтеру; confirm=true с operationId — только после его явного «да». Затем снова вызовите read.document.prepare_document с точным названием или guid."
 notes[3]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Суммы и НДС API не считает — их покажет предпросмотр записи.,Ничего не создано.
-elapsed_ms: <ms>"
+elapsed_ms: <ms>
+requests: 10"
 `;

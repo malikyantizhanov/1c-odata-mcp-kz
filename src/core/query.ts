@@ -147,7 +147,8 @@ function normalize(spec: FilterSpec, value: string): string {
       return String(bool(p, value));
     case "enum": {
       const hit = spec.values?.find((x) => nameKey(x) === nameKey(value));
-      if (!hit && spec.values?.length && !spec.onec?.length)
+      // Допустимые значения заданы явно — отклоняем чужие (в т.ч. у фильтров с реквизитом 1С: direction, Type…).
+      if (!hit && spec.values?.length)
         throw invalid(
           p,
           `«${p}»: недопустимое значение «${value}».`,
@@ -157,14 +158,21 @@ function normalize(spec: FilterSpec, value: string): string {
       return hit ?? value;
     }
     case "ref": {
-      // Организацию можно передать БИН/ИИН или названием (DECISIONS #7), контрагента — ещё и БИН/ИИН.
+      // Организацию — БИН/ИИН или названием (DECISIONS #7); контрагента — GUID, БИН/ИИН или названием.
       if (p === "organization") return value;
-      if (p === "counterparty" && /^\d{12}$/.test(value)) return value;
+      if (p === "counterparty") {
+        if (/^\d{12}$/.test(value)) return value;
+        const guid = guidValue(value);
+        if (guid) return guid;
+        const name = value.trim();
+        if (name) return name;
+        throw invalid(p, `«${p}»: ожидается id (GUID), БИН/ИИН или название, получено «${value}».`);
+      }
       const guid = guidValue(value);
       if (!guid)
         throw invalid(
           p,
-          `«${p}»: ожидается id (GUID)${p === "counterparty" ? " или БИН/ИИН" : ""}, получено «${value}».`,
+          `«${p}»: ожидается id (GUID), получено «${value}».`,
           spec.ref ? `Найти id: GET /v1/resolve?name=${spec.ref}, затем список ресурса с q=…` : undefined,
         );
       return guid;

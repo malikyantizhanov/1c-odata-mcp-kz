@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор JSON-ответов REST в проверках */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { dispatch, type RestContext, type RestResponse } from "../src/rest/router.js";
 import { baseStore, BUYER, CONTRACT, fake1C, id, KZT, ORG, SERVICE } from "./support/fake-1c.js";
@@ -444,6 +444,67 @@ describe("REST /v1: отчёты и подресурсы через MCP-инст
     const missing = await get("/v1/reports/trial-balance", { from: "2026-11-01", to: "2026-11-30" });
     expect(body(missing)).toMatchObject({ status: 422, code: "invalid_value", field: "account" });
     expect(calls).toHaveLength(0);
+  });
+
+  it("ОСВ без периода — from/to с начала года по сегодня и warning default_period; явный период не трогаем", async () => {
+    const { get, calls } = setup({
+      toolResult: () => ({
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: { rows: [], period: { from: "x", to: "y" } },
+      }),
+    });
+    const kz = new Date(Date.now() + 5 * 3_600_000);
+    const today = kz.toISOString().slice(0, 10);
+    const yearStart = `${today.slice(0, 4)}-01-01`;
+    const res = await get("/v1/reports/trial-balance", { account: "1210" });
+    expect(res.status).toBe(200);
+    expect(calls.at(-1)).toEqual({
+      name: "read.accounting.get_account_turnover",
+      args: { account: "1210", from: yearStart, to: today },
+    });
+    expect(body(res)).toMatchObject({
+      appliedFilters: { account: "1210", from: yearStart, to: today },
+      warnings: [expect.objectContaining({ code: "default_period" })],
+    });
+    calls.length = 0;
+    const explicit = await get("/v1/reports/trial-balance", {
+      account: "1210",
+      from: "2026-02-01",
+      to: "2026-02-28",
+    });
+    expect(explicit.status).toBe(200);
+    expect(calls.at(-1)?.args).toMatchObject({ from: "2026-02-01", to: "2026-02-28" });
+    expect(body(explicit).warnings ?? []).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "default_period" })]),
+    );
+  });
+
+  it("ОСВ без периода: «сегодня» — дата по Алматы, а не UTC (00:00–05:00 по Алматы и смена года)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const [utc, today] of [
+        ["2026-12-16T19:20:00Z", "2026-12-17"],
+        ["2026-12-31T20:30:00Z", "2027-01-01"],
+        ["2026-12-17T10:00:00Z", "2026-12-17"],
+      ] as const) {
+        vi.setSystemTime(new Date(utc));
+        const { get, calls } = setup({
+          toolResult: () => ({
+            content: [{ type: "text", text: "ok" }],
+            structuredContent: { rows: [], period: { from: "x", to: "y" } },
+          }),
+        });
+        const res = await get("/v1/reports/trial-balance", { account: "1030" });
+        expect(res.status).toBe(200);
+        expect(calls.at(-1)?.args).toEqual({
+          account: "1030",
+          from: `${today.slice(0, 4)}-01-01`,
+          to: today,
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("ошибка инструмента → problem+json с тем же кодом; сбой 1С — 502, а не сырой статус 1С", async () => {

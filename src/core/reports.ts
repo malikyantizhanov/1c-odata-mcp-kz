@@ -15,6 +15,7 @@ import {
   type ResourceDef,
 } from "./registry/index.js";
 import { settlementsReport } from "./settlements.js";
+import { kzNow } from "../odata/kz-time.js";
 
 /**
  * Отчёты `/v1/reports/{report}` и системные ресурсы `/v1/system/{name}` (план §2.5, §2.9; только GET). Источник
@@ -125,19 +126,50 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
     });
   const parsed = parseParams(r, raw);
   const warnings = [...nameWarnings, ...parsed.warnings];
-  const applied: Record<string, unknown> = { ...parsed.params };
+  const params = { ...parsed.params };
+  // ОСВ: без периода — с 1 января текущего года по сегодня (агент бухгалтера часто не указывает даты).
+  if (r.name === "trial-balance") {
+    // «Сегодня» — по Алматы (UTC+5): с 00:00 до 05:00 по Алматы дата в UTC ещё вчерашняя.
+    const today = kzNow(new Date()).date;
+    const yearStart = `${today.slice(0, 4)}-01-01`;
+    const missingFrom = !params.from;
+    const missingTo = !params.to;
+    if (missingFrom) params.from = yearStart;
+    if (missingTo) params.to = today;
+    if (missingFrom || missingTo) {
+      warnings.push({
+        code: "default_period",
+        detail:
+          `Период ОСВ не задан полностью — взят ${params.from}…${params.to}` +
+          (missingFrom && missingTo
+            ? " (с начала года по сегодня)."
+            : missingFrom
+              ? " (from — с начала года)."
+              : " (to — сегодня)."),
+        ...(missingFrom ? { param: "from" } : { param: "to" }),
+      });
+    }
+    if (params.from && params.to && params.from > params.to)
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `Период задан наоборот: from=${params.from} позже to=${params.to}.`,
+        param: "from",
+        status: 422,
+      });
+  }
+  const applied: Record<string, unknown> = { ...params };
   const base = { resource: r.name, path: resourcePath(r), title: r.title };
 
   // Организация по умолчанию — из X-Organization (DECISIONS #7); явный параметр важнее.
   const orgSpec = r.filters.find((f) => f.name === "organization");
-  let organization = parsed.params.organization;
+  let organization = params.organization;
   if (orgSpec && !organization && ctx.organizationHeader) {
     organization = ctx.organizationHeader;
     applied.organization = { value: organization, source: "X-Organization" };
   }
 
   if (NATIVE.has(r.name)) {
-    const native = await runNative(ctx, r, parsed.params, organization, parsed.offset, applied);
+    const native = await runNative(ctx, r, params, organization, parsed.offset, applied);
     return { ...base, ...native, warnings: [...warnings, ...(native.warnings ?? [])] };
   }
 
@@ -150,7 +182,7 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
     });
   const args: Record<string, unknown> = {};
   for (const spec of r.filters) {
-    const value = spec.name === "organization" ? organization : parsed.params[spec.name];
+    const value = spec.name === "organization" ? organization : params[spec.name];
     if (value === undefined || !spec.arg) continue;
     args[spec.arg] = spec.name === "resource" ? onecNameOf(value) : argValue(spec, value);
   }
@@ -162,11 +194,11 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
     ...(r.paged
       ? {
           page: {
-            ...(parsed.params.limit ? { limit: Number(parsed.params.limit) } : {}),
+            ...(params.limit ? { limit: Number(params.limit) } : {}),
             hasMore: nextOffset !== undefined,
             complete: nextOffset === undefined,
             ...(nextOffset !== undefined
-              ? { nextCursor: encodeCursor(nextOffset, paramsHash(r, parsed.params)) }
+              ? { nextCursor: encodeCursor(nextOffset, paramsHash(r, params)) }
               : {}),
           },
         }

@@ -116,16 +116,40 @@ describe("фильтры списков: синонимы с прода", () => 
     [{ from: "2026-12-01", to: "2026-11-01" }, "invalid_value"],
     [{ limit: "501" }, "invalid_value"],
     [{ posted: "maybe" }, "invalid_value"],
-    [{ counterparty: "ТОО Ромашка" }, "invalid_value"],
     [{ amountMin: "много" }, "invalid_value"],
     [{ deleted: "all" }, "invalid_value"],
   ])("неверное значение %o — 422 %s", (query, code) => {
     expect(problem(() => parseListQuery(sales, query, salesProps))).toMatchObject({ code, status: 422 });
   });
 
-  it("контрагент по БИН принимается (разрешается в ядре), организация — по БИН и названию", () => {
+  it("контрагент по БИН и названию принимается (разрешается в ядре), организация — по БИН и названию", () => {
     const q = parseListQuery(sales, { counterparty: "240440007327", organization: "Aru Market" }, salesProps);
     expect(q.filters).toMatchObject({ counterparty: "240440007327", organization: "Aru Market" });
+    expect(parseListQuery(sales, { counterparty: "TRADESPACE" }, salesProps).filters.counterparty).toBe(
+      "TRADESPACE",
+    );
+  });
+
+  it("e-docs: direction — только Входящий|Исходящий; status — строка статуса 1С", () => {
+    const esf = getResource("e-invoices")!;
+    const props = new Set(["Ref_Key", "Date", "Posted", "DeletionMark", "Направление", "Статус"]);
+    expect(
+      parseListQuery(esf, { direction: "Входящий", status: "Подтвержден" }, props).filters,
+    ).toMatchObject({
+      direction: "Входящий",
+      status: "Подтвержден",
+    });
+    expect(parseListQuery(esf, { direction: "входящий" }, props).filters.direction).toBe("Входящий");
+    expect(problem(() => parseListQuery(esf, { direction: "Боковой" }, props))).toMatchObject({
+      code: "invalid_value",
+      allowedValues: ["Входящий", "Исходящий"],
+    });
+    expect(
+      problem(() => parseListQuery(esf, { status: "Подтвержден" }, new Set(["Ref_Key", "Date"]))),
+    ).toMatchObject({
+      code: "unknown_filter",
+      param: "status",
+    });
   });
 
   it("регистры: отбор по измерению именем 1С допустим, неизвестное имя — 422", () => {

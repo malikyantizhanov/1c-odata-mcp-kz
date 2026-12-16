@@ -5,6 +5,8 @@
 
 ## [Не выпущено]
 
+## [0.7.54] — 2026-12-17
+
 ### Исправлено
 
 - REST-списки электронных документов (`e-invoices`, `snt`, `service-acts`): фильтр `status` больше не
@@ -1376,7 +1378,8 @@ POST-тестом (create → read → mark) на реальной базе — 
   коды плана счетов); вежливый фоллбэк при отсутствии объекта в «Составе OData».
 - npm-пакет с запуском через `npx 1c-odata-mcp`.
 
-[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.53...HEAD
+[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.54...HEAD
+[0.7.54]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.53...v0.7.54
 [0.7.53]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.52...v0.7.53
 [0.7.52]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.51...v0.7.52
 [0.7.51]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.50...v0.7.51

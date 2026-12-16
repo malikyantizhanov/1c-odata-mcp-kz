@@ -27,6 +27,8 @@ export interface PrepareFieldSpec {
   /** Реквизит 1С. */
   onec: string;
   label: string;
+  /** Подпись в родительном падеже — для «Покупателя «…» в базе нет» (склеивать окончания нельзя). */
+  labelGenitive?: string;
   resolver: Resolver;
   /** Справочник для resolver "catalog". */
   catalog?: string;
@@ -91,10 +93,11 @@ const ORGANIZATION: PrepareFieldSpec = {
   default: "singleOrganization",
 };
 
-const counterparty = (label: string): PrepareFieldSpec => ({
+const counterparty = (label: string, labelGenitive: string): PrepareFieldSpec => ({
   key: "counterparty",
   onec: "Контрагент_Key",
   label,
+  labelGenitive,
   resolver: "counterparty",
   required: true,
 });
@@ -181,7 +184,7 @@ export const PREPARE_DOCUMENTS: readonly PrepareDocSpec[] = [
     ],
     header: [
       ORGANIZATION,
-      counterparty("Покупатель"),
+      counterparty("Покупатель", "Покупателя"),
       contract("СПокупателем"),
       CURRENCY,
       {
@@ -227,7 +230,7 @@ export const PREPARE_DOCUMENTS: readonly PrepareDocSpec[] = [
       "document_реализациятоваровуслуг",
     ],
     fixed: { ВидОперации: "Услуги" },
-    header: [ORGANIZATION, counterparty("Покупатель"), contract("СПокупателем"), CURRENCY],
+    header: [ORGANIZATION, counterparty("Покупатель", "Покупателя"), contract("СПокупателем"), CURRENCY],
     rows: serviceRows(),
     writeWith: {
       tool: "write.sales.quick_sale",
@@ -257,7 +260,7 @@ export const PREPARE_DOCUMENTS: readonly PrepareDocSpec[] = [
     fixed: { ВидОперации: "Услуги" },
     header: [
       ORGANIZATION,
-      counterparty("Поставщик"),
+      counterparty("Поставщик", "Поставщика"),
       contract("СПоставщиком"),
       {
         key: "incoming_number",

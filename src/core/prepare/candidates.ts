@@ -29,6 +29,7 @@ import {
   type CurrencyInfo,
 } from "../../tools/currency-kz.js";
 import { tengeRef, vatRateRefs } from "../../tools/write-kz.js";
+import { plural } from "../../print/amount-words.js";
 
 export { catalogCandidates } from "../../tools/catalog-lookup.js";
 
@@ -118,6 +119,8 @@ export function embeddedTaxId(text: string): string | undefined {
   return m && text.replace(/\s+/g, "") !== m[1] ? m[1] : undefined;
 }
 
+const VARIANTS: [string, string, string] = ["вариант", "варианта", "вариантов"];
+
 /** Общая часть пояснения: как найдено. */
 function foundNote(r: CatalogCandidates, q: string, what: string): string | undefined {
   if (r.status === "found")
@@ -135,7 +138,7 @@ function foundNote(r: CatalogCandidates, q: string, what: string): string | unde
   if (r.status === "choose")
     return r.candidates.some((h) => h.viaAlias) && !r.candidates.some((h) => !h.viaAlias)
       ? `«${q}»: точного совпадения нет, варианты — по расшифровке сокращения`
-      : `«${q}»: ${r.candidates.length > 1 ? `${r.total > r.candidates.length ? "больше " + r.candidates.length : r.candidates.length} вариантов` : "точного совпадения нет"}`;
+      : `«${q}»: ${r.candidates.length > 1 ? `${r.total > r.candidates.length ? `больше ${r.candidates.length} вариантов` : `${r.candidates.length} ${plural(r.candidates.length, VARIANTS)}`}` : "точного совпадения нет"}`;
   if (r.deleted) return `${what} помечен на удаление — выберите другой`;
   return `«${q}» в справочнике нет`;
 }
@@ -176,8 +179,9 @@ export async function counterpartyCandidates(
     score: round(h.score),
   });
   let note = foundNote(r, q, "Контрагент");
-  if (r.status === "choose" && r.candidates.filter((h) => h.score >= 0.98).length > 1)
-    note = `«${q}»: ${r.candidates.filter((h) => h.score >= 0.98).length} контрагента с этим названием, разные БИН`;
+  const same = r.candidates.filter((h) => h.score >= 0.98).length;
+  if (r.status === "choose" && same > 1)
+    note = `«${q}»: ${same} ${plural(same, ["контрагент", "контрагента", "контрагентов"])} с этим названием, разные БИН`;
   return {
     ...pickOf(r, toHit, note),
     ...(r.match ? { mainContract: refOf(r.match.row["ОсновнойДоговорКонтрагента_Key"]) } : {}),

@@ -87,12 +87,13 @@ fields[5]{field,label,required,status,guid,name,note}:
   contract,Договор,true,will_create,null,Договор б/н,договора «С покупателем» нет — инструмент записи создаст «Договор б/н» в том же согласии
   currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию
   bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации
-lines[1]{line,status,quantity,price,note}:
-  1,not_found,1,5000,«настройка 1с-битрикс» в справочнике нет
+lines[1]{line,status,quantity,price}:
+  1,not_found,1,5000
 questions[1]{field,text}:
   "services[0].nomenclature",Услуги «Настройка 1с-битрикс» в базе нет. Завести новую услугу с этим названием?
-actions[1]{tool,args{name,isService},consent}:
-  write.catalog.create_nomenclature,Настройка 1с-битрикс,true,"Сначала предпросмотр (confirm=false), покажите карточку бухгалтеру; confirm=true с operationId — только после его явного «да». Затем снова вызовите read.document.prepare_document с точным названием или guid."
+consent: "Каждое действие из actions: сначала предпросмотр (confirm=false), покажите карточку бухгалтеру; confirm=true с operationId — только после его явного «да». Затем снова вызовите read.document.prepare_document с точным названием или guid."
+actions[1]{tool,args{name,isService},line}:
+  write.catalog.create_nomenclature,Настройка 1с-битрикс,true,1
 notes[4]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Количество не указано — 1.,Суммы и НДС API не считает — их покажет предпросмотр записи.,Ничего не создано.
 elapsed_ms: <ms>
 requests: 10"

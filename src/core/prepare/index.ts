@@ -7,6 +7,7 @@ import { fetchAll } from "../../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../../odata/query.js";
 import { withReadOnlyCall } from "../../odata/read-only-scope.js";
 import { withReadScope } from "../../odata/read-scope.js";
+import { plural } from "../../print/amount-words.js";
 import { orgBankAccountsWithCurrency } from "../../tools/currency-kz.js";
 import { tengeRef } from "../../tools/write-kz.js";
 import type { ODataEntity } from "../../types/odata.js";
@@ -78,10 +79,15 @@ export interface PreparedLine {
   note?: string | undefined;
 }
 
+/**
+ * Действие «завести недостающее»: инструмент и аргументы как есть; line — строка lines, для которой заводится
+ * услуга; note — что важно именно для этого действия. Порядок согласия — один на все действия (consent ответа).
+ */
 export interface PrepareAction {
   tool: string;
   args: Record<string, unknown>;
-  consent: string;
+  line?: number | undefined;
+  note?: string | undefined;
 }
 
 export interface DocumentPreparation {
@@ -98,6 +104,8 @@ export interface DocumentPreparation {
   candidates: Record<string, Hit[]>;
   questions: Array<{ field: string; text: string }>;
   actions?: PrepareAction[] | undefined;
+  /** Порядок согласия для всех actions — один раз на ответ (есть, когда есть actions). */
+  consent?: string | undefined;
   writeWith?: { tool: string; args: Record<string, unknown> } | undefined;
   notes: string[];
   elapsedMs: number;
@@ -106,8 +114,20 @@ export interface DocumentPreparation {
 }
 
 const CONSENT =
-  "Сначала предпросмотр (confirm=false), покажите карточку бухгалтеру; confirm=true с operationId — только после " +
-  `его явного «да». Затем снова вызовите ${PREPARE_TOOL} с точным названием или guid.`;
+  "Каждое действие из actions: сначала предпросмотр (confirm=false), покажите карточку бухгалтеру; confirm=true с " +
+  `operationId — только после его явного «да». Затем снова вызовите ${PREPARE_TOOL} с точным названием или guid.`;
+
+/** Номера строк диапазонами: 1, 2, 3, 5 → «1–3, 5». */
+function lineRanges(lines: readonly number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let j = i;
+    while (j + 1 < lines.length && lines[j + 1] === lines[j]! + 1) j++;
+    out.push(j > i + 1 ? `${lines[i]}–${lines[j]}` : j > i ? `${lines[i]}, ${lines[j]}` : `${lines[i]}`);
+    i = j;
+  }
+  return out.join(", ");
+}
 
 // ─── Черновик ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -380,7 +400,9 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
   const questions: Array<{ field: string; text: string }> = [];
   const actions: PrepareAction[] = [];
   const headerSpec = (key: string) => spec.header.find((f) => f.key === key);
-  const cpLabel = headerSpec("counterparty")!.label;
+  const cpSpec = headerSpec("counterparty")!;
+  const cpLabel = cpSpec.label;
+  const cpGenitive = cpSpec.labelGenitive ?? "Контрагента";
 
   const add = (
     field: string,
@@ -532,9 +554,9 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       const name = capitalize(draft.counterparty!);
       questions.push({
         field: "counterparty",
-        text: `${cpLabel}а «${name}» в базе нет. Завести нового контрагента? Нужен БИН/ИИН (12 цифр).`,
+        text: `${cpGenitive} «${name}» в базе нет. Завести нового контрагента? Нужен БИН/ИИН (12 цифр).`,
       });
-      actions.push({ tool: "write.counterparty.create_counterparty", args: { name }, consent: CONSENT });
+      actions.push({ tool: "write.counterparty.create_counterparty", args: { name } });
     }
   }
 
@@ -558,13 +580,13 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       questions.push({
         field: "contract",
         text:
-          `Договора «С поставщиком» с «${cpPick?.name ?? draft.counterparty}» нет. Создать договор? ` +
-          "Уточните вид договора и номер/дату, если есть.",
+          `Договора «${contractSpec.contractKind === "СПокупателем" ? "С покупателем" : "С поставщиком"}» с ` +
+          `«${cpPick?.name ?? draft.counterparty}» нет. Создать договор? Уточните вид договора и номер/дату, если есть.`,
       });
       actions.push({
         tool: "write.catalog.create_contract",
         args: { counterpartyRef: cpRef, ...(orgRef ? { organization: orgRef } : {}) },
-        consent: "Вид договора (kind) спросите у бухгалтера, сами не выбирайте. " + CONSENT,
+        note: "Вид договора (kind) спросите у бухгалтера, сами не выбирайте.",
       });
     }
   }
@@ -604,6 +626,9 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
   const lines: ResolvedDraft["lines"] = [];
   const lineRows: PreparedLine[] = [];
   let articleRef: string | undefined;
+  let missingQ: { field: string; text: string } | undefined; // вопрос о не найденных услугах
+  let missingNames = 0; // разных не найденных названий (= действий create_nomenclature с not_found)
+  const missingLines: number[] = []; // строки с не найденной услугой, с повторами
   for (const [i, row] of draft.rows.entries()) {
     const at = `services[${i}]`;
     const nomField = `${at}.nomenclature`;
@@ -625,9 +650,15 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
         ...(pick.guid ? { guid: pick.guid } : {}),
         ...(pick.name ? { name: pick.name } : {}),
       });
-      // Найдено точно — без примечания; повтор запроса — ссылка на строку с вариантами и вопросом.
+      // Найдено точно — без примечания; повтор запроса — ссылка на строку с вариантами и вопросом. Не найдено —
+      // название уже в действии create_nomenclature этой строки, ««…» в справочнике нет» не повторяем.
       if (first) lineNotes.push(`как строка ${first}`);
-      else if (pick.note && pick.status !== "found") lineNotes.push(pick.note);
+      else if (
+        pick.note &&
+        pick.status !== "found" &&
+        !(pick.status === "not_found" && pick.note.startsWith("«"))
+      )
+        lineNotes.push(pick.note);
       if (!first) shared.set(key, i + 1);
       ref = pick.status === "found" || pick.status === "probable" ? pick.guid : undefined;
       if (!first) {
@@ -645,18 +676,25 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
               ? `«${row.nomenclature}»: ${listText(pick.candidates)} подходит? Если нужна другая услуга — назовите точное название${weak ? " или заведите новую" : ""}.`
               : `«${row.nomenclature}»: ${pick.note ?? "уточните услугу"}.`,
           });
-        else if (pick.status === "not_found")
-          questions.push({
-            field: nomField,
-            text: `Услуги «${name}» в базе нет. Завести новую услугу с этим названием?`,
-          });
+        else if (pick.status === "not_found") {
+          // Один вопрос на все не найденные услуги: у первой — на её месте, со второй — общий (ниже).
+          if (!missingQ) {
+            missingQ = {
+              field: nomField,
+              text: `Услуги «${name}» в базе нет. Завести новую услугу с этим названием?`,
+            };
+            questions.push(missingQ);
+          }
+          missingNames++;
+        }
         if (pick.status === "not_found" || weak)
           actions.push({
             tool: "write.catalog.create_nomenclature",
             args: { name, isService: true },
-            consent: CONSENT,
+            line: i + 1,
           });
       }
+      if (pick.status === "not_found") missingLines.push(i + 1);
     }
     const priceField = `${at}.price`;
     if (row.price === undefined) {
@@ -735,6 +773,15 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       });
   }
 
+  if (missingQ && missingNames > 1)
+    Object.assign(missingQ, {
+      field: "services",
+      text:
+        `В базе нет ${missingNames} ${plural(missingNames, ["услуги", "услуг", "услуг"])} (строки ` +
+        `${lineRanges(missingLines)}): названия — в actions create_nomenclature (line — строка). Завести новые ` +
+        "услуги с этими названиями?",
+    });
+
   // ── Заметки ──
   notes.push(
     vatPayer
@@ -791,6 +838,7 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
     questions.every((q) => {
       const f = fields.find((x) => x.field === q.field);
       return (
+        q === missingQ ||
         f?.status === "not_found" ||
         (q.field.endsWith(".nomenclature") &&
           covered.has("write.catalog.create_nomenclature") &&
@@ -847,7 +895,7 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
     })),
     candidates,
     questions,
-    ...(actions.length ? { actions } : {}),
+    ...(actions.length ? { consent: CONSENT, actions } : {}),
     ...(writeWith ? { writeWith } : {}),
     notes: [...new Set(notes)],
     elapsedMs: Math.round(performance.now() - started),

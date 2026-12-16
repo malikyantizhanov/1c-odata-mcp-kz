@@ -199,9 +199,15 @@ describe("счёт на оплату (invoice)", () => {
       {
         tool: "write.catalog.create_nomenclature",
         args: { name: "Настройка 1с-битрикс", isService: true },
-        consent: expect.stringMatching(/confirm=false.*«да».*read\.document\.prepare_document/s),
+        line: 1,
       },
     ]);
+    expect(data.consent).toMatch(/confirm=false.*«да».*read\.document\.prepare_document/s);
+    // одна не найденная услуга — вопрос с названием под ключом строки
+    expect(data.questions).toContainEqual({
+      field: "services[0].nomenclature",
+      text: "Услуги «Настройка 1с-битрикс» в базе нет. Завести новую услугу с этим названием?",
+    });
     expect(data.notes).toContain("Ничего не создано.");
     // Аргументы действия — как есть (isService, не is_service).
     expect(text).toMatch(/args\{name,isService\}/);
@@ -474,6 +480,69 @@ describe("скорость: число запросов к 1С", () => {
     expect(new Set(data.notes).size).toBe(data.notes.length);
   });
 
+  it("акт на 15 строк, нет ни покупателя, ни услуг — ≤ 5000 символов: порядок согласия один раз, один вопрос об услугах", async () => {
+    const names = [
+      "Монтаж вентиляции в складском блоке",
+      "Пусконаладка холодильных камер цеха",
+      "Ремонт кровли административного здания",
+      "Обслуживание лифтового оборудования",
+      "Уборка прилегающей территории зимой",
+      "Поверка весового оборудования склада",
+      "Замена светильников в офисных залах",
+      "Аудит пожарной сигнализации объекта",
+      "Вывоз строительного мусора с участка",
+      "Настройка видеонаблюдения парковки",
+      "Профилактика котельной перед сезоном",
+      "Покраска металлоконструкций навеса",
+      "Дезинфекция помещений столовой цеха",
+      "Монтаж ограждения вдоль подъездных путей",
+      "Промывка системы отопления корпуса Б",
+    ];
+    const { f, prepare } = setup();
+    const { data, text } = await prepare({
+      documentType: "акт",
+      draft: {
+        counterparty: "ТОО Северный Ветер Инжиниринг Групп",
+        services: names.map((nomenclature, k) => ({ nomenclature, quantity: k + 1, price: 75920 + k })),
+      },
+    });
+    expect(text.length).toBeLessThanOrEqual(5000);
+    expect(data.nextStep).toBe("create_missing");
+    // что создать, каким инструментом и с какими аргументами — в actions; строка — line
+    expect(data.actions).toEqual([
+      {
+        tool: "write.counterparty.create_counterparty",
+        args: { name: "ТОО Северный Ветер Инжиниринг Групп" },
+      },
+      ...names.map((name, k) => ({
+        tool: "write.catalog.create_nomenclature",
+        args: { name, isService: true },
+        line: k + 1,
+      })),
+    ]);
+    // порядок согласия — один раз на ответ
+    expect(data.consent).toMatch(/confirm=false.*«да».*read\.document\.prepare_document/s);
+    expect(text.split("confirm=false").length - 1).toBe(1);
+    expect(text.split(data.consent).length - 1).toBe(1);
+    // вопросы: покупатель (без склейки «Покупательа») и один общий об услугах
+    expect(data.questions).toEqual([
+      {
+        field: "counterparty",
+        text: "Покупателя «ТОО Северный Ветер Инжиниринг Групп» в базе нет. Завести нового контрагента? Нужен БИН/ИИН (12 цифр).",
+      },
+      {
+        field: "services",
+        text: expect.stringMatching(/^В базе нет 15 услуг \(строки 1–15\): названия — в actions/),
+      },
+    ]);
+    expect(text).not.toMatch(/Покупательа|Поставщика «/);
+    // название услуги — один раз (в actions), в lines — без примечания
+    for (const name of names) expect(text.split(name).length - 1).toBe(1);
+    expect(line(data, 1)).toEqual({ line: 1, status: "not_found", quantity: 1, price: 75920 });
+    expect(text).toMatch(/lines\[15\]\{line,status,quantity,price\}:/);
+    expectNothingWritten(f);
+  });
+
   it("образцы документов — только нужные поля ($select), не документы целиком", async () => {
     const { gets } = await run(withServices(1), [{ nomenclature: "Услуга по договору 1", price: 1 }]);
     const sample = gets.find((g) => g.startsWith(SALES));
@@ -536,6 +605,26 @@ describe("акт (services_sale) и поступление услуг (services_
     });
   });
 
+  it.each([
+    ["invoice", "Покупателя"],
+    ["services_sale", "Покупателя"],
+    ["services_receipt", "Поставщика"],
+  ])(
+    "%s: контрагента нет — вопрос в родительном падеже («%s …»), без склейки подписи с «а»",
+    async (kind, who) => {
+      const { prepare } = setup();
+      const { data, text } = await prepare({
+        documentType: kind,
+        draft: { counterparty: "ТОО Омега Логистикс", services: [{ nomenclature: SERVICE_NAME, price: 1 }] },
+      });
+      expect(data.questions[0]).toEqual({
+        field: "counterparty",
+        text: `${who} «ТОО Омега Логистикс» в базе нет. Завести нового контрагента? Нужен БИН/ИИН (12 цифр).`,
+      });
+      expect(text).not.toMatch(/Покупательа/);
+    },
+  );
+
   it("поставщик без договора — not_found, вопрос о виде и действие create_contract без kind", async () => {
     const { prepare } = setup();
     const { data } = await prepare({
@@ -551,10 +640,13 @@ describe("акт (services_sale) и поступление услуг (services_
       expect.objectContaining({
         tool: "write.catalog.create_contract",
         args: { counterpartyRef: BUYER, organization: ORG },
-        consent: expect.stringMatching(/Вид договора \(kind\) спросите/),
+        note: expect.stringMatching(/Вид договора \(kind\) спросите/),
       }),
     ]);
-    expect(data.questions.find((q: any) => q.field === "contract").text).toMatch(/вид договора/);
+    expect(data.consent).toMatch(/confirm=false/);
+    expect(data.questions.find((q: any) => q.field === "contract").text).toMatch(
+      /^Договора «С поставщиком» с .* вид договора/,
+    );
     expect(data.nextStep).toBe("create_missing");
   });
 });

@@ -790,10 +790,17 @@ export const documentPreparationSchema = z
       ),
     ),
     questions: z.array(z.object({ field: z.string(), text: z.string() }).passthrough()),
+    /** Порядок согласия — один на все actions. */
+    consent: z.string().optional(),
     actions: z
       .array(
         z
-          .object({ tool: z.string(), args: z.record(z.string(), z.unknown()), consent: z.string() })
+          .object({
+            tool: z.string(),
+            args: z.record(z.string(), z.unknown()),
+            line: z.number().int().optional(),
+            note: z.string().optional(),
+          })
           .passthrough(),
       )
       .optional(),

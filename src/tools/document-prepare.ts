@@ -94,9 +94,12 @@ export function registerDocumentPrepareTool(server: McpServer, ctx: ServerContex
         "несколько вариантов, спросите; not_found — нет в базе; blocked — ждёт другого поля; default — по умолчанию; " +
         "will_create — создаст инструмент записи (договор «б/н»); missing — не хватает данных. next_step: ask_user — " +
         "задайте вопросы из questions; create_missing — предложите создать недостающее из actions; write_preview — " +
-        "вызовите write_with.tool с write_with.args (confirm=false). Действия из actions (create_nomenclature, " +
-        "create_counterparty, create_contract) — только через предпросмотр и явное «да» бухгалтера; после создания " +
-        "вызовите prepare_document снова. Суммы и НДС не считает — их покажет предпросмотр записи.",
+        "вызовите write_with.tool с write_with.args (confirm=false). Действие из actions — вызов tool с args как есть " +
+        "(create_nomenclature, create_counterparty, create_contract); line — строка lines, для которой заводится " +
+        "услуга; note — что важно для этого действия. Порядок согласия один на все действия — consent: только через " +
+        "предпросмотр и явное «да» бухгалтера; после создания вызовите prepare_document снова. Не найденные услуги — " +
+        "один вопрос (field services), их названия — в args.name действий. Суммы и НДС не считает — их покажет " +
+        "предпросмотр записи.",
       inputSchema: prepareDocumentInput,
       outputSchema: documentPreparationSchema,
     },

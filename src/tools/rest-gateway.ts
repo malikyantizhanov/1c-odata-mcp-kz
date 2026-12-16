@@ -103,7 +103,8 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
         '"to":"2026-11-30","counterparty":"<id или БИН>"}}. Ответ — HTTP-статус и JSON: список — totals, page ' +
         "(complete, nextCursor), appliedFilters, warnings, data; ошибка — problem+json (code, detail, allowedValues). " +
         "Неизвестный фильтр — 422, пусто — 200 и []. Запись (POST коллекции, PATCH/PUT/DELETE объекта, " +
-        "POST …/{id}/actions/post|unpost|restore) — только предпросмотр: 202 и operationId с карточкой (шаги, " +
+        "POST …/{id}/actions/post|unpost|restore, сценарий POST /v1/workflows/quick-invoice — тело как аргументы " +
+        "write.sales.quick_invoice; не хватает данных — 200 needs_input с вариантами) — только предпросмотр: 202 и operationId с карточкой (шаги, " +
         "изменения). Покажите карточку пользователю: подтверждает бэкенд по его нажатию, этот инструмент " +
         "подтвердить запись не может (confirm — 403). Проведённый документ: 409 document_posted или ?postedPolicy=repost.",
       inputSchema: {
@@ -166,6 +167,12 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
           organizationHeader: typeof args.organization === "string" ? args.organization : undefined,
           callTool: (name, toolArgs) =>
             callRegisteredTool(server, name, { ...toolArgs, ...(database ? { database } : {}) }, extra),
+          // Сценарии (PLAN2 PR 3): через шлюз — только предпросмотр (confirm шлюзу запрещён маршрутизатором).
+          // Отдельный пишущий вызывающий (только REST_TOOL_WRITES); импорт ленивый — tool-caller сам создаёт MCP-сервер.
+          callWriteTool: conn
+            ? async (name, toolArgs) =>
+                (await import("../rest/tool-caller.js")).toolWriteCaller(conn)(name, toolArgs)
+            : undefined,
           channel: "gateway",
           ...(ctx.shared ? { writeTools: new Set(ctx.shared.writeTools) } : {}),
         },

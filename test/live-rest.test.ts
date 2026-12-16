@@ -6,7 +6,9 @@ import {
   guardedObjectPath,
   guardObject,
   headerFromTemplate,
+  guardRows,
   isDocument16,
+  ownerIdOf,
   rowFromTemplate,
   SCENARIOS,
 } from "../src/scripts/live-rest.js";
@@ -80,7 +82,24 @@ describe("стенд live-rest: защиты", () => {
     ).toEqual({ Сумма: 10 });
   });
 
+  it("PR 3: сценарий — «ZZ-TEST» в каждой строке; счёт — во всех строках; договор — у контрагента ZZ-TEST", () => {
+    const line = (name: string, content?: string) => ({ name, ...(content ? { content } : {}) });
+    expect(guardCreateBody({ buyer: "x", lines: [line("ZZ-TEST услуга")] })).toBeUndefined();
+    expect(guardCreateBody({ buyer: "x", lines: [line("услуга", "ZZ-TEST работа")] })).toBeUndefined();
+    expect(guardCreateBody({ buyer: "x", lines: [line("ZZ-TEST услуга"), line("чужая")] })).toMatch(
+      /ZZ-TEST/,
+    );
+    expect(guardCreateBody({ buyer: "x", lines: [] })).toMatch(/ZZ-TEST/);
+    expect(guardRows([{ Содержание: "ZZ-TEST live-rest услуга" }])).toBeUndefined();
+    expect(guardRows([{ Содержание: "ZZ-TEST a" }, { Содержание: "чужая" }])).toMatch(/нет «ZZ-TEST»/);
+    expect(guardRows([])).toMatch(/нет «ZZ-TEST»/);
+    expect(guardRows(undefined)).toMatch(/нет «ZZ-TEST»/);
+    expect(ownerIdOf({ counterparty: { id: "c1", name: "ZZ-TEST" } })).toBe("c1");
+    expect(ownerIdOf({ owner: "c2" })).toBe("c2");
+    expect(ownerIdOf({ name: "Договор б/н" })).toBeUndefined();
+  });
+
   it("сценарии размечены по PR плана; импорт модуля ничего не запускает", () => {
-    expect(SCENARIOS.map((s) => s.pr)).toEqual(expect.arrayContaining(["PR 1", "PR 2"]));
+    expect(SCENARIOS.map((s) => s.pr)).toEqual(expect.arrayContaining(["PR 1", "PR 2", "PR 3"]));
   });
 });

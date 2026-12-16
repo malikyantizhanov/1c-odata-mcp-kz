@@ -1015,8 +1015,24 @@ export interface WriteStep {
 }
 
 /** Подготовленная запись — содержимое предпросмотра (этап 4 фиксирует его в журнале операций). */
+/**
+ * Операция через проверенный MCP-инструмент (сценарий /v1/workflows/*, PLAN2 PR 3): что вызвать при confirm. Аргументы и
+ * operationId предпросмотра инструмента — только в зашифрованной части журнала, в ответах их нет.
+ */
+export interface ToolCallPlan {
+  /** Пишущий MCP-инструмент (`write.sales.quick_invoice`). */
+  name: string;
+  /** Аргументы предпросмотра как есть (без confirm, operationId, database). */
+  args: Record<string, unknown>;
+  /** operationId предпросмотра инструмента: confirm идёт с ним, повтор досверяется по нему. */
+  operationId: string;
+  /** Шаги групповой записи инструмента по порядку: имя шага и назначенный в предпросмотре Ref_Key. */
+  steps: Array<{ name?: string | undefined; plannedId?: string | undefined }>;
+}
+
 export interface WritePlan {
-  kind: "create" | "replace" | "patch" | "delete" | "action";
+  /** tool — сценарий через MCP-инструмент: исполнение и досверка — у инструмента и его журнала (src/core/workflows.ts). */
+  kind: "create" | "replace" | "patch" | "delete" | "action" | "tool";
   resource: string;
   path: string;
   entitySet: string;
@@ -1046,6 +1062,8 @@ export interface WritePlan {
     lineNumber?: number;
     changes: Array<Record<string, unknown>>;
   };
+  /** Вид tool: вызов MCP-инструмента при confirm. */
+  tool?: ToolCallPlan;
   warnings: CallWarning[];
   notes: string[];
 }

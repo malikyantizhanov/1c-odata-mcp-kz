@@ -31,9 +31,22 @@ import {
   type OperationStatus,
   type OperationStore,
 } from "./operation-store.js";
+import { requestOrganization } from "./organization.js";
 import { problemDetails } from "./problem-details.js";
 import { getResource, resourcePath } from "./registry/index.js";
 import type { ResourceDef } from "./registry/types.js";
+import { toolProblem, type ToolCaller } from "./reports.js";
+import {
+  needsInput,
+  plannedSteps,
+  toolCard,
+  toolOutcome,
+  uncertainProblem,
+  workflowArgs,
+  workflowOf,
+  type ToolOutcome,
+  type WorkflowDef,
+} from "./workflows.js";
 
 /**
  * Операции записи REST `/v1` (план §6–§7, DECISIONS #3, #6, #11): любой мутирующий запрос — предпросмотр (202,
@@ -78,7 +91,22 @@ export interface OperationsContext {
   /** Белый список пишущих MCP-инструментов командного режима (ODATA_HTTP_WRITE_TOOLS); нет — без ограничения. */
   writeTools?: ReadonlySet<string> | undefined;
   store?: OperationStore | undefined;
+  /**
+   * Вызов пишущего MCP-инструмента сценария в памяти процесса (src/rest/tool-caller.ts, toolWriteCaller: только
+   * REST_TOOL_WRITES). Нужен сценариям /v1/workflows/* — предпросмотру и confirm.
+   */
+  callWriteTool?: ToolCaller | undefined;
   traceId?: string | undefined;
+}
+
+/** Сценарий /v1/workflows/{name} (PLAN2 PR 3): тело — аргументы MCP-инструмента. */
+export interface ToolRequest {
+  resource: string;
+  body: unknown;
+  idempotencyKey?: string | undefined;
+  method: string;
+  path: string;
+  warnings?: CallWarning[] | undefined;
 }
 
 export interface OpResponse {
@@ -118,7 +146,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const tagOf = (v: string | undefined) => v?.replace(/^W\//, "").replace(/^"|"$/g, "");
 
 /** MCP-инструменты, право на которые покрывает эту запись (белый список ODATA_HTTP_WRITE_TOOLS). */
-export function writeToolsFor(plan: Pick<WritePlan, "kind" | "action">, r: ResourceDef): string[] {
+export function writeToolsFor(plan: Pick<WritePlan, "kind" | "action" | "tool">, r: ResourceDef): string[] {
   const own = (r.tools ?? []).filter((t) => t.startsWith("write."));
   const doc = r.kind === "document";
   switch (plan.kind) {
@@ -143,6 +171,9 @@ export function writeToolsFor(plan: Pick<WritePlan, "kind" | "action">, r: Resou
       return plan.action === "restore"
         ? ["write.entity.mark_for_deletion"]
         : ["write.document.post_document"];
+    case "tool":
+      // Сценарий — ровно его инструмент: ODATA_HTTP_WRITE_TOOLS должен содержать именно его.
+      return plan.tool ? [plan.tool.name] : [...own];
   }
 }
 
@@ -171,6 +202,7 @@ const VERB: Record<WriteKind, string> = {
   patch: "Изменить",
   delete: "Пометить на удаление",
   action: "Действие",
+  tool: "Сценарий",
 };
 
 const entityPath = (plan: WritePlan) => `${plan.entitySet}(guid'${plan.id}')?$format=json`;
@@ -187,6 +219,8 @@ async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Recor
       );
     case "delete":
       return [{ field: "DeletionMark", from: false, to: true }];
+    case "tool":
+      return plan.steps.map((s) => ({ op: s.op, path: s.path, text: `Создать: ${s.title}` }));
     case "action":
       return plan.action === "restore"
         ? [{ field: "DeletionMark", from: true, to: false }]
@@ -212,16 +246,30 @@ async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Recor
 }
 
 /** Предпросмотр записи: план ядра → операция в статусе preview (202) или ответ «уже сделано» (200). */
-export async function previewWrite(ctx: OperationsContext, req: WriteRequest): Promise<OpResponse> {
-  const store = storeOf(ctx);
-  const connKey = connKeyOf(ctx.conn);
-  if (req.idempotencyKey !== undefined && !IDEMPOTENCY_KEY.test(req.idempotencyKey))
+function checkIdempotencyKey(key: string | undefined): void {
+  if (key !== undefined && !IDEMPOTENCY_KEY.test(key))
     throw new ProblemError({
       code: "malformed_request",
       what: "Idempotency-Key — от 1 до 200 печатных символов ASCII без пробелов.",
       param: "Idempotency-Key",
       status: 400,
     });
+}
+
+async function requireKazakhstan(conn: Connection): Promise<void> {
+  if (!(await isKazakhstan(conn)))
+    throw new ProblemError({
+      code: "unsupported_profile",
+      what: "По метаданным не удалось подтвердить 1С:Бухгалтерию для Казахстана — запись через API не выполняется.",
+      hint: "Проверьте подключение и публикацию: GET /v1/system/capabilities.",
+      status: 422,
+    });
+}
+
+export async function previewWrite(ctx: OperationsContext, req: WriteRequest): Promise<OpResponse> {
+  const store = storeOf(ctx);
+  const connKey = connKeyOf(ctx.conn);
+  checkIdempotencyKey(req.idempotencyKey);
   const fingerprint = fingerprintWriteInput(`rest:${req.kind}`, {
     connKey,
     resource: req.resource,
@@ -238,13 +286,7 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
     ? await store.byKey(connKey, idemKeyHash)
     : await store.recentPreview(connKey, fingerprint);
   if (previous) return replayPreview(previous, fingerprint, store);
-  if (!(await isKazakhstan(ctx.conn)))
-    throw new ProblemError({
-      code: "unsupported_profile",
-      what: "По метаданным не удалось подтвердить 1С:Бухгалтерию для Казахстана — запись через API не выполняется.",
-      hint: "Проверьте подключение и публикацию: GET /v1/system/capabilities.",
-      status: 422,
-    });
+  await requireKazakhstan(ctx.conn);
   const core: CoreContext = { conn: ctx.conn, organizationHeader: ctx.organizationHeader };
   const plan = await prepare(core, req);
   if (req.warnings?.length) plan.warnings = [...req.warnings, ...plan.warnings];
@@ -379,6 +421,157 @@ function replayPreview(previous: Operation, fingerprint: string, store: Operatio
   };
 }
 
+function writeCaller(ctx: OperationsContext): ToolCaller {
+  if (!ctx.callWriteTool)
+    throw new ProblemError({
+      code: "internal_error",
+      what: "Вызов инструментов сценариев недоступен в этом канале.",
+      status: 500,
+    });
+  return ctx.callWriteTool;
+}
+
+/**
+ * Предпросмотр сценария (PLAN2 PR 3): тело → аргументы MCP-инструмента → его предпросмотр (confirm=false, в 1С ничего
+ * не пишется) → операция вида tool в статусе preview (202). Инструменту не хватает данных (варианты, вопросы) —
+ * 200 needs_input без операции (DECISIONS2 #5). Тот же запрос (Idempotency-Key или отпечаток за 10 минут) — прежняя
+ * операция, инструмент повторно не вызывается.
+ */
+export async function previewTool(ctx: OperationsContext, req: ToolRequest): Promise<OpResponse> {
+  const def = workflowOf(req.resource);
+  const r = getResource(req.resource)!;
+  if (!def)
+    throw new ProblemError({
+      code: "not_implemented",
+      what: `POST ${resourcePath(r)}: сценарий через REST /v1 пока не выполняется.`,
+      hint: "Сейчас — MCP-инструментом write.* с предпросмотром и согласием пользователя.",
+      useTool: r.tools?.find((t) => t.startsWith("write.")) ?? "write.operation.status",
+      status: 501,
+    });
+  const store = storeOf(ctx);
+  const connKey = connKeyOf(ctx.conn);
+  checkIdempotencyKey(req.idempotencyKey);
+  const args = workflowArgs(def, req.body);
+  const fingerprint = fingerprintWriteInput("rest:tool", {
+    connKey,
+    resource: def.resource,
+    body: args,
+    organization: ctx.organizationHeader ?? null,
+  });
+  const idemKeyHash = req.idempotencyKey ? idempotencyKeyHash(connKey, req.idempotencyKey) : undefined;
+  const previous = idemKeyHash
+    ? await store.byKey(connKey, idemKeyHash)
+    : await store.recentPreview(connKey, fingerprint);
+  if (previous) return replayPreview(previous, fingerprint, store);
+  await requireKazakhstan(ctx.conn);
+  const call = writeCaller(ctx);
+  // Организация (DECISIONS #7): поле тела → X-Organization → единственная в базе; несколько — 422 с перечнем.
+  let organization: Record<string, unknown> | undefined;
+  if (def.organizationArg) {
+    const given = args[def.organizationArg];
+    const org = await requestOrganization(ctx.conn, {
+      explicit: typeof given === "string" ? given : undefined,
+      header: ctx.organizationHeader,
+      required: true,
+    });
+    if (org.organization) {
+      args[def.organizationArg] = org.organization.ref;
+      organization = { id: org.organization.ref, name: org.organization.name, source: org.source };
+    }
+  }
+  const result = await call(def.tool, args);
+  if (result.isError) throw toolProblem(result);
+  const sc = (result.structuredContent ?? {}) as Record<string, unknown>;
+  const asked = needsInput(def, sc);
+  if (asked)
+    return {
+      status: 200,
+      headers: { "Content-Type": JSON_TYPE },
+      body: { ...asked, warnings: req.warnings ?? [], traceId: ctx.traceId },
+    };
+  const toolOperationId = typeof sc.operationId === "string" ? sc.operationId : "";
+  if (!toolOperationId)
+    throw new ProblemError({
+      code: "internal_error",
+      what: `${def.tool} не вернул operationId предпросмотра — подтверждать нечего.`,
+      status: 502,
+    });
+  const c = toolCard(def, sc, await plannedSteps(ctx.conn, toolOperationId));
+  const tools = [def.tool];
+  const block = writeBlock(ctx, tools);
+  const plan: WritePlan = {
+    kind: "tool",
+    resource: def.resource,
+    path: resourcePath(r),
+    entitySet: "",
+    steps: c.steps,
+    writable: !block,
+    warnings: [...(req.warnings ?? []), ...c.warnings],
+    notes: c.notes,
+    tool: { name: def.tool, args, operationId: toolOperationId, steps: c.planned },
+  };
+  const target = getResource(def.target)!;
+  const now = store.now();
+  const id = `op_${randomUUID()}`;
+  const op: Operation = {
+    id,
+    connKey,
+    database: ctx.conn.cfg.name,
+    channel: ctx.channel,
+    status: "preview",
+    createdAt: now,
+    updatedAt: now,
+    expiresAt: now + store.opts.previewTtlMs,
+    method: req.method,
+    path: req.path,
+    fingerprint,
+    ...(idemKeyHash ? { idemKeyHash } : {}),
+    plan,
+    ...(c.plannedId ? { plannedId: c.plannedId } : {}),
+    tools,
+    attempts: 0,
+    preview: {
+      method: req.method,
+      path: req.path,
+      resource: def.resource,
+      kind: "tool",
+      ...(c.plannedId ? { plannedId: c.plannedId, location: `${resourcePath(target)}/${c.plannedId}` } : {}),
+      card: {
+        title: c.title,
+        steps: c.steps.map((s, i) => ({ n: i + 1, ...s })),
+        ...(organization ? { organization } : {}),
+        ...c.card,
+        notes: plan.notes,
+        warnings: plan.warnings,
+      },
+      changes: await changesOf(ctx.conn, plan),
+      writable: !block,
+      ...(block ? { writeBlocked: block } : {}),
+      equivalentTools: tools,
+    },
+  };
+  const stored = await store.add(op);
+  if (stored.id !== op.id) return replayPreview(stored, fingerprint, store);
+  logger.info(
+    {
+      operationId: id,
+      resource: def.resource,
+      kind: "tool",
+      tool: def.tool,
+      status: op.status,
+      base: op.database,
+      channel: ctx.channel,
+      traceId: ctx.traceId,
+    },
+    "rest operation",
+  );
+  return {
+    status: 202,
+    headers: { "Content-Type": JSON_TYPE, Location: `/v1/operations/${id}` },
+    body: view(op, store),
+  };
+}
+
 function prepare(core: CoreContext, req: WriteRequest): Promise<WritePlan> {
   if (req.lines)
     return prepareLines(core, req.resource, req.id!, req.lines, req.body, {
@@ -399,6 +592,12 @@ function prepare(core: CoreContext, req: WriteRequest): Promise<WritePlan> {
       return prepareDelete(core, req.resource, req.id!, { ifMatch: req.ifMatch });
     case "action":
       return prepareAction(core, req.resource, req.id!, req.action!, { ifMatch: req.ifMatch });
+    case "tool":
+      throw new ProblemError({
+        code: "internal_error",
+        what: "Сценарий готовится previewTool.",
+        status: 500,
+      });
   }
 }
 
@@ -762,39 +961,138 @@ function postNotApplied(plan: WritePlan, e: unknown): ProblemError | undefined {
 function unknownOutcome(e: unknown): boolean {
   if (e instanceof UncertainWrite) return true;
   if (e instanceof WriteReview) return e.report.outcome !== "applied_with_conflict";
-  if (e instanceof ProblemError) return e.problem.code === "operation_conflict";
+  if (e instanceof ProblemError)
+    return e.problem.code === "operation_conflict" || e.problem.code === "outcome_unknown";
   return e instanceof ODataError && (e.kind === "unavailable" || isLostWriteResponse(e));
+}
+
+/**
+ * Confirm сценария: тот же инструмент с теми же аргументами, confirm=true и его operationId — сверку карточки и payload,
+ * групповую запись и квитанцию делает журнал инструмента. Повтор после неизвестного исхода (retry) — сначала
+ * write.operation.status: всё создано — инструмент отдаст квитанцию из журнала без записи; ничего не ушло (prepared) —
+ * обычный confirm; иначе — снова «исход неизвестен», без вызова записи.
+ */
+async function runTool(
+  call: ToolCaller,
+  def: WorkflowDef,
+  plan: NonNullable<WritePlan["tool"]>,
+  retry: boolean,
+): Promise<ToolOutcome> {
+  if (retry) {
+    const status = await call("write.operation.status", { operationId: plan.operationId });
+    const sc = (status.structuredContent ?? {}) as Record<string, unknown>;
+    const state = String(sc.status ?? "");
+    const steps = Array.isArray(sc.operationSteps)
+      ? (sc.operationSteps as Array<Record<string, unknown>>).map((s) => ({
+          name: s.name,
+          state: s.state,
+          ...(s.savedRef ? { ref: s.savedRef } : {}),
+        }))
+      : undefined;
+    if (status.isError)
+      return {
+        status: "outcome_unknown",
+        problem: uncertainProblem(
+          `Досверка по журналу ${def.tool} не удалась: ${toolProblem(status).problem.what}`,
+        ),
+      };
+    if (state === "rejected")
+      return {
+        status: "failed",
+        problem: new ProblemError({
+          code: "onec_rejected",
+          what: "1С отклонила запись шага сценария — в 1С ничего не создано.",
+          hint: "Исправьте причину и сделайте новый предпросмотр.",
+          details: { ...(steps ? { operationSteps: steps } : {}) },
+          status: 422,
+        }),
+      };
+    if (!["prepared", "succeeded", "found_reconciled"].includes(state))
+      return {
+        status: "outcome_unknown",
+        problem: uncertainProblem(
+          (typeof sc.problem === "string" && sc.problem) ||
+            `Состояние операции ${def.tool}: ${state || "неизвестно"}.`,
+          { toolStatus: state, ...(steps ? { operationSteps: steps } : {}) },
+        ),
+      };
+  }
+  const result = await call(plan.name, { ...plan.args, confirm: true, operationId: plan.operationId });
+  return toolOutcome(def, plan, result);
+}
+
+async function executeTool(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
+  const def = workflowOf(op.plan.resource);
+  const plan = op.plan.tool;
+  let outcome: ToolOutcome;
+  if (!def || !plan || !ctx.callWriteTool)
+    // До вызова инструмента: в 1С ничего не ушло.
+    outcome = {
+      status: "failed",
+      problem: new ProblemError({
+        code: "internal_error",
+        what: `Сценарий ${op.plan.resource} не исполняется в этом процессе — в 1С ничего не записано.`,
+        status: 500,
+      }),
+    };
+  else
+    try {
+      outcome = await runTool(ctx.callWriteTool, def, plan, retry);
+    } catch (e) {
+      // Вызов оборвался (таймаут, сбой процесса инструмента): запись могла дойти — повтор confirm досверит.
+      outcome = {
+        status: "outcome_unknown",
+        problem:
+          e instanceof ProblemError && unknownOutcome(e)
+            ? e
+            : uncertainProblem(
+                `Вызов ${plan.name} прервался: ${e instanceof Error ? e.message : String(e)}.`,
+              ),
+      };
+    }
+  if (outcome.status === "applied") {
+    op.result = outcome.result;
+    op.problem = undefined;
+    op.status = "applied";
+    if (retry || outcome.reconciled) op.reconciled = true;
+  } else {
+    op.result = undefined;
+    op.problem = problemDetails(outcome.problem, ctx.traceId);
+    op.status = outcome.status;
+  }
 }
 
 async function execute(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
   const core: CoreContext = { conn: ctx.conn, organizationHeader: ctx.organizationHeader };
-  try {
-    const reconciled = retry ? await reconcile(ctx.conn, op) : undefined;
-    if (reconciled) op.reconciled = true;
-    const result = reconciled ?? (await executePlan(core, op.plan));
-    op.result = result;
-    op.problem = undefined;
-    op.status = result.outcome;
-  } catch (e) {
-    if (e instanceof WriteReview && e.report.outcome === "applied_with_conflict") {
-      op.status = "applied_with_conflict";
-      op.result = {
-        outcome: "applied",
-        resource: op.plan.resource,
-        ...(op.plan.id ? { id: op.plan.id } : {}),
-        steps: op.plan.steps.map((s) => ({ op: s.op, status: "done" as const })),
-        instruction:
-          "Запись дошла, но объект за это время менял кто-то ещё (версия сдвинулась больше чем на 1). Откройте объект и проверьте поля" +
-          (e.report.differingFields?.length ? `: ${e.report.differingFields.join(", ")}` : "") +
-          ".",
-      };
+  if (op.plan.kind === "tool") await executeTool(ctx, op, retry);
+  else
+    try {
+      const reconciled = retry ? await reconcile(ctx.conn, op) : undefined;
+      if (reconciled) op.reconciled = true;
+      const result = reconciled ?? (await executePlan(core, op.plan));
+      op.result = result;
       op.problem = undefined;
-    } else {
-      const refused = postNotApplied(op.plan, e);
-      op.problem = problemDetails(refused ?? e, ctx.traceId);
-      op.status = !refused && unknownOutcome(e) ? "outcome_unknown" : "failed";
+      op.status = result.outcome;
+    } catch (e) {
+      if (e instanceof WriteReview && e.report.outcome === "applied_with_conflict") {
+        op.status = "applied_with_conflict";
+        op.result = {
+          outcome: "applied",
+          resource: op.plan.resource,
+          ...(op.plan.id ? { id: op.plan.id } : {}),
+          steps: op.plan.steps.map((s) => ({ op: s.op, status: "done" as const })),
+          instruction:
+            "Запись дошла, но объект за это время менял кто-то ещё (версия сдвинулась больше чем на 1). Откройте объект и проверьте поля" +
+            (e.report.differingFields?.length ? `: ${e.report.differingFields.join(", ")}` : "") +
+            ".",
+        };
+        op.problem = undefined;
+      } else {
+        const refused = postNotApplied(op.plan, e);
+        op.problem = problemDetails(refused ?? e, ctx.traceId);
+        op.status = !refused && unknownOutcome(e) ? "outcome_unknown" : "failed";
+      }
     }
-  }
   logger.info(
     {
       operationId: op.id,
@@ -942,7 +1240,8 @@ function confirmResponse(op: Operation, replayed: boolean): OpResponse {
       },
     };
   const result = op.result ? resultBody(op) : {};
-  const created = op.plan.kind === "create" && op.status === "applied";
+  // Сценарий создаёт документ (и при нужде договор, номенклатуру): 201 и Location документа, как у создания.
+  const created = (op.plan.kind === "create" || op.plan.kind === "tool") && op.status === "applied";
   return {
     status: created ? 201 : 200,
     headers: {

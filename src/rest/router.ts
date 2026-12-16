@@ -22,10 +22,12 @@ import {
   defaultOperationStore,
   getOperation,
   listOperations,
+  previewTool,
   previewWrite,
   type OperationsContext,
   type WriteRequest,
 } from "../core/operations.js";
+import { workflowOf } from "../core/workflows.js";
 import type { OperationStore } from "../core/operation-store.js";
 import { problemDetails } from "../core/problem-details.js";
 import { callToolData, runReport, type ToolCaller } from "../core/reports.js";
@@ -49,10 +51,10 @@ import { buildOpenApi } from "./openapi.js";
  *
  * GET: индекс, группы, схема, resolve, OpenAPI, списки и объекты ресурсов первой волны, подресурсы, отчёты, система,
  * операции. Запись (этап 4): POST коллекции, PUT/PATCH/DELETE объекта, строки …/lines/{table}[/{n}] (волна 2, PR 2)
- * и actions post/unpost/restore — только предпросмотр (202, operationId, src/core/operations.ts); записывает POST
- * /v1/operations/{id}/confirm — только с токеном бэкенда (DECISIONS #3), через шлюз — никогда. Ресурсы «только
- * чтение» — 405 с Allow и подсказкой; записи, которые REST пока не выполняет (сценарии, вложения,
- * действия-инструменты), — 501 с useTool.
+ * и actions post/unpost/restore, сценарии /v1/workflows/* через MCP-инструмент (волна 2, PR 3) — только предпросмотр
+ * (202, operationId, src/core/operations.ts); записывает POST /v1/operations/{id}/confirm — только с токеном бэкенда
+ * (DECISIONS #3), через шлюз — никогда. Ресурсы «только чтение» — 405 с Allow и подсказкой; записи, которые REST пока
+ * не выполняет (ещё не подключённые сценарии, вложения, действия-инструменты), — 501 с useTool.
  */
 
 export interface RestContext {
@@ -62,6 +64,11 @@ export interface RestContext {
   organizationHeader?: string | undefined;
   /** Вызов MCP-инструмента чтения (отчёты, проводки, движения, печать…). */
   callTool?: ToolCaller | undefined;
+  /**
+   * Вызов пишущего MCP-инструмента сценария (src/rest/tool-caller.ts, toolWriteCaller: только REST_TOOL_WRITES). Получают
+   * только сценарии /v1/workflows/* и confirm их операций; маршрутам чтения он не передаётся.
+   */
+  callWriteTool?: ToolCaller | undefined;
   /** Откуда запрос: HTTP (rag-buh) или MCP-шлюз агента (onec.request) — шлюзу confirm запрещён всегда. */
   channel: "http" | "gateway";
   /** Подтверждение записи: задан ли ODATA_REST_CONFIRM_TOKEN и совпал ли он в запросе (только HTTP). */
@@ -167,6 +174,7 @@ const opsCtx = (ctx: RestContext): OperationsContext => ({
   channel: ctx.channel,
   writeTools: ctx.writeTools,
   store: ctx.operations,
+  callWriteTool: ctx.callWriteTool,
   traceId: ctx.traceId,
 });
 
@@ -354,7 +362,7 @@ async function groupRoute(
     case "workflow":
       if (sub.length) throw notFound(`У ${resourcePath(r)} нет подресурсов.`);
       if (method !== "POST") throw notAllowed(["POST"], `${resourcePath(r)} — сценарий записи: только POST.`);
-      throw writeLater(r, "POST");
+      return workflow(ctx, req, r, warnings);
     case "accounting-entries":
       if (sub.length) throw notFound(`У ${resourcePath(r)} нет подресурсов.`);
       if (method !== "GET" && method !== "HEAD") throw methodNotAllowed(r, writeMethod(method));
@@ -420,6 +428,30 @@ function writeLater(r: ResourceDef, method: string, what?: string): ProblemError
           : "write.operation.status"),
     status: 501,
   });
+}
+
+/**
+ * Сценарий (PLAN2 PR 3): тело — аргументы MCP-инструмента (имена — как у инструмента) → его предпросмотр → операция
+ * вида tool (202) или 200 needs_input без операции. Записывает только confirm токеном бэкенда. Ещё не подключённые
+ * сценарии — 501 с useTool.
+ */
+async function workflow(
+  ctx: RestContext,
+  req: RestRequest,
+  r: ResourceDef,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  if (!workflowOf(r.name)) throw writeLater(r, "POST");
+  noParams(req);
+  const res = await previewTool(opsCtx(ctx), {
+    resource: r.name,
+    body: req.body,
+    idempotencyKey: req.headers?.idempotencyKey,
+    method: "POST",
+    path: req.path,
+    warnings,
+  });
+  return withTrace(res, ctx);
 }
 
 const ITEM_PARAMS = ["fields", "expand"] as const;

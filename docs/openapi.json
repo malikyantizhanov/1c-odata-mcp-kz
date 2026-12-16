@@ -39014,6 +39014,212 @@
           }
         }
       }
+    },
+    "/v1/workflows/quick-invoice": {
+      "post": {
+        "operationId": "workflow_quick_invoice",
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Счёт на оплату за один вызов (предпросмотр через write.sales.quick_invoice)",
+        "description": "Тело — аргументы write.sales.quick_invoice (имена — как у инструмента); организация — из X-Organization, если в теле её нет. Не принимаются (422 unknown_field): confirm, operationId, database, outputDir, batchKey — batchKey (пакеты) через REST запрещён. Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input без операции. Записывает только POST /v1/operations/{operationId}/confirm с токеном бэкенда: 201, Location документа, ids шагов, ссылки на печать; данные в 1С изменились после предпросмотра — 412 version_mismatch.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "organization": {
+                    "description": "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).",
+                    "type": "string"
+                  },
+                  "buyer": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "description": "Покупатель: БИН/ИИН (12 цифр), Ref_Key или наименование"
+                  },
+                  "buyerName": {
+                    "description": "Наименование покупателя — для сверки с найденным по БИН",
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "date": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                    "description": "Дата счёта; по умолчанию сегодня (Алматы) (YYYY-MM-DD)"
+                  },
+                  "lines": {
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "description": "Наименование услуги/товара (как в справочнике или новое)",
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "ref": {
+                          "description": "Ref_Key номенклатуры — вместо name",
+                          "type": "string"
+                        },
+                        "quantity": {
+                          "default": 1,
+                          "description": "Количество (по умолчанию 1)",
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "price": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "Цена за единицу, тенге"
+                        },
+                        "kind": {
+                          "default": "service",
+                          "description": "service — услуга (по умолчанию), goods — товар",
+                          "type": "string",
+                          "enum": [
+                            "service",
+                            "goods"
+                          ]
+                        },
+                        "content": {
+                          "description": "Содержание строки услуги (печатается в счёте). По умолчанию — name.",
+                          "type": "string",
+                          "maxLength": 1000
+                        },
+                        "vatRate": {
+                          "description": "Ставка НДС строки. По умолчанию — по статусу организации.",
+                          "type": "string",
+                          "enum": [
+                            "без НДС",
+                            "0%",
+                            "5%",
+                            "10%",
+                            "12%",
+                            "16%"
+                          ]
+                        },
+                        "createNew": {
+                          "default": false,
+                          "description": "true — завести новую номенклатуру, даже если есть похожие (после показа вариантов).",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "price"
+                      ]
+                    },
+                    "description": "Позиции счёта"
+                  },
+                  "paymentCode": {
+                    "description": "КНП — код назначения платежа (напр. 851 — оплата за услуги, 710 — за товары)",
+                    "type": "string",
+                    "pattern": "^\\d{3}$"
+                  },
+                  "contract": {
+                    "description": "Договор: Ref_Key, номер или наименование («Без договора»/«б/н» — договор без номера). Без него — действующий договор «С покупателем»; нет ни одного — будет создан «б/н». Указанный не найден — подставится единственный подходящий (с пометкой в плане), иначе ошибка со списком договоров.",
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "bankAccount": {
+                    "description": "Банковский счёт организации: Ref_Key, номер (IBAN) или название. По умолчанию — основной, если он в валюте счёта, иначе счёт организации в этой валюте.",
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "currency": {
+                    "description": "Валюта счёта: цифровой код (398, 840), буквенный (KZT, USD) или Ref_Key. По умолчанию — валюта взаиморасчётов договора; договора нет — тенге.",
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "rate": {
+                    "description": "Курс взаиморасчётов — тенге за 1 единицу валюты. По умолчанию — из регистра «Курсы валют» на дату счёта (срез последних, с кратностью); для тенге всегда 1.",
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1000000
+                  },
+                  "sumIncludesVat": {
+                    "default": true,
+                    "description": "Цена включает НДС (для плательщика НДС)",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "buyer",
+                  "lines"
+                ],
+                "description": "Аргументы write.sales.quick_invoice (имена — как у инструмента). Не принимаются: confirm, operationId, database, outputDir, batchKey."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Не хватает данных: варианты и вопросы, операции нет",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NeedsInput"
+                }
+              }
+            }
+          },
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -41193,8 +41399,10 @@
               "replace",
               "patch",
               "delete",
-              "action"
-            ]
+              "action",
+              "tool"
+            ],
+            "description": "tool — сценарий через MCP-инструмент (/v1/workflows/*)"
           },
           "id": {
             "type": "string"
@@ -41336,6 +41544,77 @@
           },
           "data": {
             "$ref": "#/components/schemas/Item"
+          }
+        },
+        "additionalProperties": true
+      },
+      "NeedsInput": {
+        "type": "object",
+        "required": [
+          "status",
+          "choices",
+          "questions"
+        ],
+        "description": "Сценарию не хватает данных (DECISIONS2 #5): операции нет, подтверждать нечего. Уточните тело по choices/questions и повторите POST.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "needs_input"
+            ]
+          },
+          "resource": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "howTo": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "possibleDuplicates": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "summary": {
+            "type": "object"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "hint": {
+            "type": "string"
           }
         },
         "additionalProperties": true

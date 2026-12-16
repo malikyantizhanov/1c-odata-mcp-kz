@@ -7,6 +7,7 @@ import {
   type GroupName,
   type ResourceDef,
 } from "../core/registry/index.js";
+import { workflowBodySchema, workflowOf } from "../core/workflows.js";
 
 /**
  * OpenAPI 3.1 из реестра (план §10, DECISIONS #8): контракт /v1 генерируется, а не пишется руками. Файл
@@ -258,6 +259,41 @@ function actionPaths(group: GroupName): Record<string, Json> {
           { $ref: "#/components/parameters/IfMatch" },
         ],
         responses: { "200": resp("AlreadyApplied"), "202": resp("OperationAccepted"), ...WRITE_ERRORS },
+      },
+    },
+  };
+}
+
+/**
+ * Сценарий через MCP-инструмент (PLAN2 PR 3): тело — JSON Schema из входной схемы инструмента (zod → JSON Schema),
+ * ответы — 202 операция или 200 needs_input. Ещё не подключённые сценарии в документе не описываются (501).
+ */
+function workflowPath(r: ResourceDef): Record<string, Json> {
+  const def = workflowOf(r.name);
+  if (!def) return {};
+  return {
+    [resourcePath(r)]: {
+      post: {
+        operationId: opId("workflow", r.name),
+        tags: [r.group],
+        summary: `${r.title} (предпросмотр через ${def.tool})`,
+        description:
+          `Тело — аргументы ${def.tool} (имена — как у инструмента); организация — из X-Organization, если в теле её нет. ` +
+          `Не принимаются (422 unknown_field): ${Object.keys(def.forbidden).join(", ")} — batchKey (пакеты) через REST запрещён. ` +
+          "Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), " +
+          "possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input " +
+          "без операции. Записывает только POST /v1/operations/{operationId}/confirm с токеном бэкенда: 201, Location " +
+          "документа, ids шагов, ссылки на печать; данные в 1С изменились после предпросмотра — 412 version_mismatch.",
+        parameters: WRITE_HEADERS,
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: workflowBodySchema(def) } },
+        },
+        responses: {
+          "200": json(ref("NeedsInput"), "Не хватает данных: варианты и вопросы, операции нет"),
+          "202": resp("OperationAccepted"),
+          ...WRITE_ERRORS,
+        },
       },
     },
   };
@@ -819,7 +855,11 @@ const SCHEMAS: Json = {
       replayed: { type: "boolean" },
       expiresAt: { type: "string", format: "date-time" },
       resource: { type: "string" },
-      kind: { type: "string", enum: ["create", "replace", "patch", "delete", "action"] },
+      kind: {
+        type: "string",
+        enum: ["create", "replace", "patch", "delete", "action", "tool"],
+        description: "tool — сценарий через MCP-инструмент (/v1/workflows/*)",
+      },
       id: { type: "string" },
       lines: {
         type: "object",
@@ -869,6 +909,35 @@ const SCHEMAS: Json = {
       steps: { type: "array", items: { type: "object" } },
       instruction: { type: "string" },
       data: ref("Item"),
+    },
+    additionalProperties: true,
+  },
+  NeedsInput: {
+    type: "object",
+    required: ["status", "choices", "questions"],
+    description:
+      "Сценарию не хватает данных (DECISIONS2 #5): операции нет, подтверждать нечего. Уточните тело по choices/questions и повторите POST.",
+    properties: {
+      status: { type: "string", enum: ["needs_input"] },
+      resource: { type: "string" },
+      path: { type: "string" },
+      choices: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            field: { type: "string" },
+            reason: { type: "string" },
+            options: { type: "array", items: { type: "object" } },
+            howTo: { type: "string" },
+          },
+        },
+      },
+      questions: { type: "array", items: { type: "object" } },
+      possibleDuplicates: { type: "array", items: { type: "object" } },
+      summary: { type: "object" },
+      notes: { type: "array", items: { type: "string" } },
+      hint: { type: "string" },
     },
     additionalProperties: true,
   },
@@ -974,6 +1043,7 @@ export function buildOpenApi(): Json {
     if (r.kind === "report" || r.kind === "system") Object.assign(paths, reportPath(params, r));
     else if (r.kind === "accounting-entries") Object.assign(paths, entriesPath(params, r));
     else if (ENTITY.has(r.kind)) Object.assign(paths, entityPaths(params, r));
+    else if (r.kind === "workflow") Object.assign(paths, workflowPath(r));
   }
   Object.assign(paths, operationPaths());
   return {

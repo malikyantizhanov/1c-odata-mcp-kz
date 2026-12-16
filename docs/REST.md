@@ -644,6 +644,89 @@ document_posted` → `?postedPolicy=repost` → confirm (три шага, сно
 список; дедупликация по номеру строки; потерянный ответ (досверка без второго PATCH; чужая правка — конфликт);
 зарплата; зачёт аванса; перезапуск на журнале на диске. `live-rest.test.ts` — защиты путей строк, образец шапки/строки.
 
+### Волна 2, PR 3 — операция через MCP-инструмент и сценарий `quick-invoice`
+
+Сценарии REST **не переписывают** проверенные MCP-инструменты, а вызывают их. `POST /v1/workflows/quick-invoice` вместо
+`501`: тело — аргументы `write.sales.quick_invoice` (имена — как у инструмента: `buyer`, `lines[]` с `name`/`ref`,
+`quantity`, `price`, `kind`, `content`, `vatRate`, `createNew`; `contract`, `date`, `paymentCode`, `bankAccount`,
+`currency`, `rate`, `sumIncludesVat`, `buyerName`, `organization`). Остальные сценарии (`quick-sale`, `reconciliation`,
+`services-receipt`, `import-receipt`, `kitting-edvs`) — пока `501` с `useTool` (PR 4–5).
+
+| Ответ инструмента на предпросмотр (`confirm=false`, в 1С ничего не пишется) | Ответ REST |
+|---|---|
+| `ready: false`, варианты (`choices`) или вопросы | `200 {status: "needs_input", choices, questions, possibleDuplicates?, summary, notes, hint}` — **без операции** (DECISIONS2 #5) |
+| план готов | `202` операция вида `tool` (`kind: "tool"`), как у остальных записей |
+| ошибка (покупатель не найден и т.п.) | problem+json с кодом инструмента (`422 invalid_input`, `424`, …) |
+
+**Карточка операции:** `card.title` («Счёт на оплату покупателю: создать (без проведения)»), `card.steps` — шаги
+групповой записи инструмента «договор / номенклатура / счёт» (`path` ресурса и `plannedId` — Ref_Key, назначенный
+журналом инструмента в предпросмотре), `card.summary` — сводка инструмента (организация с признаком НДС, покупатель,
+договор — найден / создать / подставлен, валюта и курс, банковский счёт, строки с суммой и НДС, итоги), `card.organization`
+(`{id, name, source: param | header | single}`), `card.possibleDuplicates` (счета того же покупателя на ту же дату и
+сумму; не пуст — предупреждение `possible_duplicate` в `card.warnings`), `card.notes` — всегда «НДС строки рассчитан по
+ставке так же, как в форме 1С — проверьте» (DECISIONS2 #4: `quick_invoice` не менялся) и «Счёт создаётся без
+проведения», плюс пометки инструмента. `plannedId`/`location` операции — будущий счёт
+`/v1/documents/customer-invoices/{plannedId}`; `changes` — «Создать: …» по шагам; `writable`/`writeBlocked`,
+`equivalentTools: ["write.sales.quick_invoice"]`.
+
+**Тело — только аргументы инструмента:** `confirm`, `operationId`, `database`, `outputDir`, **`batchKey`** (DECISIONS2
+#6 — пакеты через REST запрещены) и любое поле вне схемы — `422 unknown_field` (с причиной и `allowedValues`);
+неверное значение — `422 invalid_value` (`field` — путь, `lines.0.price`); параметры запроса — `422 unknown_filter`.
+Инструмент при этом не вызывается. Организация (DECISIONS #7) разрешается коннектором до вызова: поле `organization`
+→ `X-Organization` → единственная организация базы; несколько и ничего не задано — `422 organization_required`
+с `candidates`; в аргументы инструмента уходит её Ref_Key.
+
+**Confirm** (как у всех операций — только `X-Confirm-Token` бэкенда; шлюз `onec.request` — `403`): право — `writeBlock`
+по самому инструменту (`READ_ONLY`, `writable`, в `ODATA_HTTP_WRITE_TOOLS` должен быть `write.sales.quick_invoice`),
+затем вызов инструмента с **теми же** аргументами + `confirm: true` + operationId его предпросмотра. Дальше всё делает
+журнал инструмента: сверка карточки и payload (`withGroupStatus`, `confirmPreview`), групповая запись с назначенными
+Ref_Key, квитанция, повтор без дубля.
+
+| Результат инструмента | Ответ confirm |
+|---|---|
+| создано (`created: true`) | `201`, `Location: /v1/documents/customer-invoices/{id}` (`id` = `plannedId`), `posted: false`, `data`: `invoice` (номер, дата, сумма), `ids` шагов (`[{step, resource, id, location}]` — договор, номенклатура, счёт), `createdObjects`, `possibleDuplicates`, `print: [{form: "invoice", path: …/print/invoice}]` (PDF не встраивается) |
+| «карточка изменилась» (`needsNewCard`: покупатель, договор, номенклатура, банковский счёт, дубли) | операция `failed`, **`412 version_mismatch`** «нужен новый предпросмотр», `writeAttempted: false` — в 1С ничего не ушло |
+| неопределённый исход (`outcome_unknown`, `creation_conflict`, `incomplete`) или вызов оборвался | `200 outcome_unknown` (`problem.code = outcome_unknown`, шаги — имя/состояние/ссылка); повтор confirm сначала `write.operation.status`: всё создано — инструмент отдаёт квитанцию из журнала (без записи, `reconciled: true`), ничего не ушло (`prepared`) — обычный confirm, иначе — снова `outcome_unknown` без вызова записи; `rejected` — `422 onec_rejected` |
+| прочая ошибка | операция `failed`, problem+json с кодом инструмента |
+
+**Пишущий вызывающий** (`toolWriteCaller` в `src/rest/tool-caller.ts`): отдельный MCP-сервер в памяти процесса на
+подключение с `toolFilter` = `REST_TOOL_WRITES` (`src/core/workflows.ts`: инструменты сценариев и
+`write.operation.status`); имя вне списка отклоняется ещё до вызова. Его получают только сценарии и confirm их операций
+(`RestContext.callWriteTool`); маршруты чтения и отчёты — по-прежнему только `read.*` (`connectionToolCaller`). В
+HTTP-режиме — на каждый запрос с подключением; в шлюзе `onec.request` — тоже отдельный (предпросмотр не зависит от
+белого списка командного режима; confirm шлюзу запрещён маршрутизатором). Каждый вызов инструмента — строка журнала
+вызовов (как у `/mcp`), каждая операция — строка `rest operation` с `tool`.
+
+**Журнал (PR 1):** операция `tool` хранит `plan.tool = {name, args, operationId, steps}` — в зашифрованной части файла;
+открыто — только `kind: "tool"`, ресурс и `plannedId` счёта. operationId инструмента и аргументы в ответах REST не
+выдаются (подтвердить запись в обход REST-confirm по ним нельзя). Перезапуск между предпросмотром и confirm: журнал
+инструмента тоже на диске — confirm работает, повтор — `replayed`.
+
+**Описание:** `GET /v1/schema/quick-invoice` — `tool`, `body` (JSON Schema из входной схемы инструмента, `z.toJSONSchema`,
+без полей сервера), `forbiddenFields` (поле → причина), `result` (ресурс, печатные формы). OpenAPI — путь `POST
+/v1/workflows/quick-invoice` с той же схемой тела, ответы `200 NeedsInput`, `202 Operation`, ошибки записи; у
+`Operation.kind` — `tool` (`docs/openapi.json`, 249 путей). Описание `onec.request` упоминает сценарий.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 3»; в `ODATA_HTTP_WRITE_TOOLS` стенда добавлен
+`write.sales.quick_invoice`): покупатель — контрагент ZZ-TEST стенда, строка — новая услуга «ZZ-TEST … PR3 услуга»
+(`createNew`), у инструмента нет комментария — метка в наименовании и содержании строки. `batchKey` — `422` →
+предпросмотр (`202`, `kind: tool`, шаги с `plannedId`, пометка про НДС) → confirm (`201`, `Location` счёта, `ids` шагов)
+→ `GET` счёта (непроведён, 1000) → печать по ссылке (`application/pdf`) → повтор confirm (`replayed`, второго счёта нет)
+→ уборка: счёт, номенклатура и (если создан) договор «б/н» помечаются на удаление. Защиты стенда: тело сценария — «ZZ-TEST» в
+каждой строке; счёт без комментария трогаем, только если «ZZ-TEST» во **всех** строках услуг; договор без «ZZ-TEST» в
+имени — только если его владелец — контрагент ZZ-TEST.
+
+**Тесты:** `rest-workflows.test.ts` (обе реализации хранилища, подставная 1С + настоящий `toolWriteCaller`) — предпросмотр
+→ confirm → `201`, `replayed` без второй записи; payload счёта совпадает с прямым MCP-вызовом `quick_invoice`; договор
+и номенклатура шагами с `plannedId` и `ids`; смена БИН / номера договора между предпросмотром и confirm — `412`, в 1С
+ничего; потерянный ответ инструмента — `outcome_unknown` → повтор (статус → квитанция) без второй записи; обрыв до вызова —
+повтор пишет один раз; `needs_input` без операции; поля `batchKey`/`confirm`/`operationId`/`database`/`outputDir`/лишнее —
+`422`, неверные значения, без тела, параметры; шлюз (предпросмотр — да, confirm — `403`); белый список (writeBlocked и
+`403`, с инструментом — запись); read-only база; `X-Organization`; Idempotency-Key; отмена и истечение; прочие сценарии —
+`501`; перезапуск на журнале на диске; в файле операции нет открытых аргументов. Безопасность: пишущий вызывающий
+отказывает всему вне `REST_TOOL_WRITES` (запись и чтение), отчёт без вызывающего чтения — `500`, пишущий не вызван;
+схема и OpenAPI. `live-rest.test.ts` — защиты сценария (строки, счёт, договор).
+
 ## 6. Отклонения от плана
 
 1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
@@ -811,6 +894,32 @@ document_posted` → `?postedPolicy=repost` → confirm (три шага, сно
 57. **`GET …/lines/{table}/{n}` — `404`**: отдельной строки по номеру в чтении нет (страница строк — `GET
     …/lines/{table}`); путь существует только для `PATCH`/`DELETE`.
 58. **Исправлен `CALCULATED_COLUMN`** (вне плана PR 2): регистр учитывается — «СО» больше не ловит `Сотрудник_Key`.
+59. **`needs_input` — только когда инструмент сам просит уточнений** (`ready: false`, `choices`, `questions`).
+    Отказ инструмента «не найдено» (покупатель по БИН, договор, вне профиля РК) — problem+json с его кодом (`422
+    invalid_input`), а не `needs_input`: вариантов для выбора у него нет.
+60. **Организацию сценария разрешает коннектор до вызова инструмента** (`requestOrganization`, как у записи ядра): поле
+    тела → `X-Organization` → единственная; в аргументы инструмента уходит Ref_Key. В многоорганизационной базе без
+    заголовка — `422 organization_required` с `candidates`, а не текст инструмента.
+61. **Любое поле тела вне входной схемы инструмента — `422 unknown_field`** (план называет только запрещённые поля):
+    MCP SDK лишние ключи молча отбрасывает, а REST по плану §5 тихого пропуска не допускает. Значения проверяются той же
+    схемой (zod) до вызова — `422 invalid_value` с путём поля.
+62. **`creation_conflict` и `incomplete` инструмента — операция `outcome_unknown`** (`problem.code = outcome_unknown`,
+    `toolOutcome`, шаги), а не `applied_with_conflict`/`incomplete` ядра: состояние шагов знает журнал инструмента, и
+    повтор confirm только досверяет его (`write.operation.status`), ничего не отправляя. Отказ 1С по шагу (`rejected`)
+    при досверке — `422 onec_rejected`.
+63. **`payload` у операции `tool` нет** — вместо него `card.summary` (сводка инструмента) и `card.possibleDuplicates`;
+    `changes` — «Создать: …» по шагам. Аргументы и operationId инструмента — только в зашифрованной части журнала, в
+    ответах их нет. Если запись в базу закрыта (read-only / нет `writable`), инструмент группу не готовит — шаги карточки
+    без `plannedId`, у операции нет `plannedId` (confirm всё равно `403`).
+64. **Результат сценария — в `data`** (`invoice`, `ids` шагов, `print`, `createdObjects`, `possibleDuplicates`), как у
+    результата ядра; `id`/`Location` — счёт; `resource` ответа — `quick-invoice`.
+65. **В шлюзе `onec.request` пишущий вызывающий тоже отдельный** (свой MCP-сервер в памяти с `REST_TOOL_WRITES`), а не
+    сервер шлюза: иначе предпросмотр сценария зависел бы от белого списка командного режима; белый список проверяет REST
+    (`writeBlocked`, confirm — `403`). Импорт `tool-caller` в шлюзе ленивый (иначе цикл модулей `mcp/server`).
+66. **Стенд PR 3 — покупатель ZZ-TEST стенда, а не «существующий покупатель Aru»** (DECISIONS2 #11: менять только
+    объекты ZZ-TEST). Счёт без комментария (у инструмента его нет) стенд считает своим, если «ZZ-TEST» во всех строках;
+    договор «Договор б/н», который инструмент создаёт контрагенту без договора, в имени метки не несёт — стенд помечает его
+    на удаление, только если владелец — контрагент ZZ-TEST (план PR 3 требует убрать созданный договор).
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
@@ -885,6 +994,14 @@ document_posted` → `?postedPolicy=repost` → confirm (три шага, сно
    …/lines/{table}`, удаление — `DELETE …/lines/{table}/{n}`; меняя количество, цену, ставку или номенклатуру, бэкенд
    (или агент) присылает `Сумма` и `СуммаНДС` строки, рассчитанные как в форме 1С, — иначе `422 missing_fields`
    (коннектор не считает). Карточка — `changes[].text` («Услуги, строка 2: Количество 2 → 3»).
+   *Сценарии (волна 2, PR 3):* `POST /v1/workflows/quick-invoice` с аргументами `write.sales.quick_invoice` (`buyer`,
+   `lines`, …; без `batchKey`, `confirm`, `operationId`, `database`, `outputDir`). `200 needs_input` — операции нет:
+   показать `choices`/`questions` агенту (пользователю), уточнить тело и повторить POST. `202` — карточка: `card.summary`
+   (покупатель, договор, строки, итоги), `card.steps` (что будет создано), `card.possibleDuplicates` (не пуст — спросить
+   «использовать существующий» или «создать ещё» **до** подтверждения), `card.notes` (НДС строки — по ставке, как в
+   форме 1С). Confirm — как у всех операций: `201` + `Location` счёта, `data.ids`, `data.print[].path` (PDF — `GET` по
+   ссылке); `412 version_mismatch` — данные изменились, новый предпросмотр; `outcome_unknown` — повторить confirm. В
+   `ODATA_HTTP_WRITE_TOOLS` нужен `write.sales.quick_invoice`.
 7. *Отмена:* `POST /v1/operations/{id}/cancel` (пользователь отказался) — операция `cancelled`, confirm по ней — `409`.
 8. *Хранение (волна 2, PR 1):* операции — в журнале на томе коннектора (`/data/rest-operations`): предпросмотр 30 мин,
    результат 7 дней, неопределённый исход — год; перезапуск коннектора их не стирает (confirm прежнего предпросмотра
@@ -911,16 +1028,18 @@ document_posted` → `?postedPolicy=repost` → confirm (три шага, сно
   `balance` / `turnover` / `slice-last`; живая проверка на Aru Market (`published` всех ресурсов В1, `424` для
   неопубликованных) и теневой режим rag-buh на боевых базах (`writable:false`) — вне репозитория, нужен доступ к 1С;
   замер p95 REST против MCP.
-- Этап 4 (хвост): сценарии `/v1/workflows/*` (quick-invoice, quick-sale, reconciliation, services-receipt,
-  import-receipt, kitting-edvs) как операции; действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`,
+- Этап 4 (хвост): сценарии `/v1/workflows/*` quick-sale, reconciliation, services-receipt, import-receipt,
+  kitting-edvs (quick-invoice — волна 2, PR 3; механизм тот же); действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`,
   `link-invoice`, `set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`); прикрепление файлов
   `POST …/attachments`; запись проводок `PUT
-  /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам); `X-Batch-Key` (пакеты
-  quick_invoice/quick_sale); `409 preview_stale` при смене источника/договора; общий журнал операций для нескольких
+  /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам). Не делаются:
+  `X-Batch-Key`/`batchKey` (DECISIONS2 #6 — в REST `422`), `409 preview_stale` (смена данных сценария —
+  `412 version_mismatch`); общий журнал операций для нескольких
   экземпляров коннектора за пределами одного тома (Redis/БД — вне объёма: в проде один контейнер; на одном томе —
   файловые замки, волна 2 PR 1); таблица токенов со scope / `X-Consent-Token` (план §8, риск R5).
-- Волна 2 (PLAN2, DECISIONS2): PR 1 (журнал на диске) и PR 2 (построчная правка `/lines`) сделаны; PR 3 — операция
-  через MCP-инструмент и `quick-invoice`; PR 4 — `quick-sale`, `reconciliation`, `services-receipt`; PR 5 — `import-receipt`
+- Волна 2 (PLAN2, DECISIONS2): PR 1 (журнал на диске), PR 2 (построчная правка `/lines`) и PR 3 (операция через
+  MCP-инструмент, сценарий `quick-invoice`) сделаны; PR 4 — `quick-sale`, `reconciliation`, `services-receipt` (описание в
+  `WORKFLOWS`, `src/core/workflows.ts`, и инструмент в `REST_TOOL_WRITES`); PR 5 — `import-receipt`
   (+ `copy-import-item`) и `kitting-edvs`; PR 6–8 — ресурсы второй волны (чтение уровня A, запись уровня A, остальное —
   чтение); PR 9 — вложения `POST …/attachments`. PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
   `npm run test:live:rest` на Aru Market после всех этапов — оркестратор (нужен доступ к 1С); неопубликованные на Aru
@@ -942,7 +1061,7 @@ document_posted` → `?postedPolicy=repost` → confirm (три шага, сно
 |---|---|---|---|
 | <a id="malformed_request"></a>`malformed_request` | 400 | Запрос не разобран: путь вне `/v1`, тело не JSON или не объект, неверная кодировка, заголовок `X-OneC-Connection`, тело у DELETE/действия/confirm, `Idempotency-Key` не ASCII | Исправить запрос по `detail` |
 | <a id="unknown_filter"></a>`unknown_filter` | 422 | Неизвестный или неприменимый к ресурсу параметр (тихого пропуска нет) | Параметры — `allowedValues`, `GET /v1/schema/{r}` |
-| <a id="unknown_field"></a>`unknown_field` | 422 | Неизвестное поле в теле записи или в `fields` | Ближайшее имя — `suggestion`; поля — `GET /v1/schema/{r}` |
+| <a id="unknown_field"></a>`unknown_field` | 422 | Неизвестное поле в теле записи или в `fields`; в теле сценария — поле вне схемы инструмента или поле сервера (`confirm`, `operationId`, `database`, `outputDir`, `batchKey`) | Ближайшее имя — `suggestion`; поля — `GET /v1/schema/{r}` |
 | <a id="unknown_sort"></a>`unknown_sort` | 422 | Сортировка не из белого списка | `allowedValues` |
 | <a id="invalid_value"></a>`invalid_value` | 422 | Значение не того типа или вне диапазона (дата, число, GUID, `limit`, `status`) | Исправить значение `field` |
 | <a id="conflicting_params"></a>`conflicting_params` | 422 | Синоним и канонический параметр с разными значениями | Оставить один |
@@ -953,7 +1072,7 @@ document_posted` → `?postedPolicy=repost` → confirm (три шага, сно
 | <a id="document_posted"></a>`document_posted` | 409 | Правка или пометка проведённого документа | `?postedPolicy=repost` (одна операция, три шага) или шаги `restSteps` |
 | <a id="deletion_marked"></a>`deletion_marked` | 409 | Объект помечен на удаление — проводить/править нельзя | Снять пометку: `actions/restore` |
 | <a id="folder_not_empty"></a>`folder_not_empty` | 409 | Пометка папки с живыми элементами | Сначала элементы |
-| <a id="version_mismatch"></a>`version_mismatch` | 412 | Объект изменился после предпросмотра (`If-Match`/`basisVersion`) | Новый `GET` и новый предпросмотр |
+| <a id="version_mismatch"></a>`version_mismatch` | 412 | Объект изменился после предпросмотра (`If-Match`/`basisVersion`); у сценария — данные в 1С (покупатель, договор, номенклатура, дубли) изменились после предпросмотра, в 1С ничего не записано (`writeAttempted: false`) | Новый `GET` и новый предпросмотр |
 | <a id="precondition_required"></a>`precondition_required` | 428 | `PUT` без `If-Match` | Передать ETag из `GET /{id}` |
 | <a id="missing_fields"></a>`missing_fields` | 422 | Не хватает обязательных полей (`missing`) | Дополнить тело |
 | <a id="read_only_field"></a>`read_only_field` | 422 | Поле только для чтения (`posted`, `deleted`, `id`, `version`) | Проведение — `actions/post`, пометка — `DELETE` |

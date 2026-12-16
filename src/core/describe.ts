@@ -16,6 +16,7 @@ import {
   type ResourceDef,
 } from "./registry/index.js";
 import { requireResource } from "./engine.js";
+import { workflowBodySchema, workflowOf } from "./workflows.js";
 
 /**
  * Самоописание API из реестра (план §10): индекс групп `GET /v1`, ресурсы группы `GET /v1/{group}` (с published для
@@ -126,6 +127,22 @@ export function resolveName(name: string) {
   });
 }
 
+/** Сценарий (PLAN2 PR 3): тело — аргументы MCP-инструмента (JSON Schema из его входной схемы), запрещённые поля. */
+function workflowSchema(r: ResourceDef): Record<string, unknown> {
+  const def = r.kind === "workflow" ? workflowOf(r.name) : undefined;
+  if (!def) return {};
+  return {
+    tool: def.tool,
+    body: workflowBodySchema(def),
+    forbiddenFields: Object.fromEntries(Object.entries(def.forbidden)),
+    result: {
+      resource: def.target,
+      printForms: def.printForms,
+      note: "Предпросмотр — 202 и operationId (в 1С ничего не записано); не хватает данных — 200 needs_input без операции. Записывает только POST /v1/operations/{id}/confirm с токеном бэкенда.",
+    },
+  };
+}
+
 interface SchemaField {
   name: string;
   onecName: string;
@@ -225,6 +242,7 @@ export async function describeResource(name: string, conn?: Connection) {
     ...(r.createPreviewOnly
       ? { createNote: `Создание — только предпросмотр (DECISIONS #11); вместо — ${r.useInstead}.` }
       : {}),
+    ...workflowSchema(r),
     ...(warnings.length ? { warnings } : {}),
   };
 }

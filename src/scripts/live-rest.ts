@@ -7,9 +7,10 @@
  *   npm run test:live:rest -- --db <имя базы> --yes [--organization <id|БИН>] [--counterparty <id>] [--keep]
  * База берётся из обычной конфигурации (ODATA_CONFIG / ~/.1c-odata/databases.* / ODATA_*). Защиты зашиты в код:
  *  - адрес базы обязан содержать /a/ea20/267624 (Aru Market) — иначе выход без единого запроса;
- *  - создаются только объекты с «ZZ-TEST» в комментарии или наименовании;
+ *  - создаются только объекты с «ZZ-TEST» в комментарии или наименовании (сценарий — в каждой строке);
  *  - перед любой правкой, проведением, отменой проведения или пометкой объект перечитывается: нет «ZZ-TEST» или номер
- *    оканчивается на 16 (документ № 16) — отказ;
+ *    оканчивается на 16 (документ № 16) — отказ; счёт сценария PR 3 (без комментария) — «ZZ-TEST» во всех строках,
+ *    договор «б/н», созданный сценарием, — только у контрагента ZZ-TEST;
  *  - в конце всё созданное непроводится и помечается на удаление (физически не удаляется);
  *  - документы с номером 16 читаются до и после прогона: версия (ETag) должна совпасть;
  *  - журнал записи MCP и журнал операций REST — во временном каталоге (рабочие не трогаются).
@@ -46,12 +47,36 @@ export function guardBase(baseUrl: string): string | undefined {
     : `стенд пишет только в тестовую базу Aru Market (${ARU_PATH}); у этой базы другой адрес — выход`;
 }
 
-/** Тело создания: «ZZ-TEST» в комментарии или наименовании обязателен. */
+const marked = (v: unknown) => typeof v === "string" && v.includes(ZZ);
+
+/**
+ * Тело создания: «ZZ-TEST» в комментарии или наименовании обязателен. У сценария (/v1/workflows/*: комментария у
+ * инструмента нет) — «ZZ-TEST» в наименовании или содержании каждой строки.
+ */
 export function guardCreateBody(body: Json): string | undefined {
   const marks = [body.comment, body.name, body.Комментарий, body.Description];
-  return marks.some((v) => typeof v === "string" && v.includes(ZZ))
+  if (marks.some(marked)) return undefined;
+  const lines = Array.isArray(body.lines) ? (body.lines as Json[]) : [];
+  if (lines.length && lines.every((l) => marked(l?.name) || marked(l?.content))) return undefined;
+  return `создаём только объекты с «${ZZ}» в комментарии или наименовании (у сценария — в каждой строке)`;
+}
+
+/** Строки документа (GET …/lines/{table} → data): все с «ZZ-TEST» в содержании — документ создан стендом. */
+export function guardRows(rows: Json[] | undefined): string | undefined {
+  return rows?.length && rows.every((r) => marked(r.Содержание))
     ? undefined
-    : `создаём только объекты с «${ZZ}» в комментарии или наименовании`;
+    : `в строках документа нет «${ZZ}» — не трогаем`;
+}
+
+/**
+ * Владелец договора (у contracts — поле counterparty, у прочих справочников — owner; ссылка {id} или GUID): договор,
+ * созданный сценарием у контрагента ZZ-TEST.
+ */
+export function ownerIdOf(data: Json | undefined): string | undefined {
+  const owner = data?.counterparty ?? data?.owner;
+  if (typeof owner === "string" && owner) return owner;
+  const id = (owner as Json | null | undefined)?.id;
+  return typeof id === "string" && id ? id : undefined;
 }
 
 /** Номер документа № 16 (в т.ч. с префиксом и нулями: «0000-000016») — не трогаем никогда. */
@@ -388,6 +413,84 @@ export const SCENARIOS: Scenario[] = [
       );
     },
   },
+  {
+    pr: "PR 3",
+    name: "сценарий quick-invoice через MCP-инструмент: предпросмотр → confirm → GET и печать, повтор без дубля",
+    async run(t, { counterparty }) {
+      // Покупатель — контрагент ZZ-TEST стенда; услуга — новая номенклатура «ZZ-TEST …» (DECISIONS2 #11). Комментария у
+      // инструмента нет: метка — в наименовании и содержании строки (по ней же стенд защищает счёт при уборке).
+      const path = "/v1/workflows/quick-invoice";
+      const service = `${t.tag} PR3 услуга`;
+      const body: Json = {
+        buyer: counterparty,
+        lines: [
+          { name: service, content: service, quantity: 1, price: 1000, kind: "service", createNew: true },
+        ],
+      };
+      const batch = await t.preview("POST", path, { ...body, batchKey: "zz-test" });
+      t.check(
+        "batchKey в теле → 422 unknown_field (DECISIONS2 #6)",
+        batch.status === 422 && batch.body.code === "unknown_field" && batch.body.field === "batchKey",
+        `${batch.status} ${String(batch.body.code ?? "")}`,
+      );
+      const p = await t.preview("POST", path, body);
+      const op = String(p.body.operationId ?? "");
+      t.check(
+        "POST /v1/workflows/quick-invoice → 202, операция вида tool",
+        p.status === 202 && p.body.kind === "tool" && !!op,
+        `${p.status} ${String(p.body.kind ?? p.body.code ?? "")} ${String(p.body.detail ?? "")}`,
+      );
+      if (p.status !== 202) return;
+      const card = (p.body.card ?? {}) as Json;
+      const steps = (card.steps as Json[] | undefined) ?? [];
+      t.check(
+        "карточка: шаги с plannedId (номенклатура, счёт), пометка про НДС строки",
+        steps.length >= 2 &&
+          steps.every((s) => typeof s.plannedId === "string") &&
+          ((card.notes as string[] | undefined) ?? []).some((n) => n.includes("НДС строки рассчитан")),
+        steps.map((s) => String(s.title)).join("; "),
+      );
+      const done = await t.confirm(op);
+      const id = String(done.body.id ?? "");
+      const ids = (((done.body.data as Json | undefined)?.ids as Json[] | undefined) ?? []).filter(
+        (x) => typeof x.location === "string",
+      );
+      // Сначала документ (уборка отменяет проведение и помечает документы раньше справочников).
+      for (const x of ids) t.track(String(x.location));
+      t.check(
+        "confirm → 201, Location счёта, ids шагов",
+        done.status === 201 &&
+          done.headers.get("location") === `/v1/documents/customer-invoices/${id}` &&
+          id === p.body.plannedId &&
+          ids.length === steps.length,
+        `${done.status} ${String(done.body.outcome ?? done.body.code ?? "")} ids=${ids.length}`,
+      );
+      if (done.status !== 201) return;
+      const inv = await t.rest("GET", `/v1/documents/customer-invoices/${id}`);
+      const data = (inv.body.data ?? {}) as Json;
+      t.check(
+        "GET счёта: непроведён, сумма 1000",
+        inv.status === 200 && data.posted === false && Number(data.amount) === 1000,
+        `${inv.status} posted=${String(data.posted)} amount=${String(data.amount)}`,
+      );
+      const pdf = await t.rest("GET", `/v1/documents/customer-invoices/${id}/print/invoice`);
+      t.check(
+        "печать счёта (ссылка из результата) → PDF",
+        pdf.status === 200 && (pdf.headers.get("content-type") ?? "").includes("application/pdf"),
+        `${pdf.status} ${pdf.headers.get("content-type") ?? ""}`,
+      );
+      const replay = await t.confirm(op);
+      const same = await t.rest("GET", "/v1/documents/customer-invoices", {
+        query: { counterparty, deleted: "include", posted: "any", limit: "50" },
+      });
+      const found = ((same.body.data as Json[] | undefined) ?? []).filter((d) => d.id === id);
+      t.check(
+        "повторный confirm → replayed, второго счёта нет",
+        replay.body.replayed === true && replay.body.id === id && found.length === 1,
+        `replayed=${String(replay.body.replayed)}, найдено ${found.length}`,
+      );
+    },
+  },
 ];
 
 async function main(): Promise<number> {
@@ -440,6 +543,7 @@ async function main(): Promise<number> {
         "write.document.post_document",
         "write.entity.mark_for_deletion",
         "write.counterparty.create_counterparty",
+        "write.sales.quick_invoice",
       ].join(","),
     },
     port,
@@ -484,12 +588,27 @@ async function main(): Promise<number> {
     return { status: res.status, headers: res.headers, body };
   };
 
-  /** Перечитать объект и проверить защиты перед правкой/действием/пометкой. */
+  /**
+   * Перечитать объект и проверить защиты перед правкой/действием/пометкой. Объекты сценария PR 3 без комментария:
+   * счёт на оплату — «ZZ-TEST» во всех строках услуг; договор «б/н» — его владелец, контрагент ZZ-TEST.
+   */
   const guardPath = async (path: string): Promise<string | undefined> => {
     const target = guardedObjectPath(path);
     const got = await rest("GET", target);
     if (got.status !== 200) return `объект ${target} не прочитан (${got.status})`;
-    return guardObject(got.body.data as Json | undefined);
+    const data = got.body.data as Json | undefined;
+    const refusal = guardObject(data);
+    if (!refusal || isDocument16(data?.number)) return refusal;
+    if (target.startsWith("/v1/documents/customer-invoices/")) {
+      const rows = await rest("GET", `${target}/lines/Услуги`, { query: { limit: "100" } });
+      return rows.status === 200 ? guardRows(rows.body.data as Json[] | undefined) : refusal;
+    }
+    const owner = target.startsWith("/v1/catalogs/contracts/") ? ownerIdOf(data) : undefined;
+    if (owner) {
+      const cp = await rest("GET", `/v1/catalogs/counterparties/${owner}`);
+      return cp.status === 200 && !guardObject(cp.body.data as Json | undefined) ? undefined : refusal;
+    }
+    return refusal;
   };
 
   const stand: Stand = {

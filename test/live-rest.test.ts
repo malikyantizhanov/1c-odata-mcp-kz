@@ -248,12 +248,15 @@ describe("стенд live-rest: защиты", () => {
   });
 });
 
+// Дочерний процесс берёт собранный логгер: Node 20 не импортирует .ts (в CI build идёт до test).
+const distLogger = join(import.meta.dirname, "..", "dist", "logger.js");
+
 /** Процесс без TTY (stdin=ignore, как у стенда): строка лога «rest operations restored» — в stderr или в файл. */
 function logInChild(
   env: NodeJS.ProcessEnv,
 ): Promise<{ stderr: string; file: string | undefined; code: number | null }> {
   const tmp = mkdtempSync(join(tmpdir(), "live-rest-log-"));
-  const logger = pathToFileURL(join(import.meta.dirname, "..", "src", "logger.ts")).href;
+  const logger = pathToFileURL(distLogger).href;
   const code = `const { logger } = await import(${JSON.stringify(logger)}); logger.info({ loaded: 1, recovered: 0 }, "rest operations restored");`;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
@@ -275,21 +278,28 @@ function logInChild(
 describe("стенд live-rest: исправления по живому прогону на Aru (16.12.2026)", () => {
   const env = connectorEnv({ root: "/tmp/x", port: 8080, bearer: "b".repeat(48), confirmToken: "c" });
 
-  it("лог старта: коннектор стенда пишет в stderr (MCP_LOG_STDERR=1, как в Docker), не в файл", async () => {
+  it("лог старта: коннектор стенда пишет в stderr (MCP_LOG_STDERR=1, как в Docker), не в файл", () => {
     // Причина провала: stdin процесса — ignore (не TTY), логгер считал, что он под stdio-клиентом, и писал в файл.
     expect(env.MCP_LOG_STDERR).toBe("1");
     expect(logTarget(env, false)).toBe("stderr");
     expect(logTarget({}, false)).toBe("file");
     expect(logTarget({}, true)).toBe("stderr");
     expect(readFileSync(join(import.meta.dirname, "..", "Dockerfile"), "utf8")).toMatch(/MCP_LOG_STDERR=1/);
-    // Настоящий процесс с stdin=ignore: со средой стенда строка видна в трубе, без MCP_LOG_STDERR — только в файле.
-    const fixed = await logInChild(env);
-    expect(fixed.code).toBe(0);
-    expect(restoredFromLogs(fixed.stderr.split("\n"))).toEqual([1]);
-    const before = await logInChild({ ...env, MCP_LOG_STDERR: undefined });
-    expect(before.stderr).not.toContain("rest operations restored");
-    expect(before.file).toContain("rest operations restored");
   });
+
+  it.skipIf(!existsSync(distLogger))(
+    "лог старта: настоящий процесс без TTY — со средой стенда в stderr, без MCP_LOG_STDERR в файл (нужен dist/logger.js: npm run build)",
+    async () => {
+      // Настоящий процесс с stdin=ignore: со средой стенда строка видна в трубе, без MCP_LOG_STDERR — только в файле.
+      const fixed = await logInChild(env);
+      expect(fixed.code, fixed.stderr).toBe(0);
+      expect(restoredFromLogs(fixed.stderr.split("\n"))).toEqual([1]);
+      const before = await logInChild({ ...env, MCP_LOG_STDERR: undefined });
+      expect(before.code, before.stderr).toBe(0);
+      expect(before.stderr).not.toContain("rest operations restored");
+      expect(before.file).toContain("rest operations restored");
+    },
+  );
 
   it("лог старта: loaded по каждому запуску; не JSON и чужие строки не считаются", () => {
     const logs = [

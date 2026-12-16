@@ -1712,7 +1712,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Создаёт новую позицию номенклатуры (товар/услуга). ПО УМОЛЧАНИЮ предпросмотр (dry-run): " +
         "покажите пользователю payload и только после согласия повторите с confirm=true. " +
         "Можно указать артикул, папку (folder — имя группы или Ref_Key) и пометить услугой (isService). " +
-        "Запись идёт в боевую базу.",
+        "Запись идёт в боевую базу. Есть ли похожие и что предложить — read.document.prepare_document (варианты " +
+        "ссылок); после создания вызовите его снова.",
       inputSchema: {
         database: databaseField,
         name: z.string().min(1).describe("Наименование номенклатуры (Description)"),

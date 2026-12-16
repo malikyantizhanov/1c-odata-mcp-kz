@@ -1394,7 +1394,8 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext):
         "и теми же аргументами — создаёт недостающее и счёт БЕЗ проведения, перечитывает его из базы и сразу печатает PDF: " +
         "PDF идёт ресурсом MCP в ответе записи, при записи на диск — путь в pdf.path (в общем режиме printToDisk=false — только " +
         "ресурсом, поля path нет). При изменении possibleDuplicates требуется новый план и новое согласие. Повтор после сбоя с тем же operationId не создаёт дубликатов. Показывайте план пользователю " +
-        "и подтверждайте только с его согласия.",
+        "и подтверждайте только с его согласия. Варианты ссылок (покупатель, договор, услуги) и готовые аргументы — " +
+        "read.document.prepare_document.",
       inputSchema: quickInvoiceInput,
       outputSchema: z
         .object({

@@ -349,7 +349,7 @@ body}`; ошибка — `isError` и `structuredContent.error` (единый ф
 допустимы (как у всех инструментов сервера) — отклонения нет. Инструменты опубликованы и в общем HTTP-режиме (не
 `write.*`), аннотация `readOnlyHint: true`; префлайт профиля KZ для них пропускается (маршрутизатор сам отвечает
 `424`/`404`; вызываемые им инструменты проходят префлайт). Инструментов стало **105** (56 + 45 + 2 `meta.*` +
-2 `onec.*`); README, `package.json`, `manifest.json` и тест `docs-consistency` обновлены, `KZ_WRITE_TOOLS` прежний
+2 `onec.*`; с `read.document.prepare_document` — **106**, 57 чтения); README, `package.json`, `manifest.json` и тест `docs-consistency` обновлены, `KZ_WRITE_TOOLS` прежний
 (45). `npm run manifest` больше не читает файл баз разработчика (HOME — временный каталог).
 
 **Тесты** (фейковая 1С, без сети): `rest-router.test.ts` (самоописание, конверт и итоги, 422/404/405/424/501,

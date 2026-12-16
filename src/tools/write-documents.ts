@@ -569,6 +569,8 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
         'Пример «Услуги»: {"Номенклатура_Key":"<GUID>","Количество":1,"Цена":1000,"Сумма":1000,"СчетЗатратБУ_Key":"7210",' +
         '"СубконтоЗатратБУ1":"<Ref_Key статьи затрат>","СубконтоЗатратБУ2":"<Ref_Key подразделения>"}; статью найдите ' +
         "read.catalog.list_catalog, для поступления услуг удобнее write.purchase.create_services_receipt. " +
+        "Варианты ссылок по названию (контрагент, договор, услуга) — read.document.prepare_document; название в " +
+        "*_Key ищется в справочнике (warnings autocorrected), неоднозначное — ошибка с кандидатами. " +
         "По умолчанию предпросмотр (dry-run); создание — при confirm=true после согласия пользователя.",
       inputSchema: {
         database: databaseField,

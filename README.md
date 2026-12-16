@@ -204,6 +204,7 @@
 
 | Задача | Метод в БК Казахстана |
 |---|---|
+| Варианты из базы перед счётом, актом или поступлением услуг | `read.document.prepare_document`: поля со статусами, вопросы бухгалтеру, «завести недостающее» и готовые аргументы записи (`write_with`) |
 | Продажа товаров или услуг | `write.sales.quick_sale` либо `write.document.create_document` для реализации. Для печати акта или накладной используйте `read.document.print_sale` |
 | Поступление, счёт поставщика, полученный счёт-фактура | `write.purchase.create_services_receipt` для услуг или `write.document.create_document` с видом документа из `read.system.kz_document_guide` |
 | Счёт-фактура на основании реализации | `write.sales.tax_invoice_from_sale` |

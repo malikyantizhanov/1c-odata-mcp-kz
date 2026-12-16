@@ -5,9 +5,12 @@ import { catalogFields } from "../../odata/catalog-fields.js";
 import {
   contractActiveOn,
   contractChoices,
+  contractKindText,
   counterpartyContracts,
-  matchContracts,
+  isNoNumberQuery,
+  matchesContractKind,
   pickDefaultContract,
+  resolveContractText,
 } from "../../odata/contracts.js";
 import { nameScore, normalizeName } from "../../odata/fuzzy.js";
 import { EMPTY_GUID, guidValue, sameRef } from "../../odata/guid.js";
@@ -51,7 +54,10 @@ export interface Hit {
   code?: string;
   number?: string;
   date?: string;
-  kind?: "service" | "goods";
+  /** Номенклатура — service | goods; договор — вид договора (СПокупателем, Прочее…). */
+  kind?: string;
+  /** Основной договор контрагента. */
+  main?: true;
   score: number;
 }
 
@@ -276,10 +282,13 @@ export async function catalogPick(
 }
 
 /**
- * Договор контрагента нужного вида. Без вопроса — только однозначный: guid или текст совпал ровно с одним
- * (после отбора по виду и сроку), не указан и подходящий один или среди нескольких основной договор контрагента.
+ * Договор контрагента нужного вида. Без вопроса — только однозначный: guid или текст по resolveContractText (одно
+ * совпадение среди всех договоров; из нескольких — единственный в сильнейшем ярусе и подходящего вида), не указан и
+ * подходящий один или среди нескольких основной договор контрагента. Единственное совпадение чужого вида — probable.
  * Иначе (под текст несколько, текст не найден при наличии подходящих, несколько без основного) — choose с
- * вариантами: договор выбирает бухгалтер. Нет подходящих — покупателю will_create «Договор б/н», поставщику not_found.
+ * вариантами: договор выбирает бухгалтер. Подходящих нет: покупателю с договорами другого вида — choose из них и
+ * «создать «Договор б/н»» (createOption; ответ «б/н» → will_create, contractArg «б/н» для инструмента записи), без
+ * договоров — will_create; поставщику — not_found (его договоры другого вида — в вариантах).
  */
 export async function contractCandidates(
   conn: Connection,
@@ -292,11 +301,14 @@ export async function contractCandidates(
     mainContract?: string | undefined;
     limit?: number;
   },
-): Promise<FieldPick & { contractSet?: string | undefined }> {
+): Promise<
+  FieldPick & { contractSet?: string | undefined; createOption?: boolean; contractArg?: string | undefined }
+> {
   const available = await conn.available();
   const contractSet = CATALOGS.contracts.find((c) => available.has(c));
   if (!contractSet) return { status: "missing", note: "справочник договоров не опубликован", candidates: [] };
   const items = await counterpartyContracts(conn, opts.counterparty, opts.organization, contractSet);
+  const main = opts.mainContract;
   const toHit = (r: ODataEntity): Hit => ({
     guid: String(guidValue(r.Ref_Key) ?? r.Ref_Key),
     name: str(r["Description"]),
@@ -304,10 +316,12 @@ export async function contractCandidates(
     ...(str(r["ДатаДоговора"]) && !str(r["ДатаДоговора"]).startsWith("0001")
       ? { date: str(r["ДатаДоговора"]).slice(0, 10) }
       : {}),
+    ...(str(r["ВидДоговора"]) ? { kind: str(r["ВидДоговора"]) } : {}),
+    ...(main && sameRef(r.Ref_Key, main) ? { main: true as const } : {}),
     score: 1,
   });
   const limit = opts.limit ?? 7;
-  const ofKind = items.filter((r) => !str(r["ВидДоговора"]) || str(r["ВидДоговора"]) === opts.kind);
+  const ofKind = items.filter((r) => matchesContractKind(r, opts.kind));
   const active = ofKind.filter((r) => contractActiveOn(r, opts.date));
   const suitable = active.length ? active : ofKind;
   const kindText = opts.kind === "СПокупателем" ? "С покупателем" : "С поставщиком";
@@ -333,32 +347,29 @@ export async function contractCandidates(
   });
   const text = opts.text?.trim();
   if (text) {
-    let hits = matchContracts(items, text);
-    // Под текст несколько — отбрасываем неподходящие документу (чужой вид, не действует на дату).
-    if (hits.length > 1 && hits.some((r) => suitable.includes(r)))
-      hits = hits.filter((r) => suitable.includes(r));
-    if (hits.length === 1) {
-      const r = hits[0]!;
-      const wrongKind = str(r["ВидДоговора"]) && str(r["ВидДоговора"]) !== opts.kind;
+    // Текст — среди всех договоров контрагента: вид и срок сами не выбирают (resolveContractText).
+    const hit = resolveContractText(items, text, opts.kind);
+    if (hit.status === "one") {
+      const r = hit.row;
       return {
-        status: wrongKind ? "probable" : "found",
+        status: hit.wrongKind ? "probable" : "found",
         guid: toHit(r).guid,
         name: str(r["Description"]),
         note:
           `«${text}»` +
-          (wrongKind ? `: вид «${str(r["ВидДоговора"])}», а нужен «${kindText}»` : "") +
+          (hit.wrongKind ? `: вид «${contractKindText(str(r["ВидДоговора"]))}», а нужен «${kindText}»` : "") +
           (contractActiveOn(r, opts.date) ? "" : `; не действует на ${opts.date}`),
         candidates: [],
       };
     }
-    if (hits.length > 1)
+    if (hit.status === "many")
       return choose(
-        hits,
-        `под «${text}» ${hits.length} ${plural(hits.length, ["договор", "договора", "договоров"])}`,
+        hit.rows,
+        `под «${text}» ${hit.rows.length} ${plural(hit.rows.length, ["договор", "договора", "договоров"])}`,
       );
     if (suitable.length)
       return choose(
-        contractChoices(suitable, items),
+        contractChoices(suitable, items, main),
         `«${text}» у контрагента не найден — выберите из его договоров`,
       );
   } else if (suitable.length) {
@@ -371,21 +382,35 @@ export async function contractCandidates(
       )
     );
   }
-  if (opts.kind === "СПокупателем")
+  // Подходящих нет. Договоры другого вида сами не берутся, и новый договор молча не обещается: выбор бухгалтера.
+  const others = contractChoices([], items, main);
+  if (opts.kind === "СПокупателем") {
+    // «б/н» / «Без договора» — ответ «создать»: договоры чужого вида под него не попадают.
+    if (others.length && !(text && isNoNumberQuery(text)))
+      return {
+        ...choose(
+          others,
+          (text ? `«${text}» не найден; ` : "") +
+            `договоров «${kindText}» нет, есть другие — выберите или создайте новый «Договор б/н»`,
+        ),
+        createOption: true,
+      };
     return {
       status: "will_create",
       name: "Договор б/н",
       note:
-        (text ? `«${text}» не найден; ` : "") +
+        (text ? (isNoNumberQuery(text) ? `«${text}»: ` : `«${text}» не найден; `) : "") +
         `договора «${kindText}» нет — инструмент записи создаст «Договор б/н» в том же согласии`,
-      candidates: items.slice(0, limit).map(toHit),
+      candidates: others.slice(0, limit).map(toHit),
+      ...(others.length ? { contractArg: "б/н" } : {}),
     };
+  }
   return {
     status: "not_found",
     note:
       (text ? `«${text}» не найден; ` : "") +
       `договора «${kindText}» с этой организацией нет — нужен новый (вид договора уточните у бухгалтера)`,
-    candidates: items.slice(0, limit).map(toHit),
+    candidates: others.slice(0, limit).map(toHit),
   };
 }
 

@@ -517,6 +517,25 @@ describe("fromReadable: договор по названию — среди до
       ВидДоговора: "СПоставщиком",
       DeletionMark: false,
     },
+    // Другой контрагент: полное название у договора «Прочее», вхождение — у договора с покупателем (FIX5).
+    {
+      Ref_Key: R(84),
+      Description: "Договор на Разработку Программного Обеспечения",
+      НомерДоговора: "15/23",
+      Owner_Key: R(2),
+      Организация_Key: ORG_A,
+      ВидДоговора: "Прочее",
+      DeletionMark: false,
+    },
+    {
+      Ref_Key: R(85),
+      Description: "Договор на разработку программного обеспечения (услуга: разработка)",
+      НомерДоговора: "12/2026",
+      Owner_Key: R(2),
+      Организация_Key: ORG_A,
+      ВидДоговора: "СПокупателем",
+      DeletionMark: false,
+    },
   ];
   const DOC = {
     entitySet: "Document_РеализацияТоваровУслуг",
@@ -597,6 +616,35 @@ describe("fromReadable: договор по названию — среди до
     ).toBe(R(81));
     // номер договора — однозначно
     expect((await run({ counterparty: R(1), contract: "№ 5" })).fields["ДоговорКонтрагента_Key"]).toBe(R(83));
+  });
+
+  it("текст подходит к договору «Прочее» и к договору с покупателем — ambiguous_reference, вид не выбирает", async () => {
+    for (const contract of [
+      { name: "Договор на разработку" },
+      "договор на разработку программного обеспечения",
+    ]) {
+      const e = (await run({ counterparty: R(2), contract }).catch((x: unknown) => x)) as ProblemError;
+      expect(e).toBeInstanceOf(ProblemError);
+      expect(e.problem).toMatchObject({ code: "ambiguous_reference", param: "contract", status: 422 });
+      expect((e.problem.details as { candidates: unknown[] }).candidates).toEqual([
+        {
+          id: R(85),
+          name: "Договор на разработку программного обеспечения (услуга: разработка)",
+          number: "12/2026",
+          kind: "СПокупателем",
+        },
+        {
+          id: R(84),
+          name: "Договор на Разработку Программного Обеспечения",
+          number: "15/23",
+          kind: "Прочее",
+        },
+      ]);
+    }
+    // Номер — однозначно, в том числе договора другого вида.
+    expect((await run({ counterparty: R(2), contract: "№ 15/23" })).fields["ДоговорКонтрагента_Key"]).toBe(
+      R(84),
+    );
   });
 
   it("текст в ДоговорКонтрагента_Key — как раньше, без поиска (подбор withDefaultContract в MCP)", async () => {

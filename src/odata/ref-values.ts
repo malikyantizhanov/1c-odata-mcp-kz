@@ -7,6 +7,7 @@ import {
   contractCandidate,
   contractChoices,
   counterpartyContracts,
+  matchesContractKind,
 } from "./contracts.js";
 import { ODataError } from "./errors.js";
 import { EMPTY_GUID, guidValue } from "./guid.js";
@@ -79,7 +80,7 @@ export async function assertReferenceValues(
     const cp = guidValue(payload["Контрагент_Key"]) ?? guidValue(context["Контрагент_Key"]);
     const org = guidValue(payload["Организация_Key"]) ?? guidValue(context["Организация_Key"]);
     const items = cp ? await counterpartyContracts(conn, cp, org).catch(() => []) : [];
-    const options = items.slice(0, 10).map(contractCandidate);
+    const options = items.slice(0, 10).map((r) => contractCandidate(r));
     throw new ProblemError({
       code: "ref_not_found",
       what:
@@ -143,11 +144,11 @@ export async function assertContractExists(
   const items = cp ? await counterpartyContracts(conn, cp, org, set).catch(() => []) : [];
   const kind = CONTRACT_KIND_BY_DOC.get(entitySet);
   const options = contractChoices(
-    items.filter((r) => !kind || !r["ВидДоговора"] || r["ВидДоговора"] === kind),
+    items.filter((r) => matchesContractKind(r, kind)),
     items,
   )
     .slice(0, 10)
-    .map(contractCandidate);
+    .map((r) => contractCandidate(r));
   throw new ProblemError({
     code: "ref_not_found",
     what:

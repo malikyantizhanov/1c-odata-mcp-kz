@@ -339,6 +339,40 @@ function suite(kind: "memory" | "file"): void {
       expect(f.posts).toEqual([]);
     });
 
+    it("договоров «С покупателем» нет, есть «Прочее» — 200 needs_input с договорами и вариантом «создать», операции нет", async () => {
+      const s = baseStore();
+      const base = s["Catalog_ДоговорыКонтрагентов"]![0]!;
+      s["Catalog_ДоговорыКонтрагентов"] = [
+        { ...base, Ref_Key: id(901), Description: "24-T", НомерДоговора: "24-T", ВидДоговора: "Прочее" },
+        { ...base, Ref_Key: id(902), Description: "Без договора", НомерДоговора: "", ВидДоговора: "Прочее" },
+      ];
+      s["Catalog_Контрагенты"]![0]!["ОсновнойДоговорКонтрагента_Key"] = id(901);
+      const { f, preview, call } = setup({ store: s });
+      const res = await preview();
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const b = body(res);
+      expect(b).toMatchObject({
+        status: "needs_input",
+        choices: [
+          {
+            field: "contract",
+            options: [
+              { ref: id(901), kind: "Прочее", main: true },
+              { ref: id(902), kind: "Прочее" },
+              { action: "create", name: "Договор б/н", contract: "б/н" },
+            ],
+          },
+        ],
+      });
+      expect(b.operationId).toBeUndefined();
+      expect(body(await call("GET", "/v1/operations")).data).toEqual([]);
+      // Ответ «б/н» — предпросмотр с созданием «Договор б/н».
+      const create = await preview({ ...input, contract: "б/н" });
+      expect(create.status, JSON.stringify(create.body)).toBe(202);
+      expect(body(create).card.summary.contract).toMatchObject({ name: "Договор б/н" });
+      expect(f.posts).toEqual([]);
+    });
+
     it.each([
       ["batchKey", "b-1", /DECISIONS2 #6/],
       ["confirm", true, /X-Confirm-Token/],

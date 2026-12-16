@@ -350,6 +350,42 @@ describe("REST: название в реквизите-ссылке", () => {
     expect(add).toHaveBeenCalledTimes(1);
   });
 
+  it("POST customer-invoices: contract текстом подходит к договору «Прочее» и к договору с покупателем — 422 ambiguous_reference", async () => {
+    const { f, store, call, operations } = setup();
+    const add = vi.spyOn(operations, "add");
+    const base = store.Catalog_ДоговорыКонтрагентов![0]!;
+    store.Catalog_ДоговорыКонтрагентов!.push(
+      {
+        ...base,
+        Ref_Key: id(711),
+        Description: "Договор на Разработку Программного Обеспечения",
+        НомерДоговора: "15/23",
+        ВидДоговора: "Прочее",
+      },
+      {
+        ...base,
+        Ref_Key: id(712),
+        Description: "Договор на разработку программного обеспечения (услуга: разработка)",
+        НомерДоговора: "12/2026",
+      },
+    );
+    const res = await call("POST", "/v1/documents/customer-invoices", {
+      body: { counterparty: BUYER, contract: "Договор на разработку", comment: "ZZ-TEST" },
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(422);
+    expect(body(res)).toMatchObject({
+      code: "ambiguous_reference",
+      field: "ДоговорКонтрагента",
+      candidates: [
+        { id: id(712), number: "12/2026", kind: "СПокупателем" },
+        { id: id(711), number: "15/23", kind: "Прочее" },
+      ],
+    });
+    expect(body(res).candidates).toHaveLength(2);
+    expect(f.posts).toEqual([]);
+    expect(add).not.toHaveBeenCalled();
+  });
+
   it("POST: неоднозначное название — 422 ambiguous_reference с candidates", async () => {
     const { call } = setup();
     const res = await call("POST", "/v1/documents/sales", { body: { Контрагент_Key: "TRADESPACE" } });

@@ -3,6 +3,12 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createServer } from "../src/mcp/server.js";
 import { ProblemError } from "../src/errors.js";
 import { ODataError } from "../src/odata/errors.js";
+import {
+  contractMatchTiers,
+  matchContracts,
+  resolveContractText,
+  type ContractTextMatch,
+} from "../src/odata/contracts.js";
 import { withDefaultContract, withEnumValues } from "../src/tools/write.js";
 
 const ACT = "Document_РеализацияТоваровУслуг";
@@ -262,6 +268,192 @@ describe("договор по умолчанию — как форма 1С пр�
     const calls = getCollection.mock.calls.length;
     expect((await withDefaultContract(conn, "Document_ПриходныйКассовыйОрдер", payload)).notes).toEqual([]);
     expect(getCollection.mock.calls.length).toBe(calls);
+  });
+});
+
+// FIX5: договоры покупателя A–E (обезличенный случай сквозной проверки), основного нет.
+const A = { Ref_Key: "A", Description: "Договор б/н", ВидДоговора: "СПокупателем" };
+const B = {
+  Ref_Key: "B",
+  Description: "Договор на оказание услуг по сопровождению",
+  ВидДоговора: "СПокупателем",
+};
+const C = {
+  Ref_Key: "C",
+  Description: "Договор на Разработку Программного Обеспечения",
+  НомерДоговора: "15/23",
+  ВидДоговора: "Прочее",
+};
+const D = {
+  Ref_Key: "D",
+  Description:
+    "Договор на разработку программного обеспечения (услуга: Разработка программного обеспечения, сумма 500 000 тенге, КНП 853)",
+  НомерДоговора: "12/2026",
+  ВидДоговора: "СПокупателем",
+};
+const E = { Ref_Key: "E", Description: "Приобретение одежды", ВидДоговора: "СПокупателем" };
+const AE = [A, B, C, D, E];
+const refs = (r: ContractTextMatch) =>
+  r.status === "many" ? r.rows.map((x) => x.Ref_Key) : r.status === "one" ? [r.row.Ref_Key] : [];
+
+describe("договор по тексту — одна граница (resolveContractText)", () => {
+  const BUY = "СПокупателем";
+
+  it("ярусы: реквизиты, полное название, частичные — без повторов", () => {
+    const t = contractMatchTiers(AE, "договор на разработку программного обеспечения");
+    expect(t.fields).toEqual([]);
+    expect(t.name.map((r) => r.Ref_Key)).toEqual(["C"]);
+    expect(t.partial.map((r) => r.Ref_Key)).toEqual(["D"]);
+    // matchContracts — как раньше: первый непустой ярус.
+    expect(
+      matchContracts(AE, "договор на разработку программного обеспечения").map((r) => r.Ref_Key),
+    ).toEqual(["C"]);
+    const both = contractMatchTiers([C, { ...D, НомерДоговора: "15/23" }], "№ 15/23");
+    expect(both.fields.map((r) => r.Ref_Key)).toEqual(["C", "D"]);
+    expect(both.name).toEqual([]);
+    expect(both.partial).toEqual([]);
+  });
+
+  it("полное название чужого вида при частичном совпадении подходящего — выбор, подходящие первыми", () => {
+    const r = resolveContractText(AE, "договор на разработку программного обеспечения", BUY);
+    expect(r.status).toBe("many");
+    expect(refs(r)).toEqual(["D", "C"]);
+    expect(refs(resolveContractText(AE, "Договор на разработку", BUY))).toEqual(["D", "C"]);
+    expect(resolveContractText(AE, "Договор на разработку", BUY).status).toBe("many");
+  });
+
+  it("номер — однозначно; единственный чужого вида — с пометкой wrongKind", () => {
+    expect(resolveContractText(AE, "№ 12/2026", BUY)).toMatchObject({
+      status: "one",
+      row: { Ref_Key: "D" },
+      exact: true,
+      wrongKind: false,
+    });
+    expect(resolveContractText(AE, "№ 15/23", BUY)).toMatchObject({
+      status: "one",
+      row: { Ref_Key: "C" },
+      wrongKind: true,
+    });
+  });
+
+  it("полное название подходящего вида — оно, остальные лишь частичные", () => {
+    const items = [A, B, { ...C, ВидДоговора: BUY }, D, E];
+    expect(resolveContractText(items, "договор на разработку программного обеспечения", BUY)).toMatchObject({
+      status: "one",
+      row: { Ref_Key: "C" },
+      exact: true,
+      wrongKind: false,
+    });
+  });
+
+  it("«б/н» и «Без договора» — только среди договоров подходящего вида", () => {
+    const other = [
+      { Ref_Key: "T", Description: "24-T", НомерДоговора: "24-T", ВидДоговора: "Прочее" },
+      { Ref_Key: "N", Description: "Без договора", ВидДоговора: "Прочее" },
+    ];
+    for (const q of ["б/н", "Без договора", "Договор б/н"])
+      expect(resolveContractText(other, q, BUY), q).toEqual({ status: "none" });
+    // Подходящий договор без номера — находится, как раньше.
+    expect(resolveContractText([...other, A], "Без договора", BUY)).toMatchObject({
+      status: "one",
+      row: { Ref_Key: "A" },
+    });
+    // Обычный текст — по всем видам.
+    expect(resolveContractText(other, "24-T", BUY)).toMatchObject({ status: "one", wrongKind: true });
+  });
+
+  it("срок действия не выбирает: два совпадения, действует одно — всё равно выбор", () => {
+    const old = { ...A, Ref_Key: "A0", ДатаОкончанияДействияДоговора: "2025-12-31T00:00:00" };
+    expect(resolveContractText([A, old], "б/н", BUY).status).toBe("many");
+  });
+});
+
+describe("withDefaultContract: договор по тексту и договоры другого вида (FIX5)", () => {
+  const payload = { Контрагент_Key: cp, Организация_Key: org };
+
+  it("текст подходит к C (Прочее) и D — ambiguous_reference с обоими, D первым, ничего не подставлено", async () => {
+    const e = await withDefaultContract(connWith(AE).conn, ACT, {
+      ...payload,
+      ДоговорКонтрагента_Key: "Договор на разработку",
+    }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ProblemError);
+    expect((e as ProblemError).message).toMatch(/Под договор «Договор на разработку» подходит несколько/);
+    expect((e as ProblemError).problem).toMatchObject({
+      code: "ambiguous_reference",
+      param: "ДоговорКонтрагента_Key",
+      details: {
+        candidates: [
+          { id: "D", number: "12/2026", kind: "СПокупателем" },
+          { id: "C", number: "15/23", kind: "Прочее" },
+        ],
+      },
+    });
+  });
+
+  it("единственное совпадение чужого вида — подставлено с пометкой о виде", async () => {
+    const rows = [
+      { Ref_Key: "T", Description: "24-T", НомерДоговора: "24-T", ВидДоговора: "Прочее" },
+      { Ref_Key: "N", Description: "Без договора", ВидДоговора: "Прочее" },
+    ];
+    const r = await withDefaultContract(connWith(rows).conn, ACT, {
+      ...payload,
+      ДоговорКонтрагента_Key: "№ 24-T",
+    });
+    expect(r.payload["ДоговорКонтрагента_Key"]).toBe("T");
+    expect(r.notes[0]).toMatch(
+      /сопоставлен с «24-T».*Вид договора «Прочее», документу нужен «С покупателем» — проверьте/,
+    );
+  });
+
+  it("договор не указан, подходящих нет, есть другие (основной — Прочее) — выбор и вариант создать «Договор б/н»", async () => {
+    const rows = [
+      { Ref_Key: "N", Description: "Без договора", ВидДоговора: "Прочее" },
+      { Ref_Key: "T", Description: "24-T", НомерДоговора: "24-T", ВидДоговора: "Прочее" },
+    ];
+    const e = await withDefaultContract(connWith(rows, "T").conn, ACT, payload).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ProblemError);
+    expect((e as ProblemError).message).toMatch(
+      /Договор не указан: договоров с покупателем у контрагента нет, есть другие — не подставляю/,
+    );
+    expect((e as ProblemError).message).toMatch(/или новый «Договор б\/н» \(С покупателем\)/);
+    expect((e as ProblemError).problem).toMatchObject({
+      code: "ambiguous_reference",
+      status: 422,
+      useTool: "write.catalog.create_contract",
+      details: {
+        candidates: [
+          { id: "T", name: "24-T", kind: "Прочее", main: true },
+          { id: "N", name: "Без договора", kind: "Прочее" },
+        ],
+        create: {
+          counterpartyRef: cp,
+          organization: org,
+          kind: "СПокупателем",
+          number: "б/н",
+          name: "Договор б/н",
+        },
+      },
+    });
+    expect((e as ProblemError).problem.details!["candidates"]).toHaveLength(2);
+    expect((e as ProblemError).problem.hint).toContain("00000000-0000-0000-0000-000000000000");
+    // Документ без договора — только явной пустой ссылкой, как раньше: пометка, posting blocked.
+    const empty = await withDefaultContract(connWith(rows, "T").conn, ACT, {
+      ...payload,
+      ДоговорКонтрагента_Key: "00000000-0000-0000-0000-000000000000",
+    });
+    expect(empty.payload["ДоговорКонтрагента_Key"]).toBe("00000000-0000-0000-0000-000000000000");
+    expect(empty.missingContractKind).toBe("СПокупателем");
+    expect(empty.notes[0]).toMatch(/Договор пуст.*1С документ не проведёт/);
+  });
+
+  it("подходящий один, основной — другого вида: подставлен подходящий", async () => {
+    const rows = [
+      { Ref_Key: "T", Description: "24-T", ВидДоговора: "Прочее" },
+      { Ref_Key: "a", Description: "A", ВидДоговора: "СПокупателем" },
+    ];
+    const r = await withDefaultContract(connWith(rows, "T").conn, ACT, payload);
+    expect(r.payload["ДоговорКонтрагента_Key"]).toBe("a");
+    expect(r.notes[0]).toContain("подставлен единственный договор с покупателем");
   });
 });
 

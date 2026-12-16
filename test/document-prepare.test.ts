@@ -281,6 +281,56 @@ describe("счёт на оплату (invoice)", () => {
     expectNothingWritten(f);
   });
 
+  // FIX5: у покупателя только договоры «Прочее» — prepare и инструмент записи ведут себя одинаково: выбор.
+  it("договоров «С покупателем» нет, есть «Прочее» (основной) — вопрос с вариантом «б/н»; ответ «б/н» — создать", async () => {
+    const s = store();
+    const base = s.Catalog_ДоговорыКонтрагентов![0]!;
+    s.Catalog_ДоговорыКонтрагентов = [
+      { ...base, Ref_Key: id(106), Description: "24-T", НомерДоговора: "24-T", ВидДоговора: "Прочее" },
+      { ...base, Ref_Key: id(107), Description: "Без договора", НомерДоговора: "", ВидДоговора: "Прочее" },
+      s.Catalog_ДоговорыКонтрагентов![1]!, // договор поставщика — другого контрагента
+    ];
+    s.Catalog_Контрагенты![0]!.ОсновнойДоговорКонтрагента_Key = id(106);
+    const { f, prepare } = setup({ store: s });
+    const draft = { counterparty: BUYER, services: [{ nomenclature: SERVICE, price: 100 }] };
+    const { data } = await prepare({ documentType: "invoice", draft });
+    expect(data).toMatchObject({ ready: false, nextStep: "ask_user" });
+    expect(field(data, "contract")).toMatchObject({ status: "choose" });
+    expect(field(data, "contract")).not.toHaveProperty("guid");
+    expect(data.candidates.contract).toEqual([
+      expect.objectContaining({ guid: id(106), kind: "Прочее", main: true }),
+      expect.objectContaining({ guid: id(107), kind: "Прочее" }),
+    ]);
+    expect(data.questions.find((x: any) => x.field === "contract").text).toBe(
+      "Какой договор: «24-T» (№ 24-T от 2026-10-08, Прочее, основной), «Без договора» (Прочее) — или создать " +
+        "«Договор б/н» (С покупателем; ответ «б/н»)? (договоров «С покупателем» нет, есть другие — выберите или " +
+        "создайте новый «Договор б/н»)",
+    );
+    expect(data.writeWith).toBeUndefined();
+    // Инструмент записи без contract — тот же выбор, а не «24-T» и не молчаливый «Договор б/н».
+    const quick = await f.call("write.sales.quick_invoice", {
+      buyer: BUYER,
+      date: DATE,
+      lines: [{ ref: SERVICE, kind: "service", quantity: 1, price: 100 }],
+    });
+    expect(quick.structuredContent).toMatchObject({ ready: false, choices: [{ field: "contract" }] });
+    // Ответ «б/н» — will_create, contract «б/н» в write_with; предпросмотр записи создаёт «Договор б/н».
+    const answer = await prepare({ documentType: "invoice", draft: { ...draft, contract: "б/н" } });
+    expect(answer.data).toMatchObject({ ready: true, nextStep: "write_preview" });
+    expect(field(answer.data, "contract")).toMatchObject({ status: "will_create", name: "Договор б/н" });
+    expect(answer.data.writeWith.args.contract).toBe("б/н");
+    const preview = await f.call(answer.data.writeWith.tool, {
+      ...answer.data.writeWith.args,
+      confirm: false,
+    });
+    expect(preview.isError, JSON.stringify(preview.content)).toBeFalsy();
+    expect(preview.structuredContent).toMatchObject({
+      ready: true,
+      contract: { action: "создать", name: "Договор б/н" },
+    });
+    expect(f.posts).toEqual([]);
+  });
+
   it("плательщик НДС: ставка строки обязательна — по умолчанию 16%, в write_with — vatRate", async () => {
     const { prepare } = setup({ vatPayer: true });
     const { data } = await prepare({
@@ -681,6 +731,13 @@ describe("акт (services_sale) и поступление услуг (services_
       /^Договора «С поставщиком» с .* вид договора/,
     );
     expect(data.nextStep).toBe("create_missing");
+    // Договоры другого вида — в вариантах и в вопросе (FIX5).
+    expect(data.candidates.contract).toEqual([
+      expect.objectContaining({ guid: CONTRACT, kind: "СПокупателем" }),
+    ]);
+    expect(data.questions.find((q: any) => q.field === "contract").text).toMatch(
+      /Другие договоры: «Договор б\/н» \(№ б\/н от 2026-10-08, С покупателем\) — если нужен один из них, назовите его\.$/,
+    );
   });
 });
 

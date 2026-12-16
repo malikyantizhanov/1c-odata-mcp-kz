@@ -287,6 +287,112 @@ describe("договор и организация", () => {
     expect(both.candidates.map((c) => c.guid).sort()).toEqual([CONTRACT, id(31)].sort());
   });
 
+  // FIX5: текст — среди договоров любого вида; договоры другого вида — только вариантами.
+  it("текст подходит к договору «Прочее» (полное название) и к договору с покупателем — choose с обоими", async () => {
+    const s = store();
+    const base = s.Catalog_ДоговорыКонтрагентов![0]!;
+    s.Catalog_ДоговорыКонтрагентов!.push(
+      {
+        ...base,
+        Ref_Key: id(32),
+        Description: "Договор на Разработку Программного Обеспечения",
+        НомерДоговора: "15/23",
+        ДатаДоговора: "2023-05-01T00:00:00",
+        ВидДоговора: "Прочее",
+      },
+      {
+        ...base,
+        Ref_Key: id(33),
+        Description:
+          "Договор на разработку программного обеспечения (услуга: Разработка программного обеспечения)",
+        НомерДоговора: "12/2026",
+        ДатаДоговора: "2026-02-01T00:00:00",
+      },
+    );
+    const f = fake1C({ store: s });
+    const base2 = {
+      organization: ORG,
+      date: "2026-12-16",
+      counterparty: BUYER,
+      kind: "СПокупателем" as const,
+    };
+    const r = await contractCandidates(f.conn, {
+      ...base2,
+      text: "договор на разработку программного обеспечения",
+    });
+    expect(r).toMatchObject({
+      status: "choose",
+      note: "под «договор на разработку программного обеспечения» 2 договора",
+    });
+    expect(r).not.toHaveProperty("guid");
+    expect(r.candidates).toEqual([
+      expect.objectContaining({ guid: id(33), number: "12/2026", date: "2026-02-01", kind: "СПокупателем" }),
+      expect.objectContaining({ guid: id(32), number: "15/23", date: "2023-05-01", kind: "Прочее" }),
+    ]);
+    // Единственное совпадение чужого вида — probable (подставлено, но с вопросом).
+    expect(await contractCandidates(f.conn, { ...base2, text: "№ 15/23" })).toMatchObject({
+      status: "probable",
+      guid: id(32),
+      note: "«№ 15/23»: вид «Прочее», а нужен «С покупателем»",
+    });
+  });
+
+  it("договоров нужного вида нет, есть другие: покупателю — choose и «создать», «б/н» — will_create; поставщику — not_found со списком", async () => {
+    const s = store();
+    const base = s.Catalog_ДоговорыКонтрагентов![0]!;
+    s.Catalog_ДоговорыКонтрагентов = [
+      { ...base, Ref_Key: id(34), Description: "Без договора", НомерДоговора: "", ВидДоговора: "Прочее" },
+      { ...base, Ref_Key: id(35), Description: "24-T", НомерДоговора: "24-T", ВидДоговора: "Прочее" },
+    ];
+    const f = fake1C({ store: s });
+    const opts = {
+      organization: ORG,
+      date: "2026-12-16",
+      counterparty: BUYER,
+      kind: "СПокупателем" as const,
+      mainContract: id(35),
+    };
+    const ask = await contractCandidates(f.conn, opts);
+    expect(ask).toMatchObject({
+      status: "choose",
+      createOption: true,
+      note: "договоров «С покупателем» нет, есть другие — выберите или создайте новый «Договор б/н»",
+    });
+    expect(ask.candidates).toEqual([
+      {
+        guid: id(35),
+        name: "24-T",
+        number: "24-T",
+        date: "2026-10-08",
+        kind: "Прочее",
+        main: true,
+        score: 1,
+      },
+      { guid: id(34), name: "Без договора", date: "2026-10-08", kind: "Прочее", score: 1 },
+    ]);
+    // Текст не найден — тот же выбор.
+    expect(await contractCandidates(f.conn, { ...opts, text: "Договор аренды" })).toMatchObject({
+      status: "choose",
+      createOption: true,
+    });
+    for (const text of ["б/н", "Без договора"])
+      expect(await contractCandidates(f.conn, { ...opts, text }), text).toMatchObject({
+        status: "will_create",
+        name: "Договор б/н",
+        contractArg: "б/н",
+      });
+    // Договоров нет вовсе — will_create без contractArg, как раньше.
+    const none = await contractCandidates(f.conn, { ...opts, counterparty: PUPKI_A });
+    expect(none).toMatchObject({ status: "will_create" });
+    expect(none).not.toHaveProperty("contractArg");
+    const supplier = await contractCandidates(f.conn, { ...opts, kind: "СПоставщиком" });
+    expect(supplier).toMatchObject({ status: "not_found" });
+    expect(supplier.candidates.map((c) => [c.guid, c.main])).toEqual([
+      [id(35), true],
+      [id(34), undefined],
+    ]);
+  });
+
   it("организация: не задана — единственная в базе; по БИН и по названию; неизвестная — not_found", async () => {
     const f = fake1C({ store: store() });
     expect(await organizationCandidates(f.conn, undefined)).toMatchObject({

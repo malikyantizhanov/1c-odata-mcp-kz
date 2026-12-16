@@ -3,8 +3,9 @@ import { InputError, ProblemError } from "../errors.js";
 import {
   CONTRACT_KIND_BY_DOC,
   contractCandidate,
-  counterpartyContracts,
-  matchContracts,
+  contractsForText,
+  counterpartyMainContract,
+  resolveContractText,
 } from "../odata/contracts.js";
 import { enumValue } from "../odata/enums.js";
 import { normalizeName } from "../odata/fuzzy.js";
@@ -135,9 +136,9 @@ async function findRef(
 
 /**
  * Договор по названию или номеру — среди договоров контрагента (и организации, если она известна), как в
- * withDefaultContract: «№ 12», «б/н», часть названия. Несколько подходящих (после отбора по виду договора
- * документа) — 422 ambiguous_reference, ни одного — 422 ref_not_found; в обоих случаях — договоры контрагента
- * в details.candidates (id, название, номер, дата, вид).
+ * withDefaultContract: «№ 12», «б/н», часть названия, решение resolveContractText (вид документа сам не выбирает
+ * из нескольких совпадений). Несколько — 422 ambiguous_reference, ни одного — 422 ref_not_found; в обоих случаях —
+ * договоры контрагента в details.candidates (id, название, номер, дата, вид; основной — main: true).
  */
 async function findContract(
   conn: Connection,
@@ -148,36 +149,34 @@ async function findContract(
 ): Promise<FoundRef> {
   const q = text.trim();
   const org = await ctx.organization?.().catch(() => undefined);
-  const items = await counterpartyContracts(conn, ctx.counterparty, org, undefined, q);
-  let hits = matchContracts(items, q);
   const kind = CONTRACT_KIND_BY_DOC.get(ctx.entitySet);
-  if (hits.length > 1 && kind) {
-    const ofKind = hits.filter((r) => !r["ВидДоговора"] || r["ВидДоговора"] === kind);
-    if (ofKind.length) hits = ofKind;
-  }
+  const items = await contractsForText(conn, ctx.counterparty, org, undefined, q, kind);
+  // Текст — среди всех договоров контрагента: вид документа сам не выбирает (resolveContractText).
+  const hit = resolveContractText(items, q, kind);
   const name = (r: ODataEntity) => String(r["Description"] ?? "");
-  if (hits.length === 1) {
-    const r = hits[0]!;
+  if (hit.status === "one") {
+    const r = hit.row;
     return {
       ref: String(guidValue(r.Ref_Key) ?? r.Ref_Key),
       name: name(r),
       exact: normalizeName(name(r)) === normalizeName(q),
     };
   }
+  const main = items.length ? await counterpartyMainContract(conn, ctx.counterparty) : undefined;
   const scope = org ? " с этой организацией" : "";
   const list = (rows: ODataEntity[]) =>
     rows
       .slice(0, 10)
       .map((r) => `«${name(r)}» (${String(guidValue(r.Ref_Key) ?? r.Ref_Key)})`)
       .join("; ");
-  if (hits.length > 1)
+  if (hit.status === "many")
     throw new ProblemError({
       code: "ambiguous_reference",
-      what: `${where}: под договор «${q}» подходит несколько договоров контрагента: ${list(hits)}.`,
+      what: `${where}: под договор «${q}» подходит несколько договоров контрагента: ${list(hit.rows)}.`,
       hint: "Передайте guid нужного договора (уточните у пользователя).",
       param,
-      allowedValues: hits.map(name),
-      details: { candidates: hits.slice(0, 10).map(contractCandidate) },
+      allowedValues: hit.rows.map(name),
+      details: { candidates: hit.rows.slice(0, 10).map((r) => contractCandidate(r, main)) },
       status: 422,
     });
   throw new ProblemError({
@@ -193,7 +192,7 @@ async function findContract(
     useTool: items.length ? "read.document.prepare_document" : "write.catalog.create_contract",
     param,
     allowedValues: items.slice(0, 10).map(name),
-    details: { candidates: items.slice(0, 10).map(contractCandidate) },
+    details: { candidates: items.slice(0, 10).map((r) => contractCandidate(r, main)) },
     status: 422,
   });
 }

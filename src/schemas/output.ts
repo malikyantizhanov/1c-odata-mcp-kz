@@ -783,7 +783,11 @@ export const documentPreparationSchema = z
             code: z.string().optional(),
             number: z.string().optional(),
             date: z.string().optional(),
-            kind: z.enum(["service", "goods"]).optional(),
+            kind: z
+              .string()
+              .optional()
+              .describe("Услуга/товар (service, goods) или вид договора (СПокупателем, Прочее…)"),
+            main: z.literal(true).optional().describe("Основной договор контрагента"),
             score: z.number(),
           })
           .passthrough(),

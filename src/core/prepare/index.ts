@@ -1,6 +1,7 @@
 import type { Connection } from "../../context.js";
 import { ProblemError } from "../../errors.js";
 import { catalogNameKey } from "../../odata/catalog-names.js";
+import { contractKindText } from "../../odata/contracts.js";
 import { EMPTY_GUID, guidValue } from "../../odata/guid.js";
 import { kzNow } from "../../odata/kz-time.js";
 import { fetchAll } from "../../odata/pagination.js";
@@ -351,17 +352,33 @@ async function hasSaleSample(conn: Connection, set: string, org: string): Promis
 // ─── Разбор ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-const optionText = (h: Hit) =>
-  `«${h.name}»` +
-  (h.bin
-    ? ` (БИН ${h.bin})`
-    : h.number
-      ? ` (№ ${h.number}${h.date ? ` от ${h.date}` : ""})`
-      : h.code
-        ? ` (код ${h.code})`
-        : "");
-const listText = (hits: Hit[]) =>
-  hits.slice(0, 3).map(optionText).join(", ") + (hits.length > 3 ? " или другой из вариантов" : "");
+/** Вариант для вопроса; у договора — номер и дата, вид, если он не тот, что нужен документу (contractKind), и «основной». */
+const optionText = (h: Hit, contractKind?: string) => {
+  const contract = contractKind
+    ? [
+        ...(h.number ? [`№ ${h.number}${h.date ? ` от ${h.date}` : ""}`] : []),
+        ...(h.kind && h.kind !== contractKind ? [contractKindText(h.kind)] : []),
+        ...(h.main ? ["основной"] : []),
+      ].join(", ")
+    : "";
+  return (
+    `«${h.name}»` +
+    (h.bin
+      ? ` (БИН ${h.bin})`
+      : contract
+        ? ` (${contract})`
+        : h.number
+          ? ` (№ ${h.number}${h.date ? ` от ${h.date}` : ""})`
+          : h.code
+            ? ` (код ${h.code})`
+            : "")
+  );
+};
+const listText = (hits: Hit[], contractKind?: string) =>
+  hits
+    .slice(0, 3)
+    .map((h) => optionText(h, contractKind))
+    .join(", ") + (hits.length > 3 ? " или другой из вариантов" : "");
 
 /**
  * Подготовить черновик документа: только чтение, без записи и без журнала операций. Чтения вызова — с кэшем и не
@@ -571,11 +588,17 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       candidates.contract = contractPick.candidates;
     if (contractPick.status === "probable")
       questions.push({ field: "contract", text: `Договор — «${contractPick.name}»? (${contractPick.note})` });
-    // Договор неоднозначен — сами не выбираем: вопрос с вариантами (candidates.contract), ready:false.
+    // Договор неоднозначен — сами не выбираем: вопрос с вариантами (candidates.contract), ready:false. Подходящих
+    // документу нет — среди вариантов и новый «Договор б/н» (ответ «б/н»).
     if (contractPick.status === "choose")
       questions.push({
         field: "contract",
-        text: `Какой договор: ${listText(contractPick.candidates)}? (${contractPick.note})`,
+        text:
+          `Какой договор: ${listText(contractPick.candidates, contractSpec.contractKind)}` +
+          (contractPick.createOption
+            ? ` — или создать «Договор б/н» (${contractKindText(contractSpec.contractKind!)}; ответ «б/н»)`
+            : "") +
+          `? (${contractPick.note})`,
       });
     if (contractPick.status === "missing")
       questions.push({
@@ -587,7 +610,11 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
         field: "contract",
         text:
           `Договора «${contractSpec.contractKind === "СПокупателем" ? "С покупателем" : "С поставщиком"}» с ` +
-          `«${cpPick?.name ?? draft.counterparty}» нет. Создать договор? Уточните вид договора и номер/дату, если есть.`,
+          `«${cpPick?.name ?? draft.counterparty}» нет. Создать договор? Уточните вид договора и номер/дату, если есть.` +
+          (contractPick.candidates.length
+            ? ` Другие договоры: ${listText(contractPick.candidates, contractSpec.contractKind)} — если нужен один ` +
+              "из них, назовите его."
+            : ""),
       });
       actions.push({
         tool: "write.catalog.create_contract",
@@ -857,10 +884,13 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
     const resolved: ResolvedDraft = {
       organization: orgRef!,
       counterparty: cpRef!,
+      // will_create при договорах другого вида — «б/н»: без contract инструмент записи снова спросит.
       contract:
         contractPick?.status === "found" || contractPick?.status === "probable"
           ? contractPick.guid
-          : undefined,
+          : contractPick?.status === "will_create"
+            ? contractPick.contractArg
+            : undefined,
       date,
       currency: draft.currency ? currency?.guid : undefined,
       bankAccount: draft.bankAccount ? bank?.guid : undefined,

@@ -165,8 +165,7 @@ function normalize(spec: FilterSpec, value: string): string {
         const guid = guidValue(value);
         if (guid) return guid;
         const name = value.trim();
-        if (name)
-          return name;
+        if (name) return name;
         throw invalid(p, `«${p}»: ожидается id (GUID), БИН/ИИН или название, получено «${value}».`);
       }
       const guid = guidValue(value);

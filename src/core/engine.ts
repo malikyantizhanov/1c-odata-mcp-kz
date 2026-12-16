@@ -664,9 +664,7 @@ async function resolveCounterpartyRef(ctx: CoreContext, raw: string): Promise<Re
       ? "Уточните название или передайте id / БИН из списка candidates."
       : "Проверьте написание или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
     param: "counterparty",
-    allowedValues: hits.length
-      ? hits.slice(0, 20).map((r) => String(r.Description ?? r.Ref_Key))
-      : undefined,
+    allowedValues: hits.length ? hits.slice(0, 20).map((r) => String(r.Description ?? r.Ref_Key)) : undefined,
     details: {
       candidates: hits.slice(0, 20).map((r) => ({
         id: r.Ref_Key,
@@ -818,9 +816,11 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
         detail:
           built.client.length > 0
             ? `Итоги неполные: после серверного отбора просмотрено больше ${TOTALS_SCAN_ROWS} строк, а фильтры ` +
-              `(${Object.keys(built.applied)
-                .filter((k) => !["from", "to", "posted", "deleted", "folders", "organization"].includes(k))
-                .join(", ") || "перечисления"}) применяются на коннекторе. Сузьте период или уточните фильтры.`
+              `(${
+                Object.keys(built.applied)
+                  .filter((k) => !["from", "to", "posted", "deleted", "folders", "organization"].includes(k))
+                  .join(", ") || "перечисления"
+              }) применяются на коннекторе. Сузьте период или уточните фильтры.`
             : `Итоги не посчитаны: в отборе больше ${TOTALS_SCAN_ROWS} документов. Сузьте период или фильтры.`,
       });
     await attachRefNames(ctx.conn, data);

@@ -133,7 +133,9 @@ describe("фильтры списков: синонимы с прода", () => 
   it("e-docs: direction — только Входящий|Исходящий; status — строка статуса 1С", () => {
     const esf = getResource("e-invoices")!;
     const props = new Set(["Ref_Key", "Date", "Posted", "DeletionMark", "Направление", "Статус"]);
-    expect(parseListQuery(esf, { direction: "Входящий", status: "Подтвержден" }, props).filters).toMatchObject({
+    expect(
+      parseListQuery(esf, { direction: "Входящий", status: "Подтвержден" }, props).filters,
+    ).toMatchObject({
       direction: "Входящий",
       status: "Подтвержден",
     });
@@ -142,12 +144,12 @@ describe("фильтры списков: синонимы с прода", () => 
       code: "invalid_value",
       allowedValues: ["Входящий", "Исходящий"],
     });
-    expect(problem(() => parseListQuery(esf, { status: "Подтвержден" }, new Set(["Ref_Key", "Date"])))).toMatchObject(
-      {
-        code: "unknown_filter",
-        param: "status",
-      },
-    );
+    expect(
+      problem(() => parseListQuery(esf, { status: "Подтвержден" }, new Set(["Ref_Key", "Date"]))),
+    ).toMatchObject({
+      code: "unknown_filter",
+      param: "status",
+    });
   });
 
   it("регистры: отбор по измерению именем 1С допустим, неизвестное имя — 422", () => {

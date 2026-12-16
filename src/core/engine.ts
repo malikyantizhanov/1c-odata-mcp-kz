@@ -11,6 +11,7 @@ import { locateRef } from "../odata/locate-ref.js";
 import { ownerFilter, sameOwner } from "../odata/owner.js";
 import { publicationHelp } from "../odata/publication.js";
 import { assertContractExists, assertReferenceValues } from "../odata/ref-values.js";
+import { nameKey } from "../odata/name-match.js";
 import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import { COUNTERPARTY_KINDS, counterpartyRefsByKind, type CounterpartyKind } from "../odata/refilters.js";
 import { TABLES_FROM } from "../odata/vocab.js";
@@ -311,15 +312,18 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
 
   if (f.counterparty) {
     const field = firstPresent(["Контрагент_Key", "Контрагент"], props)!;
-    const guid = /^\d{12}$/.test(f.counterparty)
-      ? await counterpartyByBin(ctx, f.counterparty)
-      : f.counterparty;
+    const resolved = await resolveCounterpartyRef(ctx, f.counterparty);
+    const guid = resolved.id;
     if (field.endsWith("_Key")) parts.push(cmp(field, "eq", odataGuid(guid)));
     else {
       select.add(field);
       client.push((row) => sameRef(row[field], guid));
     }
-    applied.counterparty = { id: guid };
+    applied.counterparty = {
+      id: guid,
+      ...(resolved.name ? { name: resolved.name } : {}),
+      ...(resolved.matchedBy ? { matchedBy: resolved.matchedBy } : {}),
+    };
   }
   if (f.counterpartyType) {
     const kind = COUNTERPARTY_TYPES[f.counterpartyType] as CounterpartyKind | undefined;
@@ -435,6 +439,7 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
   }
 
   // Прочие фильтры ресурса — по реквизиту 1С из реестра.
+  // status у сотрудников — special (active|dismissed|all); у ЭСФ/СНТ/ЭАВР — реквизит «Статус» (не в SPECIAL).
   const SPECIAL = new Set([
     "from",
     "to",
@@ -450,7 +455,7 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     "code",
     "owner",
     "recorder",
-    "status",
+    ...(r.name === "employees" ? (["status"] as const) : []),
   ]);
   for (const [name, value] of Object.entries(f)) {
     if (SPECIAL.has(name)) continue;
@@ -469,6 +474,17 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
       continue;
     }
     const field = spec && firstPresent(spec.onec, props);
+    // Фильтр объявлен в реестре, но реквизита у объекта нет — 422, а не тихий пропуск (как у status без «Статус»).
+    if (spec?.onec?.length && !spec.rows && !field) {
+      throw new ProblemError({
+        code: "unknown_filter",
+        what: `Фильтр «${name}» неприменим к ${t.path}: в объекте 1С нет поля ${spec.onec.join(" / ")}.`,
+        hint: `Допустимые параметры: ${r.filters.map((s) => s.name).join(", ")}.`,
+        param: name,
+        allowedValues: r.filters.map((s) => s.name),
+        status: 422,
+      });
+    }
     if (!spec || !field) continue;
     applied[name] = value;
     switch (spec.op) {
@@ -487,7 +503,9 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
       default:
         if (CLIENT_SIDE.has(field)) {
           select.add(field);
-          client.push((row) => String(row[field] ?? "") === value);
+          // Перечисления 1С: сравнение без регистра/ё (как при разборе enum в query).
+          const want = nameKey(value);
+          client.push((row) => nameKey(String(row[field] ?? "")) === want);
         } else if (spec.type === "date")
           parts.push(
             and(
@@ -591,31 +609,93 @@ async function refsByRows(
   return new Set(rows.map((row) => guidValue(row["Ref_Key"])).filter((ref): ref is string => !!ref));
 }
 
-async function counterpartyByBin(ctx: CoreContext, bin: string): Promise<string> {
-  const set = publishedEntitySet(getResource("counterparties")!, await ctx.conn.available());
-  const rows = set
-    ? ((
-        await ctx.conn.client.getCollection(
-          set +
-            buildQuery({
-              select: ["Ref_Key", "Description"],
-              filter: cmp("ИдентификационныйКодЛичности", "eq", odataString(bin)),
-              top: 5,
-            }),
-        )
-      ).value ?? [])
-    : [];
-  if (rows.length === 1) return String(guidValue(rows[0]!.Ref_Key) ?? rows[0]!.Ref_Key);
+interface ResolvedCounterparty {
+  id: string;
+  name?: string;
+  matchedBy?: "bin" | "name";
+}
+
+/** Контрагент из фильтра: GUID как есть; 12 цифр — по БИН/ИИН; иначе — по названию (ровно одно вхождение). */
+async function resolveCounterpartyRef(ctx: CoreContext, raw: string): Promise<ResolvedCounterparty> {
+  const guid = guidValue(raw);
+  if (guid && !/^\d{12}$/.test(raw)) return { id: guid };
+  if (/^\d{12}$/.test(raw)) {
+    const rows = await counterpartyLookup(ctx, {
+      filter: cmp("ИдентификационныйКодЛичности", "eq", odataString(raw)),
+      top: 5,
+    });
+    if (rows.length === 1) {
+      const id = String(guidValue(rows[0]!.Ref_Key) ?? rows[0]!.Ref_Key);
+      return { id, name: String(rows[0]!.Description ?? "") || undefined, matchedBy: "bin" };
+    }
+    throw new ProblemError({
+      code: rows.length ? "ambiguous_reference" : "ref_not_found",
+      what: rows.length ? `БИН/ИИН ${raw} у нескольких контрагентов.` : `Контрагента с БИН/ИИН ${raw} нет.`,
+      hint: rows.length
+        ? "Передайте id контрагента."
+        : "Проверьте БИН или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
+      param: "counterparty",
+      details: { candidates: rows.map((r) => ({ id: r.Ref_Key, name: r.Description })) },
+      status: 422,
+    });
+  }
+  const q = raw.trim();
+  const rows = await counterpartyLookup(ctx, {
+    filter: or(contains("Description", q), contains("НаименованиеПолное", q)),
+    top: 20,
+  });
+  // Точное совпадение названия (без ОПФ/регистра) важнее подстроки — иначе «ТОО» даёт десятки вариантов.
+  const exact = rows.filter((r) => {
+    const name = String(r.Description ?? "");
+    const full = String(r.НаименованиеПолное ?? "");
+    return nameKey(name) === nameKey(q) || nameKey(full) === nameKey(q);
+  });
+  const hits = exact.length ? exact : rows;
+  if (hits.length === 1) {
+    const id = String(guidValue(hits[0]!.Ref_Key) ?? hits[0]!.Ref_Key);
+    return { id, name: String(hits[0]!.Description ?? "") || undefined, matchedBy: "name" };
+  }
   throw new ProblemError({
-    code: rows.length ? "ambiguous_reference" : "ref_not_found",
-    what: rows.length ? `БИН/ИИН ${bin} у нескольких контрагентов.` : `Контрагента с БИН/ИИН ${bin} нет.`,
-    hint: rows.length
-      ? "Передайте id контрагента."
-      : "Проверьте БИН или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
+    code: hits.length ? "ambiguous_reference" : "ref_not_found",
+    what: hits.length
+      ? `По названию «${q}» найдено несколько контрагентов (${hits.length}).`
+      : `Контрагента «${q}» нет (ни по id, ни по БИН/ИИН, ни по названию).`,
+    hint: hits.length
+      ? "Уточните название или передайте id / БИН из списка candidates."
+      : "Проверьте написание или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
     param: "counterparty",
-    details: { candidates: rows.map((r) => ({ id: r.Ref_Key, name: r.Description })) },
+    allowedValues: hits.length
+      ? hits.slice(0, 20).map((r) => String(r.Description ?? r.Ref_Key))
+      : undefined,
+    details: {
+      candidates: hits.slice(0, 20).map((r) => ({
+        id: r.Ref_Key,
+        name: r.Description,
+        ...(r.ИдентификационныйКодЛичности ? { bin: r.ИдентификационныйКодЛичности } : {}),
+      })),
+    },
     status: 422,
   });
+}
+
+async function counterpartyLookup(
+  ctx: CoreContext,
+  opts: { filter?: string; top: number },
+): Promise<ODataEntity[]> {
+  const set = publishedEntitySet(getResource("counterparties")!, await ctx.conn.available());
+  if (!set) return [];
+  return (
+    (
+      await ctx.conn.client.getCollection(
+        set +
+          buildQuery({
+            select: ["Ref_Key", "Description", "НаименованиеПолное", "ИдентификационныйКодЛичности"],
+            ...(opts.filter ? { filter: opts.filter } : {}),
+            top: opts.top,
+          }),
+      )
+    ).value ?? []
+  );
 }
 
 export interface ListTotals {
@@ -721,14 +801,27 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
         });
       }
     }
+    // Страница целиком в памяти и без клиентских отборов — считаем итоги по ней; иначе отдельный проход
+    // (клиентские фильтры вроде direction/status должны попасть в totals, иначе count врёт).
     const totals =
       t.r.kind === "document" && q.totals
-        ? await documentTotals(ctx, t, built, !hasMore && q.offset === 0 ? rows : undefined)
+        ? await documentTotals(
+            ctx,
+            t,
+            built,
+            !hasMore && q.offset === 0 && !built.client.length ? rows : undefined,
+          )
         : undefined;
     if (totals && !totals.complete)
       extraWarnings.push({
         code: "totals_incomplete",
-        detail: `Итоги не посчитаны: в отборе больше ${TOTALS_SCAN_ROWS} документов. Сузьте период или фильтры.`,
+        detail:
+          built.client.length > 0
+            ? `Итоги неполные: после серверного отбора просмотрено больше ${TOTALS_SCAN_ROWS} строк, а фильтры ` +
+              `(${Object.keys(built.applied)
+                .filter((k) => !["from", "to", "posted", "deleted", "folders", "organization"].includes(k))
+                .join(", ") || "перечисления"}) применяются на коннекторе. Сузьте период или уточните фильтры.`
+            : `Итоги не посчитаны: в отборе больше ${TOTALS_SCAN_ROWS} документов. Сузьте период или фильтры.`,
       });
     await attachRefNames(ctx.conn, data);
     return {

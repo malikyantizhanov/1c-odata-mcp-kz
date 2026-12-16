@@ -213,7 +213,7 @@ export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
     "counterparty",
     "ref",
     "special",
-    "Контрагент: id (GUID)",
+    "Контрагент: id (GUID), БИН/ИИН или название (ровно одно совпадение)",
     ["counterpartyRef", "контрагент", "Контрагент_Key", "counterpartyId"],
     {
       onec: ["Контрагент_Key", "Контрагент"],

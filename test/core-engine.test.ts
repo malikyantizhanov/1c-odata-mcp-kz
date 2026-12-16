@@ -172,8 +172,28 @@ describe("list", () => {
   it("контрагент по БИН разрешается в id", async () => {
     const { ctx } = setup();
     const res = await listResource(ctx, "sales", { counterparty: "240440007327" });
-    expect(res.appliedFilters.counterparty).toEqual({ id: BUYER });
+    expect(res.appliedFilters.counterparty).toMatchObject({ id: BUYER, matchedBy: "bin" });
     expect(res.data).toHaveLength(2);
+  });
+
+  it("контрагент по названию: одно совпадение — id; несколько — 422 со списком", async () => {
+    const { ctx, f } = setup();
+    const byName = await listResource(ctx, "sales", { counterparty: "TRADESPACE" });
+    expect(byName.appliedFilters.counterparty).toMatchObject({ id: BUYER, matchedBy: "name" });
+    expect(byName.data).toHaveLength(2);
+    f.store.Catalog_Контрагенты!.push({
+      Ref_Key: id(31),
+      Description: 'ТОО "TRADESPACE Казахстан"',
+      НаименованиеПолное: 'ТОО "TRADESPACE Казахстан"',
+      ИдентификационныйКодЛичности: "222222222222",
+      DeletionMark: false,
+    });
+    await expect(listResource(ctx, "sales", { counterparty: "TRADESPACE" })).rejects.toMatchObject({
+      problem: {
+        code: "ambiguous_reference",
+        allowedValues: expect.arrayContaining(['ТОО "TRADESPACE"', 'ТОО "TRADESPACE Казахстан"']),
+      },
+    });
   });
 
   it("неизвестный фильтр — 422, неопубликованный объект (и вторая волна) — 424, отчёт — через инструмент", async () => {
@@ -210,6 +230,85 @@ describe("list", () => {
       listResource({ conn: f.conn, organizationHeader: "ТОО Нет Такой" }, "sales", {}),
     ).rejects.toMatchObject({
       problem: { code: "ref_not_found", allowedValues: ["Aru Market ИП", "ТОО Второе"] },
+    });
+  });
+});
+
+describe("e-docs: status / direction / totals", () => {
+  const ESF = "Document_ЭСФ";
+  const ESF_IDS = { inOk: id(910), outOk: id(911), inDraft: id(912) };
+
+  function esfSetup() {
+    const store = baseStore();
+    const row = (
+      ref: string,
+      direction: string,
+      status: string,
+      amount: number,
+      number: string,
+    ): Record<string, unknown> => ({
+      Ref_Key: ref,
+      Number: number,
+      Date: `2026-11-${number.padStart(2, "0")}T10:00:00`,
+      Posted: false,
+      DeletionMark: false,
+      Организация_Key: ORG,
+      Контрагент_Key: BUYER,
+      СуммаДокумента: amount,
+      ВалютаДокумента_Key: KZT,
+      Направление: direction,
+      Статус: status,
+    });
+    store[ESF] = [
+      row(ESF_IDS.inOk, "Входящий", "Подтвержден", 1000, "1"),
+      row(ESF_IDS.outOk, "Исходящий", "Подтвержден", 2000, "2"),
+      row(ESF_IDS.inDraft, "Входящий", "Созданный", 3000, "3"),
+    ];
+    const headerOf = (r: Record<string, unknown>) =>
+      Object.keys(r)
+        .filter((k) => !Array.isArray(r[k]))
+        .map((name) => ({ name, ...(name === "Date" ? { type: "Edm.DateTime" } : {}) }));
+    const f = fake1C({
+      store,
+      writable: true,
+      readOnly: false,
+      honorSelect: true,
+      entities: {
+        [ESF]: { properties: headerOf(store[ESF]![0]!) },
+        [SALES]: { properties: [{ name: "Ref_Key" }] },
+      },
+    });
+    return { f, ctx: { conn: f.conn } as CoreContext };
+  }
+
+  it("status и direction применяются и попадают в appliedFilters; totals — по отбору", async () => {
+    const { ctx } = esfSetup();
+    const byStatus = await listResource(ctx, "e-invoices", { status: "Подтвержден" });
+    expect(byStatus.appliedFilters).toMatchObject({ status: "Подтвержден" });
+    expect(byStatus.data.map((d) => d.id).sort()).toEqual([ESF_IDS.inOk, ESF_IDS.outOk].sort());
+    expect(byStatus.totals).toMatchObject({ count: 2, complete: true });
+
+    const byDir = await listResource(ctx, "e-invoices", { direction: "Входящий" });
+    expect(byDir.appliedFilters).toMatchObject({ direction: "Входящий" });
+    expect(byDir.data.map((d) => d.id).sort()).toEqual([ESF_IDS.inOk, ESF_IDS.inDraft].sort());
+    expect(byDir.totals).toMatchObject({
+      count: 2,
+      complete: true,
+      byCurrency: [{ amount: 4000, count: 2 }],
+    });
+
+    const both = await listResource(ctx, "e-invoices", {
+      direction: "Входящий",
+      status: "Подтвержден",
+    });
+    expect(both.data.map((d) => d.id)).toEqual([ESF_IDS.inOk]);
+    expect(both.totals).toMatchObject({ count: 1, complete: true });
+  });
+
+  it("неверное direction — 422 с allowedValues; status без поля Статус — 422", async () => {
+    const { ctx } = esfSetup();
+    await expect(listResource(ctx, "e-invoices", { direction: "Боковой" })).rejects.toMatchObject({
+      problem: { code: "invalid_value", allowedValues: ["Входящий", "Исходящий"] },
     });
   });
 });

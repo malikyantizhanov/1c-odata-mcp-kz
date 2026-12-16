@@ -232,8 +232,13 @@ const DF = {
   item: eqFilter("item", ["Номенклатура_Key"], "Номенклатура: id", ["nomenclature", "номенклатура"], {
     ref: "items",
   }),
-  direction: eqFilter("direction", ["Направление"], "Направление: Входящий | Исходящий", ["направление"]),
-  status: eqFilter("status", ["Статус"], "Статус (значение перечисления 1С)", ["статус"]),
+  direction: eqFilter("direction", ["Направление"], "Направление: Входящий | Исходящий", ["направление"], {
+    type: "enum",
+    values: ["Входящий", "Исходящий"],
+  }),
+  status: eqFilter("status", ["Статус"], "Статус (значение перечисления 1С, как в карточке документа)", [
+    "статус",
+  ]),
   registrationNumber: textFilter(
     "registrationNumber",
     ["РегистрационныйНомер"],
@@ -1098,8 +1103,9 @@ const REPORTS: ResourceDef[] = [
         ["accountCode", "счет", "счёт", "codePrefix"],
         { required: true },
       ),
-      RP.from(),
-      RP.to(),
+      // Период не обязателен: без from/to ядро подставит 1 января текущего года…сегодня и предупредит.
+      RP.from(false, "Период с (YYYY-MM-DD, включительно); без параметра — 1 января текущего года"),
+      RP.to(false, "Период по (YYYY-MM-DD, включительно); без параметра — сегодня"),
       RP.organization,
       param("byAnalytics", "boolean", "byAnalytics", "Разбивка по аналитике (субконто 1–2)", [
         "analytics",

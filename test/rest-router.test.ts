@@ -446,6 +446,38 @@ describe("REST /v1: отчёты и подресурсы через MCP-инст
     expect(calls).toHaveLength(0);
   });
 
+  it("ОСВ без периода — from/to с начала года по сегодня и warning default_period; явный период не трогаем", async () => {
+    const { get, calls } = setup({
+      toolResult: () => ({
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: { rows: [], period: { from: "x", to: "y" } },
+      }),
+    });
+    const today = new Date().toISOString().slice(0, 10);
+    const yearStart = `${today.slice(0, 4)}-01-01`;
+    const res = await get("/v1/reports/trial-balance", { account: "1210" });
+    expect(res.status).toBe(200);
+    expect(calls.at(-1)).toEqual({
+      name: "read.accounting.get_account_turnover",
+      args: { account: "1210", from: yearStart, to: today },
+    });
+    expect(body(res)).toMatchObject({
+      appliedFilters: { account: "1210", from: yearStart, to: today },
+      warnings: [expect.objectContaining({ code: "default_period" })],
+    });
+    calls.length = 0;
+    const explicit = await get("/v1/reports/trial-balance", {
+      account: "1210",
+      from: "2026-02-01",
+      to: "2026-02-28",
+    });
+    expect(explicit.status).toBe(200);
+    expect(calls.at(-1)?.args).toMatchObject({ from: "2026-02-01", to: "2026-02-28" });
+    expect(body(explicit).warnings ?? []).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "default_period" })]),
+    );
+  });
+
   it("ошибка инструмента → problem+json с тем же кодом; сбой 1С — 502, а не сырой статус 1С", async () => {
     const { get } = setup({
       toolResult: () => ({

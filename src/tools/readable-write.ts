@@ -1,9 +1,18 @@
 import type { Connection } from "../context.js";
 import { InputError, ProblemError } from "../errors.js";
+import {
+  CONTRACT_KIND_BY_DOC,
+  contractCandidate,
+  counterpartyContracts,
+  matchContracts,
+} from "../odata/contracts.js";
 import { enumValue } from "../odata/enums.js";
+import { normalizeName } from "../odata/fuzzy.js";
 import { guidValue } from "../odata/guid.js";
 import { cmp, odataGuid } from "../odata/query.js";
-import { HEADER_FROM, ROW_FROM, TABLES_FROM } from "../odata/vocab.js";
+import { nameSimilarity } from "../odata/resource-names.js";
+import { HEADER_FROM, HEADER_FROM_ALL, ROW_FROM_ALL, TABLES, TABLES_FROM } from "../odata/vocab.js";
+import type { ODataEntity } from "../types/odata.js";
 import { catalogCandidates, type CatalogHit } from "./catalog-lookup.js";
 import { ACCOUNT_CODE } from "./kz-flow.js";
 import { COMMON_TARGETS } from "./preview-view.js";
@@ -12,15 +21,33 @@ import { noteCallWarning } from "./call-log.js";
 /**
  * Запись в тех же понятных полях, что и читаемый вид (odata/vocab.ts): {"counterparty": "ИП Алексеев",
  * "contract": {"name": "Договор №2"}, "services": [{"nomenclature": "Стирка", "quantity": 1, "price": 170050}]}.
- * Имена — в реквизиты 1С; ссылка — guid, {guid}, {name} или просто название (БИН у контрагента) — находится в
- * справочнике сам; КНП — код или {code}. Реквизиты 1С (Контрагент_Key, …) принимаются как раньше; название вместо
- * guid в реквизите-ссылке (Edm.Guid) тоже ищется — с предупреждением autocorrected. Не найдено или несколько —
- * 422 ref_not_found / ambiguous_reference с details.candidates.
+ * Имена — в реквизиты 1С; у одного понятного имени в разных документах разные реквизиты (currency — Валюта или
+ * ВалютаДокумента): берётся тот, что есть у документа. Ссылка — guid, {guid}, {ref}, {name} или просто название
+ * (БИН у контрагента) — находится в справочнике сам; КНП — код или {code}; счёт — код плана счетов («7210»).
+ * Реквизиты 1С (Контрагент_Key, …) принимаются как раньше; название вместо guid в реквизите-ссылке (Edm.Guid) тоже
+ * ищется — с предупреждением autocorrected. Не найдено или несколько — 422 ref_not_found / ambiguous_reference с
+ * details.candidates; поля нет у документа — 422 unknown_field с подсказкой, где оно есть.
  */
 
 export type Loose =
-  string | number | boolean | null | { guid?: string; name?: string; code?: string; type?: string };
+  | string
+  | number
+  | boolean
+  | null
+  | { guid?: string; ref?: string; id?: string; name?: string; code?: string; type?: string };
 type Scalar = string | number | boolean | null;
+
+/** Контекст разбора: владелец договора, организация (для договора — лениво), поля, которых нет у документа. */
+export interface ReadableContext {
+  counterparty?: string | undefined;
+  organization?: (() => Promise<string | undefined>) | undefined;
+  /** Поле, которого нет у объекта: "error" — 422 unknown_field здесь; "keep" — как есть (REST проверяет сам). */
+  unknownFields?: "error" | "keep";
+}
+interface FieldContext extends ReadableContext {
+  entitySet: string;
+  unknown: Array<{ name: string; tried: string[]; other: string[] }>;
+}
 
 interface EntityMeta {
   entitySet: string;
@@ -59,17 +86,17 @@ async function findRef(
     owner && meta?.properties.some((x) => x.name === "Owner_Key")
       ? cmp("Owner_Key", "eq", odataGuid(owner))
       : undefined;
-  // Как раньше: группы тоже (папка номенклатуры — Parent_Key), цифры — БИН (12), а не код.
+  // Как раньше: группы тоже (папка номенклатуры — Parent_Key), цифры — БИН (12), а не код; у валюты цифры — код (398).
   const r = await catalogCandidates(conn, set, q, {
     filter: ownerCond,
     folders: true,
-    code: false,
+    code: set === "Catalog_Валюты",
     taxId: /^\d{12}$/.test(q),
     scan: 20,
   });
   const found = (h: CatalogHit, exact: boolean): FoundRef => ({ ref: h.ref, name: h.name, exact });
   const option = (h: CatalogHit) => ({ id: h.ref, name: h.name });
-  if (r.how === "taxId" || r.how === "exact") {
+  if (r.how === "taxId" || r.how === "exact" || r.how === "code") {
     if (r.match) return found(r.match, true);
   } else if (r.how === "contains") {
     // Буквальное название или единственное вхождение (вопрос 3: принимается, с предупреждением).
@@ -102,6 +129,71 @@ async function findRef(
     useTool: "read.document.prepare_document",
     param,
     details: { candidates: similar.map((h) => ({ ...option(h), score: h.score })) },
+    status: 422,
+  });
+}
+
+/**
+ * Договор по названию или номеру — среди договоров контрагента (и организации, если она известна), как в
+ * withDefaultContract: «№ 12», «б/н», часть названия. Несколько подходящих (после отбора по виду договора
+ * документа) — 422 ambiguous_reference, ни одного — 422 ref_not_found; в обоих случаях — договоры контрагента
+ * в details.candidates (id, название, номер, дата, вид).
+ */
+async function findContract(
+  conn: Connection,
+  text: string,
+  where: string,
+  param: string,
+  ctx: FieldContext & { counterparty: string },
+): Promise<FoundRef> {
+  const q = text.trim();
+  const org = await ctx.organization?.().catch(() => undefined);
+  const items = await counterpartyContracts(conn, ctx.counterparty, org, undefined, q);
+  let hits = matchContracts(items, q);
+  const kind = CONTRACT_KIND_BY_DOC.get(ctx.entitySet);
+  if (hits.length > 1 && kind) {
+    const ofKind = hits.filter((r) => !r["ВидДоговора"] || r["ВидДоговора"] === kind);
+    if (ofKind.length) hits = ofKind;
+  }
+  const name = (r: ODataEntity) => String(r["Description"] ?? "");
+  if (hits.length === 1) {
+    const r = hits[0]!;
+    return {
+      ref: String(guidValue(r.Ref_Key) ?? r.Ref_Key),
+      name: name(r),
+      exact: normalizeName(name(r)) === normalizeName(q),
+    };
+  }
+  const scope = org ? " с этой организацией" : "";
+  const list = (rows: ODataEntity[]) =>
+    rows
+      .slice(0, 10)
+      .map((r) => `«${name(r)}» (${String(guidValue(r.Ref_Key) ?? r.Ref_Key)})`)
+      .join("; ");
+  if (hits.length > 1)
+    throw new ProblemError({
+      code: "ambiguous_reference",
+      what: `${where}: под договор «${q}» подходит несколько договоров контрагента: ${list(hits)}.`,
+      hint: "Передайте guid нужного договора (уточните у пользователя).",
+      param,
+      allowedValues: hits.map(name),
+      details: { candidates: hits.slice(0, 10).map(contractCandidate) },
+      status: 422,
+    });
+  throw new ProblemError({
+    code: "ref_not_found",
+    what:
+      `${where}: договор «${q}» у контрагента не найден.` +
+      (items.length
+        ? ` Договоры контрагента${scope}: ${list(items)}.`
+        : ` У контрагента нет договоров${scope}.`),
+    hint: items.length
+      ? "Передайте guid нужного договора из candidates (уточните у пользователя)."
+      : "Создайте договор (write.catalog.create_contract, вид уточните у пользователя) и передайте его guid.",
+    useTool: items.length ? "read.document.prepare_document" : "write.catalog.create_contract",
+    param,
+    allowedValues: items.slice(0, 10).map(name),
+    details: { candidates: items.slice(0, 10).map(contractCandidate) },
     status: 422,
   });
 }
@@ -157,37 +249,121 @@ const snake = (s: string) =>
     .toLowerCase();
 const fold = (s: string) => s.toLowerCase().replace(/ё/g, "е");
 
+/** Реквизит есть у объекта: как есть, ссылкой (_Key) или составной (_Type). */
+const present = (props: ReadonlySet<string>, f: string) =>
+  props.has(f) || props.has(`${f}_Key`) || props.has(`${f}_Type`);
+
+/** Реквизит f у объекта или его вариант бухгалтерского учёта (СчетЗатрат → СчетЗатратБУ). */
+const existing = (props: ReadonlySet<string>, f: string) =>
+  present(props, f) ? f : present(props, `${f}БУ`) ? `${f}БУ` : undefined;
+
+/** Во что может разрешиться имя поля записи: все реквизиты словаря (и для camelCase), синоним записи. */
+const aliasTargets = (
+  name: string,
+  dict: Readonly<Record<string, readonly string[]>>,
+  synonyms: Readonly<Record<string, string>>,
+): string[] => {
+  const s = snake(name);
+  return [...new Set([...(dict[name] ?? []), ...(dict[s] ?? []), ...(synonyms[s] ? [synonyms[s]] : [])])];
+};
+
 /**
- * Имя поля записи → имя словаря/реквизита 1С. Словарь читаемого вида (vocab) — как есть, без предупреждения;
- * camelCase, синонимы и регистр/«ё» реквизита — с предупреждением autocorrected. Не узнали — имя как есть (отказ
- * «нет поля» с подсказкой даст normalizeFields).
+ * Имя поля записи → реквизит 1С, который есть у объекта ($metadata). Словарь читаемого вида (vocab) — без
+ * предупреждения, из его вариантов берётся существующий (currency → ВалютаДокумента в платёжке); camelCase,
+ * синонимы, регистр/«ё», имя без _Key и без «БУ» (СчетЗатрат → СчетЗатратБУ, только если вариант один) — с
+ * предупреждением autocorrected. Не узнали — первое имя словаря или как есть: такого поля у объекта нет.
  */
 function fieldName(
   name: string,
-  dict: Readonly<Record<string, string>>,
+  dict: Readonly<Record<string, readonly string[]>>,
   synonyms: Readonly<Record<string, string>>,
   props: ReadonlySet<string>,
   where: string,
 ): string {
-  if (dict[name] || props.has(name) || props.has(`${name}_Key`) || props.has(`${name}_Type`))
-    return dict[name] ?? name;
-  const s = snake(name);
-  const has = (f: string) => props.has(f) || props.has(`${f}_Key`) || props.has(`${f}_Type`);
-  // Словарь читаемого вида — канонические имена; синоним — только если такой реквизит у объекта есть.
-  let to = dict[s] ?? (synonyms[s] && has(synonyms[s]) ? synonyms[s] : undefined);
-  if (!to) {
-    const key = fold(name.replace(/_Key$/, ""));
-    to = [...props].map((p) => p.replace(/_Key$/, "")).find((p) => fold(p) === key);
+  const warn = (to: string) => {
+    noteCallWarning({
+      code: "autocorrected",
+      param: `${where}.${name}`,
+      from: name,
+      to,
+      detail: `Поле «${name}» (${where}) принято как «${to}».`,
+    });
+    return to;
+  };
+  if (!dict[name] && present(props, name)) return name;
+  // Словарь читаемого вида — канонические имена (без предупреждения, кроме добавленного «БУ»).
+  for (const ru of dict[name] ?? []) {
+    const hit = existing(props, ru);
+    if (hit) return hit === ru ? hit : warn(hit);
   }
-  if (!to || to === name) return name;
-  noteCallWarning({
-    code: "autocorrected",
-    param: `${where}.${name}`,
-    from: name,
-    to,
-    detail: `Поле «${name}» (${where}) принято как «${to}».`,
+  for (const ru of aliasTargets(name, dict, synonyms)) {
+    const hit = existing(props, ru);
+    if (hit) return warn(hit);
+  }
+  // Регистр, «ё», без _Key / «БУ»: только если подходящий реквизит один.
+  const key = fold(name.replace(/_(Key|Type)$/, ""));
+  const bases = [...new Set([...props].map((p) => p.replace(/_(Key|Type)$/, "")))];
+  const same = bases.filter((b) => fold(b) === key);
+  const bu = bases.filter((b) => fold(b) === `${key}бу`);
+  const to = same.length === 1 ? same[0] : !same.length && bu.length === 1 ? bu[0] : undefined;
+  if (to && to !== name) return warn(to);
+  return dict[name]?.[0] ?? name;
+}
+
+const ROW_TYPE = /^Collection\(StandardODATA\.(.+)_RowType\)$/;
+const SERVICE = new Set(["Ref_Key", "DataVersion", "Posted", "DeletionMark", "LineNumber"]);
+
+/**
+ * Поля, которых у объекта нет: 422 unknown_field в формате normalizeFields («нет полей …; есть: …») плюс подсказка,
+ * где такое поле есть — в строках табличной части (договор платёжки — в РасшифровкаПлатежа) или в шапке — и
+ * ближайшее по написанию.
+ */
+function unknownFields(
+  em: EntityMeta,
+  where: string,
+  unknown: FieldContext["unknown"],
+  elsewhere: Array<{ label: string; props: ReadonlySet<string>; hint: (f: string) => string }>,
+): ProblemError {
+  const known = em.properties
+    .filter((p) => !SERVICE.has(p.name) && !ROW_TYPE.test(p.type ?? "") && !p.name.endsWith("_Type"))
+    .map((p) => p.name);
+  const hints: string[] = [];
+  let suggestion: string | undefined;
+  for (const u of unknown) {
+    const tried = [...new Set([u.name.replace(/_(Key|Type)$/, ""), ...u.tried])];
+    const there = elsewhere.flatMap((e) =>
+      [...new Set([...tried, ...u.other])].flatMap((t) => {
+        const hit = existing(e.props, t);
+        return hit ? [`${u.name} — ${e.label} (${e.hint(hit)})`] : [];
+      }),
+    );
+    if (there.length) {
+      hints.push(there[0]!);
+      continue;
+    }
+    const near = known
+      .map((k) => ({
+        k,
+        s: Math.max(...tried.map((t) => nameSimilarity(t, k.replace(/_Key$/, "")))),
+      }))
+      .filter((x) => x.s >= 0.75)
+      .sort((a, b) => b.s - a.s)[0]?.k;
+    suggestion ??= near;
+    if (near) hints.push(`${u.name} — возможно, имелось в виду ${near}`);
+    else if (u.tried.length)
+      hints.push(`${u.name} — у этого объекта нет ни одного из реквизитов ${u.tried.join(", ")}`);
+  }
+  return new ProblemError({
+    code: "unknown_field",
+    what:
+      `${where}: нет полей ${unknown.map((u) => u.name).join(", ")}; есть: ${known.join(", ")}.` +
+      (hints.length ? ` ${hints.join("; ")}.` : ""),
+    param: unknown[0]!.name,
+    allowedValues: known,
+    ...(suggestion ? { suggestion } : {}),
+    useTool: "read.schema.describe_entity",
+    status: 422,
   });
-  return to;
 }
 
 /** Одно поле: понятное имя → реквизит 1С, значение-ссылка → guid (с _Type у составного поля). */
@@ -198,15 +374,23 @@ async function field(
   value: Loose,
   where: string,
   out: Record<string, Scalar>,
-  dict: Readonly<Record<string, string>>,
-  ctx: { counterparty?: string },
+  dict: Readonly<Record<string, readonly string[]>>,
+  ctx: FieldContext,
   input: Record<string, Loose>,
   synonyms: Readonly<Record<string, string>> = {},
   label = where,
 ): Promise<void> {
   const props = new Set(em.properties.map((p) => p.name));
-  let base = props.size ? fieldName(name, dict, synonyms, props, label) : (dict[name] ?? name);
+  let base = props.size ? fieldName(name, dict, synonyms, props, label) : (dict[name]?.[0] ?? name);
   const param = label === "fields" ? name : `${label}.${name}`;
+  // Поля нет у объекта — ошибку со всеми такими полями и подсказкой даст fromReadable (до поиска ссылок и записи).
+  if (props.size && !present(props, base) && ctx.unknownFields !== "keep") {
+    const tried = aliasTargets(name, dict, synonyms);
+    // где искать в других частях документа: и по словарю шапки, и по словарю строк
+    const other = [...aliasTargets(name, HEADER_FROM_ALL, {}), ...aliasTargets(name, ROW_FROM_ALL, {})];
+    ctx.unknown.push({ name, tried, other });
+    return;
+  }
   if (base === "КодНазначенияПлатежа") {
     out[base] = value && typeof value === "object" ? String(value.code ?? "") : (value as Scalar);
     return;
@@ -232,8 +416,10 @@ async function field(
     if (value && typeof value === "object")
       throw new InputError(`${where}: ${name} — не ссылка, передайте значение, а не объект.`);
     out[base] = value as Scalar;
-    // договор ищется среди договоров этого контрагента
-    if (base === "Контрагент_Key" && guidValue(value)) ctx.counterparty = guidValue(value);
+    // договор ищется среди договоров этого контрагента (и организации)
+    const own = guidValue(value);
+    if (base === "Контрагент_Key" && own) ctx.counterparty = own;
+    if (base === "Организация_Key" && own) ctx.organization = async () => own;
     return;
   }
   if (value === null || value === "") {
@@ -241,12 +427,20 @@ async function field(
     return;
   }
   const obj = typeof value === "object" ? value : undefined;
-  const text = obj ? (obj.guid ?? obj.name ?? obj.code ?? "") : String(value);
+  const text = obj ? (obj.guid ?? obj.ref ?? obj.id ?? obj.name ?? obj.code ?? "") : String(value);
   const target = targetOf(em, base, obj?.type);
   let guid: string;
   const given = guidValue(text);
   if (given) guid = given;
-  else {
+  else if (
+    refField.endsWith("_Key") &&
+    !!target?.startsWith("ChartOfAccounts_") &&
+    ACCOUNT_CODE.test(text.trim())
+  ) {
+    // Код счёта («7210», «1210») в любом поле-счёте (expense_account, СчетЗатрат) — подставит resolveAccountCodes.
+    out[refField] = text.trim();
+    return;
+  } else {
     if (refField === base && (!target || obj?.type)) {
       // составное поле со значением перечисления («Налог» в «Виде платежа»): guid у перечисления нет — пишем
       // значение и тип, как их хранит 1С (odata/enums.ts)
@@ -266,14 +460,10 @@ async function field(
         param,
         status: 422,
       });
-    const found = await findRef(
-      conn,
-      target,
-      text,
-      `${where}, ${name}`,
-      param,
-      base === "ДоговорКонтрагента" ? ctx.counterparty : undefined,
-    );
+    const counterparty = base === "ДоговорКонтрагента" ? ctx.counterparty : undefined;
+    const found = counterparty
+      ? await findContract(conn, text, `${where}, ${name}`, param, { ...ctx, counterparty })
+      : await findRef(conn, target, text, `${where}, ${name}`, param);
     guid = guidValue(found.ref) ?? found.ref;
     // Подстановка видна в warnings (MCP и REST): название в реквизите-ссылке или не точное совпадение.
     if (byKey || !found.exact)
@@ -288,23 +478,42 @@ async function field(
   out[refField] = guid;
   if (refField === base && target) out[`${base}_Type`] = `StandardODATA.${target}`; // составное поле
   if (base === "Контрагент") ctx.counterparty = guid;
+  if (base === "Организация") ctx.organization = async () => guid;
 }
 
-/** Шапка и табличные части в понятных полях → реквизиты 1С для prepareDocument/prepareDocumentPatch. */
+/**
+ * Шапка и табличные части в понятных полях → реквизиты 1С для prepareDocument/prepareDocumentPatch. context —
+ * организация документа (лениво: нужна только для договора по названию) и контрагент, если их нет в fields.
+ */
 export async function fromReadable(
   conn: Connection,
   em: EntityMeta,
   fields: Record<string, Loose>,
   tables: Record<string, Array<Record<string, Loose>>>,
   editing = false,
+  context: ReadableContext = {},
 ): Promise<{ fields: Record<string, Scalar>; tables: Record<string, Array<Record<string, Scalar>>> }> {
   const meta = await conn.getMetadata();
-  const ctx: { counterparty?: string } = {};
+  const entities = meta.entities as ReadonlyMap<string, EntityMeta>;
+  const ctx: FieldContext = { ...context, entitySet: em.entitySet, unknown: [] };
   const header: Record<string, Scalar> = {};
-  // контрагент — первым (и реквизитом 1С): договор ищется среди договоров этого контрагента
-  const counterpartyFirst = (n: string) =>
-    Number((HEADER_FROM[n] ?? n.replace(/_Key$/, "")) === "Контрагент");
-  const order = Object.entries(fields).sort(([a], [b]) => counterpartyFirst(b) - counterpartyFirst(a));
+  const rowSetOf = (ru: string) => {
+    const type = em.properties.find((p) => p.name === ru)?.type ?? "";
+    return ROW_TYPE.exec(type)?.[1] ?? `${em.entitySet}_${ru}`;
+  };
+  const headerProps = new Set(em.properties.map((p) => p.name));
+  // Табличные части документа — где ещё искать поле шапки, которого нет (договор платёжки — в строках).
+  const rowTables = em.properties
+    .filter((p) => ROW_TYPE.test(p.type ?? ""))
+    .map((p) => ({
+      label: `поле строк табличной части ${p.name}`,
+      props: new Set((entities.get(rowSetOf(p.name))?.properties ?? []).map((x) => x.name)),
+      hint: (f: string) => `tables.${TABLES[p.name] ?? p.name}[].${f}`,
+    }));
+  // контрагент и организация — первыми (и реквизитами 1С): договор ищется среди договоров этого контрагента
+  const first = (n: string) =>
+    Number(["Контрагент", "Организация"].includes(HEADER_FROM[n] ?? n.replace(/_Key$/, "")));
+  const order = Object.entries(fields).sort(([a], [b]) => first(b) - first(a));
   for (const [name, value] of order)
     await field(
       conn,
@@ -313,21 +522,27 @@ export async function fromReadable(
       value,
       em.entitySet,
       header,
-      HEADER_FROM,
+      HEADER_FROM_ALL,
       ctx,
       fields,
       HEADER_SYNONYMS,
       "fields",
     );
+  if (ctx.unknown.length) throw unknownFields(em, em.entitySet, ctx.unknown, rowTables);
   const outTables: Record<string, Array<Record<string, Scalar>>> = {};
   for (const [tname, rows] of Object.entries(tables)) {
     const ru = TABLES_FROM[tname] ?? tname;
-    const type = em.properties.find((p) => p.name === ru)?.type ?? "";
-    const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${em.entitySet}_${ru}`;
-    const rm = (meta.entities.get(rowSet) as EntityMeta | undefined) ?? { entitySet: rowSet, properties: [] };
+    const rowSet = rowSetOf(ru);
+    const rm = entities.get(rowSet) ?? { entitySet: rowSet, properties: [] };
+    // Поле строки, которого нет: может быть реквизитом шапки или строк другой табличной части.
+    const elsewhere = [
+      { label: "поле шапки", props: headerProps, hint: (f: string) => `fields.${f}` },
+      ...rowTables.filter((t) => t.label !== `поле строк табличной части ${ru}`),
+    ];
     outTables[ru] = [];
     for (const [i, row] of rows.entries()) {
       const r: Record<string, Scalar> = {};
+      const where = `${ru}, строка ${i + 1}`;
       for (const [name, value] of Object.entries(row)) {
         if (name === "line_number" && !editing) continue;
         if (editing && (name === "line_number" || name === "LineNumber")) {
@@ -342,8 +557,9 @@ export async function fromReadable(
           r.LineNumber = value as string | number;
           continue;
         }
-        await field(conn, rm, name, value, `${ru}, строка ${i + 1}`, r, ROW_FROM, ctx, row, ROW_SYNONYMS, ru);
+        await field(conn, rm, name, value, where, r, ROW_FROM_ALL, ctx, row, ROW_SYNONYMS, ru);
       }
+      if (ctx.unknown.length) throw unknownFields(rm, where, ctx.unknown, elsewhere);
       outTables[ru].push(r);
     }
   }

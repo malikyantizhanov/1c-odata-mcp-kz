@@ -1,6 +1,6 @@
-import { isGuid, sameRef } from "./guid.js";
+import { guidValue, isGuid, sameRef } from "./guid.js";
 import type { Connection } from "../context.js";
-import { CATALOGS } from "../config/mapping.js";
+import { CATALOGS, DOCUMENTS } from "../config/mapping.js";
 import type { ODataEntity } from "../types/odata.js";
 import { nameScore, normalizeName } from "./fuzzy.js";
 import { ownerFilter, sameOwner } from "./owner.js";
@@ -15,6 +15,30 @@ import { and, cmp, exactNameTerms, odataGuid, withTextFilter } from "./query.js"
 
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+
+/**
+ * Вид договора, который 1С подставляет в документ при выборе контрагента — по направлению
+ * документа. Денежные документы сюда не входят: там вид зависит от вида операции.
+ */
+export const CONTRACT_KIND_BY_DOC: ReadonlyMap<string, "СПокупателем" | "СПоставщиком"> = new Map([
+  ...[...DOCUMENTS.sales, ...DOCUMENTS.customerInvoice, ...DOCUMENTS.returnFromCustomer].map(
+    (set) => [set, "СПокупателем"] as const,
+  ),
+  ...[...DOCUMENTS.purchases, ...DOCUMENTS.supplierInvoice, ...DOCUMENTS.returnToSupplier].map(
+    (set) => [set, "СПоставщиком"] as const,
+  ),
+]);
+
+/** Договор для вариантов в ошибках (details.candidates): id, название, номер, дата, вид. */
+export const contractCandidate = (r: ODataEntity) => ({
+  id: String(guidValue(r.Ref_Key) ?? r.Ref_Key),
+  name: str(r["Description"]),
+  ...(str(r["НомерДоговора"]) ? { number: str(r["НомерДоговора"]) } : {}),
+  ...(str(r["ДатаДоговора"]) && !str(r["ДатаДоговора"]).startsWith("0001")
+    ? { date: str(r["ДатаДоговора"]).slice(0, 10) }
+    : {}),
+  ...(str(r["ВидДоговора"]) ? { kind: str(r["ВидДоговора"]) } : {}),
+});
 
 /** Поля договора, которые нужны для выбора и вариантов в сообщениях. */
 export const CONTRACT_SELECT = [

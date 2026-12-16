@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MemoryOperationStore } from "../src/core/operation-store.js";
 import { dispatch, type RestRequest, type RestResponse } from "../src/rest/router.js";
 import {
+  BANK_ACC,
   baseStore,
   BUYER,
   CONTRACT,
@@ -26,6 +27,7 @@ import {
 
 const SALES = "Document_РеализацияТоваровУслуг";
 const INVOICE = "Document_СчетНаОплатуПокупателю";
+const PP_OUT = "Document_ПлатежноеПоручениеИсходящее";
 const DRAFT = id(701);
 const BACKEND = { configured: true, authorized: true };
 
@@ -98,6 +100,35 @@ function setup(opts: { readOnly?: boolean } = {}) {
       Catalog_Номенклатура: {
         properties: Object.keys(store.Catalog_Номенклатура![0]!).map(typed),
       },
+      // Платёжка: валюта — ВалютаДокумента, счёт — СчетОрганизации, договор — только в строках.
+      [PP_OUT]: {
+        entitySet: PP_OUT,
+        properties: [
+          ...[
+            "Ref_Key",
+            "Number",
+            "Date",
+            "Posted",
+            "DeletionMark",
+            "Организация_Key",
+            "Контрагент_Key",
+            "СчетОрганизации_Key",
+            "ВалютаДокумента_Key",
+            "НазначениеПлатежа",
+            "Комментарий",
+          ].map(typed),
+          rowsOf(PP_OUT, "РасшифровкаПлатежа"),
+        ],
+        navigations: [
+          { name: "СчетОрганизации", toType: "Catalog_БанковскиеСчета", collection: false },
+          { name: "ВалютаДокумента", toType: "Catalog_Валюты", collection: false },
+          { name: "Контрагент", toType: "Catalog_Контрагенты", collection: false },
+        ],
+      },
+      [`${PP_OUT}_РасшифровкаПлатежа`]: {
+        entitySet: `${PP_OUT}_РасшифровкаПлатежа`,
+        properties: ["LineNumber", "ДоговорКонтрагента_Key", "СуммаПлатежа"].map(typed),
+      },
     },
   });
   f.conn.behavior.legacyEditConfirm = false;
@@ -163,6 +194,52 @@ describe("MCP: название в реквизите-ссылке", () => {
       details: { candidates: expect.arrayContaining([{ id: BUYER, name: 'ТОО "TRADESPACE"' }]) },
     });
     expect(f.posts).toEqual([]);
+  });
+
+  it("create_document платёжки: currency / organization_bank_account / {guid} — в реквизиты этого документа", async () => {
+    const { f } = setup();
+    const r = await f.call("write.document.create_document", {
+      entitySet: PP_OUT,
+      date: "2026-12-16",
+      fields: {
+        currency: "KZT",
+        organization_bank_account: { guid: BANK_ACC },
+        counterparty: { guid: BUYER },
+        payment_purpose: "Оплата",
+      },
+      confirm: false,
+    });
+    expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+    expect(sc(r).payload).toMatchObject({
+      ВалютаДокумента_Key: KZT,
+      СчетОрганизации_Key: BANK_ACC,
+      Контрагент_Key: BUYER,
+      НазначениеПлатежа: "Оплата",
+    });
+    const contract = await f.call("write.document.create_document", {
+      entitySet: PP_OUT,
+      date: "2026-12-16",
+      fields: { counterparty: BUYER, contract: { name: "Договор б/н" } },
+      confirm: false,
+    });
+    expect(contract.isError).toBe(true);
+    expect(sc(contract).error).toMatchObject({ code: "unknown_field", param: "contract" });
+    expect(JSON.stringify(sc(contract).error)).toMatch(/РасшифровкаПлатежа/);
+    expect(f.posts).toEqual([]);
+  });
+
+  it("create_document: GUID договора из другой базы — подставлен подходящий, в notes «в этой базе не найден»", async () => {
+    const { f } = setup();
+    const foreign = id(999);
+    const r = await f.call("write.document.create_document", {
+      entitySet: SALES,
+      date: "2026-12-16",
+      fields: { Контрагент_Key: BUYER, ДоговорКонтрагента_Key: foreign },
+      confirm: false,
+    });
+    expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+    expect(sc(r).payload).toMatchObject({ ДоговорКонтрагента_Key: CONTRACT });
+    expect((sc(r).notes as string[]).join(" ")).toContain(`Договор с id ${foreign} в этой базе не найден`);
   });
 
   it("update_entity (без поиска по названию): текст в Edm.Guid — 422 до PATCH", async () => {

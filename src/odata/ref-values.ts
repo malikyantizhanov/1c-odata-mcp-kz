@@ -1,7 +1,7 @@
 import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import type { EntityMeta } from "../types/odata.js";
-import { counterpartyContracts } from "./contracts.js";
+import { contractCandidate, counterpartyContracts } from "./contracts.js";
 import { guidValue } from "./guid.js";
 
 /**
@@ -71,15 +71,7 @@ export async function assertReferenceValues(
     const cp = guidValue(payload["Контрагент_Key"]) ?? guidValue(context["Контрагент_Key"]);
     const org = guidValue(payload["Организация_Key"]) ?? guidValue(context["Организация_Key"]);
     const items = cp ? await counterpartyContracts(conn, cp, org).catch(() => []) : [];
-    const options = items.slice(0, 10).map((r) => ({
-      id: String(guidValue(r.Ref_Key) ?? r.Ref_Key),
-      name: String(r["Description"] ?? ""),
-      ...(typeof r["НомерДоговора"] === "string" && r["НомерДоговора"] ? { number: r["НомерДоговора"] } : {}),
-      ...(typeof r["ДатаДоговора"] === "string" && !r["ДатаДоговора"].startsWith("0001")
-        ? { date: r["ДатаДоговора"].slice(0, 10) }
-        : {}),
-      ...(typeof r["ВидДоговора"] === "string" && r["ВидДоговора"] ? { kind: r["ВидДоговора"] } : {}),
-    }));
+    const options = items.slice(0, 10).map(contractCandidate);
     throw new ProblemError({
       code: "ref_not_found",
       what:

@@ -254,6 +254,359 @@ describe("fromReadable: название в реквизите-ссылке (*_K
   });
 });
 
+describe("fromReadable: понятное имя — в реквизит, который есть у этого документа", () => {
+  // Повторный прогон агента: currency, organization_bank_account в платёжках и кассовых ордерах давали «нет полей
+  // Валюта, БанковскийСчетОрганизации» и «не ссылка» для {guid}: словарь брал первое русское имя синонима.
+  const g = (name: string) => p(name, "Edm.Guid");
+  const KZT = R(51);
+  const ACC_7210 = R(61);
+  const ACC_1710 = R(62);
+  const payment = (entitySet: string) => ({
+    entitySet,
+    properties: [
+      g("Организация_Key"),
+      g("СчетОрганизации_Key"),
+      g("ВалютаДокумента_Key"),
+      g("Контрагент_Key"),
+      g("СчетКонтрагента_Key"),
+      p("СуммаДокумента", "Edm.Double"),
+      p("НазначениеПлатежа"),
+      p("Комментарий"),
+      p("РасшифровкаПлатежа", `Collection(StandardODATA.${entitySet}_РасшифровкаПлатежа_RowType)`),
+    ],
+    navigations: [
+      { name: "СчетОрганизации", toType: "Catalog_БанковскиеСчета" },
+      { name: "ВалютаДокумента", toType: "Catalog_Валюты" },
+      { name: "Контрагент", toType: "Catalog_Контрагенты" },
+      { name: "СчетКонтрагента", toType: "Catalog_БанковскиеСчета" },
+    ],
+  });
+  const breakdown = (entitySet: string) => ({
+    entitySet: `${entitySet}_РасшифровкаПлатежа`,
+    properties: [
+      g("ДоговорКонтрагента_Key"),
+      g("СчетУчетаРасчетовСКонтрагентом_Key"),
+      g("СчетУчетаРасчетовПоАвансам_Key"),
+      p("СуммаПлатежа", "Edm.Double"),
+    ],
+    navigations: [
+      { name: "ДоговорКонтрагента", toType: "Catalog_ДоговорыКонтрагентов" },
+      { name: "СчетУчетаРасчетовСКонтрагентом", toType: "ChartOfAccounts_Типовой" },
+      { name: "СчетУчетаРасчетовПоАвансам", toType: "ChartOfAccounts_Типовой" },
+    ],
+  });
+  const PP_OUT = payment("Document_ПлатежноеПоручениеИсходящее");
+  const PP_IN = payment("Document_ПлатежноеПоручениеВходящее");
+  const PKO = {
+    entitySet: "Document_ПриходныйКассовыйОрдер",
+    properties: [g("Организация_Key"), g("ВалютаДокумента_Key"), g("Контрагент_Key"), p("Комментарий")],
+    navigations: [{ name: "ВалютаДокумента", toType: "Catalog_Валюты" }],
+  };
+  // Строки поступления услуг: счёт затрат — СчетЗатратБУ_Key / СчетЗатратНУ_Key, «СчетЗатрат» без суффикса нет.
+  const RECEIPT_ROWS = {
+    entitySet: "Document_ПоступлениеТоваровУслуг_Услуги",
+    properties: [
+      g("Номенклатура_Key"),
+      p("Количество"),
+      p("Цена"),
+      g("СчетЗатратБУ_Key"),
+      g("СчетЗатратНУ_Key"),
+    ],
+    navigations: [
+      { name: "СчетЗатратБУ", toType: "ChartOfAccounts_Типовой" },
+      { name: "СчетЗатратНУ", toType: "ChartOfAccounts_Налоговый" },
+    ],
+  };
+  const RECEIPT = {
+    entitySet: "Document_ПоступлениеТоваровУслуг",
+    properties: [
+      g("Контрагент_Key"),
+      p("Услуги", "Collection(StandardODATA.Document_ПоступлениеТоваровУслуг_Услуги_RowType)"),
+    ],
+  };
+  const store: Record<string, Array<Record<string, unknown>>> = {
+    ...STORE,
+    Catalog_Валюты: [{ Ref_Key: KZT, Code: "398", Description: "KZT" }],
+    Catalog_БанковскиеСчета: [
+      { Ref_Key: R(31), Description: "Расчетный счет (Halyk Bank KZT)", DeletionMark: false },
+      { Ref_Key: R(32), Description: "Счёт поставщика", DeletionMark: false },
+    ],
+    ChartOfAccounts_Типовой: [
+      { Ref_Key: ACC_7210, Code: "7210", Description: "Административные расходы" },
+      { Ref_Key: ACC_1710, Code: "1710", Description: "Авансы выданные" },
+    ],
+  };
+  const typedMeta = new Map<string, unknown>([
+    ...META,
+    ...Object.keys(store).map(
+      (s) => [s, { entitySet: s, properties: Object.keys(store[s]![0]!).map((k) => p(k)) }] as const,
+    ),
+    [PP_OUT.entitySet, PP_OUT],
+    [PP_IN.entitySet, PP_IN],
+    [`${PP_OUT.entitySet}_РасшифровкаПлатежа`, breakdown(PP_OUT.entitySet)],
+    [`${PP_IN.entitySet}_РасшифровкаПлатежа`, breakdown(PP_IN.entitySet)],
+    [PKO.entitySet, PKO],
+    [RECEIPT.entitySet, RECEIPT],
+    [RECEIPT_ROWS.entitySet, RECEIPT_ROWS],
+  ]);
+  const typedConn = {
+    ...conn,
+    getMetadata: async () => ({ entities: typedMeta }),
+    available: async () => new Set(typedMeta.keys()),
+    client: {
+      getCollection: async (path: string) => {
+        const set = path.split("?")[0]!;
+        const q = new URLSearchParams(path.slice(path.indexOf("?") + 1));
+        const top = Number(q.get("$top") ?? 1000);
+        return {
+          value: (store[set] ?? [])
+            .filter((r) => matches(r as never, q.get("$filter") ?? undefined))
+            .slice(0, top),
+        };
+      },
+    },
+  };
+  const run = (em: unknown, fields: Record<string, unknown>, tables: Record<string, unknown[]> = {}) =>
+    collectWarnings(() => fromReadable(typedConn as never, em as never, fields as never, tables as never));
+  const fail = (em: unknown, fields: Record<string, unknown>, tables: Record<string, unknown[]> = {}) =>
+    run(em, fields, tables).then(
+      () => {
+        throw new Error("ожидалась ошибка");
+      },
+      (e: unknown) => e as ProblemError,
+    );
+
+  it("ПП исходящее: currency → ВалютаДокумента_Key, organization_bank_account → СчетОрганизации_Key", async () => {
+    const { value, warnings } = await run(PP_OUT, {
+      currency: "KZT",
+      organization_bank_account: R(31),
+      counterparty: R(1),
+      comment: "оплата",
+    });
+    expect(value.fields).toEqual({
+      ВалютаДокумента_Key: KZT,
+      СчетОрганизации_Key: R(31),
+      Контрагент_Key: R(1),
+      Комментарий: "оплата",
+    });
+    // словарь — каноническое имя: без предупреждений
+    expect(warnings).toEqual([]);
+    // валюта кодом — тоже
+    expect((await run(PP_OUT, { currency: "398" })).value.fields).toEqual({ ВалютаДокумента_Key: KZT });
+  });
+
+  it("ПП входящее: ссылки объектом {guid} и {ref} — для любого ссылочного алиаса, как у counterparty", async () => {
+    const { value } = await run(PP_IN, {
+      currency: { guid: KZT },
+      organization_bank_account: { guid: R(31) },
+      counterparty: { guid: R(1) },
+      counterparty_bank_account: { ref: R(32) },
+    });
+    expect(value.fields).toEqual({
+      ВалютаДокумента_Key: KZT,
+      СчетОрганизации_Key: R(31),
+      Контрагент_Key: R(1),
+      СчетКонтрагента_Key: R(32),
+    });
+    expect(
+      (await run(PP_IN, { organization_bank_account: { name: "Счёт поставщика" } })).value.fields,
+    ).toEqual({ СчетОрганизации_Key: R(32) });
+  });
+
+  it("ПКО и РКО: currency строкой и guid → ВалютаДокумента_Key", async () => {
+    expect((await run(PKO, { currency: "KZT" })).value.fields).toEqual({ ВалютаДокумента_Key: KZT });
+    expect((await run(PKO, { currency: KZT })).value.fields).toEqual({ ВалютаДокумента_Key: KZT });
+  });
+
+  it("договор платёжки только в строках: contract в шапке — unknown_field с подсказкой РасшифровкаПлатежа (и для {name})", async () => {
+    for (const contract of [R(11), { name: "Договор об оказании услуг №2" }]) {
+      const e = await fail(PP_OUT, { counterparty: R(1), contract });
+      expect(e).toBeInstanceOf(ProblemError);
+      expect(e.problem).toMatchObject({ code: "unknown_field", param: "contract", status: 422 });
+      expect(e.message).toMatch(/нет полей contract; есть: .*ВалютаДокумента_Key/);
+      expect(e.message).toMatch(
+        /contract — поле строк табличной части РасшифровкаПлатежа \(tables\.payment_breakdown\[\]\.ДоговорКонтрагента\)/,
+      );
+      expect(e.message).not.toMatch(/не ссылка/);
+    }
+    // в строках — как обычно: договор контрагента по названию, счёт кодом
+    const { value } = await run(
+      PP_OUT,
+      { counterparty: R(1) },
+      {
+        payment_breakdown: [
+          { contract: { name: "Договор об оказании услуг №2" }, advance_account: "1710", payment_sum: 10 },
+        ],
+      },
+    );
+    expect(value.tables).toEqual({
+      РасшифровкаПлатежа: [
+        { ДоговорКонтрагента_Key: R(11), СчетУчетаРасчетовПоАвансам_Key: "1710", СуммаПлатежа: 10 },
+      ],
+    });
+  });
+
+  it("счёт в шапке, которого там нет (СчетУчетаРасчетовПоАвансам без _Key) — подсказка про строки", async () => {
+    const e = await fail(PP_OUT, { СчетУчетаРасчетовПоАвансам: "1710" });
+    expect(e.problem).toMatchObject({ code: "unknown_field", param: "СчетУчетаРасчетовПоАвансам" });
+    expect(e.message).toMatch(
+      /СчетУчетаРасчетовПоАвансам — поле строк табличной части РасшифровкаПлатежа \(tables\.payment_breakdown\[\]\.СчетУчетаРасчетовПоАвансам\)/,
+    );
+  });
+
+  it("имя счёта без «БУ» и без _Key → единственный СчетЗатратБУ_Key; код счёта остаётся кодом", async () => {
+    for (const row of [{ СчетЗатрат: "7210" }, { СчетЗатрат_Key: "7210" }, { expense_account: "7210" }]) {
+      const { value, warnings } = await run(RECEIPT, {}, { services: [{ nomenclature: R(21), ...row }] });
+      expect(value.tables).toEqual({ Услуги: [{ Номенклатура_Key: R(21), СчетЗатратБУ_Key: "7210" }] });
+      expect(warnings).toEqual([
+        expect.objectContaining({
+          code: "autocorrected",
+          to: "СчетЗатратБУ",
+          param: `Услуги.${Object.keys(row)[0]}`,
+        }),
+      ]);
+    }
+    // реквизит 1С как есть — без изменений и без предупреждения
+    const exact = await run(RECEIPT, {}, { Услуги: [{ СчетЗатратБУ_Key: "7210" }] });
+    expect(exact.value.tables).toEqual({ Услуги: [{ СчетЗатратБУ_Key: "7210" }] });
+    expect(exact.warnings).toEqual([]);
+  });
+
+  it("поля нет нигде — unknown_field с ближайшим именем; строка — с подсказкой про шапку", async () => {
+    const e = await fail(PP_OUT, { Коментарий: "x" });
+    expect(e.problem).toMatchObject({ code: "unknown_field", suggestion: "Комментарий" });
+    expect(e.message).toMatch(/Коментарий — возможно, имелось в виду Комментарий/);
+    const row = await fail(RECEIPT, {}, { services: [{ counterparty: R(1) }] });
+    expect(row.message).toMatch(
+      /Услуги, строка 1: нет полей counterparty; .*поле шапки \(fields\.Контрагент\)/,
+    );
+  });
+});
+
+describe("fromReadable: договор по названию — среди договоров контрагента, с вариантами", () => {
+  const g = (name: string) => p(name, "Edm.Guid");
+  const ORG_A = R(71);
+  const ORG_B = R(72);
+  const contracts = [
+    {
+      Ref_Key: R(81),
+      Description: "Договор б/н",
+      НомерДоговора: "б/н",
+      ДатаДоговора: "2026-01-10T00:00:00",
+      Owner_Key: R(1),
+      Организация_Key: ORG_A,
+      ВидДоговора: "СПокупателем",
+      DeletionMark: false,
+    },
+    {
+      Ref_Key: R(82),
+      Description: "Договор б/н",
+      НомерДоговора: "б/н",
+      ДатаДоговора: "2026-02-10T00:00:00",
+      Owner_Key: R(1),
+      Организация_Key: ORG_B,
+      ВидДоговора: "СПокупателем",
+      DeletionMark: false,
+    },
+    {
+      Ref_Key: R(83),
+      Description: "Договор поставки № 5",
+      НомерДоговора: "5",
+      Owner_Key: R(1),
+      Организация_Key: ORG_A,
+      ВидДоговора: "СПоставщиком",
+      DeletionMark: false,
+    },
+  ];
+  const DOC = {
+    entitySet: "Document_РеализацияТоваровУслуг",
+    properties: [g("Организация_Key"), g("Контрагент_Key"), g("ДоговорКонтрагента_Key")],
+  };
+  const meta = new Map<string, unknown>([
+    ...META,
+    [DOC.entitySet, DOC],
+    [
+      "Catalog_ДоговорыКонтрагентов",
+      {
+        entitySet: "Catalog_ДоговорыКонтрагентов",
+        properties: Object.keys(contracts[0]!).map((k) => p(k)),
+      },
+    ],
+  ]);
+  const c = {
+    ...conn,
+    getMetadata: async () => ({ entities: meta }),
+    available: async () => new Set(meta.keys()),
+    client: {
+      getCollection: async (path: string) => {
+        const set = path.split("?")[0]!;
+        const q = new URLSearchParams(path.slice(path.indexOf("?") + 1));
+        const rows = set === "Catalog_ДоговорыКонтрагентов" ? contracts : (STORE[set] ?? []);
+        return { value: rows.filter((r) => matches(r as never, q.get("$filter") ?? undefined)) };
+      },
+    },
+  };
+  const run = (fields: Record<string, unknown>, org?: string) =>
+    fromReadable(
+      c as never,
+      DOC as never,
+      fields as never,
+      {},
+      false,
+      org ? { organization: async () => org } : {},
+    );
+
+  it("{name} не найден — ref_not_found с договорами контрагента (id, номер, дата, вид)", async () => {
+    for (const contract of [{ name: "Договор № 77" }, "Договор № 77"]) {
+      const e = (await run({ counterparty: R(1), contract }).catch((x: unknown) => x)) as ProblemError;
+      expect(e).toBeInstanceOf(ProblemError);
+      expect(e.message).toMatch(
+        /договор «Договор № 77» у контрагента не найден\. Договоры контрагента: «Договор б\/н»/,
+      );
+      expect(e.problem).toMatchObject({ code: "ref_not_found", param: "contract", status: 422 });
+      expect((e.problem.details as { candidates: unknown[] }).candidates).toEqual([
+        { id: R(81), name: "Договор б/н", number: "б/н", date: "2026-01-10", kind: "СПокупателем" },
+        { id: R(82), name: "Договор б/н", number: "б/н", date: "2026-02-10", kind: "СПокупателем" },
+        { id: R(83), name: "Договор поставки № 5", number: "5", kind: "СПоставщиком" },
+      ]);
+    }
+    // ДоговорКонтрагента_Key объектом {name} — так же
+    const byKey = (await run({ Контрагент_Key: R(1), ДоговорКонтрагента_Key: { name: "№ 77" } }).catch(
+      (x: unknown) => x,
+    )) as ProblemError;
+    expect(byKey.problem).toMatchObject({ code: "ref_not_found", param: "ДоговорКонтрагента_Key" });
+  });
+
+  it("несколько подходящих — ambiguous_reference со списком, без молчаливого выбора; организация сужает", async () => {
+    const e = (await run({ counterparty: R(1), contract: "б/н" }).catch((x: unknown) => x)) as ProblemError;
+    expect(e.problem).toMatchObject({ code: "ambiguous_reference", param: "contract", status: 422 });
+    expect(e.message).toMatch(/несколько договоров контрагента/);
+    expect((e.problem.details as { candidates: Array<{ id: string }> }).candidates.map((x) => x.id)).toEqual([
+      R(81),
+      R(82),
+    ]);
+    expect((await run({ counterparty: R(1), contract: "б/н" }, ORG_B)).fields).toEqual({
+      Контрагент_Key: R(1),
+      ДоговорКонтрагента_Key: R(82),
+    });
+    // организация из полей документа — тоже
+    expect(
+      (await run({ contract: { name: "б/н" }, organization: { guid: ORG_A }, counterparty: R(1) })).fields[
+        "ДоговорКонтрагента_Key"
+      ],
+    ).toBe(R(81));
+    // номер договора — однозначно
+    expect((await run({ counterparty: R(1), contract: "№ 5" })).fields["ДоговорКонтрагента_Key"]).toBe(R(83));
+  });
+
+  it("текст в ДоговорКонтрагента_Key — как раньше, без поиска (подбор withDefaultContract в MCP)", async () => {
+    expect((await run({ Контрагент_Key: R(1), ДоговорКонтрагента_Key: "Без договора" })).fields).toEqual({
+      Контрагент_Key: R(1),
+      ДоговорКонтрагента_Key: "Без договора",
+    });
+  });
+});
+
 describe("fromReadable: значение перечисления в составном поле", () => {
   // прод 16.11.2026: «Вид платежа» = «Налог» в СубконтоДтБУ2 платёжки — «не известен справочник — передайте guid»
   const PP = {

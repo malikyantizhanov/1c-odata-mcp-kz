@@ -248,7 +248,7 @@ export async function toOnec(
     }
     put(key, isPlainObject(value) ? refInput(value) : (value as Loose), key);
   }
-  const converted = await fromReadable(conn, em, fields, tables, opts.editing);
+  const converted = await fromReadable(conn, em, fields, tables, opts.editing, { unknownFields: "keep" });
   // Проверка имён: всё, что не узнали словари, должно быть реквизитом объекта (иначе 1С ответит 400 без подсказки).
   if (props.size) {
     const known = (n: string) => props.has(n) || props.has(`${n}_Key`);

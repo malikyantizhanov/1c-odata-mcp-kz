@@ -25,7 +25,9 @@ import { ensurePublished, requireEntity } from "../odata/publication.js";
 import { KZ_FLOW_BY_SET, kzFlowPostingWarnings } from "./kz-flow.js";
 import { resolveBankByBik } from "../odata/refdata.js";
 import {
+  CONTRACT_KIND_BY_DOC,
   contractActiveOn,
+  contractCandidate,
   contractOption,
   counterpartyContracts,
   matchContracts,
@@ -54,7 +56,7 @@ import {
   WriteReview,
 } from "../odata/write-verification.js";
 import { entityTag, receiptFingerprint } from "./import-state.js";
-import { InputError } from "../errors.js";
+import { InputError, ProblemError } from "../errors.js";
 import { kzContactApply, kzContactPlan, kzContactPreview, type KzContactInput } from "./contact-info-kz.js";
 import {
   KZ_DOCUMENTS,
@@ -567,19 +569,6 @@ async function entityHasComment(conn: Connection, entitySet: string): Promise<bo
   return !!meta?.properties.some((p) => p.name === "Комментарий");
 }
 
-/**
- * Вид договора, который 1С подставляет в документ при выборе контрагента — по направлению
- * документа. Денежные документы сюда не входят: там вид зависит от вида операции.
- */
-const CONTRACT_KIND_BY_DOC: ReadonlyMap<string, "СПокупателем" | "СПоставщиком"> = new Map([
-  ...[...DOCUMENTS.sales, ...DOCUMENTS.customerInvoice, ...DOCUMENTS.returnFromCustomer].map(
-    (set) => [set, "СПокупателем"] as const,
-  ),
-  ...[...DOCUMENTS.purchases, ...DOCUMENTS.supplierInvoice, ...DOCUMENTS.returnToSupplier].map(
-    (set) => [set, "СПоставщиком"] as const,
-  ),
-]);
-
 const EMPTY_REF = "00000000-0000-0000-0000-000000000000";
 
 /** Варианты договоров для сообщения: первые 10 и «и ещё N». */
@@ -689,17 +678,28 @@ export async function withDefaultContract(
       if (hits.length > 1)
         return pick(hits, `Под договор «${given}» подходит несколько договоров контрагента. `);
     }
-    if (suitable.length)
-      return pick(
-        suitable,
-        `Договор «${given}» у контрагента не найден — договор подставлен автоматически. `,
-      );
-    throw new InputError(
-      `Договор «${given}» у контрагента не найден, договоров ${kindText} с этой организацией нет.` +
+    // Ref_Key, которого нет в базе (часто — из другой базы), и текст, не найденный у контрагента, — разные случаи.
+    const lostRef = GUID_RE.test(given);
+    const notFound = lostRef
+      ? `Договор с id ${given} в этой базе не найден (id мог прийти из другой базы)`
+      : `Договор «${given}» у контрагента не найден`;
+    if (suitable.length) return pick(suitable, `${notFound} — договор подставлен автоматически. `);
+    throw new ProblemError({
+      code: "ref_not_found",
+      what:
+        `${notFound}, договоров ${kindText} с этой организацией нет.` +
         (items.length
           ? ` Другие договоры контрагента: ${contractOptions(items)}.`
           : " Договоров у контрагента нет — создайте его (write.catalog.create_contract, вид уточните у пользователя)."),
-    );
+      hint: items.length
+        ? "Передайте id нужного договора из candidates (уточните у пользователя) или создайте договор нужного вида (write.catalog.create_contract)."
+        : "Создайте договор (write.catalog.create_contract, вид уточните у пользователя) и передайте его id.",
+      useTool: "write.catalog.create_contract",
+      param: "ДоговорКонтрагента_Key",
+      allowedValues: items.slice(0, 10).map((r) => String(r["Description"] ?? "")),
+      details: { candidates: items.slice(0, 10).map(contractCandidate) },
+      status: 422,
+    });
   }
   if (suitable.length === 1) {
     const ctr = suitable[0]!;

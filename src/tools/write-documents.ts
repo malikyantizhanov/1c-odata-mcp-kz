@@ -1,6 +1,6 @@
 import { guidOf, sameReferenceValue, sameRef } from "../odata/guid.js";
 import { checkingPreview } from "../odata/write-operation-context.js";
-import { fromReadable, type Loose } from "./readable-write.js";
+import { fromReadable, type Loose, type ReadableContext } from "./readable-write.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -43,6 +43,8 @@ const loose = z.union([
   scalar,
   z.object({
     guid: z.string().optional(),
+    ref: z.string().optional(),
+    id: z.string().optional(),
     name: z.string().optional(),
     code: z.string().optional(),
     type: z.string().optional(),
@@ -53,7 +55,8 @@ const fieldsShape = z
   .describe(
     "Реквизиты шапки — в понятных полях, как в read.document.get_document: " +
       '{"counterparty":"ИП Алексеев","contract":{"name":"Договор №2"},"currency":"KZT","knp":"859","comment":"…"}; ' +
-      "ссылка — guid, {guid}, {name} или просто название (контрагент — и БИН/ИИН): найдётся в справочнике. " +
+      "ссылка — guid, {guid}, {ref}, {name} или просто название (контрагент — и БИН/ИИН): найдётся в справочнике; " +
+      "понятное имя ляжет в реквизит этого документа (currency — Валюта или ВалютаДокумента). " +
       'Можно и реквизитами 1С: {"Контрагент_Key":"<GUID>"}. Даты — YYYY-MM-DD.',
   );
 const tablesShape = z
@@ -619,7 +622,10 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
     }) =>
       guard("write.document.create_document", async () => {
         const conn = ctx.db(database);
-        const plain = await plainFields(conn, entitySet, fields, tables);
+        // Организация параметра — для договора по названию (только если он понадобится).
+        const plain = await plainFields(conn, entitySet, fields, tables, false, {
+          organization: () => resolveOrg(conn, organization).then((o) => o.key),
+        });
         const { payload, notes, missingArticles } = await prepareDocument(conn, {
           organization,
           entitySet,
@@ -704,6 +710,7 @@ async function plainFields(
   fields: Record<string, Loose>,
   tables: Record<string, Array<Record<string, Loose>>>,
   editing = false,
+  context: ReadableContext = {},
 ): Promise<{ fields: Record<string, Scalar>; tables: Record<string, Array<Record<string, Scalar>>> }> {
   const em = (await conn.getMetadata()).entities.get(entitySet);
   if (!em)
@@ -711,7 +718,7 @@ async function plainFields(
       fields: fields as Record<string, Scalar>,
       tables: tables as Record<string, Array<Record<string, Scalar>>>,
     };
-  return fromReadable(conn, em as never, fields, tables, editing);
+  return fromReadable(conn, em as never, fields, tables, editing, context);
 }
 
 /** Наименования ставок НДС по Ref_Key (для проверки ставки по дате). Нет справочника — пустая карта. */

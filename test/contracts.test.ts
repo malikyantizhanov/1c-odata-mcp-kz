@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createServer } from "../src/mcp/server.js";
+import { ProblemError } from "../src/errors.js";
 import { ODataError } from "../src/odata/errors.js";
 import { withDefaultContract, withEnumValues } from "../src/tools/write.js";
 
@@ -111,6 +112,60 @@ describe("договор по умолчанию — как форма 1С пр�
     await expect(
       withDefaultContract(conn, ACT, { ...payload, ДоговорКонтрагента_Key: "Договор № 77" }),
     ).rejects.toThrow(/договоров с покупателем с этой организацией нет/);
+  });
+
+  // Вызов перенесён из другой базы: Ref_Key договора здесь нет. Раньше — «Договор «<guid>» у контрагента не найден»,
+  // неотличимо от неверного названия.
+  const lostGuid = (contracts: Array<Record<string, unknown>>) => {
+    const { conn } = connWith(contracts);
+    const c = conn as unknown as { client: { getEntity: (p: string) => Promise<unknown> } };
+    c.client.getEntity = async (p: string) => {
+      if (p.includes(`(guid'${GIVEN}')`))
+        throw new ODataError({ kind: "not_found", status: 404, message: "нет" });
+      return { Ref_Key: cp };
+    };
+    return conn;
+  };
+
+  it("GUID договора, которого нет в базе: подходящий есть → подставлен, в пояснении — «в этой базе не найден»", async () => {
+    const conn = lostGuid([{ Ref_Key: "b", Description: "B", ВидДоговора: "СПокупателем" }]);
+    const r = await withDefaultContract(conn, ACT, { ...payload, ДоговорКонтрагента_Key: GIVEN });
+    expect(r.payload["ДоговорКонтрагента_Key"]).toBe("b");
+    expect(r.notes[0]).toContain(
+      `Договор с id ${GIVEN} в этой базе не найден (id мог прийти из другой базы)`,
+    );
+    expect(r.notes[0]).not.toContain("у контрагента не найден");
+  });
+
+  it("GUID договора, которого нет в базе, подходящих нет → ref_not_found с договорами контрагента или create_contract", async () => {
+    const other = await withDefaultContract(
+      lostGuid([{ Ref_Key: "c", Description: "C", ВидДоговора: "СПоставщиком", НомерДоговора: "7" }]),
+      ACT,
+      { ...payload, ДоговорКонтрагента_Key: GIVEN },
+    ).catch((e: unknown) => e);
+    expect(other).toBeInstanceOf(ProblemError);
+    expect((other as ProblemError).message).toMatch(
+      new RegExp(
+        `Договор с id ${GIVEN} в этой базе не найден.*договоров с покупателем с этой организацией нет.*Другие договоры контрагента: «C»`,
+      ),
+    );
+    expect((other as ProblemError).problem).toMatchObject({
+      code: "ref_not_found",
+      status: 422,
+      details: { candidates: [{ id: "c", name: "C", number: "7", kind: "СПоставщиком" }] },
+    });
+    const none = await withDefaultContract(lostGuid([]), ACT, {
+      ...payload,
+      ДоговорКонтрагента_Key: GIVEN,
+    }).catch((e: unknown) => e);
+    expect((none as ProblemError).message).toMatch(
+      /в этой базе не найден.*Договоров у контрагента нет — создайте/,
+    );
+    expect((none as ProblemError).problem).toMatchObject({
+      code: "ref_not_found",
+      useTool: "write.catalog.create_contract",
+      details: { candidates: [] },
+    });
   });
 
   it("ни одного → предупреждаем, что 1С не проведёт", async () => {

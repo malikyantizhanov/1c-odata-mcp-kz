@@ -71,6 +71,37 @@ export function guardObject(data: Json | undefined): string | undefined {
     : `в объекте нет «${ZZ}» (комментарий/наименование) — не трогаем`;
 }
 
+/** Объект, который защищают перед записью: путь без действия и подпути строк (…/actions/post, …/lines/Услуги/2). */
+export function guardedObjectPath(path: string): string {
+  return path.replace(/\/(actions|lines)(\/.*)?$/, "");
+}
+
+/** Шапка образца (GET …/{id} → data) → тело создания: ссылки — id, реквизиты 1С — attributes без служебных и связей. */
+export function headerFromTemplate(data: Json): Json {
+  const skip = new Set(["id", "number", "date", "posted", "deleted", "version", "comment", "amount", "vat"]);
+  const out: Json = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (skip.has(k) || ["attributes", "tables", "tableLinks", "tablesTruncated"].includes(k)) continue;
+    if (v && typeof v === "object" && typeof (v as Json).id === "string") out[k] = (v as Json).id;
+    else if (v === null || typeof v !== "object") out[k] = v;
+  }
+  const attributes = Object.fromEntries(
+    Object.entries((data.attributes ?? {}) as Json).filter(
+      ([k]) =>
+        !/^(Ref_Key|DataVersion|Number|Date|Posted|DeletionMark|Комментарий)$/.test(k) &&
+        !/Основание|@|^odata/.test(k),
+    ),
+  );
+  return { ...out, attributes };
+}
+
+/** Строка образца (GET …/lines/{table} → data[i]) → строка записи: без номера, ссылки документа и аннотаций. */
+export function rowFromTemplate(row: Json): Json {
+  return Object.fromEntries(
+    Object.entries(row).filter(([k]) => k !== "LineNumber" && k !== "Ref_Key" && !k.includes("@")),
+  );
+}
+
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 ? process.argv[i + 1] : undefined;
@@ -220,6 +251,143 @@ export const SCENARIOS: Scenario[] = [
       t.check("GET /v1/operations?status=outcome_unknown → 200", unknown.status === 200, `${unknown.status}`);
     },
   },
+  {
+    pr: "PR 2",
+    name: "построчная правка /lines: PATCH, POST, DELETE, суммы клиента, repost",
+    async run(t) {
+      // Образец — проведённая реализация базы с услугами (только чтение): шапка и строка со счетами и субконто, чтобы
+      // документ ZZ-TEST проводился. Суммы строк считает стенд (он здесь клиент), коннектор их не считает.
+      const sales = await t.rest("GET", "/v1/documents/sales", { query: { posted: "true", limit: "30" } });
+      let template: { header: Json; row: Json } | undefined;
+      for (const s of (sales.body.data as Json[] | undefined) ?? []) {
+        if (isDocument16(s.number)) continue;
+        const rows = await t.rest("GET", `/v1/documents/sales/${String(s.id)}/lines/Услуги`, {
+          query: { limit: "1" },
+        });
+        const row = (rows.body.data as Json[] | undefined)?.[0];
+        if (!row || !(Number(row.Сумма) > 0)) continue;
+        const got = await t.rest("GET", `/v1/documents/sales/${String(s.id)}`);
+        if (got.status === 200) template = { header: got.body.data as Json, row };
+        if (template) break;
+      }
+      if (!template) {
+        t.check("образец: проведённая реализация с услугами", false, "не найдена — сценарий пропущен");
+        return;
+      }
+      const ratio = Number(template.row.СуммаНДС ?? 0) / Number(template.row.Сумма);
+      const money = (x: number) => Math.round(x * 100) / 100;
+      const line = (qty: number, text: string): Json => ({
+        ...rowFromTemplate(template.row),
+        Содержание: `${t.tag} ${text}`,
+        Количество: qty,
+        Цена: 100,
+        Сумма: 100 * qty,
+        СуммаНДС: money(100 * qty * ratio),
+      });
+      const vatIncluded = (template.header.attributes as Json | undefined)?.СуммаВключаетНДС !== false;
+      const created = await t.preview("POST", "/v1/documents/sales", {
+        ...headerFromTemplate(template.header),
+        comment: `${t.tag} PR2 строки`,
+        amount: vatIncluded ? 200 : money(200 + 2 * money(100 * ratio)),
+        tables: { Услуги: [line(1, "строка 1"), line(1, "строка 2")] },
+      });
+      const done = created.status === 202 ? await t.confirm(String(created.body.operationId)) : created;
+      const id = String(done.body.id ?? "");
+      if (done.status === 201) t.track(`/v1/documents/sales/${id}`);
+      t.check(
+        "реализация ZZ-TEST с двумя строками услуг → 201",
+        done.status === 201,
+        `${done.status} ${String(done.body.code ?? "")}`,
+      );
+      if (done.status !== 201) return;
+      const lines = `/v1/documents/sales/${id}/lines/Услуги`;
+      const apply = async (
+        name: string,
+        method: string,
+        path: string,
+        body?: Json,
+        query?: Record<string, string>,
+      ) => {
+        const p = await t.preview(method, path, body, query);
+        const c = p.status === 202 ? await t.confirm(String(p.body.operationId)) : p;
+        t.check(
+          name,
+          p.status === 202 && c.status === 200,
+          `${p.status} → ${c.status} ${String(c.body.outcome ?? c.body.code ?? "")}`,
+        );
+        return { preview: p, confirmed: c };
+      };
+
+      const noSums = await t.preview("PATCH", `${lines}/2`, { Количество: 3 });
+      t.check(
+        "PATCH строки без Сумма/СуммаНДС → 422 missing_fields (коннектор не считает)",
+        noSums.status === 422 && noSums.body.code === "missing_fields",
+        `${noSums.status} ${String(noSums.body.code ?? "")}`,
+      );
+      const patched = await apply(
+        "PATCH lines/Услуги/2 (количество + суммы) → confirm",
+        "PATCH",
+        `${lines}/2`,
+        {
+          Количество: 3,
+          Сумма: 300,
+          СуммаНДС: money(300 * ratio),
+        },
+      );
+      const changes = (patched.preview.body.changes as Json[] | undefined) ?? [];
+      t.check(
+        "предпросмотр: «строка 2: Количество 1 → 3»",
+        changes.some((c) => String(c.text ?? "").includes("строка 2: Количество 1 → 3")),
+        changes.map((c) => String(c.text)).join("; "),
+      );
+      await apply("POST lines/Услуги (строка в конец) → confirm", "POST", lines, line(1, "строка 3"));
+      await apply("DELETE lines/Услуги/1 → confirm", "DELETE", `${lines}/1`);
+
+      const after = await t.rest("GET", lines);
+      const rows = (after.body.data as Json[] | undefined) ?? [];
+      t.check(
+        "строки после правок: [3 шт × 100, 1 шт × 100], номера 1, 2",
+        rows.length === 2 &&
+          rows.map((r) => String(r.LineNumber)).join(",") === "1,2" &&
+          Number(rows[0]?.Количество) === 3 &&
+          Number(rows[0]?.Сумма) === 300 &&
+          Number(rows[1]?.Сумма) === 100,
+        rows
+          .map(
+            (r) =>
+              `${String(r.LineNumber)}: ${String(r.Количество)} × ${String(r.Цена)} = ${String(r.Сумма)}`,
+          )
+          .join("; "),
+      );
+      const docNow = await t.rest("GET", `/v1/documents/sales/${id}`);
+      const data = (docNow.body.data ?? {}) as Json;
+      const included = (data.attributes as Json | undefined)?.СуммаВключаетНДС !== false;
+      const expected = money(400 + (included ? 0 : rows.reduce((n, r) => n + Number(r.СуммаНДС ?? 0), 0)));
+      t.check(
+        "СуммаДокумента в 1С = сумма строк, присланных клиентом",
+        Number(data.amount) === expected,
+        `amount ${String(data.amount)}, ожидали ${expected}`,
+      );
+
+      await apply("провести (actions/post) → confirm", "POST", `/v1/documents/sales/${id}/actions/post`);
+      const edit = { Количество: 2, Сумма: 200, СуммаНДС: money(200 * ratio) };
+      const rejected = await t.preview("PATCH", `${lines}/2`, edit);
+      t.check(
+        "PATCH строки проведённого → 409 document_posted",
+        rejected.status === 409 && rejected.body.code === "document_posted",
+        `${rejected.status} ${String(rejected.body.code ?? "")}`,
+      );
+      const repost = await apply("PATCH lines ?postedPolicy=repost → confirm", "PATCH", `${lines}/2`, edit, {
+        postedPolicy: "repost",
+      });
+      t.check(
+        "repost: три шага, документ снова проведён",
+        ((repost.preview.body.card as Json | undefined)?.steps as unknown[] | undefined)?.length === 3 &&
+          repost.confirmed.body.posted === true,
+        `posted=${String(repost.confirmed.body.posted)}`,
+      );
+    },
+  },
 ];
 
 async function main(): Promise<number> {
@@ -318,7 +486,7 @@ async function main(): Promise<number> {
 
   /** Перечитать объект и проверить защиты перед правкой/действием/пометкой. */
   const guardPath = async (path: string): Promise<string | undefined> => {
-    const target = path.replace(/\/actions\/[^/]+$/, "");
+    const target = guardedObjectPath(path);
     const got = await rest("GET", target);
     if (got.status !== 200) return `объект ${target} не прочитан (${got.status})`;
     return guardObject(got.body.data as Json | undefined);

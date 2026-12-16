@@ -13,6 +13,7 @@ import {
   requireResource,
   resolveTarget,
   type CoreContext,
+  type LinesSpec,
 } from "../core/engine.js";
 import { apiIndex, describeResource, groupIndex, resolveName } from "../core/describe.js";
 import {
@@ -47,10 +48,11 @@ import { buildOpenApi } from "./openapi.js";
  * за той же аутентификацией, что /mcp) и MCP-шлюз onec.request (DECISIONS #2).
  *
  * GET: индекс, группы, схема, resolve, OpenAPI, списки и объекты ресурсов первой волны, подресурсы, отчёты, система,
- * операции. Запись (этап 4): POST коллекции, PUT/PATCH/DELETE объекта и actions post/unpost/restore — только
- * предпросмотр (202, operationId, src/core/operations.ts); записывает POST /v1/operations/{id}/confirm — только с
- * токеном бэкенда (DECISIONS #3), через шлюз — никогда. Ресурсы «только чтение» — 405 с Allow и подсказкой; записи,
- * которые REST пока не выполняет (сценарии, строки, вложения, действия-инструменты), — 501 с useTool.
+ * операции. Запись (этап 4): POST коллекции, PUT/PATCH/DELETE объекта, строки …/lines/{table}[/{n}] (волна 2, PR 2)
+ * и actions post/unpost/restore — только предпросмотр (202, operationId, src/core/operations.ts); записывает POST
+ * /v1/operations/{id}/confirm — только с токеном бэкенда (DECISIONS #3), через шлюз — никогда. Ресурсы «только
+ * чтение» — 405 с Allow и подсказкой; записи, которые REST пока не выполняет (сценарии, вложения,
+ * действия-инструменты), — 501 с useTool.
  */
 
 export interface RestContext {
@@ -181,7 +183,10 @@ async function writePreview(
 ): Promise<RestResponse> {
   const q = queryOf(req);
   noParams(req, write.kind === "patch" || write.kind === "replace" ? ["postedPolicy"] : []);
-  const needsBody = write.kind === "create" || write.kind === "patch" || write.kind === "replace";
+  // Удаление строки — без тела, как DELETE объекта.
+  const needsBody = write.lines
+    ? write.lines.op !== "delete"
+    : write.kind === "create" || write.kind === "patch" || write.kind === "replace";
   if (!needsBody && req.body !== undefined && !(isPlainObject(req.body) && !Object.keys(req.body).length))
     throw new ProblemError({
       code: "malformed_request",
@@ -191,7 +196,11 @@ async function writePreview(
   if (needsBody && !isPlainObject(req.body))
     throw new ProblemError({
       code: "malformed_request",
-      what: "Тело запроса — JSON-объект с полями (общие поля по-английски, реквизиты 1С, tables).",
+      what: write.lines
+        ? write.lines.op === "replace"
+          ? 'Тело PUT …/lines/{table} — JSON-объект {"rows": [строки]}.'
+          : "Тело — JSON-объект строки: колонки (реквизиты 1С или английские синонимы)."
+        : "Тело запроса — JSON-объект с полями (общие поля по-английски, реквизиты 1С, tables).",
       hint: `Поля ресурса — GET /v1/schema/${r.name}.`,
       status: 400,
     });
@@ -393,7 +402,7 @@ const HTTP_TO_METHOD: Record<string, Method> = {
 };
 const writeMethod = (method: string): Method => HTTP_TO_METHOD[method] ?? "create";
 
-/** Запись, которую REST пока не выполняет (сценарии, строки, вложения, действия-инструменты): 501 с инструментом. */
+/** Запись, которую REST пока не выполняет (сценарии, вложения, действия-инструменты): 501 с инструментом. */
 function writeLater(r: ResourceDef, method: string, what?: string): ProblemError {
   const tool = r.tools?.find((t) => t.startsWith("write."));
   return new ProblemError({
@@ -504,18 +513,57 @@ async function entityRoute(
       param: "subresource",
     });
   if (!isGet) {
-    // Построчная правка и прикрепление файлов через REST — в списке «осталось» (docs/REST.md).
-    if (kind === "lines")
-      throw writeLater(
-        r,
-        method,
-        "построчная правка пока не выполняется — PATCH объекта с tables.{Имя} целиком",
-      );
+    if (kind === "lines") return linesWrite(ctx, req, method, r, id, more, warnings);
+    // Прикрепление файлов через REST — в списке «осталось» (docs/REST.md).
     if (kind === "attachments")
       throw writeLater(r, method, "прикрепление файлов через REST пока не выполняется");
     throw notAllowed(["GET"], `${resourcePath(r)}/{id}/${kind} — только чтение.`);
   }
   return subresource(ctx, req, r, id, kind!, more, warnings);
+}
+
+/**
+ * Построчная правка (PLAN2 PR 2) — предпросмотр patch документа с этой частью целиком: POST …/lines/{table} —
+ * строка в конец, PUT …/lines/{table} — часть целиком ({rows}), PATCH / DELETE …/lines/{table}/{n} — строка.
+ */
+function linesWrite(
+  ctx: RestContext,
+  req: RestRequest,
+  method: string,
+  r: ResourceDef,
+  id: string,
+  more: string[],
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  if (!more.length)
+    throw notAllowed(
+      ["GET"],
+      `${resourcePath(r)}/{id}/lines — перечень табличных частей, только GET. Строки — …/lines/{table}.`,
+    );
+  if (more.length > 2) throw notFound("Путь строки: …/lines/{table}/{lineNumber}.", { param: "lineNumber" });
+  const [table, lineNumber] = more as [string, string | undefined];
+  const op: LinesSpec["op"] | undefined =
+    lineNumber === undefined
+      ? method === "POST"
+        ? "add"
+        : method === "PUT"
+          ? "replace"
+          : undefined
+      : method === "PATCH"
+        ? "update"
+        : method === "DELETE"
+          ? "delete"
+          : undefined;
+  if (!op)
+    throw notAllowed(
+      lineNumber === undefined ? ["GET", "POST", "PUT"] : ["PATCH", "DELETE"],
+      lineNumber === undefined
+        ? `${method} …/lines/${table}: строка в конец — POST, часть целиком — PUT; строка по номеру — …/lines/${table}/{n}.`
+        : `${method} …/lines/${table}/${lineNumber}: строку меняют PATCH и удаляют DELETE.`,
+    );
+  // Строки — правка объекта: у ресурса без PATCH (корректировка долга, DECISIONS #11; только чтение) — 405.
+  if (!r.methods.includes("patch")) throw methodNotAllowed(r, "patch");
+  return writePreview(ctx, req, r, { kind: "patch", id, lines: { table, op, lineNumber } }, warnings);
 }
 
 async function list(
@@ -634,7 +682,11 @@ async function subresource(
 ): Promise<RestResponse> {
   const c = core(ctx);
   if (kind === "lines") {
-    if (more.length > 1) throw notFound("Строка табличной части по номеру — этап 4 (правка строк).");
+    if (more.length > 1)
+      throw notFound(
+        "GET отдельной строки по номеру нет: строки части — GET …/lines/{table} (limit, cursor); строку меняют PATCH и удаляют DELETE по этому пути.",
+        { param: "lineNumber" },
+      );
     const res = await listLines(c, r.name, rawId, more[0], queryOf(req));
     return ok({ ...res, warnings: [...warnings, ...("warnings" in res ? res.warnings : [])] });
   }

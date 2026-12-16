@@ -3,8 +3,11 @@ import {
   ARU_PATH,
   guardBase,
   guardCreateBody,
+  guardedObjectPath,
   guardObject,
+  headerFromTemplate,
   isDocument16,
+  rowFromTemplate,
   SCENARIOS,
 } from "../src/scripts/live-rest.js";
 
@@ -41,7 +44,43 @@ describe("стенд live-rest: защиты", () => {
     expect(isDocument16("161")).toBe(false);
   });
 
+  it("правка строк и действия защищают сам объект (перечитывают документ, а не подпуть)", () => {
+    const doc = "/v1/documents/sales/00000000-0000-4000-8000-000000000701";
+    expect(guardedObjectPath(`${doc}/lines/Услуги/2`)).toBe(doc);
+    expect(guardedObjectPath(`${doc}/lines/Услуги`)).toBe(doc);
+    expect(guardedObjectPath(`${doc}/actions/post`)).toBe(doc);
+    expect(guardedObjectPath(doc)).toBe(doc);
+  });
+
+  it("PR 2: образец реализации (только чтение) → тело создания без номера, даты, проведения и ссылки документа", () => {
+    const header = headerFromTemplate({
+      id: "x",
+      number: "0000-000016",
+      date: "2026-12-01T00:00:00",
+      posted: true,
+      comment: "чужой",
+      amount: 1000,
+      counterparty: { id: "c1", type: "catalogs/counterparties" },
+      contract: null,
+      attributes: { Комментарий: "чужой", СуммаВключаетНДС: true, ДокументОснование: "y", Склад_Key: "s1" },
+      tableLinks: { Услуги: "…" },
+    });
+    expect(header).toEqual({
+      counterparty: "c1",
+      contract: null,
+      attributes: { СуммаВключаетНДС: true, Склад_Key: "s1" },
+    });
+    expect(
+      rowFromTemplate({
+        LineNumber: "1",
+        Ref_Key: "x",
+        Сумма: 10,
+        "Номенклатура@odata.navigationLinkUrl": "…",
+      }),
+    ).toEqual({ Сумма: 10 });
+  });
+
   it("сценарии размечены по PR плана; импорт модуля ничего не запускает", () => {
-    expect(SCENARIOS.map((s) => s.pr)).toContain("PR 1");
+    expect(SCENARIOS.map((s) => s.pr)).toEqual(expect.arrayContaining(["PR 1", "PR 2"]));
   });
 });

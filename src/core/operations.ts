@@ -15,8 +15,11 @@ import {
   prepareAction,
   prepareCreate,
   prepareDelete,
+  prepareLines,
   prepareUpdate,
+  sameValue,
   type CoreContext,
+  type LinesSpec,
   type WritePlan,
   type WriteResult,
 } from "./engine.js";
@@ -59,6 +62,8 @@ export interface WriteRequest {
   ifMatch?: string | undefined;
   postedPolicy?: string | undefined;
   idempotencyKey?: string | undefined;
+  /** Построчная правка …/lines/{table}[/{n}] (PLAN2 PR 2): план — patch с этой частью целиком. */
+  lines?: LinesSpec | undefined;
   /** Метод и путь исходного запроса — для карточки и журнала. */
   method: string;
   path: string;
@@ -168,20 +173,12 @@ const VERB: Record<WriteKind, string> = {
   action: "Действие",
 };
 
-function sameValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if ((a === undefined || a === null || a === "") && (b === undefined || b === null || b === "")) return true;
-  const na = Number(a);
-  const nb = Number(b);
-  if (typeof a !== "boolean" && typeof b !== "boolean" && a !== "" && b !== "" && !isNaN(na) && !isNaN(nb))
-    return na === nb;
-  return String(a) === String(b);
-}
-
 const entityPath = (plan: WritePlan) => `${plan.entitySet}(guid'${plan.id}')?$format=json`;
 
 /** Что изменится: поле, было, станет (табличная часть — число строк; она заменяется целиком). */
 async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Record<string, unknown>>> {
+  // Строки: построчно («Услуги, строка 2: Количество 1 → 3») — посчитано в предпросмотре по тому же чтению.
+  if (plan.lines) return plan.lines.changes;
   const payload = Object.entries(plan.payload ?? {}).filter(([k]) => k !== "Ref_Key");
   switch (plan.kind) {
     case "create":
@@ -234,6 +231,7 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
     ifMatch: req.ifMatch ?? null,
     postedPolicy: req.postedPolicy ?? null,
     organization: ctx.organizationHeader ?? null,
+    ...(req.lines ? { lines: req.lines } : {}),
   });
   const idemKeyHash = req.idempotencyKey ? idempotencyKeyHash(connKey, req.idempotencyKey) : undefined;
   const previous = idemKeyHash
@@ -310,12 +308,23 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
       kind: plan.kind,
       ...(plan.action ? { action: plan.action } : {}),
       ...(plan.id ? { id: plan.id } : {}),
+      ...(plan.lines
+        ? {
+            lines: {
+              table: plan.lines.table,
+              op: plan.lines.op,
+              ...(plan.lines.lineNumber ? { lineNumber: plan.lines.lineNumber } : {}),
+            },
+          }
+        : {}),
       ...(plannedId ? { plannedId, location: `${resourcePath(r)}/${plannedId}` } : {}),
       card: {
         title:
           plan.kind === "action"
             ? `${r.title}: ${plan.steps[0]?.title ?? plan.action}`
-            : `${r.title}: ${VERB[plan.kind].toLowerCase()}${r.kind === "document" && plan.kind === "create" ? " (черновик, без проведения)" : ""}`,
+            : plan.lines
+              ? `${r.title}: ${plan.steps.find((s) => s.op === "patch")?.title ?? "изменить строки"}`
+              : `${r.title}: ${VERB[plan.kind].toLowerCase()}${r.kind === "document" && plan.kind === "create" ? " (черновик, без проведения)" : ""}`,
         steps: plan.steps.map((s, i) => ({ n: i + 1, ...s })),
         notes: plan.notes,
         warnings: plan.warnings,
@@ -371,6 +380,11 @@ function replayPreview(previous: Operation, fingerprint: string, store: Operatio
 }
 
 function prepare(core: CoreContext, req: WriteRequest): Promise<WritePlan> {
+  if (req.lines)
+    return prepareLines(core, req.resource, req.id!, req.lines, req.body, {
+      ifMatch: req.ifMatch,
+      postedPolicy: req.postedPolicy,
+    });
   switch (req.kind) {
     case "create":
       return prepareCreate(core, req.resource, req.body);
@@ -851,8 +865,11 @@ async function reconcile(conn: Connection, op: Operation): Promise<WriteResult |
       if (plan.action === "restore" && !deleted) return applied({ deleted: false });
       break;
     default: {
-      const fieldsMatch = Object.entries(plan.payload ?? {}).every(
-        ([k, v]) => Array.isArray(v) || (v !== null && typeof v === "object") || sameValue(current[k], v),
+      // Часть построчной правки сверяется по строкам; часть из PATCH объекта — как раньше (только шапка).
+      const fieldsMatch = Object.entries(plan.payload ?? {}).every(([k, v]) =>
+        Array.isArray(v)
+          ? !plan.lines || sameRows(current[k], v)
+          : (v !== null && typeof v === "object") || sameValue(current[k], v),
       );
       const repost = plan.steps.length === 3;
       if (fieldsMatch && (!repost || posted)) return applied(repost ? { posted: true } : {});
@@ -881,6 +898,22 @@ async function reconcile(conn: Connection, op: Operation): Promise<WriteResult |
     hint: "Откройте объект (GET), сверьте с карточкой и при необходимости сделайте новый предпросмотр. Повторно не отправляем.",
     details: { currentVersion: tag, basisVersion: plan.basisVersion },
     status: 409,
+  });
+}
+
+/** Часть в 1С совпадает с планом построчной правки: столько же строк, присланные колонки — те же значения. */
+function sameRows(current: unknown, planned: unknown[]): boolean {
+  if (!Array.isArray(current) || current.length !== planned.length) return false;
+  const byNumber = new Map(
+    (current as Array<Record<string, unknown>>).map((row) => [String(row?.LineNumber), row]),
+  );
+  return planned.every((p) => {
+    const want = p as Record<string, unknown>;
+    const got = byNumber.get(String(want.LineNumber));
+    return (
+      !!got &&
+      Object.entries(want).every(([k, v]) => k.endsWith("_Type") || k.includes("@") || sameValue(got[k], v))
+    );
   });
 }
 

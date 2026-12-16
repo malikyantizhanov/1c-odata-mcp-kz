@@ -1130,6 +1130,505 @@
             "$ref": "#/components/responses/Timeout"
           }
         }
+      },
+      "post": {
+        "operationId": "add_catalogs_resource_lines",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Добавить строку в конец части (предпросмотр)",
+        "description": "Тело — строка: колонки 1С или английские синонимы, ссылки — GUID или {id,type}. Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "counterparties",
+                "contracts",
+                "bank-accounts",
+                "contact-persons",
+                "items",
+                "item-groups",
+                "warehouses",
+                "cash-desks",
+                "cost-items",
+                "income-items",
+                "cash-flow-items",
+                "deferred-expenses",
+                "fixed-assets",
+                "departments",
+                "price-types",
+                "individuals"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Новая строка",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "put": {
+        "operationId": "replace_catalogs_resource_lines",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Заменить часть целиком (предпросмотр)",
+        "description": "Тело — {\"rows\": [строки]}; то же, что PATCH объекта с tables.{table}. Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "counterparties",
+                "contracts",
+                "bank-accounts",
+                "contact-persons",
+                "items",
+                "item-groups",
+                "warehouses",
+                "cash-desks",
+                "cost-items",
+                "income-items",
+                "cash-flow-items",
+                "deferred-expenses",
+                "fixed-assets",
+                "departments",
+                "price-types",
+                "individuals"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Все строки части",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rows"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/LineBody"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/{resource}/{id}/lines/{table}/{lineNumber}": {
+      "patch": {
+        "operationId": "update_catalogs_resource_lines",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Изменить строку (merge-patch, предпросмотр)",
+        "description": "Присланные колонки — поверх прежних, остальные колонки строки сохраняются; changes — «строка N: поле было → стало». Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "counterparties",
+                "contracts",
+                "bank-accounts",
+                "contact-persons",
+                "items",
+                "item-groups",
+                "warehouses",
+                "cash-desks",
+                "cost-items",
+                "income-items",
+                "cash-flow-items",
+                "deferred-expenses",
+                "fixed-assets",
+                "departments",
+                "price-types",
+                "individuals"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lineNumber",
+            "in": "path",
+            "required": true,
+            "description": "Номер строки (1…n)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Изменяемые колонки строки",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_catalogs_resource_lines",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Удалить строку (предпросмотр)",
+        "description": "Остальные строки перенумеровываются; удалить последнюю строку можно. Тело пустое. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "counterparties",
+                "contracts",
+                "bank-accounts",
+                "contact-persons",
+                "items",
+                "item-groups",
+                "warehouses",
+                "cash-desks",
+                "cost-items",
+                "income-items",
+                "cash-flow-items",
+                "deferred-expenses",
+                "fixed-assets",
+                "departments",
+                "price-types",
+                "individuals"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lineNumber",
+            "in": "path",
+            "required": true,
+            "description": "Номер строки (1…n)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
       }
     },
     "/v1/catalogs/bank-accounts": {
@@ -10445,6 +10944,557 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "post": {
+        "operationId": "add_documents_resource_lines",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Добавить строку в конец части (предпросмотр)",
+        "description": "Тело — строка: колонки 1С или английские синонимы, ссылки — GUID или {id,type}. Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sales",
+                "purchases",
+                "customer-invoices",
+                "supplier-invoices",
+                "customer-returns",
+                "payment-orders-outgoing",
+                "payment-orders-incoming",
+                "bank-receipts",
+                "bank-payments",
+                "cash-receipts",
+                "cash-payments",
+                "manual-entries",
+                "month-closing",
+                "reconciliation-acts",
+                "expense-reports",
+                "powers-of-attorney",
+                "write-offs",
+                "kitting",
+                "production-service-acts",
+                "import-declarations",
+                "customs-declarations",
+                "asset-receipt-tax-calculations",
+                "other-taxable-income",
+                "other-vat-purchase-operations",
+                "vat-invoices-received",
+                "vat-invoices-issued"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Новая строка",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "put": {
+        "operationId": "replace_documents_resource_lines",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Заменить часть целиком (предпросмотр)",
+        "description": "Тело — {\"rows\": [строки]}; то же, что PATCH объекта с tables.{table}. Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sales",
+                "purchases",
+                "customer-invoices",
+                "supplier-invoices",
+                "customer-returns",
+                "payment-orders-outgoing",
+                "payment-orders-incoming",
+                "bank-receipts",
+                "bank-payments",
+                "cash-receipts",
+                "cash-payments",
+                "manual-entries",
+                "month-closing",
+                "reconciliation-acts",
+                "expense-reports",
+                "powers-of-attorney",
+                "write-offs",
+                "kitting",
+                "production-service-acts",
+                "import-declarations",
+                "customs-declarations",
+                "asset-receipt-tax-calculations",
+                "other-taxable-income",
+                "other-vat-purchase-operations",
+                "vat-invoices-received",
+                "vat-invoices-issued"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Все строки части",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rows"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/LineBody"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/{resource}/{id}/lines/{table}/{lineNumber}": {
+      "patch": {
+        "operationId": "update_documents_resource_lines",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Изменить строку (merge-patch, предпросмотр)",
+        "description": "Присланные колонки — поверх прежних, остальные колонки строки сохраняются; changes — «строка N: поле было → стало». Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sales",
+                "purchases",
+                "customer-invoices",
+                "supplier-invoices",
+                "customer-returns",
+                "payment-orders-outgoing",
+                "payment-orders-incoming",
+                "bank-receipts",
+                "bank-payments",
+                "cash-receipts",
+                "cash-payments",
+                "manual-entries",
+                "month-closing",
+                "reconciliation-acts",
+                "expense-reports",
+                "powers-of-attorney",
+                "write-offs",
+                "kitting",
+                "production-service-acts",
+                "import-declarations",
+                "customs-declarations",
+                "asset-receipt-tax-calculations",
+                "other-taxable-income",
+                "other-vat-purchase-operations",
+                "vat-invoices-received",
+                "vat-invoices-issued"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lineNumber",
+            "in": "path",
+            "required": true,
+            "description": "Номер строки (1…n)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Изменяемые колонки строки",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_documents_resource_lines",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Удалить строку (предпросмотр)",
+        "description": "Остальные строки перенумеровываются; удалить последнюю строку можно. Тело пустое. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sales",
+                "purchases",
+                "customer-invoices",
+                "supplier-invoices",
+                "customer-returns",
+                "payment-orders-outgoing",
+                "payment-orders-incoming",
+                "bank-receipts",
+                "bank-payments",
+                "cash-receipts",
+                "cash-payments",
+                "manual-entries",
+                "month-closing",
+                "reconciliation-acts",
+                "expense-reports",
+                "powers-of-attorney",
+                "write-offs",
+                "kitting",
+                "production-service-acts",
+                "import-declarations",
+                "customs-declarations",
+                "asset-receipt-tax-calculations",
+                "other-taxable-income",
+                "other-vat-purchase-operations",
+                "vat-invoices-received",
+                "vat-invoices-issued"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lineNumber",
+            "in": "path",
+            "required": true,
+            "description": "Номер строки (1…n)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -26204,6 +27254,457 @@
             "$ref": "#/components/responses/Timeout"
           }
         }
+      },
+      "post": {
+        "operationId": "add_e_docs_resource_lines",
+        "tags": [
+          "e-docs"
+        ],
+        "summary": "Добавить строку в конец части (предпросмотр)",
+        "description": "Тело — строка: колонки 1С или английские синонимы, ссылки — GUID или {id,type}. Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "e-invoices"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Новая строка",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "put": {
+        "operationId": "replace_e_docs_resource_lines",
+        "tags": [
+          "e-docs"
+        ],
+        "summary": "Заменить часть целиком (предпросмотр)",
+        "description": "Тело — {\"rows\": [строки]}; то же, что PATCH объекта с tables.{table}. Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "e-invoices"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Все строки части",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rows"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/LineBody"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/e-docs/{resource}/{id}/lines/{table}/{lineNumber}": {
+      "patch": {
+        "operationId": "update_e_docs_resource_lines",
+        "tags": [
+          "e-docs"
+        ],
+        "summary": "Изменить строку (merge-patch, предпросмотр)",
+        "description": "Присланные колонки — поверх прежних, остальные колонки строки сохраняются; changes — «строка N: поле было → стало». Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "e-invoices"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lineNumber",
+            "in": "path",
+            "required": true,
+            "description": "Номер строки (1…n)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Изменяемые колонки строки",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_e_docs_resource_lines",
+        "tags": [
+          "e-docs"
+        ],
+        "summary": "Удалить строку (предпросмотр)",
+        "description": "Остальные строки перенумеровываются; удалить последнюю строку можно. Тело пустое. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "e-invoices"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lineNumber",
+            "in": "path",
+            "required": true,
+            "description": "Номер строки (1…n)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
       }
     },
     "/v1/e-docs/{resource}/{id}/movements": {
@@ -28660,6 +30161,497 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "post": {
+        "operationId": "add_payroll_resource_lines",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Добавить строку в конец части (предпросмотр)",
+        "description": "Тело — строка: колонки 1С или английские синонимы, ссылки — GUID или {id,type}. Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "transfers",
+                "dismissals",
+                "business-trips",
+                "accruals",
+                "deductions",
+                "social-tax-calculations",
+                "payroll-postings",
+                "payout-statements",
+                "pension-transfers",
+                "social-transfers",
+                "single-payment-transfers"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Новая строка",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "put": {
+        "operationId": "replace_payroll_resource_lines",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Заменить часть целиком (предпросмотр)",
+        "description": "Тело — {\"rows\": [строки]}; то же, что PATCH объекта с tables.{table}. Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "transfers",
+                "dismissals",
+                "business-trips",
+                "accruals",
+                "deductions",
+                "social-tax-calculations",
+                "payroll-postings",
+                "payout-statements",
+                "pension-transfers",
+                "social-transfers",
+                "single-payment-transfers"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Все строки части",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rows"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/LineBody"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/payroll/{resource}/{id}/lines/{table}/{lineNumber}": {
+      "patch": {
+        "operationId": "update_payroll_resource_lines",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Изменить строку (merge-patch, предпросмотр)",
+        "description": "Присланные колонки — поверх прежних, остальные колонки строки сохраняются; changes — «строка N: поле было → стало». Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "transfers",
+                "dismissals",
+                "business-trips",
+                "accruals",
+                "deductions",
+                "social-tax-calculations",
+                "payroll-postings",
+                "payout-statements",
+                "pension-transfers",
+                "social-transfers",
+                "single-payment-transfers"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lineNumber",
+            "in": "path",
+            "required": true,
+            "description": "Номер строки (1…n)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Изменяемые колонки строки",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_payroll_resource_lines",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Удалить строку (предпросмотр)",
+        "description": "Остальные строки перенумеровываются; удалить последнюю строку можно. Тело пустое. Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "transfers",
+                "dismissals",
+                "business-trips",
+                "accruals",
+                "deductions",
+                "social-tax-calculations",
+                "payroll-postings",
+                "payout-statements",
+                "pension-transfers",
+                "social-transfers",
+                "single-payment-transfers"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С (Товары, Услуги…)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lineNumber",
+            "in": "path",
+            "required": true,
+            "description": "Номер строки (1…n)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/PostedPolicy"
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -39153,6 +41145,11 @@
         "description": "Поля записи: общие по-английски (counterparty, contract, date, comment…), реквизиты 1С (Комментарий, Склад_Key…), табличные части — tables.{ИмяТЧ} или под своим именем 1С. Ссылки — GUID, {id, type} или наименование. Неизвестное поле — 422 unknown_field.",
         "additionalProperties": true
       },
+      "LineBody": {
+        "type": "object",
+        "description": "Строка табличной части: колонки 1С (Номенклатура_Key, Количество, Цена, Сумма, СуммаНДС…) или английские синонимы (nomenclature, quantity, price, amount, vat…). Номер строки задаёт путь (LineNumber в теле — только совпадающий). Неизвестная колонка — 422 unknown_field.",
+        "additionalProperties": true
+      },
       "Operation": {
         "type": "object",
         "required": [
@@ -39201,6 +41198,27 @@
           },
           "id": {
             "type": "string"
+          },
+          "lines": {
+            "type": "object",
+            "description": "Построчная правка: часть, операция (add, update, delete, replace), номер строки",
+            "properties": {
+              "table": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "add",
+                  "update",
+                  "delete",
+                  "replace"
+                ]
+              },
+              "lineNumber": {
+                "type": "integer"
+              }
+            }
           },
           "plannedId": {
             "type": "string",

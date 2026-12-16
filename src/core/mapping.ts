@@ -281,14 +281,23 @@ export const SERVICE_WRITE = new Set([
   "LineNumber",
 ]);
 
-function unknownField(name: string, allowed: string[], r: ResourceDef, where = "fields"): ProblemError {
+/** 422 unknown_field с ближайшим именем; where — fields (шапка), tables или columns (колонки строки части). */
+export function unknownField(
+  name: string,
+  allowed: string[],
+  r: ResourceDef,
+  where: "fields" | "tables" | "columns" = "fields",
+): ProblemError {
   const best = allowed
     .map((a) => ({ a, s: nameSimilarity(name, a) }))
     .sort((x, y) => y.s - x.s)
     .find((x) => x.s >= 0.6)?.a;
   return new ProblemError({
     code: "unknown_field",
-    what: `${where === "tables" ? "Табличной части" : "Поля"} «${name}» нет у объекта.`,
+    what:
+      where === "columns"
+        ? `Колонки «${name}» нет в табличной части.`
+        : `${where === "tables" ? "Табличной части" : "Поля"} «${name}» нет у объекта.`,
     hint: `${best ? `Возможно, «${best}». ` : ""}Поля — GET /v1/schema/${r.name}.`,
     param: name,
     allowedValues: allowed.slice(0, 200),

@@ -420,6 +420,94 @@ function subresourcePaths(group: GroupName): Record<string, Json> {
     envelope,
     "lines_table",
   );
+  // Построчная правка (PLAN2 PR 2): предпросмотр patch объекта с этой частью целиком; ресурсы с PATCH.
+  const editable = resources
+    .filter((r) => subresourcesOf(r).includes("lines") && r.methods.includes("patch"))
+    .map((r) => r.name);
+  if (editable.length) {
+    const linesParams = (withNumber: boolean): Json[] => [
+      ...WRITE_HEADERS,
+      pathParam("resource", "Ресурс группы", { type: "string", enum: editable }),
+      pathParam("id", ID_DESCRIPTION),
+      pathParam("table", "Имя табличной части 1С (Товары, Услуги…)"),
+      ...(withNumber ? [pathParam("lineNumber", "Номер строки (1…n)", { type: "integer", minimum: 1 })] : []),
+      { $ref: "#/components/parameters/IfMatch" },
+      ...(resources.some((r) => editable.includes(r.name) && r.kind === "document")
+        ? [{ $ref: "#/components/parameters/PostedPolicy" }]
+        : []),
+    ];
+    const amounts =
+      " Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields.";
+    const linesOp = (
+      name: string,
+      summary: string,
+      description: string,
+      withNumber: boolean,
+      body?: Json,
+    ) => ({
+      operationId: opId(name, group, "resource", "lines"),
+      tags: [group],
+      summary,
+      description:
+        description +
+        " Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+      parameters: linesParams(withNumber),
+      ...(body ? { requestBody: body } : {}),
+      responses: { "202": resp("OperationAccepted"), ...WRITE_ERRORS },
+    });
+    const rowBody = (description: string): Json => ({
+      required: true,
+      description,
+      content: { "application/json": { schema: ref("LineBody") } },
+    });
+    const tablePath = `/v1/${group}/{resource}/{id}/lines/{table}`;
+    out[tablePath] = {
+      ...(out[tablePath] ?? {}),
+      post: linesOp(
+        "add",
+        "Добавить строку в конец части (предпросмотр)",
+        "Тело — строка: колонки 1С или английские синонимы, ссылки — GUID или {id,type}." + amounts,
+        false,
+        rowBody("Новая строка"),
+      ),
+      put: linesOp(
+        "replace",
+        "Заменить часть целиком (предпросмотр)",
+        'Тело — {"rows": [строки]}; то же, что PATCH объекта с tables.{table}.' + amounts,
+        false,
+        {
+          required: true,
+          description: "Все строки части",
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["rows"],
+                additionalProperties: false,
+                properties: { rows: { type: "array", items: ref("LineBody") } },
+              },
+            },
+          },
+        },
+      ),
+    };
+    out[`${tablePath}/{lineNumber}`] = {
+      patch: linesOp(
+        "update",
+        "Изменить строку (merge-patch, предпросмотр)",
+        "Присланные колонки — поверх прежних, остальные колонки строки сохраняются; changes — «строка N: поле было → стало»." +
+          amounts,
+        true,
+        rowBody("Изменяемые колонки строки"),
+      ),
+      delete: linesOp(
+        "delete",
+        "Удалить строку (предпросмотр)",
+        "Остальные строки перенумеровываются; удалить последнюю строку можно. Тело пустое.",
+        true,
+      ),
+    };
+  }
   op("entries", "/entries", "Проводки документа (регистр «Типовой»)", [], envelope);
   op(
     "movements",
@@ -701,6 +789,12 @@ const SCHEMAS: Json = {
       "Поля записи: общие по-английски (counterparty, contract, date, comment…), реквизиты 1С (Комментарий, Склад_Key…), табличные части — tables.{ИмяТЧ} или под своим именем 1С. Ссылки — GUID, {id, type} или наименование. Неизвестное поле — 422 unknown_field.",
     additionalProperties: true,
   },
+  LineBody: {
+    type: "object",
+    description:
+      "Строка табличной части: колонки 1С (Номенклатура_Key, Количество, Цена, Сумма, СуммаНДС…) или английские синонимы (nomenclature, quantity, price, amount, vat…). Номер строки задаёт путь (LineNumber в теле — только совпадающий). Неизвестная колонка — 422 unknown_field.",
+    additionalProperties: true,
+  },
   Operation: {
     type: "object",
     required: ["operationId", "status"],
@@ -727,6 +821,15 @@ const SCHEMAS: Json = {
       resource: { type: "string" },
       kind: { type: "string", enum: ["create", "replace", "patch", "delete", "action"] },
       id: { type: "string" },
+      lines: {
+        type: "object",
+        description: "Построчная правка: часть, операция (add, update, delete, replace), номер строки",
+        properties: {
+          table: { type: "string" },
+          op: { type: "string", enum: ["add", "update", "delete", "replace"] },
+          lineNumber: { type: "integer" },
+        },
+      },
       plannedId: { type: "string", description: "Ref_Key, назначенный создаваемому объекту" },
       card: {
         type: "object",

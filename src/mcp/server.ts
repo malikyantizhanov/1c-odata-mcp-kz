@@ -64,6 +64,7 @@ import { registerReconciliationPrintTools } from "../tools/print-reconciliation.
 import { registerPowerOfAttorneyPrintTools } from "../tools/print-power-of-attorney.js";
 import { registerQuickReconciliationTool } from "../tools/quick-reconciliation.js";
 import { registerQuickInvoiceTool } from "../tools/quick-invoice.js";
+import { registerDocumentPrepareTool } from "../tools/document-prepare.js";
 import { registerQuickSaleTool } from "../tools/quick-sale.js";
 import { registerTaxInvoiceFromSaleTool } from "../tools/tax-invoice-from-sale.js";
 import { META_LIST, registerGatewayTools, registerKnownWriteTool } from "../tools/gateway.js";
@@ -88,7 +89,13 @@ const INSTRUCTIONS =
   "(аналитика: дебиторка, остатки, продажи, движение денег; справочники и документы). " +
   "Запись включается отдельно и по умолчанию работает в режиме предпросмотра (dry-run): " +
   "сначала показывайте пользователю, что будет создано/изменено, и выполняйте запись " +
-  "только после явного согласия (confirm=true). У инструментов есть параметр database " +
+  "только после явного согласия (confirm=true). Счёт, акт или поступление услуг: сначала " +
+  "read.document.prepare_document (варианты из базы и вопросы), затем вопросы пользователю, предпросмотр записи и " +
+  "согласие. Договор сам подставляется только однозначный (единственный подходящий или основной договор " +
+  "контрагента подходящего вида, или единственное совпадение текста); иначе — в том числе когда договоров нужного " +
+  "вида нет, а есть другие — варианты (choices, вопрос prepare или ошибка с candidates; новый «Договор б/н» — " +
+  "ответ «б/н»): спросите пользователя, какой. " +
+  "У инструментов есть параметр database " +
   "(см. read.system.list_databases) и organization (см. read.system.list_organizations). " +
   "Сохраните operationId предпросмотра и передайте его без изменений при подтверждении с прежними аргументами. " +
   "При конфликте, неполной записи или неизвестном исходе остановитесь и проверьте write.operation.status " +
@@ -519,6 +526,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
   registerWriteTools(server, ctx);
   registerBankTools(server, ctx);
   registerDocumentWriteTools(server, ctx);
+  registerDocumentPrepareTool(server, ctx);
   registerQuickInvoiceTool(server, ctx);
   registerQuickSaleTool(server, ctx);
   registerTaxInvoiceFromSaleTool(server, ctx);

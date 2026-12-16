@@ -558,8 +558,16 @@ describe("Договоры контрагента за прежним преде
     expect(decodeURIComponent(queries[0]!)).toContain("substringof('201', НомерДоговора)");
   });
 
-  it("для автоматического выбора видит последний договор, подтверждение не создаёт нового", async () => {
+  // «Последний по дате» больше не подставляется (решение владельца «по договорам предлагай выбор») — без основного
+  // договора план просит выбрать; основной договор за первой сотней находится и подставляется.
+  it("основной договор за первой сотней подставляется, без основного — выбор; подтверждение не создаёт нового", async () => {
     const f = setupContracts();
+    const ask = await f.quick(args);
+    expect(ask.structuredContent, text(ask)).toMatchObject({
+      ready: false,
+      choices: [{ field: "contract" }],
+    });
+    f.store.Catalog_Контрагенты![0]!.ОсновнойДоговорКонтрагента_Key = key;
     const preview = await f.quick(args);
     expect(preview.structuredContent, text(preview)).toMatchObject({ ready: true, contract: { ref: key } });
     const saved = await f.quick({

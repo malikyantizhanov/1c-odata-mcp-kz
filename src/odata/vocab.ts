@@ -124,3 +124,18 @@ const invert = (m: Readonly<Record<string, string>>): Record<string, string> => 
 export const HEADER_FROM: Readonly<Record<string, string>> = invert(HEADER_FIELDS);
 export const TABLES_FROM: Readonly<Record<string, string>> = invert(TABLES);
 export const ROW_FROM: Readonly<Record<string, string>> = invert(ROW_FIELDS);
+
+/** Английское имя → все реквизиты 1С с этим именем, в порядке словаря. */
+const invertAll = (m: Readonly<Record<string, string>>): Record<string, readonly string[]> => {
+  const out: Record<string, string[]> = {};
+  for (const [ru, en] of Object.entries(m)) (out[en] ??= []).push(ru);
+  return out;
+};
+
+/**
+ * Для записи: у одного английского имени в разных документах разные реквизиты (currency — Валюта или
+ * ВалютаДокумента, organization_bank_account — БанковскийСчетОрганизации или СчетОрганизации). Берётся тот, что есть
+ * у объекта в $metadata (readable-write.ts).
+ */
+export const HEADER_FROM_ALL: Readonly<Record<string, readonly string[]>> = invertAll(HEADER_FIELDS);
+export const ROW_FROM_ALL: Readonly<Record<string, readonly string[]>> = invertAll(ROW_FIELDS);

@@ -1,5 +1,6 @@
 import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { sameRef } from "../odata/guid.js";
+import { assertContractExists, assertReferenceValues } from "../odata/ref-values.js";
 import { checkingPreview, stageExecution, wrapExecution } from "../odata/write-operation-context.js";
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
@@ -24,11 +25,18 @@ import { ensurePublished, requireEntity } from "../odata/publication.js";
 import { KZ_FLOW_BY_SET, kzFlowPostingWarnings } from "./kz-flow.js";
 import { resolveBankByBik } from "../odata/refdata.js";
 import {
+  CONTRACT_KIND_BY_DOC,
   contractActiveOn,
+  contractCandidate,
+  contractChoices,
+  contractKindText,
   contractOption,
+  contractsForText,
   counterpartyContracts,
-  matchContracts,
-  pickLikelyContract,
+  counterpartyMainContract,
+  matchesContractKind,
+  pickDefaultContract,
+  resolveContractText,
   type ContractAutoSelected,
 } from "../odata/contracts.js";
 import { fuzzyCandidates } from "../odata/fuzzy.js";
@@ -53,7 +61,8 @@ import {
   WriteReview,
 } from "../odata/write-verification.js";
 import { entityTag, receiptFingerprint } from "./import-state.js";
-import { InputError } from "../errors.js";
+import { InputError, ProblemError } from "../errors.js";
+import { plural } from "../print/amount-words.js";
 import { kzContactApply, kzContactPlan, kzContactPreview, type KzContactInput } from "./contact-info-kz.js";
 import {
   KZ_DOCUMENTS,
@@ -566,34 +575,25 @@ async function entityHasComment(conn: Connection, entitySet: string): Promise<bo
   return !!meta?.properties.some((p) => p.name === "Комментарий");
 }
 
-/**
- * Вид договора, который 1С подставляет в документ при выборе контрагента — по направлению
- * документа. Денежные документы сюда не входят: там вид зависит от вида операции.
- */
-const CONTRACT_KIND_BY_DOC: ReadonlyMap<string, "СПокупателем" | "СПоставщиком"> = new Map([
-  ...[...DOCUMENTS.sales, ...DOCUMENTS.customerInvoice, ...DOCUMENTS.returnFromCustomer].map(
-    (set) => [set, "СПокупателем"] as const,
-  ),
-  ...[...DOCUMENTS.purchases, ...DOCUMENTS.supplierInvoice, ...DOCUMENTS.returnToSupplier].map(
-    (set) => [set, "СПоставщиком"] as const,
-  ),
-]);
-
 const EMPTY_REF = "00000000-0000-0000-0000-000000000000";
 
 /** Варианты договоров для сообщения: первые 10 и «и ещё N». */
 const contractOptions = (rows: ODataEntity[]): string => shortList(rows.map(contractOption), 10);
 
 /**
- * Договор в документе — как форма 1С при выборе контрагента, плюс то, на чём застревают агенты:
- *  • не указан: подходящий договор (вид, организация, действует на дату) один — подставляем; несколько — берём
- *    основной договор контрагента (ОсновнойДоговорКонтрагента_Key), иначе последний по дате, и возвращаем
- *    contractAutoSelected с вариантами («можно сменить»); ни одного — notes с вариантами: без договора 1С документ
- *    может не провести;
- *  • указан текстом («Без договора», «б/н», «№ 12») — сопоставляем с договорами контрагента (договор без номера
- *    для «без договора»/«б/н»); несколько совпадений — тот же выбор наиболее вероятного;
- *  • указан, но не найден (ни по тексту, ни по Ref_Key): подставляем наиболее вероятный подходящий с пометкой;
- *    InputError — только когда подходящих договоров нет вовсе.
+ * Договор в документе — как форма 1С при выборе контрагента, плюс то, на чём застревают агенты. Где выбор
+ * неочевиден, договор не подставляется — 422 с вариантами в details.candidates (id, название, номер, дата, вид),
+ * выбирает бухгалтер (решение владельца «по договорам предлагай выбор»):
+ *  • не указан: подходящий договор (вид, организация, действует на дату) один — подставляем; несколько — основной
+ *    договор контрагента (ОсновнойДоговорКонтрагента_Key), если он среди них, с contractAutoSelected «можно
+ *    сменить»; основного среди них нет — ambiguous_reference; подходящих нет, но есть договоры другого вида —
+ *    ambiguous_reference: они (основной помечен) или новый «Договор б/н» (details.create для create_contract);
+ *    договоров нет вовсе — notes: без договора 1С документ не проведёт;
+ *  • указан текстом («Без договора», «б/н», «№ 12», название) — resolveContractText по всем договорам контрагента:
+ *    совпадение одно — подставляем (чужой вид — с пометкой); несколько — подставляем, только если в сильнейшем ярусе
+ *    один договор подходящего вида, иначе ambiguous_reference;
+ *  • указан, но не найден (текст или Ref_Key не из этой базы) — ref_not_found с договорами контрагента.
+ * Документ без договора — только явной пустой ссылкой (00000000-…).
  */
 export async function withDefaultContract(
   conn: Connection,
@@ -632,39 +632,29 @@ export async function withDefaultContract(
   }
   const date = typeof payload["Date"] === "string" ? payload["Date"].slice(0, 10) : undefined;
   const requested = given && !GUID_RE.test(given) ? given : undefined;
-  const matchesKind = (r: ODataEntity) => !r["ВидДоговора"] || r["ВидДоговора"] === kind;
-  let items = await counterpartyContracts(conn, counterparty, org, set, requested);
-  if (requested && !items.some((r) => matchesKind(r) && contractActiveOn(r, date)))
-    items = await counterpartyContracts(conn, counterparty, org, set);
-  const ofKind = items.filter(matchesKind);
+  const items = requested
+    ? await contractsForText(conn, counterparty, org, set, requested, kind)
+    : await counterpartyContracts(conn, counterparty, org, set);
+  const ofKind = items.filter((r) => matchesContractKind(r, kind));
   const active = ofKind.filter((r) => contractActiveOn(r, date));
   // Действующих на дату нет — берём из всех договоров нужного вида (1С проведёт, срок проверит бухгалтер).
   const suitable = active.length ? active : ofKind;
-  const pick = async (candidates: ODataEntity[], prefix: string) => {
-    const main =
-      candidates.length > 1
-        ? await conn.client
-            .getEntity(
-              `${CATALOGS.counterparties.find((c) => available.has(c)) ?? "Catalog_Контрагенты"}(guid'${counterparty.replace(/[{}]/g, "")}')` +
-                buildQuery({ select: ["ОсновнойДоговорКонтрагента_Key"] }),
-            )
-            .then((r) =>
-              typeof r["ОсновнойДоговорКонтрагента_Key"] === "string"
-                ? r["ОсновнойДоговорКонтрагента_Key"]
-                : undefined,
-            )
-            .catch(() => undefined)
-        : undefined;
-    const p = pickLikelyContract(candidates, kind, main)!;
-    return {
-      payload: { ...payload, ДоговорКонтрагента_Key: p.auto.ref },
-      notes: [
-        prefix +
-          p.note +
-          (active.includes(p.row) || !date ? "" : ` Договор не действует на ${date} — проверьте.`),
-      ],
-      ...(candidates.length > 1 ? { contractAutoSelected: p.auto } : {}),
-    };
+  // Выбор не очевиден — договор не подставляем: варианты бухгалтеру (подходящие документу — первыми).
+  const choose = (
+    code: "ambiguous_reference" | "ref_not_found",
+    what: string,
+    rows: ODataEntity[],
+    main?: string | undefined,
+  ): never => {
+    throw new ProblemError({
+      code,
+      what: `${what} Варианты: ${contractOptions(rows)}.`,
+      hint: "Спросите пользователя, какой договор, и передайте его id из candidates в ДоговорКонтрагента_Key (contractRef).",
+      param: "ДоговорКонтрагента_Key",
+      allowedValues: rows.slice(0, 10).map((r) => String(r["Description"] ?? "")),
+      details: { candidates: rows.slice(0, 10).map((r) => contractCandidate(r, main)) },
+      status: 422,
+    });
   };
   if (explicitEmpty)
     return {
@@ -677,28 +667,60 @@ export async function withDefaultContract(
     };
   if (given) {
     if (!GUID_RE.test(given)) {
-      const hits = matchContracts(suitable.length ? suitable : items, given);
-      if (hits.length === 1)
+      // Текст сравнивается со всеми договорами контрагента: вид и срок сами ничего не выбирают (resolveContractText).
+      const hit = resolveContractText(items, given, kind);
+      if (hit.status === "one") {
+        const r = hit.row;
+        const ctrKind = String(r["ВидДоговора"] ?? "");
         return {
-          payload: { ...payload, ДоговорКонтрагента_Key: String(hits[0]!["Ref_Key"]) },
+          payload: { ...payload, ДоговорКонтрагента_Key: String(r["Ref_Key"]) },
           notes: [
-            `Договор «${given}» сопоставлен с «${String(hits[0]!["Description"] ?? "")}» (ref ${String(hits[0]!["Ref_Key"])}).`,
+            `Договор «${given}» сопоставлен с «${String(r["Description"] ?? "")}» (ref ${String(r["Ref_Key"])}).` +
+              (hit.wrongKind
+                ? ` Вид договора «${contractKindText(ctrKind)}», документу нужен «${contractKindText(kind)}» — проверьте.`
+                : "") +
+              (contractActiveOn(r, date) || !date ? "" : ` Договор не действует на ${date} — проверьте.`),
           ],
         };
-      if (hits.length > 1)
-        return pick(hits, `Под договор «${given}» подходит несколько договоров контрагента. `);
+      }
+      if (hit.status === "many")
+        choose(
+          "ambiguous_reference",
+          `Под договор «${given}» подходит несколько договоров контрагента — договор не подставлен, выберите один.`,
+          hit.rows,
+          await counterpartyMainContract(conn, counterparty),
+        );
     }
+    // Ref_Key, которого нет в базе (часто — из другой базы), и текст, не найденный у контрагента, — разные случаи.
+    const lostRef = GUID_RE.test(given);
+    const notFound = lostRef
+      ? `Договор с id ${given} в этой базе не найден (id мог прийти из другой базы)`
+      : `Договор «${given}» у контрагента не найден`;
+    const main = items.length ? await counterpartyMainContract(conn, counterparty) : undefined;
     if (suitable.length)
-      return pick(
-        suitable,
-        `Договор «${given}» у контрагента не найден — договор подставлен автоматически. `,
+      choose(
+        "ref_not_found",
+        `${notFound} — другой договор сам не подставляю, выберите из договоров контрагента.`,
+        contractChoices(suitable, items, main),
+        main,
       );
-    throw new InputError(
-      `Договор «${given}» у контрагента не найден, договоров ${kindText} с этой организацией нет.` +
+    const others = contractChoices([], items, main);
+    throw new ProblemError({
+      code: "ref_not_found",
+      what:
+        `${notFound}, договоров ${kindText} с этой организацией нет.` +
         (items.length
-          ? ` Другие договоры контрагента: ${contractOptions(items)}.`
+          ? ` Другие договоры контрагента: ${contractOptions(others)}.`
           : " Договоров у контрагента нет — создайте его (write.catalog.create_contract, вид уточните у пользователя)."),
-    );
+      hint: items.length
+        ? "Передайте id нужного договора из candidates (уточните у пользователя) или создайте договор нужного вида (write.catalog.create_contract)."
+        : "Создайте договор (write.catalog.create_contract, вид уточните у пользователя) и передайте его id.",
+      useTool: "write.catalog.create_contract",
+      param: "ДоговорКонтрагента_Key",
+      allowedValues: others.slice(0, 10).map((r) => String(r["Description"] ?? "")),
+      details: { candidates: others.slice(0, 10).map((r) => contractCandidate(r, main)) },
+      status: 422,
+    });
   }
   if (suitable.length === 1) {
     const ctr = suitable[0]!;
@@ -711,8 +733,58 @@ export async function withDefaultContract(
       ],
     };
   }
-  if (suitable.length)
-    return pick(suitable, `Договор не указан, у контрагента ${suitable.length} договоров ${kindText}. `);
+  // Основной договор контрагента: решает среди нескольких подходящих и помечается в вариантах выбора.
+  const main = items.length ? await counterpartyMainContract(conn, counterparty) : undefined;
+  if (suitable.length) {
+    // Несколько подходящих: без вопроса — только основной договор контрагента, если он среди них.
+    const p = pickDefaultContract(suitable, kind, main);
+    const count = `${suitable.length} ${plural(suitable.length, ["договор", "договора", "договоров"])} ${kindText}`;
+    if (!p)
+      return choose(
+        "ambiguous_reference",
+        `Договор не указан, у контрагента ${count}, основной договор среди них не задан — договор не подставлен, ` +
+          "выберите один.",
+        suitable,
+        main,
+      );
+    return {
+      payload: { ...payload, ДоговорКонтрагента_Key: p.auto.ref },
+      notes: [
+        `Договор не указан, у контрагента ${count}. ` +
+          p.note +
+          (active.includes(p.row) || !date ? "" : ` Договор не действует на ${date} — проверьте.`),
+      ],
+      contractAutoSelected: p.auto,
+    };
+  }
+  if (items.length) {
+    // Подходящих нет, есть договоры другого вида — ни подставлять их, ни писать документ без договора молча нельзя:
+    // выбор из существующих (основной помечен) или новый «Договор б/н» нужного вида.
+    const rows = contractChoices([], items, main);
+    const create = {
+      counterpartyRef: counterparty,
+      ...(org ? { organization: org } : {}),
+      kind,
+      number: "б/н",
+      name: "Договор б/н",
+    };
+    throw new ProblemError({
+      code: "ambiguous_reference",
+      what:
+        `Договор не указан: договоров ${kindText} у контрагента нет, есть другие — не подставляю. ` +
+        `Варианты: ${contractOptions(rows)}; или новый «Договор б/н» (${contractKindText(kind)}).`,
+      hint:
+        "Спросите пользователя: один из его договоров — передайте id из candidates в ДоговорКонтрагента_Key " +
+        "(contractRef); новый «Договор б/н» — создайте его write.catalog.create_contract с аргументами из " +
+        "details.create и передайте id. Документ без договора (1С его не проведёт) — только явной пустой ссылкой " +
+        `${EMPTY_REF}.`,
+      useTool: "write.catalog.create_contract",
+      param: "ДоговорКонтрагента_Key",
+      allowedValues: rows.slice(0, 10).map((r) => String(r["Description"] ?? "")),
+      details: { candidates: rows.slice(0, 10).map((r) => contractCandidate(r, main)), create },
+      status: 422,
+    });
+  }
   return {
     payload,
     missingContractKind: kind,
@@ -949,6 +1021,8 @@ export async function createOrPreview(
   const contract = options.verifiedContract
     ? { payload, notes: [], contractAutoSelected: undefined }
     : await withDefaultContract(conn, entitySet, payload);
+  // Текст в реквизите-ссылке (Контрагент_Key: "ИП …") в 1С не уходит — 422 с подсказкой до журнала и POST.
+  await assertReferenceValues(conn, entitySet, contract.payload);
   payload = await withOperationMarker(conn, entitySet, contract.payload);
   if (!confirm && conn.client.previewCommand) payload = await conn.client.previewCommand(entitySet, payload);
   const allNotes = [...(notes ?? []), ...contract.notes];
@@ -1045,12 +1119,15 @@ export async function patchOrPreview(
   snapshot?: ODataEntity,
 ) {
   const guid = ref.replace(/[{}']/g, "");
+  await assertReferenceValues(conn, entitySet, fields, snapshot);
+  const read = () => conn.client.getEntity(`${entitySet}(guid'${guid}')?$format=json`).catch(() => undefined);
+  // Id договора не из этой базы — 422 с договорами контрагента (контрагент — из документа), другой не подставляем.
+  const current = snapshot ?? ("ДоговорКонтрагента_Key" in fields ? await read() : undefined);
+  await assertContractExists(conn, entitySet, fields, current);
   const extra = notes?.length ? { notes } : {};
   if (!confirm) {
     // «Было» для changes: одно чтение документа; не читается — предпросмотр без changes.
-    const before =
-      snapshot ??
-      (await conn.client.getEntity(`${entitySet}(guid'${guid}')?$format=json`).catch(() => undefined));
+    const before = current ?? (await read());
     const view = await buildPreviewView(conn, entitySet, fields, { before }).catch(() => undefined);
     return ok({
       dryRun: true,
@@ -1098,6 +1175,8 @@ export async function patchLinesOrPreview(
 ) {
   const guid = ref.replace(/[{}']/g, "");
   // Журнал сравнит снимок, включая версию и содержимое строк, до отправки PATCH.
+  await assertReferenceValues(conn, entitySet, fields, snapshot);
+  await assertContractExists(conn, entitySet, fields, snapshot);
   const metadata = await conn.getMetadata();
   fields = patchValues(fields);
   if (!confirm && conn.client.previewCommand) fields = await conn.client.previewCommand(entitySet, fields);
@@ -1707,7 +1786,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Создаёт новую позицию номенклатуры (товар/услуга). ПО УМОЛЧАНИЮ предпросмотр (dry-run): " +
         "покажите пользователю payload и только после согласия повторите с confirm=true. " +
         "Можно указать артикул, папку (folder — имя группы или Ref_Key) и пометить услугой (isService). " +
-        "Запись идёт в боевую базу.",
+        "Запись идёт в боевую базу. Есть ли похожие и что предложить — read.document.prepare_document (варианты " +
+        "ссылок); после создания вызовите его снова.",
       inputSchema: {
         database: databaseField,
         name: z.string().min(1).describe("Наименование номенклатуры (Description)"),

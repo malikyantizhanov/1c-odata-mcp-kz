@@ -1,0 +1,64 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+/**
+ * Чтения одного вызова (read.document.prepare_document): одинаковый GET к 1С выполняется один раз — повтор берёт
+ * тот же ответ (копию); одновременно к 1С — не больше limit запросов (остальные ждут очереди); requests — сколько
+ * запросов ушло в 1С. Подключается в ODataClient.getCollection / getEntity / findEntity; вне scope — как раньше.
+ * Кэш живёт только до конца вызова: следующий вызов читает 1С заново.
+ */
+
+interface ReadScope {
+  client: object;
+  limit: number;
+  active: number;
+  queue: Array<() => void>;
+  cache: Map<string, Promise<unknown>>;
+  requests: number;
+  peak: number;
+}
+
+const scope = new AsyncLocalStorage<ReadScope>();
+
+/** Не больше стольких запросов к 1С одновременно в одном вызове. */
+export const READ_SCOPE_LIMIT = 5;
+
+/** Выполняет fn с кэшем и ограничением чтений клиента client; requests — число запросов к 1С за вызов. */
+export async function withReadScope<T>(
+  client: object,
+  fn: () => Promise<T>,
+  limit = READ_SCOPE_LIMIT,
+): Promise<{ value: T; requests: number; peak: number }> {
+  const s: ReadScope = { client, limit, active: 0, queue: [], cache: new Map(), requests: 0, peak: 0 };
+  const value = await scope.run(s, fn);
+  return { value, requests: s.requests, peak: s.peak };
+}
+
+async function gated<T>(s: ReadScope, run: () => Promise<T>): Promise<T> {
+  // Место освобождает завершившийся запрос и передаёт его ждущему: active не превышает limit.
+  if (s.active >= s.limit) await new Promise<void>((resolve) => s.queue.push(resolve));
+  else s.active++;
+  s.requests++;
+  s.peak = Math.max(s.peak, s.active);
+  try {
+    return await run();
+  } finally {
+    const next = s.queue.shift();
+    if (next) next();
+    else s.active--;
+  }
+}
+
+/** GET по пути path внутри scope этого клиента: из кэша вызова или через очередь; вне scope — run() как есть. */
+export function scopedRead<T>(client: object, path: string, run: () => Promise<T>): Promise<T> {
+  const s = scope.getStore();
+  if (!s || s.client !== client) return run();
+  let p = s.cache.get(path) as Promise<T> | undefined;
+  if (!p) {
+    p = gated(s, run);
+    s.cache.set(path, p);
+    // Ошибка не кэшируется: повтор того же чтения пойдёт в 1С.
+    p.catch(() => s.cache.delete(path));
+  }
+  // Вызывающий может менять ответ — каждому своя копия.
+  return p.then((v) => (v === undefined ? v : structuredClone(v)));
+}

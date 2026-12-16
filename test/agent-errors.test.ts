@@ -304,7 +304,8 @@ describe("3. договор: «Без договора», «б/н» и авто�
     expect(sc(res)["contract"]).toMatchObject({ action: "найден", ref: CONTRACT });
   });
 
-  it("quick_invoice: указанного договора нет, подходящий один — подставлен автоматически, с пометкой в плане", async () => {
+  // Решение владельца «по договорам предлагай выбор»: указанного нет — другой договор сам не подставляется.
+  it("quick_invoice: указанного договора нет, подходящий один — вариант в choices, ничего не создано", async () => {
     const f = fake1C();
     const res = await f.quick({
       buyer: BIN,
@@ -313,11 +314,22 @@ describe("3. договор: «Без договора», «б/н» и авто�
       lines: [{ name: SERVICE_NAME, quantity: 1, price: 1000, kind: "service" }],
     });
     expect(res.isError, text(res)).toBeFalsy();
-    expect(sc(res)["contract"]).toMatchObject({ action: "подставлен автоматически", ref: CONTRACT });
-    expect((sc(res)["notes"] as string[]).join(" ")).toMatch(/договор подставлен автоматически/);
+    expect(sc(res)).toMatchObject({
+      ready: false,
+      choices: [
+        {
+          field: "contract",
+          reason: expect.stringContaining("Договор «Договор поставки № 77» у покупателя не найден"),
+          options: [{ ref: CONTRACT, name: "Договор б/н", number: "б/н", kind: "СПокупателем" }],
+        },
+      ],
+    });
+    expect(sc(res)).not.toHaveProperty("contract");
+    expect(sc(res)).not.toHaveProperty("operationId");
+    expect(f.posts).toEqual([]);
   });
 
-  it("quick_invoice: указанного нет, подходящих несколько — последний договор с contractAutoSelected", async () => {
+  it("quick_invoice: указанного нет, подходящих несколько — выбор из всех, без contractAutoSelected", async () => {
     const store = baseStore();
     store["Catalog_ДоговорыКонтрагентов"]!.push({
       ...store["Catalog_ДоговорыКонтрагентов"]![0]!,
@@ -333,18 +345,68 @@ describe("3. договор: «Без договора», «б/н» и авто�
       lines: [{ name: SERVICE_NAME, quantity: 1, price: 1000, kind: "service" }],
     });
     expect(res.isError, text(res)).toBeFalsy();
-    expect(sc(res)).toMatchObject({
-      ready: true,
-      contract: { action: "подставлен автоматически", ref: CONTRACT },
-      contractAutoSelected: {
-        ref: CONTRACT,
-        reason: "последний договор вида «С покупателем»",
-        alternatives: [{ ref: CONTRACT_12, name: "Договор № 12" }],
-      },
+    expect(sc(res)).toMatchObject({ ready: false });
+    expect(sc(res)).not.toHaveProperty("contractAutoSelected");
+    const choice = (sc(res)["choices"] as Array<{ field: string; options: Row[] }>).find(
+      (c) => c.field === "contract",
+    )!;
+    expect(choice.options.map((o) => o["ref"]).sort()).toEqual([CONTRACT, CONTRACT_12].sort());
+    expect(choice.options.find((o) => o["ref"] === CONTRACT_12)).toMatchObject({
+      name: "Договор № 12",
+      number: "12",
+      date: "2026-01-15",
     });
-    expect((sc(res)["notes"] as string[]).join(" ")).toContain(
-      "Договор «Договор поставки № 77» у покупателя не найден",
-    );
+  });
+
+  it("quick_invoice: под текст подходит несколько — choices, а не наиболее вероятный", async () => {
+    const store = baseStore();
+    store["Catalog_ДоговорыКонтрагентов"]!.push({
+      ...store["Catalog_ДоговорыКонтрагентов"]![0]!,
+      Ref_Key: CONTRACT_12,
+      ДатаДоговора: "2026-01-15T00:00:00",
+    });
+    store["Catalog_Контрагенты"]![0]!["ОсновнойДоговорКонтрагента_Key"] = CONTRACT_12;
+    const res = await fake1C({ store }).quick({
+      buyer: BIN,
+      date: "2026-10-08",
+      contract: "б/н",
+      lines: [{ name: SERVICE_NAME, quantity: 1, price: 1000, kind: "service" }],
+    });
+    expect(res.isError, text(res)).toBeFalsy();
+    expect(sc(res)).toMatchObject({
+      ready: false,
+      choices: [{ field: "contract", reason: expect.stringMatching(/^Под «б\/н» подходит несколько/) }],
+    });
+    expect(
+      sc(res)
+        ["choices"][0].options.map((o: Row) => o["ref"])
+        .sort(),
+    ).toEqual([CONTRACT, CONTRACT_12].sort());
+  });
+
+  it("quick_invoice / quick_sale: «Без договора» и договоров покупателя нет — будет создан «Договор б/н»", async () => {
+    const store = baseStore();
+    store["Catalog_ДоговорыКонтрагентов"] = [];
+    store[SALE] = [];
+    const args = {
+      buyer: BIN,
+      date: "2026-10-08",
+      lines: [{ name: SERVICE_NAME, quantity: 1, price: 1000, kind: "service" }],
+    };
+    for (const contract of ["Без договора", "б/н", "Договор б/н"]) {
+      const res = await fake1C({ store }).quick({ ...args, contract });
+      expect(res.isError, `${contract}: ${text(res)}`).toBeFalsy();
+      expect(sc(res), contract).toMatchObject({
+        ready: true,
+        contract: { action: "создать", name: "Договор б/н" },
+      });
+    }
+    const sale = await fake1C({ store }).call("write.sales.quick_sale", {
+      ...args,
+      contract: "Без договора",
+    });
+    expect(sale.isError, text(sale)).toBeFalsy();
+    expect(sc(sale)).toMatchObject({ ready: true, contract: { action: "создать", name: "Договор б/н" } });
   });
 
   it("quick_invoice: указанного нет и подходящих нет вовсе — ошибка", async () => {
@@ -399,6 +461,168 @@ describe("3. договор: «Без договора», «б/н» и авто�
     });
     expect(res.isError, text(res)).toBeFalsy();
     expect(sc(res)["contract"]).toMatchObject({ ref: CONTRACT });
+  });
+
+  // FIX5: текст сравнивается со всеми договорами покупателя; договоры другого вида — только вариантами.
+  const DEV_C = id(611);
+  const DEV_D = id(612);
+  const T24 = id(613);
+  const NO_CONTRACT = id(614);
+  const devStore = () => {
+    const s = baseStore();
+    s[SALE] = [];
+    const base = s["Catalog_ДоговорыКонтрагентов"]![0]!;
+    s["Catalog_ДоговорыКонтрагентов"]!.push(
+      {
+        ...base,
+        Ref_Key: DEV_C,
+        Description: "Договор на Разработку Программного Обеспечения",
+        НомерДоговора: "15/23",
+        ДатаДоговора: "2023-05-01T00:00:00",
+        ВидДоговора: "Прочее",
+      },
+      {
+        ...base,
+        Ref_Key: DEV_D,
+        Description:
+          "Договор на разработку программного обеспечения (услуга: Разработка программного обеспечения, сумма 500 000 тенге, КНП 853)",
+        НомерДоговора: "12/2026",
+        ДатаДоговора: "2026-02-01T00:00:00",
+      },
+    );
+    return s;
+  };
+  /** Покупатель только с договорами вида «Прочее»: «24-T» (основной) и «Без договора». */
+  const otherKindStore = () => {
+    const s = baseStore();
+    s[SALE] = [];
+    const base = s["Catalog_ДоговорыКонтрагентов"]![0]!;
+    s["Catalog_ДоговорыКонтрагентов"] = [
+      {
+        ...base,
+        Ref_Key: NO_CONTRACT,
+        Description: "Без договора",
+        НомерДоговора: "",
+        ВидДоговора: "Прочее",
+      },
+      { ...base, Ref_Key: T24, Description: "24-T", НомерДоговора: "24-T", ВидДоговора: "Прочее" },
+    ];
+    s["Catalog_Контрагенты"]![0]!["ОсновнойДоговорКонтрагента_Key"] = T24;
+    return s;
+  };
+  const quickArgs = {
+    buyer: BIN,
+    date: "2026-10-08",
+    lines: [{ name: SERVICE_NAME, quantity: 1, price: 1000, kind: "service" }],
+  };
+
+  it.each(["write.sales.quick_invoice", "write.sales.quick_sale"])(
+    "%s: полное название договора «Прочее» и вхождение в договор покупателя — выбор, ничего не создано",
+    async (tool) => {
+      const f = fake1C({ store: devStore() });
+      const res = await f.call(tool, {
+        ...quickArgs,
+        contract: "договор на разработку программного обеспечения",
+      });
+      expect(res.isError, text(res)).toBeFalsy();
+      expect(sc(res)).toMatchObject({
+        ready: false,
+        choices: [
+          {
+            field: "contract",
+            reason: expect.stringMatching(
+              /^Под «договор на разработку программного обеспечения» подходит несколько/,
+            ),
+            options: [
+              { ref: DEV_D, number: "12/2026", date: "2026-02-01", kind: "СПокупателем" },
+              { ref: DEV_C, number: "15/23", date: "2023-05-01", kind: "Прочее" },
+            ],
+          },
+        ],
+      });
+      expect(sc(res)["choices"][0].options).toHaveLength(2);
+      expect(sc(res)).not.toHaveProperty("contract");
+      expect(sc(res)).not.toHaveProperty("operationId");
+      expect(f.posts).toEqual([]);
+      // Номер — однозначно; номер договора «Прочее» — подставлен с пометкой о виде.
+      const byNumber = await f.call(tool, { ...quickArgs, contract: "№ 12/2026" });
+      expect(sc(byNumber)).toMatchObject({ ready: true, contract: { ref: DEV_D } });
+      const other = await f.call(tool, { ...quickArgs, contract: "№ 15/23" });
+      expect(sc(other)).toMatchObject({ ready: true, contract: { ref: DEV_C } });
+      expect((sc(other)["notes"] as string[]).join(" ")).toMatch(/вид «Прочее», не «С покупателем»/);
+    },
+  );
+
+  it.each(["write.sales.quick_invoice", "write.sales.quick_sale"])(
+    "%s: договоров «С покупателем» нет, есть «Прочее» (основной) — выбор с вариантом «создать»; «б/н» — создать",
+    async (tool) => {
+      const f = fake1C({ store: otherKindStore() });
+      const res = await f.call(tool, quickArgs);
+      expect(res.isError, text(res)).toBeFalsy();
+      expect(sc(res)).toMatchObject({
+        ready: false,
+        choices: [
+          {
+            field: "contract",
+            reason: expect.stringContaining(
+              "действующих договоров «С покупателем» у покупателя нет, есть другие",
+            ),
+            options: [
+              { ref: T24, name: "24-T", number: "24-T", kind: "Прочее", main: true },
+              { ref: NO_CONTRACT, name: "Без договора", kind: "Прочее" },
+              {
+                action: "create",
+                name: "Договор б/н",
+                number: "б/н",
+                kind: "СПокупателем",
+                contract: "б/н",
+              },
+            ],
+            howTo: expect.stringContaining("«б/н», чтобы создать новый"),
+          },
+        ],
+      });
+      expect(sc(res)["choices"][0].options[1]).not.toHaveProperty("main");
+      expect(sc(res)).not.toHaveProperty("contract");
+      expect(sc(res)).not.toHaveProperty("operationId");
+      // Выбран вариант «создать» — «б/н» / «Без договора» не совпадают с договором «Без договора» вида «Прочее».
+      for (const contract of ["б/н", "Без договора"]) {
+        const create = await f.call(tool, { ...quickArgs, contract });
+        expect(create.isError, text(create)).toBeFalsy();
+        expect(sc(create), contract).toMatchObject({
+          ready: true,
+          contract: { action: "создать", name: "Договор б/н" },
+        });
+      }
+      // Выбран существующий — по ref, с пометкой о виде.
+      const chosen = await f.call(tool, { ...quickArgs, contract: T24 });
+      expect(sc(chosen)).toMatchObject({ ready: true, contract: { ref: T24 } });
+      expect(f.posts).toEqual([]);
+    },
+  );
+
+  it("quick_invoice: подходящий договор один, основной — «Прочее» — подставлен подходящий", async () => {
+    const s = otherKindStore();
+    s["Catalog_ДоговорыКонтрагентов"]!.push({ ...baseStore()["Catalog_ДоговорыКонтрагентов"]![0]! });
+    const res = await fake1C({ store: s }).quick(quickArgs);
+    expect(res.isError, text(res)).toBeFalsy();
+    expect(sc(res)).toMatchObject({ ready: true, contract: { ref: CONTRACT } });
+  });
+
+  it("quick_invoice: под текст два договора, действует на дату один — всё равно выбор", async () => {
+    const s = baseStore();
+    s["Catalog_ДоговорыКонтрагентов"]!.push({
+      ...s["Catalog_ДоговорыКонтрагентов"]![0]!,
+      Ref_Key: CONTRACT_12,
+      ДатаОкончанияДействияДоговора: "2025-12-31T00:00:00",
+    });
+    const res = await fake1C({ store: s }).quick({ ...quickArgs, contract: "б/н" });
+    expect(sc(res)).toMatchObject({ ready: false, choices: [{ field: "contract" }] });
+    expect(
+      sc(res)
+        ["choices"][0].options.map((o: Row) => o["ref"])
+        .sort(),
+    ).toEqual([CONTRACT, CONTRACT_12].sort());
   });
 
   it("create_document: ДоговорКонтрагента_Key «Без договора» → ref договора без номера", async () => {
@@ -460,7 +684,7 @@ describe("4. договор перед проведением — вариант
     expect(f.store[SALE]![0]!["Posted"]).toBe(false);
   });
 
-  it("create_document без договора, договоров несколько — последний договор, contractAutoSelected", async () => {
+  it("create_document без договора, договоров несколько, основного нет — ambiguous_reference со списком", async () => {
     const s = baseStore();
     s[SALE] = [];
     s["Catalog_ДоговорыКонтрагентов"]!.push({
@@ -469,19 +693,64 @@ describe("4. договор перед проведением — вариант
       Description: "Договор № 12",
       ДатаДоговора: "2026-10-20T00:00:00",
     });
-    const res = await fake1C({ store: s, entities: SALE_META }).call("write.document.create_document", {
+    const f = fake1C({ store: s, entities: SALE_META });
+    const res = await f.call("write.document.create_document", {
       entitySet: SALE,
       fields: { Контрагент_Key: BUYER },
     });
-    expect(res.isError, text(res)).toBeFalsy();
-    expect(sc(res)["payload"]["ДоговорКонтрагента_Key"]).toBe(CONTRACT_12);
-    expect(sc(res)["contractAutoSelected"]).toEqual({
-      ref: CONTRACT_12,
-      name: "Договор № 12",
-      reason: "последний договор вида «С покупателем»",
-      alternatives: [{ ref: CONTRACT, name: "Договор б/н" }],
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/основной договор среди них не задан — договор не подставлен/);
+    expect(sc(res)["error"]).toMatchObject({
+      code: "ambiguous_reference",
+      param: "ДоговорКонтрагента_Key",
     });
-    expect((sc(res)["notes"] as string[]).join(" ")).toContain("можно сменить");
+    expect(
+      (sc(res)["error"]["details"]["candidates"] as Row[]).map((c) => [c["id"], c["name"]]).sort(),
+    ).toEqual(
+      [
+        [CONTRACT, "Договор б/н"],
+        [CONTRACT_12, "Договор № 12"],
+      ].sort(),
+    );
+    expect(f.posts).toEqual([]);
+  });
+
+  it("create_document без договора: договоров с покупателем нет, есть «Прочее» — ambiguous_reference, POST нет", async () => {
+    const s = baseStore();
+    s[SALE] = [];
+    const base = s["Catalog_ДоговорыКонтрагентов"]![0]!;
+    s["Catalog_ДоговорыКонтрагентов"] = [
+      { ...base, Ref_Key: id(613), Description: "24-T", НомерДоговора: "24-T", ВидДоговора: "Прочее" },
+      { ...base, Ref_Key: id(614), Description: "Без договора", НомерДоговора: "", ВидДоговора: "Прочее" },
+    ];
+    s["Catalog_Контрагенты"]![0]!["ОсновнойДоговорКонтрагента_Key"] = id(613);
+    const f = fake1C({ store: s, entities: SALE_META });
+    const res = await f.call("write.document.create_document", {
+      entitySet: SALE,
+      fields: { Контрагент_Key: BUYER },
+    });
+    expect(res.isError).toBe(true);
+    expect(sc(res)["error"]).toMatchObject({
+      code: "ambiguous_reference",
+      useTool: "write.catalog.create_contract",
+      details: {
+        candidates: [
+          { id: id(613), kind: "Прочее", main: true },
+          { id: id(614), kind: "Прочее" },
+        ],
+        create: { counterpartyRef: BUYER, kind: "СПокупателем", name: "Договор б/н" },
+      },
+    });
+    expect(f.posts).toEqual([]);
+    // «б/н» не совпадает с «Без договора» вида «Прочее»: договора нет — ref_not_found с create_contract.
+    const bn = await f.call("write.document.create_document", {
+      entitySet: SALE,
+      fields: { Контрагент_Key: BUYER, ДоговорКонтрагента_Key: "б/н" },
+    });
+    expect(sc(bn)["error"]).toMatchObject({
+      code: "ref_not_found",
+      useTool: "write.catalog.create_contract",
+    });
   });
 
   it("create_document: основной договор контрагента — он, с пометкой «основной договор»", async () => {

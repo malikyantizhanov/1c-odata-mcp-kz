@@ -1,0 +1,100 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`счёт на оплату (invoice) > «тоо „пупки“» и «разработка по»: два контрагента, договор ждёт, услуга — вариант по сокращению 1`] = `
+"# Подготовить документ
+ready: false
+next_step: ask_user
+document_type: invoice
+entity_set: Document_СчетНаОплатуПокупателю
+title: Счёт на оплату покупателю
+date: 2026-12-16
+organization:
+  guid: 00000000-0000-4000-8000-000000000001
+  name: Aru Market ИП
+  vat_payer: false
+fields[5]{field,label,required,status,guid,name,note}:
+  organization,Организация,true,found,00000000-0000-4000-8000-000000000001,Aru Market ИП,единственная в базе
+  counterparty,Покупатель,true,choose,null,null,"«тоо „пупки“»: 2 контрагента с этим названием, разные БИН"
+  contract,Договор,true,blocked,null,null,"ждёт выбора: покупатель"
+  currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию
+  bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации
+lines[1]{line,status,quantity,price,note}:
+  1,choose,1,5000,"«разработка по»: точного совпадения нет, варианты — по расшифровке сокращения"
+candidates:
+  counterparty[2]{guid,name,bin,score}:
+    00000000-0000-4000-8000-000000000101,"ТОО \\"Пупки\\"","180840012345",1
+    00000000-0000-4000-8000-000000000102,ТОО «Пупки»,"231140098765",1
+  "services[0].nomenclature"[1]{guid,name,code,kind,score}:
+    00000000-0000-4000-8000-000000000004,Разработка программного обеспечения,"00000000013",service,1
+questions[2]{field,text}:
+  counterparty,"Какое «ТОО \\"Пупки\\"» — БИН 180840012345 или 231140098765?"
+  "services[0].nomenclature","«разработка по»: «Разработка программного обеспечения» (код 00000000013) подходит? Если нужна другая услуга — назовите точное название."
+notes[2]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Суммы и НДС API не считает — их покажет предпросмотр записи.
+elapsed_ms: <ms>
+requests: 13"
+`;
+
+exports[`счёт на оплату (invoice) > всё найдено → ready, write_with для quick_invoice; его предпросмотр с этими args — ready 1`] = `
+"# Подготовить документ
+ready: true
+next_step: write_preview
+document_type: invoice
+entity_set: Document_СчетНаОплатуПокупателю
+title: Счёт на оплату покупателю
+date: 2026-12-16
+organization:
+  guid: 00000000-0000-4000-8000-000000000001
+  name: Aru Market ИП
+  vat_payer: false
+fields[5]{field,label,required,status,guid,name,note}:
+  organization,Организация,true,found,00000000-0000-4000-8000-000000000001,Aru Market ИП,единственная в базе
+  counterparty,Покупатель,true,found,00000000-0000-4000-8000-000000000002,"ТОО \\"TRADESPACE\\"","«tradespace»: то же название"
+  contract,Договор,true,found,00000000-0000-4000-8000-000000000003,Договор б/н,единственный действующий «С покупателем»
+  currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию
+  bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации
+lines[1]{line,status,guid,name,quantity,price}:
+  1,found,00000000-0000-4000-8000-000000000004,Разработка программного обеспечения,1,5000
+questions: []
+write_with:
+  tool: write.sales.quick_invoice
+  args:
+    organization: 00000000-0000-4000-8000-000000000001
+    buyer: 00000000-0000-4000-8000-000000000002
+    contract: 00000000-0000-4000-8000-000000000003
+    date: 2026-12-16
+    lines[1]{ref,kind,quantity,price}:
+      00000000-0000-4000-8000-000000000004,service,1,5000
+notes[4]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Количество не указано — 1.,Суммы и НДС API не считает — их покажет предпросмотр записи.,"Дальше — предпросмотр записи (confirm=false), согласие бухгалтера, confirm=true с operationId."
+elapsed_ms: <ms>
+requests: 10"
+`;
+
+exports[`счёт на оплату (invoice) > услуги нет в базе → create_missing и действие create_nomenclature (args как есть); договор будет создан 1`] = `
+"# Подготовить документ
+ready: false
+next_step: create_missing
+document_type: invoice
+entity_set: Document_СчетНаОплатуПокупателю
+title: Счёт на оплату покупателю
+date: 2026-12-16
+organization:
+  guid: 00000000-0000-4000-8000-000000000001
+  name: Aru Market ИП
+  vat_payer: false
+fields[5]{field,label,required,status,guid,name,note}:
+  organization,Организация,true,found,00000000-0000-4000-8000-000000000001,Aru Market ИП,единственная в базе
+  counterparty,Покупатель,true,found,00000000-0000-4000-8000-000000000101,"ТОО \\"Пупки\\"",по БИН/ИИН 180840012345
+  contract,Договор,true,will_create,null,Договор б/н,договора «С покупателем» нет — инструмент записи создаст «Договор б/н» в том же согласии
+  currency,Валюта,true,default,00000000-0000-4000-8000-000000000007,KZT,тенге по умолчанию
+  bank_account,Банковский счёт,false,default,00000000-0000-4000-8000-000000000005,KZ86125KZT1004100100,основной счёт организации
+lines[1]{line,status,quantity,price}:
+  1,not_found,1,5000
+questions[1]{field,text}:
+  "services[0].nomenclature",Услуги «Настройка 1с-битрикс» в базе нет. Завести новую услугу с этим названием?
+consent: "Каждое действие из actions: сначала предпросмотр (confirm=false), покажите карточку бухгалтеру; confirm=true с operationId — только после его явного «да». Затем снова вызовите read.document.prepare_document с точным названием или guid."
+actions[1]{tool,args{name,isService},line}:
+  write.catalog.create_nomenclature,Настройка 1с-битрикс,true,1
+notes[4]: "НДС не начисляется: организация не плательщик НДС (по карточке).",Количество не указано — 1.,Суммы и НДС API не считает — их покажет предпросмотр записи.,Ничего не создано.
+elapsed_ms: <ms>
+requests: 10"
+`;

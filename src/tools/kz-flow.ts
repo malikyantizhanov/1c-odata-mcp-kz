@@ -1435,7 +1435,7 @@ export function candidates(code: string): string[] {
 }
 
 /** Код счёта вместо Ref_Key: короткая строка из цифр, точек и букв (1010, 3310Н, 7000Н), не GUID. */
-const ACCOUNT_CODE = /^[0-9][0-9A-Za-zА-Яа-я.]{0,11}$/;
+export const ACCOUNT_CODE = /^[0-9][0-9A-Za-zА-Яа-я.]{0,11}$/;
 
 /**
  * Счета можно передать кодом Типового плана («1010», «3310»): MCP подставит Ref_Key счёта.

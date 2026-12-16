@@ -26,7 +26,7 @@ import type { ActionSpec, FieldSpec, FilterSpec, GroupName, Method, ResourceDef 
 
 /**
  * Ресурсы `/v1` (план §2.1–§2.9 с поправками DECISIONS: #4 — e-docs/service-acts и e-docs/snt; #9 — вторая волна
- * в индексе как planned, уровень A читается с PLAN2 PR 6; #10 — vat-receipt-kinds, budget-payment-kinds, commission-sales-reports, fund-transfers
+ * в индексе как planned — уровень A читается с PLAN2 PR 6 и пишется с PR 7, уровень B только читается с PR 8; #10 — vat-receipt-kinds, budget-payment-kinds, commission-sales-reports, fund-transfers
  * остаются и при неопубликованном объекте дают 424; #11 — корректировка долга только чтение и предпросмотр).
  * Цифры `prod` — чтения/записи агента на проде (inventory.md).
  */
@@ -273,6 +273,16 @@ const RF = {
 
 const print = (...forms: string[]) => ({ printForms: forms });
 
+/** Почему ресурс второй волны уровня B только читается (PLAN2 PR 8): подсказка 405 и `readOnlyNote` схемы. */
+const RO_CATALOG =
+  "Справочник второй волны — только чтение (DECISIONS2 #7: запись второй волны — только уровень A); элементы ведутся в 1С.";
+const RO_DOCUMENT = "Документ второй волны — только чтение (DECISIONS2 #7); создаётся и проводится в 1С.";
+const RO_TAX = "Налоговый документ второй волны — только чтение (DECISIONS2 #13); оформляется в 1С.";
+const RO_PAYROLL =
+  "Зарплатный документ второй волны — только чтение (DECISIONS2 #7); оформляется в 1С. API зарплату не считает.";
+const RO_CALCULATED =
+  "Только чтение: расчёт 1С (DECISIONS #1) — документ заполняет и рассчитывает 1С, API суммы не считает и не записывает.";
+
 // ─── /v1/catalogs ───────────────────────────────────────────────────────────────────────────────────────────────
 const CATALOGS: ResourceDef[] = [
   catalog("counterparties", "Catalog_Контрагенты", "Контрагенты", {
@@ -476,7 +486,7 @@ const CATALOGS: ResourceDef[] = [
       ["intangible-assets", "Catalog_НематериальныеАктивы", "Нематериальные активы"],
     ] as const
   ).map(([name, onec, title]) => catalog(name, onec, title)),
-  // Вторая волна, уровень B (DECISIONS #9): в индексе planned / published:false до PR 8.
+  // Вторая волна, уровень B: только чтение (PLAN2 PR 8; запись второй волны — только уровень A, DECISIONS2 #7).
   ...(
     [
       ["activity-kinds", "Catalog_ВидыДеятельности", "Виды деятельности"],
@@ -491,7 +501,7 @@ const CATALOGS: ResourceDef[] = [
       ["cash-movements", "Catalog_ДвижениеДенежныхСредств", "Движение денежных средств"],
       ["storage-places", "Catalog_СкладыМеста", "Места хранения"],
     ] as const
-  ).map(([name, onec, title]) => catalog(name, onec, title, { wave: 2, methods: RO })),
+  ).map(([name, onec, title]) => catalog(name, onec, title, { methods: RO, readOnlyNote: RO_CATALOG })),
 ];
 
 // ─── /v1/documents ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -785,23 +795,27 @@ const DOCUMENTS: ResourceDef[] = [
       "Цены записываются только этим документом: регистр «Цены номенклатуры» (/v1/registers/information/item-prices) — только чтение. Цены действуют с даты документа после проведения; API их не считает.",
     ],
   }),
-  // Вторая волна, уровень B (DECISIONS #9): в индексе planned / published:false до PR 8.
-  ...(
-    [
-      [
-        "processing-services-sales",
-        "Document_РеализацияУслугПоПереработке",
-        "Реализация услуг по переработке",
-      ],
-      ["nonresident-vat", "Document_РегистрацияНДСЗаНерезидента", "Регистрация НДС за нерезидента"],
-      ["routine-operations", "Document_РегламентнаяОперация", "Регламентная операция"],
-      [
-        "tax-reporting-entries",
-        "Document_ОтражениеНалоговойОтчетностиВРеглУчете",
-        "Отражение налоговой отчётности в регл. учёте",
-      ],
-    ] as const
-  ).map(([name, onec, title]) => document(name, onec, title, { wave: 2, ...RO_DOC })),
+  // Вторая волна, уровень B: только чтение (PLAN2 PR 8; налоговые — DECISIONS2 #13, расчёты 1С — DECISIONS #1).
+  document(
+    "processing-services-sales",
+    "Document_РеализацияУслугПоПереработке",
+    "Реализация услуг по переработке",
+    { ...RO_DOC, readOnlyNote: RO_DOCUMENT },
+  ),
+  document("nonresident-vat", "Document_РегистрацияНДСЗаНерезидента", "Регистрация НДС за нерезидента", {
+    ...RO_DOC,
+    readOnlyNote: RO_TAX,
+  }),
+  document(
+    "tax-reporting-entries",
+    "Document_ОтражениеНалоговойОтчетностиВРеглУчете",
+    "Отражение налоговой отчётности в регл. учёте",
+    { ...RO_DOC, readOnlyNote: RO_TAX },
+  ),
+  document("routine-operations", "Document_РегламентнаяОперация", "Регламентная операция", {
+    ...RO_DOC,
+    readOnlyNote: `${RO_CALCULATED} Регламентные операции закрытия месяца выполняет 1С.`,
+  }),
 ];
 
 // ─── /v1/registers ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -845,29 +859,33 @@ const REGISTERS: ResourceDef[] = [
     "Ответственные лица организаций",
     { interchangeable: true },
   ),
+  // Вторая волна, уровень B (PLAN2 PR 8): только записи регистра (подчинённые регистратору — набор `_RecordType`),
+  // режимы balance/turnover не делаются; отбор по измерению — именем 1С, как у регистров первой волны.
   register(
     "information-register",
     "item-accounts",
     "InformationRegister_СчетаУчетаНоменклатуры",
     "Счета учёта номенклатуры",
-    {
-      wave: 2,
-    },
+    { extraFilters: [DF.item] },
   ),
   register(
     "information-register",
     "item-gsvs-details",
     "InformationRegister_СведенияОНоменклатуреГСВС",
     "Сведения о номенклатуре ГСВС",
-    {
-      wave: 2,
-    },
+    { extraFilters: [DF.item] },
   ),
   ...(
     [
       ["stock", "AccumulationRegister_ТоварыНаСкладах", "Товары на складах"],
       ["stock-by-organization", "AccumulationRegister_ТоварыОрганизаций", "Товары организаций"],
       ["virtual-stock", "AccumulationRegister_ТоварыНаВиртуальныхСкладах", "Товары на виртуальных складах"],
+    ] as const
+  ).map(([name, onec, title]) =>
+    register("accumulation-register", name, onec, title, { extraFilters: [DF.item, DF.warehouse] }),
+  ),
+  ...(
+    [
       ["vat", "AccumulationRegister_НДС", "НДС"],
       ["vat-refundable", "AccumulationRegister_НДСКВозмещению", "НДС к возмещению"],
       [
@@ -885,7 +903,7 @@ const REGISTERS: ResourceDef[] = [
       ["ep", "AccumulationRegister_ЕПРасчетыСФондами", "Единый платёж: расчёты с фондами"],
       ["ep-income", "AccumulationRegister_ЕПСведенияОДоходах", "Единый платёж: сведения о доходах"],
     ] as const
-  ).map(([name, onec, title]) => register("accumulation-register", name, onec, title, { wave: 2 })),
+  ).map(([name, onec, title]) => register("accumulation-register", name, onec, title)),
 ];
 
 // ─── /v1/accounting ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -1425,7 +1443,13 @@ const EDOCS: ResourceDef[] = [
     "virtual-warehouse-docs",
     "Document_ЭлектронныйДокументВС",
     "Электронные документы виртуального склада",
-    { wave: 2, ...RO_DOC },
+    {
+      ...RO_DOC,
+      // Запись ЭДВС через OData запрещена (capabilities.ts); ЭДВС комплектации создаёт сценарий (PLAN2 PR 5).
+      useInstead: "/v1/workflows/kitting-edvs",
+      readOnlyNote:
+        "ЭДВС через REST — только чтение (PLAN2 PR 8): ЭДВС по комплектации создаёт сценарий /v1/workflows/kitting-edvs, прочие — в 1С.",
+    },
     "e-docs",
   ),
 ];
@@ -1572,7 +1596,6 @@ const PAYROLL: ResourceDef[] = [
         "Document_РегистрацияРазовыхУдержанийРаботниковОрганизаций",
         "Разовые удержания",
       ],
-      ["ipn-opv-tax-deductions", "Document_УдержаниеИПНиОПВНУ", "Удержание ИПН и ОПВ (НУ)"],
       ["salary-deposits", "Document_ДепонированиеЗаработнойПлаты", "Депонирование зарплаты"],
       ["writs", "Document_ИсполнительныйЛист", "Исполнительный лист"],
       ["writ-transfers", "Document_ИЛПеречислениеПолучателям", "Перечисление по исполнительным листам"],
@@ -1590,21 +1613,43 @@ const PAYROLL: ResourceDef[] = [
       ["other-payment-statements", "Document_ВедомостьНаПеречислениеПрочихВыплат", "Ведомость прочих выплат"],
       ["other-payment-returns", "Document_ВедомостьНаВозвратПрочихВыплат", "Возврат прочих выплат"],
       ["other-payments", "Document_РегистрацияПрочихВыплат", "Регистрация прочих выплат"],
-      ["single-payment-calculations", "Document_РасчетЕдиногоПлатежа", "Расчёт единого платежа"],
-      ["penalty-calculations", "Document_РасчетПениОПВиСО", "Расчёт пени ОПВ и СО"],
       ["single-payment-refunds", "Document_ЕПВозвратПлатежа", "Возврат единого платежа"],
       ["pension-refunds", "Document_ОПВВозвратВзносов", "Возврат взносов ОПВ"],
       ["social-refunds", "Document_СОВозвратОтчислений", "Возврат отчислений СО"],
     ] as const
-  ).map(([name, onec, title]) => payrollDoc(name, onec, title, { wave: 2, methods: RO })),
+  ).map(([name, onec, title]) => payrollDoc(name, onec, title, { methods: RO, readOnlyNote: RO_PAYROLL })),
+  // Расчёты 1С второй волны — только чтение навсегда (DECISIONS #1, PLAN2 §1.4): части с суммами — как в
+  // src/tools/payroll-sums.ts и KZ_FLOW.
+  payrollDoc("single-payment-calculations", "Document_РасчетЕдиногоПлатежа", "Расчёт единого платежа", {
+    methods: RO,
+    tables: ["ИсчисленныйЕП", "Удержания"],
+    calculatedTables: ["ИсчисленныйЕП", "Удержания"],
+    readOnlyNote: RO_CALCULATED,
+  }),
+  payrollDoc("penalty-calculations", "Document_РасчетПениОПВиСО", "Расчёт пени ОПВ и СО", {
+    methods: RO,
+    tables: ["ИсчислениеПени"],
+    calculatedTables: ["ИсчислениеПени"],
+    readOnlyNote: RO_CALCULATED,
+  }),
+  payrollDoc("ipn-opv-tax-deductions", "Document_УдержаниеИПНиОПВНУ", "Удержание ИПН и ОПВ (НУ)", {
+    methods: RO,
+    readOnlyNote: RO_CALCULATED,
+  }),
   catalog(
     "other-payment-kinds",
     "Catalog_ВидыПрочихВыплат",
     "Виды прочих выплат",
-    { wave: 2, methods: RO },
+    { methods: RO, readOnlyNote: RO_CATALOG },
     "payroll",
   ),
-  catalog("ipn-deductions", "Catalog_ВычетыИПН", "Вычеты ИПН", { wave: 2, methods: RO }, "payroll"),
+  catalog(
+    "ipn-deductions",
+    "Catalog_ВычетыИПН",
+    "Вычеты ИПН",
+    { methods: RO, readOnlyNote: RO_CATALOG },
+    "payroll",
+  ),
 ];
 
 // ─── /v1/workflows, /v1/operations, /v1/system ─────────────────────────────────────────────────────────────────

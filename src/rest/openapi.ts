@@ -407,7 +407,16 @@ function entityPaths(params: ParamRegistry, r: ResourceDef): Record<string, Json
         operationId: opId("list", r.group, r.name),
         tags: [r.group],
         summary: `${r.title}: список`,
-        description: [r.description, `Объект 1С: ${r.onecNames.join(" | ")}.`].filter(Boolean).join(" "),
+        description: [
+          r.description,
+          r.readOnlyNote,
+          `Объект 1С: ${r.onecNames.join(" | ")}.`,
+          r.kind.endsWith("register")
+            ? "Записи регистра (у подчинённого регистратору — набор <Объект>_RecordType); остатки и обороты не считаются."
+            : undefined,
+        ]
+          .filter(Boolean)
+          .join(" "),
         parameters: [...HEADERS, ...queryParams(params, r)],
         responses: { "200": json(ref("ListEnvelope")), ...ERRORS },
       },

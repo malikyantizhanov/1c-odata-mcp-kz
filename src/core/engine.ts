@@ -99,11 +99,17 @@ export function methodNotAllowed(r: ResourceDef, method: Method | "action"): Pro
       method === "action"
         ? `У ${resourcePath(r)} нет действий.`
         : `${HTTP[method]} не поддерживается для ${resourcePath(r)}${readOnly ? " — ресурс только для чтения" : ""}.`,
-    hint: r.useInstead
-      ? `Используйте ${r.useInstead}.`
-      : r.kind.endsWith("register") || r.kind === "accounting-entries"
-        ? "Регистры и проводки меняются проведением документов."
-        : undefined,
+    hint:
+      [
+        r.readOnlyNote,
+        r.useInstead
+          ? `Используйте ${r.useInstead}.`
+          : r.kind.endsWith("register") || r.kind === "accounting-entries"
+            ? "Регистры и проводки меняются проведением документов."
+            : undefined,
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined,
     allowedValues: allow,
     details: { allow, ...(r.useInstead ? { useEndpoint: r.useInstead } : {}) },
     status: 405,
@@ -166,8 +172,8 @@ async function target(ctx: CoreContext, name: string, method: Method | "action")
   if (method !== "action" && !r.methods.includes(method)) throw methodNotAllowed(r, method);
   if (method === "action" && !r.actions.length) throw methodNotAllowed(r, "action");
   const available = await ctx.conn.available();
-  const entitySet = publishedEntitySet(r, available);
-  if (!entitySet) {
+  const published = publishedEntitySet(r, available);
+  if (!published) {
     const missing = [{ label: r.title, candidates: r.onecNames }];
     throw new ProblemError({
       code: "not_published",
@@ -180,11 +186,13 @@ async function target(ctx: CoreContext, name: string, method: Method | "action")
       status: 424,
     });
   }
-  const em = (await ctx.conn.getMetadata()).entities.get(entitySet);
+  const { entities } = await ctx.conn.getMetadata();
+  const readSet = recordsEntitySet(r, published, available, entities);
+  const em = entities.get(readSet);
   return {
     r,
     path: resourcePath(r),
-    entitySet,
+    entitySet: readSet,
     em,
     props: new Set((em?.properties ?? []).map((p) => p.name)),
     warnings,
@@ -197,6 +205,23 @@ async function target(ctx: CoreContext, name: string, method: Method | "action")
  */
 export const resolveTarget = (ctx: CoreContext, name: string, method: Method | "action"): Promise<Target> =>
   target(ctx, name, method);
+
+/**
+ * Откуда читать записи регистра (PLAN2 PR 8). У регистра, подчинённого регистратору, объект 1С — наборы записей
+ * (Recorder + коллекция RecordSet), а сами записи публикуются набором `<Регистр>_RecordType` (Period, Recorder,
+ * LineNumber, RecordType, измерения, ресурсы) — список читает его. Независимый регистр сведений — сам объект.
+ */
+export function recordsEntitySet(
+  r: ResourceDef,
+  entitySet: string,
+  available: ReadonlySet<string>,
+  entities: ReadonlyMap<string, EntityMeta>,
+): string {
+  const records = `${entitySet}_RecordType`;
+  if (!r.kind.endsWith("register") || !available.has(records)) return entitySet;
+  const props = entities.get(entitySet)?.properties ?? [];
+  return !props.length || props.some((p) => p.name === "RecordSet") ? records : entitySet;
+}
 
 const collectionProps = (em: EntityMeta | undefined): string[] =>
   (em?.properties ?? []).filter((p) => (p.type ?? "").startsWith("Collection(")).map((p) => p.name);

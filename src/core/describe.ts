@@ -16,7 +16,7 @@ import {
   type ResourceDef,
 } from "./registry/index.js";
 import { KZ_FLOW_BY_SET, type KzFlowDoc } from "../tools/kz-flow.js";
-import { requireResource, rowFilterTarget } from "./engine.js";
+import { recordsEntitySet, requireResource, rowFilterTarget } from "./engine.js";
 import { workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
 
 /**
@@ -209,11 +209,14 @@ interface SchemaField {
 export async function describeResource(name: string, conn?: Connection) {
   const { r, warnings } = requireResource(name, { write: false });
   const available = conn ? await conn.available() : undefined;
-  const entitySet = available ? publishedEntitySet(r, available) : undefined;
-  const em: EntityMeta | undefined =
-    entitySet && conn ? (await conn.getMetadata()).entities.get(entitySet) : undefined;
+  const published = available ? publishedEntitySet(r, available) : undefined;
+  const meta = published && conn ? (await conn.getMetadata()).entities : undefined;
+  // Регистр, подчинённый регистратору (PLAN2 PR 8): поля — записи `<Регистр>_RecordType`, как их читает список.
+  const entitySet =
+    published && meta && available ? recordsEntitySet(r, published, available, meta) : published;
+  const em: EntityMeta | undefined = entitySet ? meta?.get(entitySet) : undefined;
   const props = new Set((em?.properties ?? []).map((p) => p.name));
-  const entities = em && conn ? (await conn.getMetadata()).entities : undefined;
+  const entities = em ? meta : undefined;
   const writableResource = r.methods.some((m) => m === "create" || m === "patch" || m === "replace");
   const filterFields = new Set<string>(
     r.filters
@@ -300,6 +303,7 @@ export async function describeResource(name: string, conn?: Connection) {
     ...(r.printForms ? { printForms: r.printForms } : {}),
     ...postingHints(r, entitySet),
     ...(r.writeNotes?.length ? { writeNotes: r.writeNotes } : {}),
+    ...(r.readOnlyNote ? { readOnlyNote: r.readOnlyNote } : {}),
     ...(r.uniqueName
       ? { createNote: "Создание с проверкой дубля по наименованию и коду: найден — 422 invalid_input." }
       : {}),

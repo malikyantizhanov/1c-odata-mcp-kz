@@ -13,6 +13,7 @@ import {
   isDocument16,
   kzLocalNow,
   LEVEL_A_READS,
+  LEVEL_B_READS,
   levelAVerdict,
   ownerIdOf,
   postRefusedByData,
@@ -172,6 +173,21 @@ describe("стенд live-rest: защиты", () => {
     expect(levelAVerdict(501, "resource_planned")).toBeUndefined();
     expect(levelAVerdict(424, "other")).toBeUndefined();
     expect(levelAVerdict(500, undefined)).toBeUndefined();
+  });
+
+  it("PR 8: уровень B — 55 ресурсов, все читаются (волна 1) и только для чтения; сценарий есть", () => {
+    expect(LEVEL_B_READS).toHaveLength(55);
+    expect(new Set([...LEVEL_A_READS, ...LEVEL_B_READS]).size).toBe(71);
+    for (const path of LEVEL_B_READS) {
+      const r = getResource(path.split("/").pop()!)!;
+      expect(resourcePath(r), path).toBe(path);
+      expect(r.wave, path).toBe(1);
+      expect(
+        r.methods.every((m) => m === "list" || m === "get"),
+        path,
+      ).toBe(true);
+    }
+    expect(SCENARIOS.map((s) => s.pr)).toContain("PR 8");
   });
 
   it("PR 7: белый список стенда — ценные бумаги и правка справочника есть, ЭДВС нет; отказ 1С по данным", () => {

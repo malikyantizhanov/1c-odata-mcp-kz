@@ -164,7 +164,7 @@ function setup(
 const body = (res: RestResponse) => res.body as Record<string, any>;
 
 describe("REST /v1: самоописание", () => {
-  it("GET /v1 — группы; /v1/{group} — ресурсы с published/planned для этой базы", async () => {
+  it("GET /v1 — группы; /v1/{group} — ресурсы с published/not_published для этой базы", async () => {
     const { get } = setup();
     const index = body(await get("/v1"));
     expect(index.groups.map((g: { name: string }) => g.name)).toContain("documents");
@@ -177,11 +177,14 @@ describe("REST /v1: самоописание", () => {
       wave: 1,
       path: "/v1/documents/sales",
     });
+    // Вторая волна уровня B (PLAN2 PR 8) — только чтение, как первая волна: не опубликована — not_published.
     expect(byName["processing-services-sales"]).toMatchObject({
       published: false,
-      status: "planned",
-      wave: 2,
+      status: "not_published",
+      wave: 1,
+      methods: ["GET"],
     });
+    expect(index.groups.every((g: any) => g.planned === 0)).toBe(true);
     expect(byName["goods-transfers"]).toMatchObject({ published: false, status: "not_published", wave: 1 });
     expect(byName["commission-sales-reports"]).toMatchObject({ published: false, status: "not_published" });
     const regs = body(await get("/v1/registers"));
@@ -343,14 +346,14 @@ describe("REST /v1: списки и объекты", () => {
     expect(body(bad).candidates).toHaveLength(2);
   });
 
-  it("неопубликованный объект — 424 not_published, вторая волна — 501 resource_planned", async () => {
+  it("неопубликованный объект — 424 not_published, в том числе вторая волна (PLAN2 PR 8 — не 501)", async () => {
     const { get } = setup();
     const unpublished = await get("/v1/catalogs/vat-receipt-kinds");
     expect(unpublished.status).toBe(424);
     expect(body(unpublished).code).toBe("not_published");
     expect(body(await get("/v1/documents/processing-services-sales"))).toMatchObject({
-      code: "resource_planned",
-      status: 501,
+      code: "not_published",
+      status: 424,
     });
   });
 

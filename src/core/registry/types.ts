@@ -37,7 +37,10 @@ export type ResourceKind =
 /** L G C R P D из плана: list, get, create (POST), replace (PUT), patch (PATCH), delete (пометка на удаление). */
 export type Method = "list" | "get" | "create" | "replace" | "patch" | "delete";
 
-/** Волна: 1 — опубликована в /v1; 2 — видна в индексе как planned / published:false (DECISIONS #9). */
+/**
+ * Волна: 1 — опубликована в /v1; 2 — видна в индексе как planned / published:false (DECISIONS #9). С PLAN2 PR 8 все
+ * ресурсы реестра — волны 1; значение 2 остаётся для явно отложенных.
+ */
 export type Wave = 1 | 2;
 
 /** Тип значения поля или фильтра. */
@@ -172,6 +175,11 @@ export interface ResourceDef {
   createPreviewOnly?: boolean;
   /** Куда идти вместо запрещённого метода (405 / отключённой записи). */
   useInstead?: string;
+  /**
+   * Почему ресурс только для чтения (PLAN2 PR 8: вторая волна уровня B, расчёты 1С, зарплатные и налоговые документы —
+   * DECISIONS #1, DECISIONS2 #7, #13): подсказка 405 на запись и `readOnlyNote` в `/v1/schema`.
+   */
+  readOnlyNote?: string;
   /**
    * Правила предметной области записи (PLAN2 PR 7): что API не считает и не подставляет. Идут в заметки карточки
    * предпросмотра (создание, правка, проведение) и в `/v1/schema` (`writeNotes`).

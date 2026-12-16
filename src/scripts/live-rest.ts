@@ -23,6 +23,8 @@
  *    перемещение и инвентаризация проводятся и распроводятся, цены — только услуги ZZ-TEST из PR 3, доп. расходы и
  *    принятие ОС (только для ОС «ZZ-TEST» базы) — черновики; строка перемещения — копия строки проведённого
  *    перемещения базы (сам образец только читается);
+ *  - PR 8: ресурсы уровня B второй волны — только чтение (200 или 424 not_published) и проверка, что запись — 405
+ *    (до 1С не доходит, предпросмотра нет);
  *  - в конце всё созданное непроводится и помечается на удаление (физически не удаляется);
  *  - документы с номером 16 читаются до и после прогона: версия (ETag) должна совпасть;
  *  - журнал записи MCP и журнал операций REST — во временном каталоге (рабочие не трогаются).
@@ -149,8 +151,41 @@ export const LEVEL_A_READS: readonly string[] = [
   "/v1/catalogs/securities",
 ];
 
+const pathsOf = (group: string, names: string) => names.split(" ").map((n) => `/v1/${group}/${n}`);
+
 /**
- * Ответ чтения ресурса уровня A: 200 — опубликован, 424 not_published — не опубликован на базе (публикует только
+ * Ресурсы уровня B второй волны (PLAN2 PR 8): только чтение — справочники, налоговые и регламентные документы, ЭДВС,
+ * 17 регистров (только записи), зарплатные документы и справочники. Стенд их только читает.
+ */
+export const LEVEL_B_READS: readonly string[] = [
+  ...pathsOf(
+    "catalogs",
+    "activity-kinds biological-assets construction-objects virtual-warehouses tax-accounting-kinds " +
+      "contact-info-kinds origin-sources excise-rates deferred-income cash-movements storage-places",
+  ),
+  ...pathsOf(
+    "documents",
+    "processing-services-sales nonresident-vat routine-operations tax-reporting-entries",
+  ),
+  "/v1/e-docs/virtual-warehouse-docs",
+  ...pathsOf("registers/information", "item-accounts item-gsvs-details"),
+  ...pathsOf(
+    "registers/accumulation",
+    "stock stock-by-organization virtual-stock vat vat-refundable employee-settlements ipn opv opvr oppv so " +
+      "vosms oosms ep ep-income",
+  ),
+  ...pathsOf(
+    "payroll",
+    "payroll-opening-balances planned-deductions-input planned-accruals-input salary-returns one-time-deductions " +
+      "ipn-opv-tax-deductions salary-deposits writs writ-transfers ipn-deduction-applications ipn-deduction-requests " +
+      "ipn-deduction-terminations other-payment-statements other-payment-returns other-payments " +
+      "single-payment-calculations penalty-calculations single-payment-refunds pension-refunds social-refunds " +
+      "other-payment-kinds ipn-deductions",
+  ),
+];
+
+/**
+ * Ответ чтения ресурса уровня A (и B, PR 8): 200 — опубликован, 424 not_published — не опубликован на базе (публикует только
  * владелец, DECISIONS2 #8б); всё прочее (501 resource_planned, 5xx) — ошибка этапа.
  */
 export function levelAVerdict(status: number, code: unknown): "published" | "not_published" | undefined {
@@ -1258,6 +1293,57 @@ export const SCENARIOS: Scenario[] = [
           t.check("securities: PATCH наименования → confirm 200", edited.status === 200, statusOf(edited));
         }
       }
+    },
+  },
+  {
+    pr: "PR 8",
+    name: "чтение уровня B второй волны: 200 или 424 (не 501), объект по id; запись — 405 (только чтение)",
+    async run(t) {
+      // Только чтение (DECISIONS2 #7, #13; расчёты 1С — DECISIONS #1). Неопубликованное не публикуется (#8б).
+      const table: string[] = [];
+      for (const path of LEVEL_B_READS) {
+        const name = path.split("/").pop()!;
+        const list = await t.rest("GET", path, { query: { limit: "1" } });
+        const verdict = levelAVerdict(list.status, list.body.code);
+        t.check(
+          `${name}: 200 или 424 not_published`,
+          !!verdict,
+          `${list.status} ${String(list.body.code ?? "")}`,
+        );
+        const rows = (list.body.data as Json[] | undefined) ?? [];
+        table.push(
+          `${name}=${verdict === "published" ? (rows.length ? "да" : "да (пусто)") : (verdict ?? list.status)}`,
+        );
+        // У регистров объекта по id нет (только список записей).
+        if (verdict !== "published" || path.startsWith("/v1/registers/")) continue;
+        const first = rows.find((r) => !isDocument16(r.number));
+        if (!first) continue;
+        const one = await t.rest("GET", `${path}/${String(first.id)}`);
+        t.check(`${name}/{id} → 200`, one.status === 200, `${one.status}`);
+      }
+      // Запись отвергается до обращения к 1С (405, без предпросмотра); метка ZZ-TEST — на случай ошибки маршрута.
+      for (const path of [
+        "/v1/payroll/single-payment-calculations",
+        "/v1/payroll/salary-deposits",
+        "/v1/documents/nonresident-vat",
+        "/v1/e-docs/virtual-warehouse-docs",
+      ]) {
+        const res = await t.rest("POST", path, { body: { comment: `${ZZ} PR 8` } });
+        t.check(
+          `POST ${path} → 405 (только чтение)`,
+          res.status === 405 && res.body.code === "method_not_allowed",
+          `${res.status} ${String(res.body.code ?? "")}`,
+        );
+      }
+      const publication = await t.rest("GET", "/v1/system/publication");
+      const planned = ((publication.body.data as Json | undefined)?.planned as string[] | undefined) ?? [];
+      t.check(
+        "publication: planned пуст",
+        publication.status === 200 && planned.length === 0,
+        planned.join(", "),
+      );
+      // Итог для описания PR: что из уровня B опубликовано на этой базе.
+      t.check("уровень B на базе (опубликован — да, иначе not_published)", true, table.join(", "));
     },
   },
 ];

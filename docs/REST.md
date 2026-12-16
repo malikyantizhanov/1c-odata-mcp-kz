@@ -8,7 +8,7 @@
 REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-шлюз `onec.request` / `onec.schema`; запись
 через REST — предпросмотр (`202`, `operationId`) и `POST /v1/operations/{id}/confirm` только токеном бэкенда
 (`src/core/operations.ts`). Этап 5 — вне репозитория (rag-buh, контракт — раздел 7). Этап 6 — ресурсы второй волны
-зарегистрированы в индексе как `planned` / `published:false` (с этапа 2), реализация — по запросам.
+были в индексе как `planned` / `published:false` (с этапа 2); с волны 2 (PR 6–8) читаются все, уровень A и пишется.
 
 **Волна 2** (план `PLAN2.md`, решения `DECISIONS2.md`; ветка `feat/rest-api-v1-wave2`): PR 1 — журнал операций REST
 на диске, якоря кодов ошибок (раздел 9), стенд живых проверок `src/scripts/live-rest.ts`, метаданные пакета →
@@ -79,17 +79,31 @@ REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-ш
 ³ Расчётные части (Начисления, ИсчисленныйИПН, СН/СО, ОтражениеВУчете): суммы пишет только 1С; `calculate` —
 onec-calc в rag-buh (DECISIONS #1), коннектор его не вызывает.
 
-Вторая волна, уровень A (PLAN2 PR 6, DECISIONS2 #7) — читается как первая волна (`wave: 1`, только GET; запись —
-следующий этап):
+Вторая волна, уровень A (PLAN2 PR 6–7, DECISIONS2 #7) — читается и пишется как первая волна (`wave: 1`):
 
 | Группа | Ресурсы уровня A |
 |---|---|
 | catalogs | securities, countries, customs-numbers, packages, item-gsvs, intangible-assets |
 | documents | goods-transfers, goods-surplus, inventory-counts, supplier-returns, additional-costs, fixed-asset-acceptance, fixed-asset-disposal, intangible-receipts, intangible-acceptance, price-settings |
 
-Остальная вторая волна (уровень B: справочники, регистры, зарплатные и налоговые документы) в индексе — `planned` /
-`published:false` (DECISIONS #9), до PR 8. Ресурсы со 100 % ошибок (vat-receipt-kinds, budget-payment-kinds, commission-sales-reports, fund-transfers) при
-неопубликованном объекте — `424 not_published` с подсказкой (DECISIONS #10).
+Вторая волна, уровень B (PLAN2 PR 8; DECISIONS2 #7, #13) — только чтение (`wave: 1`, `GET`; запись — `405` с
+причиной):
+
+| Группа | Ресурсы уровня B |
+|---|---|
+| catalogs | activity-kinds, biological-assets, construction-objects, virtual-warehouses, tax-accounting-kinds, contact-info-kinds, origin-sources, excise-rates, deferred-income, cash-movements, storage-places |
+| documents | processing-services-sales, nonresident-vat⁴, routine-operations⁵, tax-reporting-entries⁴ |
+| e-docs | virtual-warehouse-docs (создание ЭДВС комплектации — `/v1/workflows/kitting-edvs`) |
+| registers/information | item-accounts, item-gsvs-details |
+| registers/accumulation | stock, stock-by-organization, virtual-stock, vat, vat-refundable, employee-settlements, ipn, opv, opvr, oppv, so, vosms, oosms, ep, ep-income |
+| payroll | payroll-opening-balances, planned-deductions-input, planned-accruals-input, salary-returns, one-time-deductions, ipn-opv-tax-deductions⁵, salary-deposits, writs, writ-transfers, ipn-deduction-applications, ipn-deduction-requests, ipn-deduction-terminations, other-payment-statements, other-payment-returns, other-payments, single-payment-calculations⁵, penalty-calculations⁵, single-payment-refunds, pension-refunds, social-refunds, other-payment-kinds, ipn-deductions |
+
+⁴ Налоговые документы второй волны — только чтение (DECISIONS2 #13).
+⁵ Расчёты 1С — только чтение навсегда (DECISIONS #1): «Только чтение: расчёт 1С».
+
+В индексе `planned` больше нет. Ресурсы со 100 % ошибок (vat-receipt-kinds, budget-payment-kinds,
+commission-sales-reports, fund-transfers) и любой неопубликованный объект — `424 not_published` с подсказкой
+(DECISIONS #10).
 
 ## 3. Переменные окружения
 
@@ -1026,6 +1040,54 @@ not_published» для описания PR.
 без `СуммаДокумента`. Обновлены `core-registry` (методы, действия, `writeNotes`, зарплатные и налоговые — только
 чтение), `rest-wave2-read` (запись уровня B — `405`, только чтение), `live-rest` (`STAND_WRITE_TOOLS`, `postRefusedByData`, «PR 7»).
 
+### Волна 2, PR 8 — только чтение уровня B второй волны
+
+В индексе не осталось `planned`: 55 ресурсов уровня B (11 справочников, 4 документа, ЭДВС, 17 регистров, 20 зарплатных
+документов и 2 зарплатных справочника) читаются как первая волна — `200` или `424 not_published` с подсказкой «добавить
+в Состав OData» (публикацию коннектор не делает, DECISIONS2 #8б), но не `501`. Вместе с уровнем A (PR 6–7) — все 71
+ресурс второй волны PLAN2 §1.4. `501 resource_planned` (код и якорь остаются) реестр больше не отдаёт.
+
+| Ресурсы | Методы | Запись |
+|---|---|---|
+| справочники и документы уровня B, ЭДВС, зарплатные документы и справочники | `GET` списка и объекта, подресурсы как у первой волны (`/lines`, у документов `/entries`, `/movements`, `/history`, `/attachments`) | `POST`/`PUT`/`PATCH`/`DELETE`, `/lines` — `405 method_not_allowed` (`allow: ["GET"]`), действия — `404 action_unknown` (действий нет) |
+| 17 регистров | `GET` списка записей | `GET /{id}` и запись — `405`, «регистры меняются проведением документов» |
+
+**Почему только чтение** — новое поле реестра `readOnlyNote`: подсказка `405` (`detail`), `readOnlyNote` в
+`/v1/schema/{ресурс}`, описание `GET` в OpenAPI. Тексты: справочник второй волны (DECISIONS2 #7); документ второй волны;
+налоговый документ (`nonresident-vat`, `tax-reporting-entries` — DECISIONS2 #13); зарплатный документ (DECISIONS2 #7, «API
+зарплату не считает»); **«Только чтение: расчёт 1С»** у `single-payment-calculations`, `penalty-calculations`,
+`routine-operations`, `ipn-opv-tax-deductions` (DECISIONS #1). У расчётов ЕП и пени — `calculatedTables`
+(`ИсчисленныйЕП`, `Удержания`; `ИсчислениеПени` — имена из `payroll-sums.ts` и `KZ_FLOW`), в схеме — `calculatedBy1c`.
+ЭДВС: `useEndpoint: /v1/workflows/kitting-edvs` в `405` (запись ЭДВС через OData запрещена, `capabilities.ts`);
+`Location` ЭДВС из сценария PR 5 теперь читается (`GET /v1/e-docs/virtual-warehouse-docs/{id}` — `200`/`424`).
+
+**Регистры — только записи** (режимы `balance`/`turnover` не делаются, итоги не считаются, `limit ≤ 500`). Регистр,
+подчинённый регистратору (в `$metadata` у объекта есть `RecordSet`), читается набором записей `<Регистр>_RecordType`
+(`Period`, `Recorder`, `LineNumber`, `RecordType`, измерения, ресурсы — в `attributes`); независимый регистр сведений —
+сам объект (как у регистров первой волны). Новое в ядре — `recordsEntitySet` (`engine.ts`), им же пользуется
+`/v1/schema` (поля записей, `entitySet` = `_RecordType`); публикация — по самому объекту регистра. Отборы: общие
+(`from`/`to` по `Period`, `recorder`, `organization`), измерение именем 1С (`?Склад_Key=…`), у складских регистров —
+`item` и `warehouse`, у `item-accounts`/`item-gsvs-details` — `item`.
+
+**OpenAPI** — 93 новых пути (`docs/openapi.json`, 380 путей): у справочников и документов уровня B — список и объект, у
+регистров — список; операций записи нет.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 8»; только чтение, ни одного предпросмотра): для каждого из 55
+ресурсов (`LEVEL_B_READS`) `GET ?limit=1` — `200` или `424 not_published` (иное, в т.ч. `501`, — провал); у
+опубликованного справочника/документа — первый объект (не № 16) по id; `POST` в расчёт ЕП, депонирование, НДС за
+нерезидента и ЭДВС — `405` (до 1С не доходит); `/v1/system/publication` — `planned` пуст. Последняя строка — таблица
+«ресурс = да / not_published» для описания PR.
+
+**Тесты** (подставная 1С): `rest-wave2-level-b.test.ts` — все 55 ресурсов `200` или `424` (список и объект), индекс без
+`planned`, `publication`; регистр накопления — чтение только `_RecordType` (объект с `RecordSet` не запрашивается),
+`item`, `warehouse`, измерение именем 1С, `from`, `recorder`, `mode=balance` — `422`; регистр сведений без регистратора —
+сам объект; `GET /{id}` регистра и запись — `405`; расчёт ЕП — список, объект, строки; `POST`/`PATCH`/`DELETE`/`PATCH
+lines` — `405` «Только чтение: расчёт 1С», в 1С ничего, `calculate` — `404`; схема — `readOnlyNote`, `calculatedBy1c`,
+`postingHints`; зарплатный и налоговый документ — свои причины; ЭДВС — объект `200`, запись `405` с `useEndpoint`;
+схема регистра — поля `_RecordType`. Обновлены `core-registry` (ни одного `wave: 2`, 55 ресурсов уровня B только для
+чтения с причиной, регистры — `list`), `core-engine`, `rest-router` (уровень B — `424`, а не `501`), `live-rest`
+(`LEVEL_B_READS` — 55, вместе с уровнем A — 71).
+
 ## 6. Отклонения от плана
 
 1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
@@ -1321,6 +1383,27 @@ not_published» для описания PR.
     черновики без проведения, инвентаризация — без строк. Отказ 1С провести документ по данным базы (`onec_rejected`,
     `post_not_applied`) — отметка без провала, путь API проверен до проведения. Опубликованность уровня A на Aru из бокса
     не проверить — стенд отмечает неопубликованное и не пишет в него.
+98. **Регистр, подчинённый регистратору, читается набором `<Регистр>_RecordType`** (план PR 8: «регистры — только
+    записи», без набора). Объект `AccumulationRegister_<Имя>` в OData 1С — наборы записей регистратора (`Recorder` +
+    коллекция `RecordSet`), список по нему отдал бы наборы, а не записи; так же читают регистры MCP-инструменты
+    (`registers-info.ts`, `payroll-month.ts`). Опубликованность — по самому объекту регистра. На Aru не проверено из
+    бокса — стенд PR 8 читает все 17 регистров.
+99. **Причина «только чтение» — новое поле реестра `readOnlyNote`** (в `405` — `detail`, в `/v1/schema`, в OpenAPI);
+    `useEndpoint` — только у ЭДВС (`/v1/workflows/kitting-edvs`): у прочих ресурсов уровня B пути записи через REST нет
+    (DECISIONS2 #7, #13; расчёты — DECISIONS #1), поэтому `405` с подсказкой, без `useEndpoint`.
+100. **`calculatedTables` — только у расчёта ЕП (`ИсчисленныйЕП`, `Удержания`) и пени (`ИсчислениеПени`)**: имена частей
+    — из `payroll-sums.ts` и `KZ_FLOW`. У `routine-operations` и `ipn-opv-tax-deductions` части без `$metadata` Aru
+    неизвестны — пометка «Только чтение: расчёт 1С» без списка частей (записи нет всё равно, `405`). Действия
+    `calculate` (`external_action`) у расчётов второй волны нет — `404 action_unknown`: onec-calc для них не заявлен.
+101. **Фильтры `item`/`warehouse` у складских регистров и `item` у `item-accounts`/`item-gsvs-details`** — сверх плана
+    (там только общие отборы и измерения именем 1С); имена `Номенклатура_Key`/`Склад_Key` — по конфигурации, без
+    `$metadata` Aru: нет реквизита — `422 unknown_filter` (`applicable: false` в схеме), тихого пропуска нет (как
+    отклонение 87).
+102. **Закрыты отклонения 9 и 82:** ни один ресурс реестра не отдаёт `501 resource_planned` (код и якорь остаются для
+    явно отложенного, `wave: 2` в типе — тоже); `Location` ЭДВС сценария kitting-edvs читается.
+103. **Сортировка записей регистра — по `Period`**, как у регистров первой волны: ключа записи (`Recorder` +
+    `LineNumber`) в `$orderby` нет (составное поле `Recorder` в сортировке 1С ненадёжно), продолжение — по `$skip` в том
+    же порядке.
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
@@ -1424,6 +1507,10 @@ not_published» для описания PR.
    иначе `422`), либо распределить в 1С до проведения. Ценная бумага с тем же наименованием — `422 invalid_input`
    (предложить существующую). В `ODATA_HTTP_WRITE_TOOLS` — как у документов первой волны; ценные бумаги —
    `write.catalog.create_security`, прочие справочники — `write.entity.update_entity`.
+   *Уровень B второй волны (PR 8)* — только `GET`: зарплатные, налоговые, регламентные документы, ЭДВС, их справочники
+   и 17 регистров (записи; остатки и обороты не считаются — для остатков отчёты `/v1/reports/*`). Запись — `405
+   method_not_allowed`, причина — в `detail` (и `readOnlyNote` схемы): показать пользователю, не повторять; ЭДВС
+   комплектации — `useEndpoint` `/v1/workflows/kitting-edvs`.
 7. *Отмена:* `POST /v1/operations/{id}/cancel` (пользователь отказался) — операция `cancelled`, confirm по ней — `409`.
 8. *Хранение (волна 2, PR 1):* операции — в журнале на томе коннектора (`/data/rest-operations`): предпросмотр 30 мин,
    результат 7 дней, неопределённый исход — год; перезапуск коннектора их не стирает (confirm прежнего предпросмотра
@@ -1464,16 +1551,18 @@ not_published» для описания PR.
   MCP-инструмент, сценарий `quick-invoice`), PR 4 (`quick-sale`, `reconciliation`, `services-receipt`) и PR 5
   (`import-receipt` + `copy-import-item`, `kitting-edvs`) и PR 6 (чтение уровня A: 10 документов и 6 справочников,
   фильтры по строкам частей, `postingHints`) и PR 7 (запись уровня A: 10 документов — черновик → провести, 6
-  справочников; доп. расходы без распределения) сделаны; PR 8 — остальное только чтение (уровень B: справочники, регистры, зарплатные и налоговые документы; делает
-  читаемым и `virtual-warehouse-docs` — `Location` ЭДВС, отклонение 82); PR 9 — вложения `POST …/attachments`.
-  Опубликованность уровня A на Aru — таблица из последней строки стенда PR 6 (прогон — оркестратор). PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
+  справочников; доп. расходы без распределения) и PR 8 (уровень B только для чтения: 55 ресурсов — справочники,
+  документы, ЭДВС, 17 регистров, зарплатные; `planned` в индексе нет) сделаны; осталось PR 9 — вложения `POST
+  …/attachments`. Опубликованность второй волны на Aru — таблицы из последних строк стенда PR 6 и PR 8 (прогон —
+  оркестратор); записи регистров через `_RecordType` на Aru не проверены (отклонение 98). PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
   `npm run test:live:rest` на Aru Market после всех этапов — оркестратор (нужен доступ к 1С); неопубликованные на Aru
   объекты не публикуются самостоятельно (DECISIONS2 #8б) — только юнит-тесты.
 - Этап 5 (вне репозитория): rag-buh — карточка согласования по операции REST и confirm своим токеном (раздел 7),
   A/B REST ↔ MCP.
-- Этап 6: ресурсы второй волны уровня B видны в индексе как `planned` / `published:false` (до PR 8); уровень A
-  читается (PR 6) и пишется (PR 7). Живая запись уровня A на Aru — стенд «PR 7» (оркестратор); неопубликованные на Aru
-  документы уровня A проверены только юнит-тестами.
+- Этап 6: вторая волна читается вся (уровень A — PR 6, уровень B — PR 8), уровень A и пишется (PR 7); запись уровня B
+  не делается (DECISIONS2 #7, #13; расчёты 1С — DECISIONS #1). Режимы регистров `balance`/`turnover` — по запросу.
+  Живая запись уровня A на Aru — стенд «PR 7» (оркестратор); неопубликованные на Aru ресурсы второй волны проверены
+  только юнит-тестами.
 
 ## 9. Коды ошибок
 
@@ -1492,7 +1581,7 @@ not_published» для описания PR.
 | <a id="invalid_value"></a>`invalid_value` | 422 | Значение не того типа или вне диапазона (дата, число, GUID, `limit`, `status`) | Исправить значение `field` |
 | <a id="conflicting_params"></a>`conflicting_params` | 422 | Синоним и канонический параметр с разными значениями | Оставить один |
 | <a id="resource_unknown"></a>`resource_unknown` | 404 | Нет такой группы или ресурса (на записи нечёткое имя не исправляется) | `suggestion`, `GET /v1/resolve?name=` |
-| <a id="resource_planned"></a>`resource_planned` | 501 | Ресурс второй волны ещё не реализован | MCP-инструмент из `useTool` или позже |
+| <a id="resource_planned"></a>`resource_planned` | 501 | Ресурс второй волны ещё не реализован (с волны 2 PR 8 таких в реестре нет — код для явно отложенных) | MCP-инструмент из `useTool` или позже |
 | <a id="object_not_found"></a>`object_not_found` | 404 | Объекта с таким id нет (или он в другом ресурсе — подсказка) | Проверить id, `suggestion` |
 | <a id="method_not_allowed"></a>`method_not_allowed` | 405 | Метод не поддерживается ресурсом (отчёты, регистры, классификаторы — только чтение) | `allow`, `useEndpoint` |
 | <a id="document_posted"></a>`document_posted` | 409 | Правка или пометка проведённого документа | `?postedPolicy=repost` (одна операция, три шага) или шаги `restSteps` |

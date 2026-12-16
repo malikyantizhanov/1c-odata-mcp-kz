@@ -205,7 +205,9 @@ describe("реестр ресурсов /v1", () => {
     }
   });
 
-  it("DECISIONS #9: вторая волна (уровень B) видна как planned / published:false", async () => {
+  it("PLAN2 PR 8: в реестре нет planned — вторая волна уровня B читается (200 или 424), только чтение", async () => {
+    expect(RESOURCES.filter((r) => r.wave === 2).map((r) => r.name)).toEqual([]);
+    expect(apiIndex().groups.every((g) => g.planned === 0)).toBe(true);
     for (const name of [
       "processing-services-sales",
       "routine-operations",
@@ -213,12 +215,107 @@ describe("реестр ресурсов /v1", () => {
       "virtual-warehouse-docs",
       "stock",
       "salary-returns",
-    ])
-      expect(availability(getResource(name)!, new Set(getResource(name)!.onecNames)), name).toBe("planned");
+    ]) {
+      const r = getResource(name)!;
+      expect(availability(r, new Set(r.onecNames)), name).toBe("published");
+      expect(availability(r, new Set()), name).toBe("not_published");
+    }
     const docs = await groupIndex("documents");
-    const planned = docs.resources.find((r) => r.name === "processing-services-sales")!;
-    expect(planned).toMatchObject({ wave: 2, status: "planned", published: false });
+    expect(docs.resources.find((r) => r.name === "processing-services-sales")).toMatchObject({
+      wave: 1,
+      status: "published",
+      methods: ["GET"],
+      actions: [],
+    });
     expect(apiIndex().groups.find((g) => g.name === "documents")).toMatchObject({ path: "/v1/documents" });
+    // Уровень B: справочники и документы — list/get без действий, у каждого — причина «только чтение»; регистры — list.
+    const levelB = [
+      ...[
+        "activity-kinds",
+        "biological-assets",
+        "construction-objects",
+        "virtual-warehouses",
+        "tax-accounting-kinds",
+        "contact-info-kinds",
+        "origin-sources",
+        "excise-rates",
+        "deferred-income",
+        "cash-movements",
+        "storage-places",
+        "other-payment-kinds",
+        "ipn-deductions",
+      ],
+      ...["processing-services-sales", "nonresident-vat", "routine-operations", "tax-reporting-entries"],
+      "virtual-warehouse-docs",
+      ...[
+        "payroll-opening-balances",
+        "planned-deductions-input",
+        "planned-accruals-input",
+        "salary-returns",
+        "one-time-deductions",
+        "ipn-opv-tax-deductions",
+        "salary-deposits",
+        "writs",
+        "writ-transfers",
+        "ipn-deduction-applications",
+        "ipn-deduction-requests",
+        "ipn-deduction-terminations",
+        "other-payment-statements",
+        "other-payment-returns",
+        "other-payments",
+        "single-payment-calculations",
+        "penalty-calculations",
+        "single-payment-refunds",
+        "pension-refunds",
+        "social-refunds",
+      ],
+    ];
+    expect(levelB).toHaveLength(38);
+    for (const name of levelB) {
+      const r = getResource(name)!;
+      expect(r.methods, name).toEqual(["list", "get"]);
+      expect(r.actions, name).toEqual([]);
+      expect(r.readOnlyNote, name).toMatch(/только чтение/i);
+    }
+    const registers = [
+      "item-accounts",
+      "item-gsvs-details",
+      "stock",
+      "stock-by-organization",
+      "virtual-stock",
+      "vat",
+      "vat-refundable",
+      "employee-settlements",
+      "ipn",
+      "opv",
+      "opvr",
+      "oppv",
+      "so",
+      "vosms",
+      "oosms",
+      "ep",
+      "ep-income",
+    ];
+    for (const name of registers) expect(getResource(name)!.methods, name).toEqual(["list"]);
+    expect(levelB.length + registers.length).toBe(55); // + 16 уровня A = 71 ресурс второй волны (PLAN2 §1.4)
+    // Расчёты 1С — только чтение навсегда (DECISIONS #1): пометка и расчётные части.
+    for (const name of [
+      "single-payment-calculations",
+      "penalty-calculations",
+      "routine-operations",
+      "ipn-opv-tax-deductions",
+    ])
+      expect(getResource(name)!.readOnlyNote, name).toMatch(/^Только чтение: расчёт 1С/);
+    expect(getResource("single-payment-calculations")!.calculatedTables).toEqual([
+      "ИсчисленныйЕП",
+      "Удержания",
+    ]);
+    expect(getResource("penalty-calculations")!.calculatedTables).toEqual(["ИсчислениеПени"]);
+    expect(getResource("nonresident-vat")!.readOnlyNote).toMatch(/DECISIONS2 #13/);
+    expect(getResource("virtual-warehouse-docs")!.useInstead).toBe("/v1/workflows/kitting-edvs");
+    expect(getResource("stock")!.filters.map((f) => f.name)).toEqual(
+      expect.arrayContaining(["item", "warehouse", "recorder", "organization"]),
+    );
   });
 
   it("PLAN2 PR 6–7 (DECISIONS2 #7): уровень A — первая волна, чтение и запись, фильтры и табличные части", () => {

@@ -5,6 +5,8 @@
 
 ## [Не выпущено]
 
+## [0.7.55] — 2026-12-17
+
 ### Добавлено
 
 - REST `GET /v1/schema/{ресурс}`: допустимые значения полей по `$metadata` базы — у реквизитов и у колонок табличных
@@ -1386,7 +1388,8 @@ POST-тестом (create → read → mark) на реальной базе — 
   коды плана счетов); вежливый фоллбэк при отсутствии объекта в «Составе OData».
 - npm-пакет с запуском через `npx 1c-odata-mcp`.
 
-[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.54...HEAD
+[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.55...HEAD
+[0.7.55]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.54...v0.7.55
 [0.7.54]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.53...v0.7.54
 [0.7.53]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.52...v0.7.53
 [0.7.52]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.51...v0.7.52

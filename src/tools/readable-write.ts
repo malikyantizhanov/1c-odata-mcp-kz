@@ -1,13 +1,10 @@
 import type { Connection } from "../context.js";
 import { InputError, ProblemError } from "../errors.js";
-import { catalogFields } from "../odata/catalog-fields.js";
 import { enumValue } from "../odata/enums.js";
-import { fuzzyCandidates, soleStrong } from "../odata/fuzzy.js";
 import { guidValue } from "../odata/guid.js";
-import { fetchAll } from "../odata/pagination.js";
-import { and, cmp, contains, odataGuid } from "../odata/query.js";
+import { cmp, odataGuid } from "../odata/query.js";
 import { HEADER_FROM, ROW_FROM, TABLES_FROM } from "../odata/vocab.js";
-import type { ODataEntity } from "../types/odata.js";
+import { catalogCandidates, type CatalogHit } from "./catalog-lookup.js";
 import { ACCOUNT_CODE } from "./kz-flow.js";
 import { COMMON_TARGETS } from "./preview-view.js";
 import { noteCallWarning } from "./call-log.js";
@@ -24,13 +21,6 @@ import { noteCallWarning } from "./call-log.js";
 export type Loose =
   string | number | boolean | null | { guid?: string; name?: string; code?: string; type?: string };
 type Scalar = string | number | boolean | null;
-
-const key = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/["'«»“”]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
 
 interface EntityMeta {
   entitySet: string;
@@ -63,85 +53,55 @@ async function findRef(
   param: string,
   owner?: string,
 ): Promise<FoundRef> {
-  const f = await catalogFields(conn, set);
-  const name = f.name || "Description";
   const q = text.trim();
-  const bin = /^\d{12}$/.test(q) && f.inn ? f.inn : "";
   const meta = (await conn.getMetadata()).entities.get(set);
-  const has = (p: string) => !!meta?.properties.some((x) => x.name === p);
-  const ownerCond = owner && has("Owner_Key") ? cmp("Owner_Key", "eq", odataGuid(owner)) : undefined;
-  const { rows } = await fetchAll(
-    conn.client,
-    set,
-    {
-      filter: and(bin ? cmp(bin, "eq", `'${q}'`) : contains(name, q), ownerCond),
-      select: ["Ref_Key", name, ...(has("DeletionMark") ? ["DeletionMark"] : [])],
-    },
-    20,
-    20,
-  );
-  const live = (rows as ODataEntity[]).filter((r) => r["DeletionMark"] !== true);
-  const exact = live.filter((r) => key(String(r[name] ?? "")) === key(q));
-  const pick = exact.length === 1 ? exact : live.length === 1 ? live : exact.length ? exact : live;
-  const option = (r: ODataEntity) => ({ id: String(r["Ref_Key"]), name: String(r[name] ?? "") });
-  if (pick.length === 1)
-    return {
-      ref: String(pick[0]!["Ref_Key"]),
-      name: option(pick[0]!).name,
-      exact: !!bin || exact.length === 1,
-    };
-  if (pick.length)
+  const ownerCond =
+    owner && meta?.properties.some((x) => x.name === "Owner_Key")
+      ? cmp("Owner_Key", "eq", odataGuid(owner))
+      : undefined;
+  // Как раньше: группы тоже (папка номенклатуры — Parent_Key), цифры — БИН (12), а не код.
+  const r = await catalogCandidates(conn, set, q, {
+    filter: ownerCond,
+    folders: true,
+    code: false,
+    taxId: /^\d{12}$/.test(q),
+    scan: 20,
+  });
+  const found = (h: CatalogHit, exact: boolean): FoundRef => ({ ref: h.ref, name: h.name, exact });
+  const option = (h: CatalogHit) => ({ id: h.ref, name: h.name });
+  if (r.how === "taxId" || r.how === "exact") {
+    if (r.match) return found(r.match, true);
+  } else if (r.how === "contains") {
+    // Буквальное название или единственное вхождение (вопрос 3: принимается, с предупреждением).
+    if (r.match?.literal) return found(r.match, true);
+    if (r.total === 1) return found(r.candidates[0]!, false);
+  } else if (r.how === "fuzzy" && r.match && (r.status === "found" || r.status === "probable"))
+    return found(r.match, r.status === "found");
+  if (r.how !== "fuzzy" && r.candidates.length)
     throw new ProblemError({
       code: "ambiguous_reference",
-      what: `${where}: под «${q}» подходит несколько: ${pick
+      what: `${where}: под «${q}» подходит несколько: ${r.candidates
         .slice(0, 8)
-        .map((r) => `${String(r[name])} (${String(r["Ref_Key"])})`)
+        .map((h) => `${h.name} (${h.ref})`)
         .join("; ")}.`,
       hint: "Передайте guid нужного или точное название (уточните у пользователя).",
       param,
-      allowedValues: pick.slice(0, 10).map((r) => option(r).name),
-      details: { candidates: pick.slice(0, 10).map(option) },
+      allowedValues: r.candidates.map((h) => h.name),
+      details: { candidates: r.candidates.map(option) },
       status: 422,
     });
-  // Вхождения нет — похожее написание (ё/е, кавычки, латиница ↔ кириллица, опечатки).
-  const similar = bin
-    ? []
-    : await fuzzyCandidates(conn, set, q, {
-        nameFields: [name, f.fullName].filter(Boolean),
-        select: ["Ref_Key", name, f.fullName].filter(Boolean),
-        filter:
-          and(ownerCond, has("DeletionMark") ? cmp("DeletionMark", "eq", "false") : undefined) || undefined,
-        limit: 10,
-      }).catch((e: unknown) => {
-        if (e instanceof InputError) throw e;
-        return [];
-      });
-  // То же название с точностью до ОПФ, регистра, кавычек и азбуки — оно и есть; иначе единственное сильное.
-  const same = similar.filter((h) => h.score >= 0.98);
-  const sure = same.length === 1 ? same[0] : same.length ? undefined : soleStrong(similar);
-  if (sure)
-    return {
-      ref: String(sure.row["Ref_Key"]),
-      name: String(sure.row[name] ?? ""),
-      exact: sure.score >= 0.98,
-    };
+  const similar = r.candidates;
   throw new ProblemError({
     code: "ref_not_found",
     what:
       `${where}: «${q}» не найден в ${set}.` +
       (similar.length
-        ? ` Похожие: ${similar.map((h) => `${String(h.row[name])} (${String(h.row["Ref_Key"])}, score ${h.score})`).join("; ")}.`
+        ? ` Похожие: ${similar.map((h) => `${h.name} (${h.ref}, score ${h.score})`).join("; ")}.`
         : ""),
     hint: "Передайте guid или точное название (уточните у пользователя); список — read.catalog.list_catalog.",
     useTool: "read.catalog.list_catalog",
     param,
-    details: {
-      candidates: similar.map((h) => ({
-        id: String(h.row["Ref_Key"]),
-        name: String(h.row[name] ?? ""),
-        score: h.score,
-      })),
-    },
+    details: { candidates: similar.map((h) => ({ ...option(h), score: h.score })) },
     status: 422,
   });
 }

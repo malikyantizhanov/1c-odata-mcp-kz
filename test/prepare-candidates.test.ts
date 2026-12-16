@@ -219,7 +219,8 @@ describe("договор и организация", () => {
     expect(supplier.note).toMatch(/вид договора уточните/);
   });
 
-  it("несколько договоров — наиболее вероятный (последний), остальные вариантами", async () => {
+  // Решение владельца «по договорам предлагай выбор»: «последний по дате» больше не выбирается.
+  it("несколько договоров: без основного — choose с вариантами; основной — found; текст — однозначный или choose", async () => {
     const s = store();
     s.Catalog_ДоговорыКонтрагентов!.push({
       ...s.Catalog_ДоговорыКонтрагентов![0]!,
@@ -235,8 +236,36 @@ describe("договор и организация", () => {
       counterparty: BUYER,
       kind: "СПокупателем",
     });
-    expect(r).toMatchObject({ status: "found", guid: id(31) });
+    expect(r).toMatchObject({
+      status: "choose",
+      note: "2 договора «С покупателем», основной договор среди них не задан",
+    });
+    expect(r).not.toHaveProperty("guid");
     expect(r.candidates.map((c) => c.guid).sort()).toEqual([CONTRACT, id(31)].sort());
+    expect(r.candidates.find((c) => c.guid === id(31))).toMatchObject({ number: "7", date: "2026-11-01" });
+    const main = await contractCandidates(f.conn, {
+      organization: ORG,
+      date: "2026-12-16",
+      counterparty: BUYER,
+      kind: "СПокупателем",
+      mainContract: CONTRACT,
+    });
+    expect(main).toMatchObject({ status: "found", guid: CONTRACT, note: "основной договор" });
+    expect(main.candidates).toHaveLength(2);
+    const missing = await contractCandidates(f.conn, {
+      organization: ORG,
+      date: "2026-12-16",
+      counterparty: BUYER,
+      kind: "СПокупателем",
+      text: "Аренда склада",
+      mainContract: CONTRACT,
+    });
+    expect(missing).toMatchObject({
+      status: "choose",
+      note: "«Аренда склада» у контрагента не найден — выберите из его договоров",
+    });
+    expect(missing).not.toHaveProperty("guid");
+    expect(missing.candidates).toHaveLength(2);
     const byNumber = await contractCandidates(f.conn, {
       organization: ORG,
       date: "2026-12-16",
@@ -245,6 +274,17 @@ describe("договор и организация", () => {
       text: "б/н",
     });
     expect(byNumber).toMatchObject({ status: "found", guid: CONTRACT });
+    // Под текст подходят оба — choose, основной договор не решает за бухгалтера.
+    const both = await contractCandidates(f.conn, {
+      organization: ORG,
+      date: "2026-12-16",
+      counterparty: BUYER,
+      kind: "СПокупателем",
+      text: "договор",
+      mainContract: CONTRACT,
+    });
+    expect(both).toMatchObject({ status: "choose", note: "под «договор» 2 договора" });
+    expect(both.candidates.map((c) => c.guid).sort()).toEqual([CONTRACT, id(31)].sort());
   });
 
   it("организация: не задана — единственная в базе; по БИН и по названию; неизвестная — not_found", async () => {

@@ -228,7 +228,8 @@ describe("MCP: название в реквизите-ссылке", () => {
     expect(f.posts).toEqual([]);
   });
 
-  it("create_document: GUID договора из другой базы — подставлен подходящий, в notes «в этой базе не найден»", async () => {
+  // Решение владельца «по договорам предлагай выбор»: подходящий договор не подставляется вместо чужого GUID.
+  it("create_document: GUID договора из другой базы — ref_not_found с договорами контрагента, без подстановки", async () => {
     const { f } = setup();
     const foreign = id(999);
     const r = await f.call("write.document.create_document", {
@@ -237,9 +238,42 @@ describe("MCP: название в реквизите-ссылке", () => {
       fields: { Контрагент_Key: BUYER, ДоговорКонтрагента_Key: foreign },
       confirm: false,
     });
-    expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
-    expect(sc(r).payload).toMatchObject({ ДоговорКонтрагента_Key: CONTRACT });
-    expect((sc(r).notes as string[]).join(" ")).toContain(`Договор с id ${foreign} в этой базе не найден`);
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r.content)).toContain(`Договор с id ${foreign} в этой базе не найден`);
+    expect(sc(r).error).toMatchObject({
+      code: "ref_not_found",
+      param: "ДоговорКонтрагента_Key",
+      details: { candidates: [{ id: CONTRACT, name: "Договор б/н", number: "б/н", kind: "СПокупателем" }] },
+    });
+    expect(f.posts).toEqual([]);
+  });
+
+  it("update_document / update_entity: id договора не из этой базы — ref_not_found с договорами, до PATCH", async () => {
+    const { f } = setup();
+    const foreign = id(998);
+    for (const tool of ["write.document.update_document", "write.entity.update_entity"]) {
+      const r = await f.call(tool, {
+        entitySet: SALES,
+        ref: DRAFT,
+        fields: { ДоговорКонтрагента_Key: foreign },
+        confirm: false,
+      });
+      expect(r.isError, tool).toBe(true);
+      expect(sc(r).error, tool).toMatchObject({
+        code: "ref_not_found",
+        param: "ДоговорКонтрагента_Key",
+        details: { candidates: [{ id: CONTRACT }] },
+      });
+    }
+    // Тот же договор, что в документе, — без лишней проверки и ошибки.
+    const same = await f.call("write.document.update_document", {
+      entitySet: SALES,
+      ref: DRAFT,
+      fields: { ДоговорКонтрагента_Key: CONTRACT, Комментарий: "ZZ-TEST 2" },
+      confirm: false,
+    });
+    expect(same.isError, JSON.stringify(same.content)).toBeFalsy();
+    expect(f.patches).toEqual([]);
   });
 
   it("update_entity (без поиска по названию): текст в Edm.Guid — 422 до PATCH", async () => {
@@ -289,6 +323,31 @@ describe("REST: название в реквизите-ссылке", () => {
     });
     expect(f.posts).toEqual([]);
     expect(add).not.toHaveBeenCalled();
+  });
+
+  it("POST и PATCH: id договора не из этой базы — 422 ref_not_found с договорами, в 1С не уходит", async () => {
+    const { f, call, operations } = setup();
+    const add = vi.spyOn(operations, "add");
+    const foreign = id(999);
+    const res = await call("POST", "/v1/documents/sales", {
+      body: { counterparty: BUYER, contract: foreign, comment: "ZZ-TEST" },
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(422);
+    expect(body(res)).toMatchObject({
+      code: "ref_not_found",
+      field: "ДоговорКонтрагента_Key",
+      candidates: [{ id: CONTRACT, name: "Договор б/н", kind: "СПокупателем" }],
+    });
+    expect(JSON.stringify(body(res))).toContain(`договор с id ${foreign} в этой базе не найден`);
+    const patch = await call("PATCH", `/v1/documents/sales/${DRAFT}`, { body: { contract: foreign } });
+    expect(patch.status).toBe(422);
+    expect(body(patch)).toMatchObject({ code: "ref_not_found", candidates: [{ id: CONTRACT }] });
+    // Существующий договор и прежнее значение — как раньше.
+    const same = await call("PATCH", `/v1/documents/sales/${DRAFT}`, { body: { contract: CONTRACT } });
+    expect(same.status, JSON.stringify(same.body)).toBe(202);
+    expect(f.posts).toEqual([]);
+    expect(f.patches).toEqual([]);
+    expect(add).toHaveBeenCalledTimes(1);
   });
 
   it("POST: неоднозначное название — 422 ambiguous_reference с candidates", async () => {

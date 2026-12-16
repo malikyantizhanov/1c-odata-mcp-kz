@@ -29,6 +29,12 @@ export const CONTRACT_KIND_BY_DOC: ReadonlyMap<string, "СПокупателем
   ),
 ]);
 
+/** Варианты выбора договора: сначала подходящие документу (вид, срок), затем остальные договоры контрагента. */
+export const contractChoices = (suitable: ODataEntity[], all: ODataEntity[] = []): ODataEntity[] => [
+  ...suitable,
+  ...all.filter((r) => !suitable.some((s) => sameRef(s.Ref_Key, r.Ref_Key))),
+];
+
 /** Договор для вариантов в ошибках (details.candidates): id, название, номер, дата, вид. */
 export const contractCandidate = (r: ODataEntity) => ({
   id: String(guidValue(r.Ref_Key) ?? r.Ref_Key),
@@ -191,27 +197,22 @@ export interface ContractAutoSelected {
 const KIND_TEXT: Record<string, string> = { СПокупателем: "С покупателем", СПоставщиком: "С поставщиком" };
 
 /**
- * Наиболее вероятный договор из подходящих (уже отобранных по организации, виду, сроку): основной договор
- * контрагента (ОсновнойДоговорКонтрагента_Key), иначе последний по дате (ДатаДоговора, затем начало действия).
- * Пустой список — undefined.
+ * Договор без вопроса из подходящих (уже отобранных по организации, виду, сроку): единственный, иначе основной
+ * договор контрагента (ОсновнойДоговорКонтрагента_Key), если он среди них. Несколько без основного — undefined:
+ * договор выбирает бухгалтер из вариантов (решение владельца «по договорам предлагай выбор»; «последний по дате»
+ * больше не подставляется). Пустой список — undefined.
  */
-export function pickLikelyContract(
+export function pickDefaultContract(
   candidates: ODataEntity[],
   kind: string,
   mainContract?: string | undefined,
 ): { row: ODataEntity; auto: ContractAutoSelected; note: string } | undefined {
   if (!candidates.length) return undefined;
   const byMain = mainContract ? candidates.find((r) => sameRef(r.Ref_Key, mainContract)) : undefined;
-  const dateOf = (r: ODataEntity) =>
-    [str(r["ДатаДоговора"]), str(r["ДатаНачалаДействияДоговора"])].find((d) => d && !d.startsWith("0001")) ??
-    "";
-  const row = byMain ?? [...candidates].sort((a, b) => dateOf(b).localeCompare(dateOf(a)))[0]!;
+  if (!byMain && candidates.length > 1) return undefined;
+  const row = byMain ?? candidates[0]!;
   const kindText = KIND_TEXT[kind] ?? kind;
-  const reason = byMain
-    ? "основной договор"
-    : candidates.length === 1
-      ? `единственный договор вида «${kindText}»`
-      : `последний договор вида «${kindText}»`;
+  const reason = byMain ? "основной договор" : `единственный договор вида «${kindText}»`;
   const name = str(row["Description"]);
   const auto: ContractAutoSelected = {
     ref: str(row["Ref_Key"]),

@@ -62,24 +62,32 @@ describe("договор по умолчанию — как форма 1С пр�
     expect(url).toContain("DeletionMark eq false");
   });
 
-  it("несколько договоров, основного нет → последний по дате, contractAutoSelected с вариантами", async () => {
+  // Решение владельца «по договорам предлагай выбор»: «последний по дате» больше не подставляется.
+  it("не указан, несколько договоров, основного нет → ambiguous_reference с вариантами, без подстановки", async () => {
     const { conn } = connWith([
       { Ref_Key: "a", Description: "A", ВидДоговора: "СПокупателем", ДатаДоговора: "2026-01-10T00:00:00" },
       { Ref_Key: "b", Description: "B", ВидДоговора: "СПокупателем", ДатаДоговора: "2026-05-01T00:00:00" },
       { Ref_Key: "c", Description: "C", ВидДоговора: "СПоставщиком", ДатаДоговора: "2026-09-01T00:00:00" },
     ]);
-    const r = await withDefaultContract(conn, ACT, payload);
-    expect(r.payload["ДоговорКонтрагента_Key"]).toBe("b");
-    expect(r.contractAutoSelected).toEqual({
-      ref: "b",
-      name: "B",
-      reason: "последний договор вида «С покупателем»",
-      alternatives: [{ ref: "a", name: "A" }],
+    const e = await withDefaultContract(conn, ACT, payload).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ProblemError);
+    expect((e as ProblemError).message).toMatch(
+      /Договор не указан, у контрагента 2 договора с покупателем, основной договор среди них не задан/,
+    );
+    expect((e as ProblemError).problem).toMatchObject({
+      code: "ambiguous_reference",
+      status: 422,
+      param: "ДоговорКонтрагента_Key",
+      details: {
+        candidates: [
+          { id: "a", name: "A", date: "2026-01-10", kind: "СПокупателем" },
+          { id: "b", name: "B", date: "2026-05-01", kind: "СПокупателем" },
+        ],
+      },
     });
-    expect(r.notes[0]).toContain("можно сменить: «A» (ref a)");
   });
 
-  it("несколько договоров → основной договор контрагента, если он среди подходящих", async () => {
+  it("не указан, несколько → основной договор контрагента, если он среди подходящих; чужого вида — выбор", async () => {
     const rows = [
       { Ref_Key: "a", Description: "A", ВидДоговора: "СПокупателем", ДатаДоговора: "2026-01-10T00:00:00" },
       { Ref_Key: "b", Description: "B", ВидДоговора: "СПокупателем", ДатаДоговора: "2026-05-01T00:00:00" },
@@ -87,24 +95,75 @@ describe("договор по умолчанию — как форма 1С пр�
     ];
     const r = await withDefaultContract(connWith(rows, "a").conn, ACT, payload);
     expect(r.payload["ДоговорКонтрагента_Key"]).toBe("a");
-    expect(r.contractAutoSelected).toMatchObject({ ref: "a", reason: "основной договор" });
-    // Основной договор чужого вида не берётся.
-    const other = await withDefaultContract(connWith(rows, "c").conn, ACT, payload);
-    expect(other.contractAutoSelected).toMatchObject({
-      ref: "b",
-      reason: "последний договор вида «С покупателем»",
+    expect(r.contractAutoSelected).toEqual({
+      ref: "a",
+      name: "A",
+      reason: "основной договор",
+      alternatives: [{ ref: "b", name: "B" }],
     });
+    expect(r.notes[0]).toContain("можно сменить: «B» (ref b)");
+    // Основной договор чужого вида не берётся — и «последний» вместо него тоже: выбор.
+    const other = await withDefaultContract(connWith(rows, "c").conn, ACT, payload).catch((x: unknown) => x);
+    expect((other as ProblemError).problem).toMatchObject({ code: "ambiguous_reference" });
   });
 
-  it("указанный договор не найден, подходящих несколько → наиболее вероятный, не ошибка", async () => {
+  it("текст подходит к нескольким → ambiguous_reference со списком (основной договор не выбирает)", async () => {
+    const rows = [
+      {
+        Ref_Key: "a",
+        Description: "Договор б/н",
+        ВидДоговора: "СПокупателем",
+        ДатаДоговора: "2026-01-10T00:00:00",
+      },
+      {
+        Ref_Key: "b",
+        Description: "Договор б/н",
+        ВидДоговора: "СПокупателем",
+        ДатаДоговора: "2026-05-01T00:00:00",
+      },
+      { Ref_Key: "c", Description: "Договор № 5", НомерДоговора: "5", ВидДоговора: "СПокупателем" },
+    ];
+    const e = await withDefaultContract(connWith(rows, "a").conn, ACT, {
+      ...payload,
+      ДоговорКонтрагента_Key: "б/н",
+    }).catch((x: unknown) => x);
+    expect((e as ProblemError).message).toMatch(
+      /Под договор «б\/н» подходит несколько договоров контрагента/,
+    );
+    expect((e as ProblemError).problem).toMatchObject({
+      code: "ambiguous_reference",
+      details: { candidates: [{ id: "a" }, { id: "b" }] },
+    });
+    expect((e as ProblemError).problem.details!["candidates"]).toHaveLength(2);
+    // Ровно одно совпадение — подставляется, как раньше.
+    const one = await withDefaultContract(connWith(rows).conn, ACT, {
+      ...payload,
+      ДоговорКонтрагента_Key: "№ 5",
+    });
+    expect(one.payload["ДоговорКонтрагента_Key"]).toBe("c");
+    expect(one.notes[0]).toContain("сопоставлен с «Договор № 5»");
+  });
+
+  it("указанный текстом не найден, подходящие есть → ref_not_found со списком, без подстановки", async () => {
     const { conn } = connWith([
       { Ref_Key: "a", Description: "A", ВидДоговора: "СПокупателем", ДатаДоговора: "2026-01-10T00:00:00" },
-      { Ref_Key: "b", Description: "B", ВидДоговора: "СПокупателем", ДатаДоговора: "2026-05-01T00:00:00" },
+      { Ref_Key: "c", Description: "C", ВидДоговора: "СПоставщиком" },
     ]);
-    const r = await withDefaultContract(conn, ACT, { ...payload, ДоговорКонтрагента_Key: "Договор № 77" });
-    expect(r.payload["ДоговорКонтрагента_Key"]).toBe("b");
-    expect(r.contractAutoSelected).toMatchObject({ ref: "b" });
-    expect(r.notes[0]).toContain("Договор «Договор № 77» у контрагента не найден");
+    const e = await withDefaultContract(conn, ACT, {
+      ...payload,
+      ДоговорКонтрагента_Key: "Договор № 77",
+    }).catch((x: unknown) => x);
+    expect((e as ProblemError).message).toMatch(/Договор «Договор № 77» у контрагента не найден/);
+    // Подходящие документу — первыми, затем прочие договоры контрагента.
+    expect((e as ProblemError).problem).toMatchObject({
+      code: "ref_not_found",
+      details: {
+        candidates: [
+          { id: "a", kind: "СПокупателем" },
+          { id: "c", kind: "СПоставщиком" },
+        ],
+      },
+    });
   });
 
   it("указанный договор не найден и подходящих нет вовсе → ошибка", async () => {
@@ -127,14 +186,23 @@ describe("договор по умолчанию — как форма 1С пр�
     return conn;
   };
 
-  it("GUID договора, которого нет в базе: подходящий есть → подставлен, в пояснении — «в этой базе не найден»", async () => {
-    const conn = lostGuid([{ Ref_Key: "b", Description: "B", ВидДоговора: "СПокупателем" }]);
-    const r = await withDefaultContract(conn, ACT, { ...payload, ДоговорКонтрагента_Key: GIVEN });
-    expect(r.payload["ДоговорКонтрагента_Key"]).toBe("b");
-    expect(r.notes[0]).toContain(
+  it("GUID договора, которого нет в базе: подходящий есть (даже один) → ref_not_found со списком, без подстановки", async () => {
+    const conn = lostGuid([
+      { Ref_Key: "b", Description: "B", ВидДоговора: "СПокупателем", НомерДоговора: "3" },
+    ]);
+    const e = await withDefaultContract(conn, ACT, { ...payload, ДоговорКонтрагента_Key: GIVEN }).catch(
+      (x: unknown) => x,
+    );
+    expect(e).toBeInstanceOf(ProblemError);
+    expect((e as ProblemError).message).toContain(
       `Договор с id ${GIVEN} в этой базе не найден (id мог прийти из другой базы)`,
     );
-    expect(r.notes[0]).not.toContain("у контрагента не найден");
+    expect((e as ProblemError).message).not.toContain("у контрагента не найден");
+    expect((e as ProblemError).problem).toMatchObject({
+      code: "ref_not_found",
+      param: "ДоговорКонтрагента_Key",
+      details: { candidates: [{ id: "b", name: "B", number: "3", kind: "СПокупателем" }] },
+    });
   });
 
   it("GUID договора, которого нет в базе, подходящих нет → ref_not_found с договорами контрагента или create_contract", async () => {

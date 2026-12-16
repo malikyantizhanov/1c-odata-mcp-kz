@@ -15,12 +15,16 @@ import { catalogNameKey, checkCatalogNames, normName } from "../odata/catalog-na
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, contains, odataString } from "../odata/query.js";
 import {
+  contractCandidate,
+  contractChoices,
   contractOption,
   counterpartyContracts,
+  isNoNumberQuery,
   matchContracts,
-  pickLikelyContract,
+  pickDefaultContract,
   type ContractAutoSelected,
 } from "../odata/contracts.js";
+import { plural } from "../print/amount-words.js";
 import {
   counterpartyMatchNote,
   fuzzyCandidates,
@@ -135,9 +139,10 @@ export const quickInvoiceInput = {
     .max(200)
     .optional()
     .describe(
-      "Договор: Ref_Key, номер или наименование («Без договора»/«б/н» — договор без номера). Без него — действующий " +
-        "договор «С покупателем»; нет ни одного — будет создан «б/н». Указанный не найден — подставится единственный " +
-        "подходящий (с пометкой в плане), иначе ошибка со списком договоров.",
+      "Договор: Ref_Key, номер или наименование («Без договора»/«б/н» — договор без номера). Без него — " +
+        "единственный действующий договор «С покупателем» или основной договор покупателя; нет ни одного — будет " +
+        "создан «б/н» (так же для «б/н»/«Без договора»). Несколько подходящих без основного, несколько под указанное " +
+        "или указанный не найден — договор не подставляется: варианты в choices (field contract), выбирает пользователь.",
     ),
   bankAccount: z
     .string()
@@ -241,14 +246,14 @@ export interface QuickPlan {
         name: string;
         number?: string;
         date?: string;
-        /** Указанный договор не найден — подставлен единственный подходящий. */
+        /** Договор не указан, подходящих несколько — подставлен основной договор покупателя («можно сменить»). */
         auto?: boolean;
       }
     | undefined;
   bank?: { ref: string; number?: string | undefined; name?: string | undefined } | undefined;
   /** Покупатель подставлен не по точному совпадению наименования. */
   counterpartyMatch?: CounterpartyMatch | undefined;
-  /** Договор выбран сам из нескольких подходящих (основной или последний) — можно сменить. */
+  /** Договор не указан, из нескольких подходящих выбран основной договор покупателя — можно сменить. */
   contractAutoSelected?: ContractAutoSelected | undefined;
   date: string;
   dateTime: string;
@@ -524,27 +529,26 @@ async function resolveContract(
     number: str(r["НомерДоговора"]) || undefined,
     date: str(r["ДатаДоговора"]).slice(0, 10) || undefined,
   });
-  // Несколько подходящих — не останавливаемся на выборе: основной договор контрагента, иначе последний по дате;
-  // в плане — contractAutoSelected с вариантами, карточка предлагает сменить.
-  const pick = (candidates: ODataEntity[], prefix: string) => {
-    const p = pickLikelyContract(candidates, "СПокупателем", mainContract)!;
-    return {
-      contract: { ...view(p.row), auto: true },
-      autoSelected: p.auto,
-      notes: [
-        prefix + p.note,
-        ...(str(p.row["ВидДоговора"]) && str(p.row["ВидДоговора"]) !== "СПокупателем"
-          ? [
-              `Договор «${str(p.row["Description"])}» — вид «${str(p.row["ВидДоговора"])}», не «С покупателем».`,
-            ]
-          : []),
-      ],
-    };
-  };
+  // Выбор не очевиден — договор не подставляем: вариант выбирает бухгалтер (choices, ready:false, ничего не создано).
+  const choose = (reason: string, rows: ODataEntity[]) => ({
+    choice: {
+      field: "contract",
+      reason,
+      options: rows.slice(0, 10).map((r) => {
+        const { id, ...rest } = contractCandidate(r);
+        return { ref: id, ...rest };
+      }),
+      howTo: "Спросите пользователя, какой договор, и передайте contract — ref выбранного.",
+    },
+    notes: [],
+  });
   const active = items.filter((r) => str(r["ВидДоговора"]) === "СПокупателем" && activeOn(r, date));
-  if (input?.trim()) {
-    const q = input.trim();
-    const hits = matchContracts(items, q);
+  const q = input?.trim();
+  if (q) {
+    let hits = matchContracts(items, q);
+    // Под запрос подходит несколько — отбрасываем неподходящие счёту (чужой вид, не действует на дату).
+    if (hits.length > 1 && hits.some((r) => active.includes(r)))
+      hits = hits.filter((r) => active.includes(r));
     if (hits.length === 1) {
       const r = hits[0]!;
       const notes = [
@@ -555,25 +559,35 @@ async function resolveContract(
       ];
       return { contract: view(r), notes };
     }
-    if (hits.length > 1) {
-      // Под запрос подходит несколько — среди них предпочитаем действующие «С покупателем».
-      const better = hits.filter((r) => active.includes(r));
-      return pick(better.length ? better : hits, `Под «${q}» подходит несколько договоров покупателя. `);
-    }
-    // Указанного нет — подставляем подходящий (эта организация, вид «С покупателем», действует) и говорим об этом
-    // в плане: так агент не застревает на «Без договора» при «Договор б/н» в базе.
+    if (hits.length > 1)
+      return choose(`Под «${q}» подходит несколько договоров покупателя — какой из них?`, hits);
+    // Указанного нет — другой договор сам не подставляем: выбор из договоров покупателя.
     if (active.length)
-      return pick(active, `Договор «${q}» у покупателя не найден — договор подставлен автоматически. `);
-    throw new InputError(
-      `Договор «${q}» у покупателя не найден, действующих договоров «С покупателем» с этой организацией нет.` +
-        (items.length
-          ? ` Есть: ${items.map(contractOption).join("; ")}.`
-          : " Договоров нет — не указывайте contract, и договор «б/н» будет создан."),
-    );
+      return choose(
+        `Договор «${q}» у покупателя не найден — выберите из его действующих договоров «С покупателем».`,
+        contractChoices(active, items),
+      );
+    // «Без договора» / «б/н», договора без номера нет и действующих нет — как без contract: «Договор б/н» создастся.
+    if (!isNoNumberQuery(q))
+      throw new InputError(
+        `Договор «${q}» у покупателя не найден, действующих договоров «С покупателем» с этой организацией нет.` +
+          (items.length
+            ? ` Есть: ${items.map(contractOption).join("; ")}.`
+            : " Договоров нет — не указывайте contract, и договор «б/н» будет создан."),
+      );
   }
   if (active.length === 1) return { contract: view(active[0]!), notes: [] };
-  if (active.length > 1)
-    return pick(active, `У покупателя ${active.length} действующих договора «С покупателем». `);
+  if (active.length > 1) {
+    // Несколько действующих: без вопроса — только основной договор покупателя (contractAutoSelected «можно сменить»).
+    const p = pickDefaultContract(active, "СПокупателем", mainContract);
+    const count = `${active.length} действующих ${plural(active.length, ["договор", "договора", "договоров"])} «С покупателем»`;
+    if (!p) return choose(`У покупателя ${count}, основной договор среди них не задан — какой?`, active);
+    return {
+      contract: { ...view(p.row), auto: true },
+      autoSelected: p.auto,
+      notes: [`У покупателя ${count}. ${p.note}`],
+    };
+  }
   const inactive = items.filter((r) => str(r["ВидДоговора"]) === "СПокупателем");
   return {
     contract: { action: "create", name: "Договор б/н", number: "б/н", date },
@@ -1380,14 +1394,15 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext):
         "Счёт на оплату покупателю за один-два вызова вместо 6–8. Обязательно: buyer (БИН/ИИН, Ref_Key из " +
         "read.counterparty.find_counterparty или название — похожие придут вариантами со score; единственный сильный кандидат подставится с пометкой counterpartyMatch) и lines (name или ref " +
         "номенклатуры, price). contract — Ref_Key, номер или название; «Без договора»/«б/н» — договор без номера; " +
-        "не указан или не найден, а подходящих несколько — подставится основной договор контрагента, иначе последний " +
-        "«С покупателем» (contractAutoSelected: ref, name, reason, alternatives — покажите «можно сменить»). confirm=false (по умолчанию) — один вызов: сам находит " +
+        "не указан, а подходящих несколько — подставится основной договор контрагента (contractAutoSelected: ref, " +
+        "name, reason, alternatives — покажите «можно сменить»); основного нет, под contract подходит несколько или " +
+        "он не найден — договор сам не выбирается: варианты в choices (field contract). confirm=false (по умолчанию) — один вызов: сам находит " +
         "организацию (статус НДС — по карточке; неплательщик — «без НДС»), покупателя по БИН/ИИН, действующий договор " +
         "«С покупателем», номенклатуру по наименованию, валюту (по умолчанию — валюта договора; currency — явно) и курс " +
         "на дату счёта из регистра «Курсы валют» (с кратностью; rate — явно), банковский счёт организации в валюте " +
         "счёта — и возвращает компактный план: " +
         "что найдено, что будет создано («создать» — договор/услуга), итоги, notes и operationId. Ничего не пишет. " +
-        "Неоднозначность (похожие покупатели или услуги) — варианты в choices, без догадок. План проверяет дубли: " +
+        "Неоднозначность (похожие покупатели, услуги, договоры) — варианты в choices, без догадок. План проверяет дубли: " +
         "счета того же покупателя за тот же день на ту же сумму (проведённые и нет; помеченные на удаление не считаются) " +
         "— в possibleDuplicates (номер, дата, ref, сумма, posted, linesMatch). Не пуст — ОБЯЗАТЕЛЬНО покажите его " +
         "пользователю до подтверждения: «используй №N» (PDF — read.document.print_invoice) или «создай ещё». confirm=true с тем же operationId " +

@@ -39,7 +39,10 @@ export const prepareDocumentInput = {
   draft: z
     .object({
       counterparty: ref.describe("Покупатель / поставщик: guid, БИН/ИИН, название (как сказал бухгалтер)"),
-      contract: ref.describe("Договор: guid, номер или название («б/н»); не указан — подберётся"),
+      contract: ref.describe(
+        "Договор: guid, номер или название («б/н»); не указан — единственный подходящий или основной договор, " +
+          "иначе вопрос с вариантами",
+      ),
       currency: ref.describe("Валюта: 398, KZT, USD; не указана — из договора, иначе тенге"),
       bank_account: ref.describe("Банковский счёт организации (счёт на оплату): номер, название или guid"),
       knp: z.string().optional().describe("КНП (счёт на оплату)"),
@@ -91,7 +94,8 @@ export function registerDocumentPrepareTool(server: McpServer, ctx: ServerContex
         "Шапка — fields, строки — таблица lines (статус, guid и название услуги, количество, цена; примечание — " +
         "у не найденных и повторов); варианты строки — candidates['services[i].nomenclature']. " +
         "Статусы полей: found — найдено точно; probable — подставлено ближайшее, но спросите бухгалтера; choose — " +
-        "несколько вариантов, спросите; not_found — нет в базе; blocked — ждёт другого поля; default — по умолчанию; " +
+        "несколько вариантов, спросите (договор: несколько подходящих без основного, под текст несколько или текст " +
+        "не найден — сам не выбирается); not_found — нет в базе; blocked — ждёт другого поля; default — по умолчанию; " +
         "will_create — создаст инструмент записи (договор «б/н»); missing — не хватает данных. next_step: ask_user — " +
         "задайте вопросы из questions; create_missing — предложите создать недостающее из actions; write_preview — " +
         "вызовите write_with.tool с write_with.args (confirm=false). Действие из actions — вызов tool с args как есть " +

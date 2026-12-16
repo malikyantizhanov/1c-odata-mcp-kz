@@ -248,6 +248,39 @@ describe("счёт на оплату (invoice)", () => {
     expect(f.posts).toEqual([]);
   });
 
+  // Решение владельца «по договорам предлагай выбор»: неоднозначный договор — вопрос с вариантами, а не подстановка.
+  it("договор неоднозначен (несколько без основного, текст не найден) — вопрос с вариантами, ready:false", async () => {
+    const s = store();
+    s.Catalog_ДоговорыКонтрагентов!.push({
+      ...s.Catalog_ДоговорыКонтрагентов![0]!,
+      Ref_Key: id(105),
+      Description: "Договор № 9",
+      НомерДоговора: "9",
+      ДатаДоговора: "2026-11-01T00:00:00",
+    });
+    const { f, prepare } = setup({ store: s });
+    const draft = { counterparty: BUYER, services: [{ nomenclature: SERVICE, price: 100 }] };
+    for (const contract of [undefined, "Договор аренды склада"]) {
+      const { data } = await prepare({ documentType: "invoice", draft: { ...draft, contract } });
+      expect(data, String(contract)).toMatchObject({ ready: false, nextStep: "ask_user" });
+      expect(field(data, "contract")).toMatchObject({ status: "choose" });
+      expect(field(data, "contract")).not.toHaveProperty("guid");
+      expect(data.candidates.contract.map((c: any) => c.guid).sort()).toEqual([CONTRACT, id(105)].sort());
+      const q = data.questions.find((x: any) => x.field === "contract");
+      expect(q.text).toMatch(
+        /^Какой договор: «Договор б\/н» \(№ б\/н.*\), «Договор № 9» \(№ 9 от 2026-11-01\)\?/,
+      );
+      if (contract) expect(q.text).toContain(`«${contract}» у контрагента не найден`);
+      expect(data.writeWith).toBeUndefined();
+    }
+    // Ответ бухгалтера — номер договора: однозначно, ready.
+    const { data } = await prepare({ documentType: "invoice", draft: { ...draft, contract: "№ 9" } });
+    expect(data).toMatchObject({ ready: true });
+    expect(field(data, "contract")).toMatchObject({ status: "found", guid: id(105) });
+    expect(data.writeWith.args.contract).toBe(id(105));
+    expectNothingWritten(f);
+  });
+
   it("плательщик НДС: ставка строки обязательна — по умолчанию 16%, в write_with — vatRate", async () => {
     const { prepare } = setup({ vatPayer: true });
     const { data } = await prepare({

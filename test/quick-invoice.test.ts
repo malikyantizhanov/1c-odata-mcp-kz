@@ -73,7 +73,8 @@ describe("quick_invoice: план (confirm=false)", () => {
     expect(f.posts).toEqual([]);
   });
 
-  it("два действующих договора, основного нет — последний по дате, с пометкой contractAutoSelected", async () => {
+  // Решение владельца «по договорам предлагай выбор»: «последний по дате» больше не подставляется.
+  it("два действующих договора, основного нет — выбор в choices, договор не подставлен", async () => {
     const store = baseStore();
     store["Catalog_ДоговорыКонтрагентов"]!.push(
       {
@@ -99,21 +100,36 @@ describe("quick_invoice: план (confirm=false)", () => {
         ДатаДоговора: "2026-10-24T00:00:00",
       },
     );
-    const plan = sc(await fake1C({ store }).quick(TRADESPACE));
+    const f = fake1C({ store });
+    const plan = sc(await f.quick(TRADESPACE));
     expect(plan).toMatchObject({
-      ready: true,
-      contract: { action: "подставлен автоматически", ref: id(20) },
-      contractAutoSelected: {
-        ref: id(20),
-        name: "Договор №2",
-        reason: "последний договор вида «С покупателем»",
-        alternatives: [{ ref: CONTRACT, name: "Договор б/н" }],
-      },
+      ready: false,
+      choices: [
+        {
+          field: "contract",
+          reason:
+            "У покупателя 2 действующих договора «С покупателем», основной договор среди них не задан — какой?",
+          howTo: expect.stringContaining("передайте contract — ref выбранного"),
+        },
+      ],
     });
-    expect((plan["notes"] as string[]).join(" ")).toContain(
-      "Выбран последний договор вида «С покупателем» «Договор №2»",
-    );
-    expect(plan).toHaveProperty("operationId");
+    // Варианты — только подходящие: помеченный на удаление и чужого вида не участвуют, хотя они «новее».
+    expect(plan["choices"][0].options.map((o: Row) => o["ref"]).sort()).toEqual([CONTRACT, id(20)].sort());
+    expect(plan["choices"][0].options.find((o: Row) => o["ref"] === id(20))).toEqual({
+      ref: id(20),
+      name: "Договор №2",
+      number: "2",
+      date: "2026-10-20",
+      kind: "СПокупателем",
+    });
+    expect(plan).not.toHaveProperty("contract");
+    expect(plan).not.toHaveProperty("contractAutoSelected");
+    expect(plan).not.toHaveProperty("operationId");
+    expect(f.posts).toEqual([]);
+
+    // Выбранный пользователем договор — по ref: план готов.
+    const chosen = sc(await f.quick({ ...TRADESPACE, contract: id(20) }));
+    expect(chosen).toMatchObject({ ready: true, contract: { action: "найден", ref: id(20) } });
   });
 
   it("основной договор контрагента среди нескольких — берётся он, с пометкой «можно сменить»", async () => {
@@ -140,7 +156,7 @@ describe("quick_invoice: план (confirm=false)", () => {
     );
   });
 
-  it("основной договор другой организации не берётся — последний подходящий", async () => {
+  it("основной договор другой организации не берётся — выбор из подходящих", async () => {
     const store = baseStore();
     store["Catalog_ДоговорыКонтрагентов"]!.push(
       {
@@ -157,10 +173,10 @@ describe("quick_invoice: план (confirm=false)", () => {
       },
     );
     store["Catalog_Контрагенты"]![0]!["ОсновнойДоговорКонтрагента_Key"] = id(23);
-    expect(sc(await fake1C({ store }).quick(TRADESPACE))).toMatchObject({
-      ready: true,
-      contractAutoSelected: { ref: CONTRACT, reason: "последний договор вида «С покупателем»" },
-    });
+    const plan = sc(await fake1C({ store }).quick(TRADESPACE));
+    expect(plan).toMatchObject({ ready: false, choices: [{ field: "contract" }] });
+    expect(plan).not.toHaveProperty("contractAutoSelected");
+    expect(plan["choices"][0].options.map((o: Row) => o["ref"]).sort()).toEqual([CONTRACT, id(20)].sort());
   });
 
   it("один подходящий договор — без contractAutoSelected", async () => {

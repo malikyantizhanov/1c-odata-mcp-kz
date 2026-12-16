@@ -571,6 +571,12 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       candidates.contract = contractPick.candidates;
     if (contractPick.status === "probable")
       questions.push({ field: "contract", text: `Договор — «${contractPick.name}»? (${contractPick.note})` });
+    // Договор неоднозначен — сами не выбираем: вопрос с вариантами (candidates.contract), ready:false.
+    if (contractPick.status === "choose")
+      questions.push({
+        field: "contract",
+        text: `Какой договор: ${listText(contractPick.candidates)}? (${contractPick.note})`,
+      });
     if (contractPick.status === "missing")
       questions.push({
         field: "contract",

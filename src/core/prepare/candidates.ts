@@ -4,9 +4,10 @@ import { CATALOGS } from "../../config/mapping.js";
 import { catalogFields } from "../../odata/catalog-fields.js";
 import {
   contractActiveOn,
+  contractChoices,
   counterpartyContracts,
   matchContracts,
-  pickLikelyContract,
+  pickDefaultContract,
 } from "../../odata/contracts.js";
 import { nameScore, normalizeName } from "../../odata/fuzzy.js";
 import { EMPTY_GUID, guidValue, sameRef } from "../../odata/guid.js";
@@ -274,7 +275,12 @@ export async function catalogPick(
   );
 }
 
-/** Договор контрагента нужного вида: несколько подходящих — наиболее вероятный (основной, иначе последний). */
+/**
+ * Договор контрагента нужного вида. Без вопроса — только однозначный: guid или текст совпал ровно с одним
+ * (после отбора по виду и сроку), не указан и подходящий один или среди нескольких основной договор контрагента.
+ * Иначе (под текст несколько, текст не найден при наличии подходящих, несколько без основного) — choose с
+ * вариантами: договор выбирает бухгалтер. Нет подходящих — покупателю will_create «Договор б/н», поставщику not_found.
+ */
 export async function contractCandidates(
   conn: Connection,
   opts: {
@@ -305,24 +311,32 @@ export async function contractCandidates(
   const active = ofKind.filter((r) => contractActiveOn(r, opts.date));
   const suitable = active.length ? active : ofKind;
   const kindText = opts.kind === "СПокупателем" ? "С покупателем" : "С поставщиком";
-  const chosen = (rows: ODataEntity[], prefix: string, status: PrepareStatus = "found"): FieldPick => {
-    const p = pickLikelyContract(rows, opts.kind, opts.mainContract)!;
+  const chosen = (rows: ODataEntity[]): FieldPick | undefined => {
+    const p = pickDefaultContract(rows, opts.kind, opts.mainContract);
+    if (!p) return undefined;
     return {
-      status,
+      status: "found",
       guid: toHit(p.row).guid,
       name: str(p.row["Description"]),
       note:
-        prefix +
         (rows.length === 1
           ? `единственный ${active.includes(p.row) ? "действующий " : ""}«${kindText}»`
-          : p.auto.reason) +
-        (active.includes(p.row) ? "" : `; не действует на ${opts.date} — проверьте`),
+          : p.auto.reason) + (active.includes(p.row) ? "" : `; не действует на ${opts.date} — проверьте`),
       candidates: rows.length > 1 ? rows.slice(0, limit).map(toHit) : [],
     };
   };
+  // Выбор не очевиден — договор не подставляем: вопрос бухгалтеру с вариантами (подходящие документу — первыми).
+  const choose = (rows: ODataEntity[], note: string): FieldPick => ({
+    status: "choose",
+    note,
+    candidates: rows.slice(0, limit).map(toHit),
+  });
   const text = opts.text?.trim();
   if (text) {
-    const hits = matchContracts(items, text);
+    let hits = matchContracts(items, text);
+    // Под текст несколько — отбрасываем неподходящие документу (чужой вид, не действует на дату).
+    if (hits.length > 1 && hits.some((r) => suitable.includes(r)))
+      hits = hits.filter((r) => suitable.includes(r));
     if (hits.length === 1) {
       const r = hits[0]!;
       const wrongKind = str(r["ВидДоговора"]) && str(r["ВидДоговора"]) !== opts.kind;
@@ -337,10 +351,25 @@ export async function contractCandidates(
         candidates: [],
       };
     }
-    if (hits.length > 1) return chosen(hits, `под «${text}» несколько договоров — `);
-    if (suitable.length) return chosen(suitable, `«${text}» у контрагента не найден — `, "probable");
-  } else {
-    if (suitable.length) return chosen(suitable, "");
+    if (hits.length > 1)
+      return choose(
+        hits,
+        `под «${text}» ${hits.length} ${plural(hits.length, ["договор", "договора", "договоров"])}`,
+      );
+    if (suitable.length)
+      return choose(
+        contractChoices(suitable, items),
+        `«${text}» у контрагента не найден — выберите из его договоров`,
+      );
+  } else if (suitable.length) {
+    return (
+      chosen(suitable) ??
+      choose(
+        suitable,
+        `${suitable.length} ${plural(suitable.length, ["договор", "договора", "договоров"])} «${kindText}», ` +
+          "основной договор среди них не задан",
+      )
+    );
   }
   if (opts.kind === "СПокупателем")
     return {

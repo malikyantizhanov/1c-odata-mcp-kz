@@ -1,8 +1,16 @@
 import type { Connection } from "../context.js";
+import { CATALOGS } from "../config/mapping.js";
 import { ProblemError } from "../errors.js";
 import type { EntityMeta } from "../types/odata.js";
-import { contractCandidate, counterpartyContracts } from "./contracts.js";
-import { guidValue } from "./guid.js";
+import {
+  CONTRACT_KIND_BY_DOC,
+  contractCandidate,
+  contractChoices,
+  counterpartyContracts,
+} from "./contracts.js";
+import { ODataError } from "./errors.js";
+import { EMPTY_GUID, guidValue } from "./guid.js";
+import { buildQuery } from "./query.js";
 
 /**
  * Страховка до обращения в 1С: реквизит-ссылка (Edm.Guid) в шапке или строке табличной части не может быть
@@ -102,6 +110,59 @@ export async function assertReferenceValues(
     hint: "Передайте id (Ref_Key) или название в понятном поле (counterparty, nomenclature, warehouse…) — оно найдётся в справочнике.",
     useTool: "read.schema.describe_entity",
     param: bad[0]!.param,
+    status: 422,
+  });
+}
+
+/**
+ * Id договора в шапке (ДоговорКонтрагента_Key), которого нет в этой базе (часто — из другой базы): 1С записала бы
+ * битую ссылку. Другой договор сами не подставляем — 422 ref_not_found с договорами контрагента в
+ * details.candidates (подходящие виду документа — первыми), выбирает пользователь. Пустая ссылка, нет справочника
+ * договоров, тот же договор, что в context (прежнее состояние), или ошибка чтения (кроме «не найдено») — проверки нет.
+ */
+export async function assertContractExists(
+  conn: Connection,
+  entitySet: string,
+  payload: Record<string, unknown>,
+  context: Record<string, unknown> = {},
+): Promise<void> {
+  const ref = guidValue(payload["ДоговорКонтрагента_Key"]);
+  // Договор не меняется (PUT целиком, правка с прежним значением) — не проверяем.
+  if (!ref || ref === EMPTY_GUID || ref === guidValue(context["ДоговорКонтрагента_Key"])) return;
+  if (typeof conn.available !== "function") return;
+  const available = await conn.available().catch(() => undefined);
+  const set = available ? CATALOGS.contracts.find((c) => available.has(c)) : undefined;
+  if (!set) return;
+  const exists = await conn.client
+    .getEntity(`${set}(guid'${ref}')${buildQuery({ select: ["Ref_Key"] })}`)
+    .then(() => true)
+    .catch((e: unknown) => !(e instanceof ODataError && e.kind === "not_found"));
+  if (exists) return;
+  const cp = guidValue(payload["Контрагент_Key"]) ?? guidValue(context["Контрагент_Key"]);
+  const org = guidValue(payload["Организация_Key"]) ?? guidValue(context["Организация_Key"]);
+  const items = cp ? await counterpartyContracts(conn, cp, org, set).catch(() => []) : [];
+  const kind = CONTRACT_KIND_BY_DOC.get(entitySet);
+  const options = contractChoices(
+    items.filter((r) => !kind || !r["ВидДоговора"] || r["ВидДоговора"] === kind),
+    items,
+  )
+    .slice(0, 10)
+    .map(contractCandidate);
+  throw new ProblemError({
+    code: "ref_not_found",
+    what:
+      `ДоговорКонтрагента_Key: договор с id ${ref} в этой базе не найден (id мог прийти из другой базы).` +
+      (options.length
+        ? ` Договоры контрагента: ${options.map((o) => `«${o.name}» (${o.id})`).join("; ")}.`
+        : cp
+          ? " У контрагента нет договоров с этой организацией."
+          : ""),
+    hint: options.length
+      ? "Спросите пользователя, какой договор, и передайте его id из candidates."
+      : "Создайте договор (вид уточните у пользователя) и передайте его id.",
+    param: "ДоговорКонтрагента_Key",
+    allowedValues: options.map((o) => o.name),
+    details: { candidates: options },
     status: 422,
   });
 }

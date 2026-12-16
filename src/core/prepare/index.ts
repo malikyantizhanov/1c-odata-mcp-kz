@@ -4,7 +4,7 @@ import { catalogNameKey } from "../../odata/catalog-names.js";
 import { EMPTY_GUID, guidValue } from "../../odata/guid.js";
 import { kzNow } from "../../odata/kz-time.js";
 import { fetchAll } from "../../odata/pagination.js";
-import { and, buildQuery, cmp, odataGuid, odataString } from "../../odata/query.js";
+import { and, buildQuery, cmp, odataGuid } from "../../odata/query.js";
 import { withReadOnlyCall } from "../../odata/read-only-scope.js";
 import type { ODataEntity } from "../../types/odata.js";
 import {
@@ -235,24 +235,33 @@ const refOf = (v: unknown): string | undefined => {
   return g && g !== EMPTY_GUID ? g : undefined;
 };
 
-/** Последнее проведённое поступление услуг организации (1 документ): счёт затрат и статья — умолчания. */
-async function receiptSample(conn: Connection, set: string, org: string): Promise<ReceiptSample | undefined> {
+/** Последние проведённые документы организации (целиком, как образцы quick_sale: перечисление и табличную часть
+ * на сервере не отбираем — вид операции и строки проверяются здесь). */
+async function recentPosted(conn: Connection, set: string, org: string, top: number): Promise<ODataEntity[]> {
   const { rows } = await fetchAll(
     conn.client,
     set,
     {
       filter: and(
         cmp("Организация_Key", "eq", odataGuid(org)),
-        cmp("ВидОперации", "eq", odataString("Услуги")),
         cmp("Posted", "eq", "true"),
         cmp("DeletionMark", "eq", "false"),
       ),
       orderby: "Date desc",
     },
-    1,
-    1,
+    top,
+    top,
   ).catch(() => ({ rows: [] as ODataEntity[] }));
-  const doc = rows[0];
+  return rows;
+}
+
+const hasServices = (r: ODataEntity) => Array.isArray(r["Услуги"]) && (r["Услуги"] as unknown[]).length > 0;
+
+/** Последнее проведённое поступление услуг организации (из 10 последних): счёт затрат и статья — умолчания. */
+async function receiptSample(conn: Connection, set: string, org: string): Promise<ReceiptSample | undefined> {
+  const doc = (await recentPosted(conn, set, org, 10)).find(
+    (r) => r["ВидОперации"] === "Услуги" && hasServices(r),
+  );
   if (!doc) return undefined;
   const line = ((doc["Услуги"] as ODataEntity[] | undefined) ?? [])[0];
   const account = refOf(line?.["СчетЗатратБУ_Key"]);
@@ -281,22 +290,7 @@ async function receiptSample(conn: Connection, set: string, org: string): Promis
 
 /** Есть ли проведённая реализация услуг организации — образец счетов строк для quick_sale. */
 async function hasSaleSample(conn: Connection, set: string, org: string): Promise<boolean> {
-  const { rows } = await fetchAll(
-    conn.client,
-    set,
-    {
-      filter: and(
-        cmp("Организация_Key", "eq", odataGuid(org)),
-        cmp("Posted", "eq", "true"),
-        cmp("DeletionMark", "eq", "false"),
-      ),
-      select: ["Ref_Key", "Услуги"],
-      orderby: "Date desc",
-    },
-    5,
-    5,
-  ).catch(() => ({ rows: [] as ODataEntity[] }));
-  return rows.some((r) => Array.isArray(r["Услуги"]) && (r["Услуги"] as unknown[]).length > 0);
+  return (await recentPosted(conn, set, org, 10)).some(hasServices);
 }
 
 // ─── Разбор ─────────────────────────────────────────────────────────────────────────────────────────────────────

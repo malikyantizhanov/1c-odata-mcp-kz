@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор JSON-ответов REST в проверках */
+import { readdirSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryOperationStore } from "../src/core/operation-store.js";
 import { dispatch, type RestRequest, type RestResponse } from "../src/rest/router.js";
@@ -83,11 +84,12 @@ function makeStore(): Store {
   return store;
 }
 
-function setup() {
+function setup(opts: { readOnly?: boolean } = {}) {
   const store = makeStore();
   const f = fake1C({
     store,
     honorSelect: true,
+    readOnly: opts.readOnly ?? false,
     entities: {
       [SALES]: { entitySet: SALES, properties: [...HEADER.map(typed), rowsOf(SALES, "Услуги")] },
       [`${SALES}_Услуги`]: { entitySet: `${SALES}_Услуги`, properties: ROW.map(typed) },
@@ -128,6 +130,22 @@ describe("MCP: название в реквизите-ссылке", () => {
     expect(codes).toEqual(
       expect.arrayContaining(["autocorrected:Контрагент_Key", "autocorrected:Услуги.Номенклатура_Key"]),
     );
+    expect(f.posts).toEqual([]);
+  });
+
+  it("READ_ONLY=true (как probe-prepare, шаг 9): предпросмотр с названиями в *_Key — guid, журнал операций пуст", async () => {
+    const { f } = setup({ readOnly: true });
+    const r = await f.call("write.document.create_document", {
+      entitySet: INVOICE,
+      date: "2026-12-16",
+      fields: { Контрагент_Key: 'ТОО "TRADESPACE"' },
+      tables: { Услуги: [{ Номенклатура_Key: SERVICE_NAME, Количество: 1, Цена: 1, Сумма: 1 }] },
+      confirm: false,
+    });
+    expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+    expect(sc(r).payload).toMatchObject({ Контрагент_Key: BUYER });
+    expect((sc(r).payload.Услуги as Row[])[0]).toMatchObject({ Номенклатура_Key: SERVICE });
+    expect(readdirSync(f.conn.behavior.writeJournalDir!)).toEqual([]);
     expect(f.posts).toEqual([]);
   });
 

@@ -30,7 +30,7 @@ issue и прочий вклад, не соответствующий этому
 ## Сообщить о нарушении
 
 О случаях недопустимого поведения сообщайте приватно через
-[GitHub Security Advisories](https://github.com/evilbruce666/1c-odata-mcp/security/advisories/new)
+[GitHub Security Advisories](https://github.com/malikyantizhanov/1c-odata-mcp-kz/security/advisories/new)
 или контактом из [SECURITY.md](SECURITY.md). Все обращения рассматриваются
 конфиденциально.
 

@@ -15,41 +15,73 @@ import {
   prepareAction,
   prepareCreate,
   prepareDelete,
+  prepareLines,
   prepareUpdate,
+  sameValue,
   type CoreContext,
+  type LinesSpec,
   type WritePlan,
   type WriteResult,
 } from "./engine.js";
-import { problemDetails, type ProblemDetails } from "./problem-details.js";
+import {
+  idempotencyKeyHash,
+  MemoryOperationStore,
+  storeOptionsFrom,
+  type Operation,
+  type OperationStatus,
+  type OperationStore,
+} from "./operation-store.js";
+import { requestOrganization } from "./organization.js";
+import { cardPostingHints } from "./describe.js";
+import {
+  attachmentLocation,
+  FILE_CONTENT,
+  FILE_CONTENT_TYPE,
+  FILE_CONTENT_TYPE_VALUE,
+  MAX_ATTACHMENT_BYTES,
+  parseAttachmentBody,
+  prepareAttachment,
+  readBackCheck,
+  sha256Hex,
+} from "./attachments.js";
+import { problemDetails } from "./problem-details.js";
 import { getResource, resourcePath } from "./registry/index.js";
 import type { ResourceDef } from "./registry/types.js";
+import { toolProblem, type ToolCaller } from "./reports.js";
+import {
+  alreadyExists,
+  journalOutcome,
+  needsInput,
+  needsInputBody,
+  plannedSteps,
+  staleCandidate,
+  staleProblem,
+  textOf,
+  toolCard,
+  toolOutcome,
+  uncertainProblem,
+  workflowArgs,
+  workflowOf,
+  workflowPath,
+  type ToolOutcome,
+  type WorkflowDef,
+} from "./workflows.js";
 
 /**
  * Операции записи REST `/v1` (план §6–§7, DECISIONS #3, #6, #11): любой мутирующий запрос — предпросмотр (202,
  * operationId), записывает только POST /v1/operations/{id}/confirm с токеном бэкенда (проверку токена и канала делает
- * маршрутизатор). Confirm идёт без тела: записывается ровно то, что показано в предпросмотре (план в памяти сервера).
+ * маршрутизатор). Confirm идёт без тела: записывается ровно то, что показано в предпросмотре (план из журнала).
  *
- * Хранилище — в памяти процесса с TTL: предпросмотр живёт ODATA_REST_PREVIEW_TTL_MINUTES (по умолчанию 30 мин),
- * результат — сутки (повторный confirm отдаёт его же, без второй записи). Ограничение: один процесс — перезапуск
- * коннектора или второй экземпляр операций не видят (нужен новый предпросмотр; созданный объект находится по
- * plannedId). Учётные данные в операции не хранятся — только хеш подключения, к которому она привязана.
+ * Хранилище — `src/core/operation-store.ts`: в HTTP-режиме журнал на диске (PLAN2 PR 1) — предпросмотр, идущая и
+ * завершённая операция переживают перезапуск; в stdio и тестах — память процесса. Предпросмотр живёт
+ * ODATA_REST_PREVIEW_TTL_MINUTES (30 мин), результат — ODATA_REST_OPERATIONS_RETAIN_HOURS (7 дней), неопределённый
+ * исход — год. Учётные данные в операции не хранятся — только хеш подключения, к которому она привязана.
  *
  * Идемпотентность: Ref_Key создаваемого объекта назначается в предпросмотре (plannedId) — потерянный ответ 1С
  * досверяется чтением по нему, повторная отправка не может создать второй объект; правка досверяется по DataVersion
- * и полям; Idempotency-Key (или отпечаток запроса за 10 минут) не даёт двух предпросмотров одного запроса.
+ * и полям; Idempotency-Key (или отпечаток запроса за 10 минут) не даёт двух предпросмотров одного запроса. Confirm
+ * выполняется под замком операции: второй процесс на том же томе получает 409, а не вторую запись.
  */
-
-export type OperationStatus =
-  | "preview"
-  | "executing"
-  | "applied"
-  | "already_applied"
-  | "applied_with_conflict"
-  | "incomplete"
-  | "outcome_unknown"
-  | "failed"
-  | "cancelled"
-  | "expired";
 
 export type WriteKind = WritePlan["kind"];
 
@@ -62,6 +94,8 @@ export interface WriteRequest {
   ifMatch?: string | undefined;
   postedPolicy?: string | undefined;
   idempotencyKey?: string | undefined;
+  /** Построчная правка …/lines/{table}[/{n}] (PLAN2 PR 2): план — patch с этой частью целиком. */
+  lines?: LinesSpec | undefined;
   /** Метод и путь исходного запроса — для карточки и журнала. */
   method: string;
   path: string;
@@ -76,7 +110,37 @@ export interface OperationsContext {
   /** Белый список пишущих MCP-инструментов командного режима (ODATA_HTTP_WRITE_TOOLS); нет — без ограничения. */
   writeTools?: ReadonlySet<string> | undefined;
   store?: OperationStore | undefined;
+  /**
+   * Вызов пишущего MCP-инструмента сценария в памяти процесса (src/rest/tool-caller.ts, toolWriteCaller: только
+   * REST_TOOL_WRITES). Нужен сценариям /v1/workflows/* — предпросмотру и confirm.
+   */
+  callWriteTool?: ToolCaller | undefined;
+  /** Потолок файла вложения (ODATA_REST_MAX_UPLOAD_BYTES; по умолчанию 10 МБ — DECISIONS2 #3). */
+  maxUploadBytes?: number | undefined;
   traceId?: string | undefined;
+}
+
+/** POST /v1/{group}/{resource}/{id}/attachments (PLAN2 PR 9): тело {name, contentBase64, description?}. */
+export interface AttachmentRequest {
+  resource: string;
+  id: string;
+  body: unknown;
+  idempotencyKey?: string | undefined;
+  method: string;
+  path: string;
+  warnings?: CallWarning[] | undefined;
+}
+
+/** Сценарий /v1/workflows/{name} (PLAN2 PR 3) или действие-инструмент (PR 5): тело — аргументы MCP-инструмента. */
+export interface ToolRequest {
+  resource: string;
+  /** Действие на коллекции ресурса (copy-import-item); нет — сценарий /v1/workflows/{resource}. */
+  action?: string | undefined;
+  body: unknown;
+  idempotencyKey?: string | undefined;
+  method: string;
+  path: string;
+  warnings?: CallWarning[] | undefined;
 }
 
 export interface OpResponse {
@@ -89,141 +153,19 @@ const JSON_TYPE = "application/json; charset=utf-8";
 const PROBLEM_TYPE = "application/problem+json; charset=utf-8";
 const MINUTE = 60_000;
 
-interface Operation {
-  id: string;
-  /** Хеш подключения (имя, адрес, логин): операция видна и подтверждается только им. */
-  connKey: string;
-  database: string;
-  channel: "http" | "gateway";
-  status: OperationStatus;
-  createdAt: number;
-  updatedAt: number;
-  expiresAt: number;
-  method: string;
-  path: string;
-  fingerprint: string;
-  idempotencyKey?: string | undefined;
-  plan: WritePlan;
-  /** Ref_Key, назначенный создаваемому объекту в предпросмотре. */
-  plannedId?: string | undefined;
-  /** MCP-инструменты записи, равнозначные этой операции (белый список командного режима). */
-  tools: string[];
-  /** Неизменная часть ответа: карточка, изменения, payload, право записи. */
-  preview: Record<string, unknown>;
-  result?: WriteResult | undefined;
-  problem?: ProblemDetails | undefined;
-  reconciled?: boolean;
-  attempts: number;
-  confirmedAt?: number | undefined;
-  running?: Promise<void> | undefined;
-}
-
-export interface StoreOptions {
-  /** Срок жизни предпросмотра. */
-  previewTtlMs: number;
-  /** Сколько хранить завершённую операцию (повторный confirm отдаёт сохранённый результат). */
-  retainMs: number;
-  /** Потолок числа операций в памяти. */
-  max: number;
-  /** Окно, в котором тот же запрос без Idempotency-Key возвращает прежний предпросмотр. */
-  dedupeMs: number;
-  now?: () => number;
-}
-
-/** Хранилище операций в памяти процесса (см. ограничение в шапке модуля). */
-export class OperationStore {
-  private readonly ops = new Map<string, Operation>();
-  private readonly keys = new Map<string, string>();
-  readonly opts: StoreOptions;
-
-  constructor(opts: Partial<StoreOptions> = {}) {
-    this.opts = {
-      previewTtlMs: 30 * MINUTE,
-      retainMs: 24 * 60 * MINUTE,
-      max: 5_000,
-      dedupeMs: 10 * MINUTE,
-      ...opts,
-    };
-  }
-
-  now(): number {
-    return (this.opts.now ?? Date.now)();
-  }
-
-  get size(): number {
-    return this.ops.size;
-  }
-
-  private sweep(): void {
-    const now = this.now();
-    for (const op of [...this.ops.values()]) {
-      if (op.status === "preview" && now > op.expiresAt) {
-        op.status = "expired";
-        op.updatedAt = op.expiresAt;
-      }
-      if (op.status !== "executing" && now - op.updatedAt > this.opts.retainMs) this.drop(op);
-    }
-    if (this.ops.size <= this.opts.max) return;
-    const idle = [...this.ops.values()]
-      .filter((o) => o.status !== "executing")
-      .sort((a, b) => a.updatedAt - b.updatedAt);
-    for (const op of idle.slice(0, this.ops.size - this.opts.max)) this.drop(op);
-  }
-
-  private drop(op: Operation): void {
-    if (op.idempotencyKey) this.keys.delete(`${op.connKey}\n${op.idempotencyKey}`);
-    this.ops.delete(op.id);
-  }
-
-  add(op: Operation): void {
-    this.ops.set(op.id, op);
-    if (op.idempotencyKey) this.keys.set(`${op.connKey}\n${op.idempotencyKey}`, op.id);
-    this.sweep();
-  }
-
-  get(id: string, connKey: string): Operation | undefined {
-    this.sweep();
-    const op = this.ops.get(id);
-    return op && op.connKey === connKey ? op : undefined;
-  }
-
-  byKey(connKey: string, key: string): Operation | undefined {
-    const id = this.keys.get(`${connKey}\n${key}`);
-    return id ? this.get(id, connKey) : undefined;
-  }
-
-  /** Тот же запрос без Idempotency-Key в окне dedupeMs — прежний предпросмотр (защита от двойного preview). */
-  recentPreview(connKey: string, fingerprint: string): Operation | undefined {
-    this.sweep();
-    const now = this.now();
-    return [...this.ops.values()].find(
-      (o) =>
-        o.connKey === connKey &&
-        o.fingerprint === fingerprint &&
-        o.status === "preview" &&
-        !o.idempotencyKey &&
-        now - o.createdAt <= this.opts.dedupeMs,
-    );
-  }
-
-  list(connKey: string): Operation[] {
-    this.sweep();
-    return [...this.ops.values()]
-      .filter((o) => o.connKey === connKey)
-      .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
-  }
-}
-
-/** Срок предпросмотра из окружения: ODATA_REST_PREVIEW_TTL_MINUTES (1–1440, по умолчанию 30). */
-export function storeOptionsFrom(env: Record<string, string | undefined>): Partial<StoreOptions> {
-  const ttl = Number(env.ODATA_REST_PREVIEW_TTL_MINUTES ?? "");
-  return Number.isInteger(ttl) && ttl >= 1 && ttl <= 1440 ? { previewTtlMs: ttl * MINUTE } : {};
-}
+let processStore: OperationStore = new MemoryOperationStore(storeOptionsFrom(process.env));
 
 /** Общее хранилище процесса: HTTP /v1 и MCP-шлюз onec.request видят одни и те же операции. */
-export const defaultOperationStore = new OperationStore(storeOptionsFrom(process.env));
+export function defaultOperationStore(): OperationStore {
+  return processStore;
+}
 
-const storeOf = (ctx: OperationsContext) => ctx.store ?? defaultOperationStore;
+/** HTTP-режим при старте ставит журнал на диске (src/http.ts); stdio остаётся с памятью. */
+export function setDefaultOperationStore(store: OperationStore): void {
+  processStore = store;
+}
+
+const storeOf = (ctx: OperationsContext) => ctx.store ?? processStore;
 
 /** Подключение без секретов: имя базы, адрес, логин (пароль и право записи не входят — их сверяет confirm). */
 export function connKeyOf(conn: Connection): string {
@@ -238,7 +180,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const tagOf = (v: string | undefined) => v?.replace(/^W\//, "").replace(/^"|"$/g, "");
 
 /** MCP-инструменты, право на которые покрывает эту запись (белый список ODATA_HTTP_WRITE_TOOLS). */
-export function writeToolsFor(plan: Pick<WritePlan, "kind" | "action">, r: ResourceDef): string[] {
+export function writeToolsFor(plan: Pick<WritePlan, "kind" | "action" | "tool">, r: ResourceDef): string[] {
   const own = (r.tools ?? []).filter((t) => t.startsWith("write."));
   const doc = r.kind === "document";
   switch (plan.kind) {
@@ -263,6 +205,13 @@ export function writeToolsFor(plan: Pick<WritePlan, "kind" | "action">, r: Resou
       return plan.action === "restore"
         ? ["write.entity.mark_for_deletion"]
         : ["write.document.post_document"];
+    case "tool":
+      // Сценарий — ровно его инструмент: ODATA_HTTP_WRITE_TOOLS должен содержать именно его.
+      return plan.tool ? [plan.tool.name] : [...own];
+    case "attachment":
+      // Файл — новый элемент справочника «…ПрисоединенныеФайлы»: своего инструмента у него нет (как у справочника
+      // без профильного create) — общий инструмент записи справочников.
+      return ["write.entity.update_entity"];
   }
 }
 
@@ -291,22 +240,16 @@ const VERB: Record<WriteKind, string> = {
   patch: "Изменить",
   delete: "Пометить на удаление",
   action: "Действие",
+  tool: "Сценарий",
+  attachment: "Прикрепить файл",
 };
-
-function sameValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if ((a === undefined || a === null || a === "") && (b === undefined || b === null || b === "")) return true;
-  const na = Number(a);
-  const nb = Number(b);
-  if (typeof a !== "boolean" && typeof b !== "boolean" && a !== "" && b !== "" && !isNaN(na) && !isNaN(nb))
-    return na === nb;
-  return String(a) === String(b);
-}
 
 const entityPath = (plan: WritePlan) => `${plan.entitySet}(guid'${plan.id}')?$format=json`;
 
 /** Что изменится: поле, было, станет (табличная часть — число строк; она заменяется целиком). */
 async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Record<string, unknown>>> {
+  // Строки: построчно («Услуги, строка 2: Количество 1 → 3») — посчитано в предпросмотре по тому же чтению.
+  if (plan.lines) return plan.lines.changes;
   const payload = Object.entries(plan.payload ?? {}).filter(([k]) => k !== "Ref_Key");
   switch (plan.kind) {
     case "create":
@@ -315,6 +258,24 @@ async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Recor
       );
     case "delete":
       return [{ field: "DeletionMark", from: false, to: true }];
+    case "tool":
+      return plan.steps.map((s) => ({
+        op: s.op,
+        path: s.path,
+        text: `${s.op === "patch" ? "Изменить" : "Создать"}: ${s.title}`,
+      }));
+    case "attachment": {
+      const a = plan.attachment!;
+      return [
+        {
+          field: "attachments",
+          added: a.name,
+          size: a.size,
+          sha256: a.sha256,
+          text: `Новый файл «${a.name}» (${a.size} байт) в ${a.filesCatalog}`,
+        },
+      ];
+    }
     case "action":
       return plan.action === "restore"
         ? [{ field: "DeletionMark", from: true, to: false }]
@@ -340,16 +301,30 @@ async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Recor
 }
 
 /** Предпросмотр записи: план ядра → операция в статусе preview (202) или ответ «уже сделано» (200). */
-export async function previewWrite(ctx: OperationsContext, req: WriteRequest): Promise<OpResponse> {
-  const store = storeOf(ctx);
-  const connKey = connKeyOf(ctx.conn);
-  if (req.idempotencyKey !== undefined && !IDEMPOTENCY_KEY.test(req.idempotencyKey))
+function checkIdempotencyKey(key: string | undefined): void {
+  if (key !== undefined && !IDEMPOTENCY_KEY.test(key))
     throw new ProblemError({
       code: "malformed_request",
       what: "Idempotency-Key — от 1 до 200 печатных символов ASCII без пробелов.",
       param: "Idempotency-Key",
       status: 400,
     });
+}
+
+async function requireKazakhstan(conn: Connection): Promise<void> {
+  if (!(await isKazakhstan(conn)))
+    throw new ProblemError({
+      code: "unsupported_profile",
+      what: "По метаданным не удалось подтвердить 1С:Бухгалтерию для Казахстана — запись через API не выполняется.",
+      hint: "Проверьте подключение и публикацию: GET /v1/system/capabilities.",
+      status: 422,
+    });
+}
+
+export async function previewWrite(ctx: OperationsContext, req: WriteRequest): Promise<OpResponse> {
+  const store = storeOf(ctx);
+  const connKey = connKeyOf(ctx.conn);
+  checkIdempotencyKey(req.idempotencyKey);
   const fingerprint = fingerprintWriteInput(`rest:${req.kind}`, {
     connKey,
     resource: req.resource,
@@ -359,33 +334,14 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
     ifMatch: req.ifMatch ?? null,
     postedPolicy: req.postedPolicy ?? null,
     organization: ctx.organizationHeader ?? null,
+    ...(req.lines ? { lines: req.lines } : {}),
   });
-  const previous = req.idempotencyKey
-    ? store.byKey(connKey, req.idempotencyKey)
-    : store.recentPreview(connKey, fingerprint);
-  if (previous) {
-    if (previous.fingerprint !== fingerprint)
-      throw new ProblemError({
-        code: "idempotency_key_reused",
-        what: "Этот Idempotency-Key уже использован для другого запроса (другие путь, тело или заголовки).",
-        hint: "Для нового запроса — новый ключ. Прежняя операция: GET /v1/operations/" + previous.id,
-        param: "Idempotency-Key",
-        details: { operationId: previous.id },
-        status: 422,
-      });
-    return {
-      status: previous.status === "preview" ? 202 : 200,
-      headers: { "Content-Type": JSON_TYPE, Location: `/v1/operations/${previous.id}` },
-      body: view(previous, store, { replayed: true }),
-    };
-  }
-  if (!(await isKazakhstan(ctx.conn)))
-    throw new ProblemError({
-      code: "unsupported_profile",
-      what: "По метаданным не удалось подтвердить 1С:Бухгалтерию для Казахстана — запись через API не выполняется.",
-      hint: "Проверьте подключение и публикацию: GET /v1/system/capabilities.",
-      status: 422,
-    });
+  const idemKeyHash = req.idempotencyKey ? idempotencyKeyHash(connKey, req.idempotencyKey) : undefined;
+  const previous = idemKeyHash
+    ? await store.byKey(connKey, idemKeyHash)
+    : await store.recentPreview(connKey, fingerprint);
+  if (previous) return replayPreview(previous, fingerprint, store);
+  await requireKazakhstan(ctx.conn);
   const core: CoreContext = { conn: ctx.conn, organizationHeader: ctx.organizationHeader };
   const plan = await prepare(core, req);
   if (req.warnings?.length) plan.warnings = [...req.warnings, ...plan.warnings];
@@ -425,6 +381,10 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   const now = store.now();
   const id = `op_${randomUUID()}`;
   const repost = plan.steps.length === 3;
+  // Создание, правка и проведение (PLAN2 PR 7): правила ресурса «что API не считает» и ожидаемые проводки из KZ_FLOW —
+  // подсказка, а не расчёт. Пометка, снятие пометки и отмена проведения их не меняют.
+  const shapes = plan.kind !== "delete" && (plan.kind !== "action" || plan.action === "post");
+  const hints = shapes ? cardPostingHints(r, plan.entitySet) : undefined;
   const op: Operation = {
     id,
     connKey,
@@ -437,7 +397,7 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
     method: req.method,
     path: req.path,
     fingerprint,
-    ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
+    ...(idemKeyHash ? { idemKeyHash } : {}),
     plan,
     ...(plannedId ? { plannedId } : {}),
     tools,
@@ -449,16 +409,28 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
       kind: plan.kind,
       ...(plan.action ? { action: plan.action } : {}),
       ...(plan.id ? { id: plan.id } : {}),
+      ...(plan.lines
+        ? {
+            lines: {
+              table: plan.lines.table,
+              op: plan.lines.op,
+              ...(plan.lines.lineNumber ? { lineNumber: plan.lines.lineNumber } : {}),
+            },
+          }
+        : {}),
       ...(plannedId ? { plannedId, location: `${resourcePath(r)}/${plannedId}` } : {}),
       card: {
         title:
           plan.kind === "action"
             ? `${r.title}: ${plan.steps[0]?.title ?? plan.action}`
-            : `${r.title}: ${VERB[plan.kind].toLowerCase()}${r.kind === "document" && plan.kind === "create" ? " (черновик, без проведения)" : ""}`,
+            : plan.lines
+              ? `${r.title}: ${plan.steps.find((s) => s.op === "patch")?.title ?? "изменить строки"}`
+              : `${r.title}: ${VERB[plan.kind].toLowerCase()}${r.kind === "document" && plan.kind === "create" ? " (черновик, без проведения)" : ""}`,
         steps: plan.steps.map((s, i) => ({ n: i + 1, ...s })),
-        notes: plan.notes,
+        notes: shapes && r.writeNotes ? [...plan.notes, ...r.writeNotes] : plan.notes,
         warnings: plan.warnings,
         ...(repost ? { repost: true, temporarilyUnposted: true } : {}),
+        ...(hints ? { postingHints: hints } : {}),
       },
       ...(changes ? { changes } : {}),
       payload: plan.payload ?? {},
@@ -469,7 +441,9 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
       equivalentTools: tools,
     },
   };
-  store.add(op);
+  // Тот же Idempotency-Key успел занять параллельный запрос (или другой процесс) — его операция.
+  const stored = await store.add(op);
+  if (stored.id !== op.id) return replayPreview(stored, fingerprint, store);
   logger.info(
     {
       operationId: id,
@@ -489,7 +463,317 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   };
 }
 
+/** Тот же запрос — прежняя операция (`replayed: true`); тот же Idempotency-Key с другим запросом — 422. */
+function replayPreview(previous: Operation, fingerprint: string, store: OperationStore): OpResponse {
+  if (previous.fingerprint !== fingerprint)
+    throw new ProblemError({
+      code: "idempotency_key_reused",
+      what: "Этот Idempotency-Key уже использован для другого запроса (другие путь, тело или заголовки).",
+      hint: "Для нового запроса — новый ключ. Прежняя операция: GET /v1/operations/" + previous.id,
+      param: "Idempotency-Key",
+      details: { operationId: previous.id },
+      status: 422,
+    });
+  return {
+    status: previous.status === "preview" ? 202 : 200,
+    headers: { "Content-Type": JSON_TYPE, Location: `/v1/operations/${previous.id}` },
+    body: view(previous, store, { replayed: true }),
+  };
+}
+
+function writeCaller(ctx: OperationsContext): ToolCaller {
+  if (!ctx.callWriteTool)
+    throw new ProblemError({
+      code: "internal_error",
+      what: "Вызов инструментов сценариев недоступен в этом канале.",
+      status: 500,
+    });
+  return ctx.callWriteTool;
+}
+
+/**
+ * Предпросмотр сценария (PLAN2 PR 3): тело → аргументы MCP-инструмента → его предпросмотр (confirm=false, в 1С ничего
+ * не пишется) → операция вида tool в статусе preview (202). Инструменту не хватает данных (варианты, вопросы) —
+ * 200 needs_input без операции (DECISIONS2 #5). Тот же запрос (Idempotency-Key или отпечаток за 10 минут) — прежняя
+ * операция, инструмент повторно не вызывается.
+ */
+export async function previewTool(ctx: OperationsContext, req: ToolRequest): Promise<OpResponse> {
+  const def = workflowOf(req.resource, req.action);
+  const r = getResource(req.resource)!;
+  if (!def)
+    throw new ProblemError({
+      code: "not_implemented",
+      what: `POST ${resourcePath(r)}${req.action ? `/actions/${req.action}` : ""}: через REST /v1 пока не выполняется.`,
+      hint: "Сейчас — MCP-инструментом write.* с предпросмотром и согласием пользователя.",
+      useTool: r.tools?.find((t) => t.startsWith("write.")) ?? "write.operation.status",
+      status: 501,
+    });
+  const store = storeOf(ctx);
+  const connKey = connKeyOf(ctx.conn);
+  checkIdempotencyKey(req.idempotencyKey);
+  const args = workflowArgs(def, req.body);
+  const fingerprint = fingerprintWriteInput("rest:tool", {
+    connKey,
+    resource: def.resource,
+    ...(def.action ? { action: def.action } : {}),
+    body: args,
+    organization: ctx.organizationHeader ?? null,
+  });
+  const idemKeyHash = req.idempotencyKey ? idempotencyKeyHash(connKey, req.idempotencyKey) : undefined;
+  const previous = idemKeyHash
+    ? await store.byKey(connKey, idemKeyHash)
+    : await store.recentPreview(connKey, fingerprint);
+  if (previous) return replayPreview(previous, fingerprint, store);
+  await requireKazakhstan(ctx.conn);
+  const call = writeCaller(ctx);
+  // Организация (DECISIONS #7): поле тела → X-Organization → единственная в базе; несколько — 422 с перечнем.
+  let organization: Record<string, unknown> | undefined;
+  // Организацию задаёт основание (счёт quick-sale) — коннектор её не разрешает: пометка в карточке.
+  const orgNote = def.organizationFrom?.(args);
+  if (def.organizationArg && !orgNote) {
+    const given = args[def.organizationArg];
+    const org = await requestOrganization(ctx.conn, {
+      explicit: typeof given === "string" ? given : undefined,
+      header: ctx.organizationHeader,
+      required: true,
+    });
+    if (org.organization) {
+      args[def.organizationArg] = org.organization.ref;
+      organization = { id: org.organization.ref, name: org.organization.name, source: org.source };
+    }
+  }
+  const answer = (body: Record<string, unknown>): OpResponse => ({
+    status: 200,
+    headers: { "Content-Type": JSON_TYPE },
+    body: {
+      ...body,
+      warnings: [...(req.warnings ?? []), ...((body.warnings as CallWarning[] | undefined) ?? [])],
+      traceId: ctx.traceId,
+    },
+  });
+  // Подготовка инструментом чтения (ЭДВС): пока план не готов — needs_input; готов — аргументы записи из её ответа.
+  let toolArgs = args;
+  if (def.prepare) {
+    const prepared = await call(def.prepare.tool, args);
+    if (prepared.isError) throw toolProblem(prepared);
+    const next = def.prepare.next(args, (prepared.structuredContent ?? {}) as Record<string, unknown>);
+    if ("needsInput" in next) return answer(needsInputBody(def, next.needsInput, {}));
+    if ("existing" in next) return answer(alreadyExists(def, next.existing)!);
+    toolArgs = next.args;
+  }
+  const result = await call(def.tool, toolArgs);
+  if (result.isError) throw toolProblem(result);
+  const sc = (result.structuredContent ?? {}) as Record<string, unknown>;
+  // Объект уже есть (та же ТОРГ-12, тот же артикул) — операции нет, второй не создаётся.
+  const existing = alreadyExists(def, sc);
+  if (existing) return answer(existing);
+  const asked = needsInput(def, sc);
+  if (asked) return answer(asked);
+  const toolOperationId = typeof sc.operationId === "string" ? sc.operationId : "";
+  if (!toolOperationId)
+    throw new ProblemError({
+      code: "internal_error",
+      what: `${def.tool} не вернул operationId предпросмотра — подтверждать нечего.`,
+      status: 502,
+    });
+  const c = toolCard(def, sc, await plannedSteps(ctx.conn, def, toolOperationId));
+  const tools = [def.tool];
+  const block = writeBlock(ctx, tools);
+  const plan: WritePlan = {
+    kind: "tool",
+    resource: def.resource,
+    ...(def.action ? { action: def.action } : {}),
+    path: workflowPath(def),
+    entitySet: "",
+    steps: c.steps,
+    writable: !block,
+    warnings: [...(req.warnings ?? []), ...c.warnings],
+    notes: orgNote ? [...c.notes, orgNote] : c.notes,
+    // Confirm зовёт инструмент записи с теми же аргументами, что у предпросмотра (у ЭДВС — с планом подготовки).
+    tool: { name: def.tool, args: toolArgs, operationId: toolOperationId, steps: c.planned },
+  };
+  const target = getResource(def.target)!;
+  const now = store.now();
+  const id = `op_${randomUUID()}`;
+  const op: Operation = {
+    id,
+    connKey,
+    database: ctx.conn.cfg.name,
+    channel: ctx.channel,
+    status: "preview",
+    createdAt: now,
+    updatedAt: now,
+    expiresAt: now + store.opts.previewTtlMs,
+    method: req.method,
+    path: req.path,
+    fingerprint,
+    ...(idemKeyHash ? { idemKeyHash } : {}),
+    plan,
+    ...(c.plannedId ? { plannedId: c.plannedId } : {}),
+    tools,
+    attempts: 0,
+    preview: {
+      method: req.method,
+      path: req.path,
+      resource: def.resource,
+      kind: "tool",
+      ...(def.action ? { action: def.action } : {}),
+      ...(c.plannedId ? { plannedId: c.plannedId, location: `${resourcePath(target)}/${c.plannedId}` } : {}),
+      card: {
+        title: c.title,
+        steps: c.steps.map((s, i) => ({ n: i + 1, ...s })),
+        ...(organization ? { organization } : {}),
+        ...c.card,
+        notes: plan.notes,
+        warnings: plan.warnings,
+      },
+      changes: await changesOf(ctx.conn, plan),
+      writable: !block,
+      ...(block ? { writeBlocked: block } : {}),
+      equivalentTools: tools,
+    },
+  };
+  const stored = await store.add(op);
+  if (stored.id !== op.id) return replayPreview(stored, fingerprint, store);
+  logger.info(
+    {
+      operationId: id,
+      resource: def.resource,
+      kind: "tool",
+      tool: def.tool,
+      status: op.status,
+      base: op.database,
+      channel: ctx.channel,
+      traceId: ctx.traceId,
+    },
+    "rest operation",
+  );
+  return {
+    status: 202,
+    headers: { "Content-Type": JSON_TYPE, Location: `/v1/operations/${id}` },
+    body: view(op, store),
+  };
+}
+
+/**
+ * Предпросмотр вложения (PLAN2 PR 9, DECISIONS2 #3): тело проверяется до 1С (тип по расширению и сигнатуре, потолок),
+ * затем владелец и справочник его файлов; операция вида attachment в статусе preview (202) с карточкой «имя, размер,
+ * sha256, тип, владелец, plannedId файла». Байты — в журнале отдельно (store.putBlob, на диске зашифрованы), в
+ * операции и ответах — только sha256. Тот же файл (Idempotency-Key или отпечаток за 10 минут) — прежняя операция.
+ */
+export async function previewAttachment(ctx: OperationsContext, req: AttachmentRequest): Promise<OpResponse> {
+  const store = storeOf(ctx);
+  const connKey = connKeyOf(ctx.conn);
+  checkIdempotencyKey(req.idempotencyKey);
+  const file = parseAttachmentBody(req.body, ctx.maxUploadBytes ?? MAX_ATTACHMENT_BYTES);
+  const fingerprint = fingerprintWriteInput("rest:attachment", {
+    connKey,
+    resource: req.resource,
+    id: req.id,
+    name: file.name,
+    sha256: file.sha256,
+    description: file.description ?? null,
+  });
+  const idemKeyHash = req.idempotencyKey ? idempotencyKeyHash(connKey, req.idempotencyKey) : undefined;
+  const previous = idemKeyHash
+    ? await store.byKey(connKey, idemKeyHash)
+    : await store.recentPreview(connKey, fingerprint);
+  if (previous) return replayPreview(previous, fingerprint, store);
+  await requireKazakhstan(ctx.conn);
+  const plan = await prepareAttachment(
+    { conn: ctx.conn, organizationHeader: ctx.organizationHeader },
+    req.resource,
+    req.id,
+    file,
+  );
+  if (req.warnings?.length) plan.warnings = [...req.warnings, ...plan.warnings];
+  const a = plan.attachment!;
+  const r = getResource(plan.resource)!;
+  // Ref_Key файла назначается заранее: confirm после потерянного ответа досверяет по нему, второго файла не будет.
+  const plannedId = uuidV1();
+  plan.payload = { Ref_Key: plannedId, ...(plan.payload ?? {}) };
+  const tools = writeToolsFor(plan, r);
+  const block = writeBlock(ctx, tools);
+  const now = store.now();
+  const id = `op_${randomUUID()}`;
+  const location = attachmentLocation(a, plannedId);
+  const op: Operation = {
+    id,
+    connKey,
+    database: ctx.conn.cfg.name,
+    channel: ctx.channel,
+    status: "preview",
+    createdAt: now,
+    updatedAt: now,
+    expiresAt: now + store.opts.previewTtlMs,
+    method: req.method,
+    path: req.path,
+    fingerprint,
+    ...(idemKeyHash ? { idemKeyHash } : {}),
+    plan,
+    plannedId,
+    tools,
+    attempts: 0,
+    preview: {
+      method: req.method,
+      path: req.path,
+      resource: r.name,
+      kind: plan.kind,
+      id: plan.id,
+      plannedId,
+      location,
+      card: {
+        title: `${r.title}: прикрепить файл «${a.name}»`,
+        steps: plan.steps.map((s, i) => ({ n: i + 1, ...s })),
+        attachment: {
+          name: a.name,
+          size: a.size,
+          sha256: a.sha256,
+          contentType: a.contentType,
+          extension: a.extension,
+          owner: { id: plan.id, path: a.ownerPath, resource: r.name },
+          filesCatalog: a.filesCatalog,
+        },
+        notes: plan.notes,
+        warnings: plan.warnings,
+      },
+      changes: await changesOf(ctx.conn, plan),
+      // Содержимое (ФайлХранилище_Base64Data) в предпросмотр и журнал операции не попадает — только sha256.
+      payload: plan.payload,
+      writable: !block,
+      ...(block ? { writeBlocked: block } : {}),
+      equivalentTools: tools,
+    },
+  };
+  const stored = await store.add(op);
+  if (stored.id !== op.id) return replayPreview(stored, fingerprint, store);
+  await store.putBlob(id, file.bytes);
+  logger.info(
+    {
+      operationId: id,
+      resource: r.name,
+      kind: plan.kind,
+      status: op.status,
+      size: a.size,
+      base: op.database,
+      channel: ctx.channel,
+      traceId: ctx.traceId,
+    },
+    "rest operation",
+  );
+  return {
+    status: 202,
+    headers: { "Content-Type": JSON_TYPE, Location: `/v1/operations/${id}` },
+    body: view(op, store),
+  };
+}
+
 function prepare(core: CoreContext, req: WriteRequest): Promise<WritePlan> {
+  if (req.lines)
+    return prepareLines(core, req.resource, req.id!, req.lines, req.body, {
+      ifMatch: req.ifMatch,
+      postedPolicy: req.postedPolicy,
+    });
   switch (req.kind) {
     case "create":
       return prepareCreate(core, req.resource, req.body);
@@ -504,6 +788,13 @@ function prepare(core: CoreContext, req: WriteRequest): Promise<WritePlan> {
       return prepareDelete(core, req.resource, req.id!, { ifMatch: req.ifMatch });
     case "action":
       return prepareAction(core, req.resource, req.id!, req.action!, { ifMatch: req.ifMatch });
+    case "tool":
+    case "attachment":
+      throw new ProblemError({
+        code: "internal_error",
+        what: `Операция вида ${req.kind} готовится своим предпросмотром (previewTool / previewAttachment).`,
+        status: 500,
+      });
   }
 }
 
@@ -525,6 +816,12 @@ function view(
     ...(op.confirmedAt ? { confirmedAt: iso(op.confirmedAt), attempts: op.attempts } : {}),
     ...(op.result ? { result: resultBody(op) } : {}),
     ...(op.problem ? { problem: op.problem } : {}),
+    ...(op.damaged
+      ? {
+          damaged: true,
+          instruction: `Запись журнала не читается (${op.damaged}): повторная отправка заблокирована. Сверьте объект в 1С${op.plannedId ? ` по plannedId ${op.plannedId}` : ""}; нужна запись — новый предпросмотр.`,
+        }
+      : {}),
     ...(live
       ? {
           confirm: {
@@ -546,7 +843,12 @@ function resultBody(op: Operation): Record<string, unknown> {
   const res = getResource(r.resource);
   return {
     outcome: r.outcome,
-    ...(r.id ? { id: r.id, ...(res ? { location: `${resourcePath(res)}/${r.id}` } : {}) } : {}),
+    ...(r.id
+      ? {
+          id: r.id,
+          ...(r.location || res ? { location: r.location ?? `${resourcePath(res!)}/${r.id}` } : {}),
+        }
+      : {}),
     ...(r.posted !== undefined ? { posted: r.posted } : {}),
     ...(r.deleted !== undefined ? { deleted: r.deleted } : {}),
     steps: r.steps,
@@ -556,21 +858,47 @@ function resultBody(op: Operation): Record<string, unknown> {
   };
 }
 
-function requireOp(ctx: OperationsContext, id: string): Operation {
-  const op = OPERATION_ID.test(id) ? storeOf(ctx).get(id, connKeyOf(ctx.conn)) : undefined;
-  if (!op)
-    throw new ProblemError({
-      code: "operation_not_found",
-      what: `Операции ${id} нет: неверный id, другая база, истёк срок хранения или коннектор перезапускался (операции живут в памяти процесса).`,
-      hint: "Сделайте новый предпросмотр. Созданный ранее объект ищите по plannedId из прежнего предпросмотра.",
-      param: "operationId",
-      status: 404,
-    });
+function notFound(ctx: OperationsContext, id: string): ProblemError {
+  const memory = storeOf(ctx).kind === "memory";
+  return new ProblemError({
+    code: "operation_not_found",
+    what: `Операции ${id} нет: неверный id, другая база или истёк срок хранения${memory ? ", либо коннектор перезапускался (журнал операций — в памяти процесса)" : ""}.`,
+    hint: "Сделайте новый предпросмотр. Созданный ранее объект ищите по plannedId из прежнего предпросмотра.",
+    param: "operationId",
+    status: 404,
+  });
+}
+
+async function requireOp(ctx: OperationsContext, id: string): Promise<Operation> {
+  const op = OPERATION_ID.test(id) ? await storeOf(ctx).get(id, connKeyOf(ctx.conn)) : undefined;
+  if (!op) throw notFound(ctx, id);
   return op;
 }
 
-export function getOperation(ctx: OperationsContext, id: string): OpResponse {
-  const op = requireOp(ctx, id);
+/** Запись журнала не читается: confirm и cancel заблокированы, файл не удаляется (PLAN2 PR 1). */
+function damagedProblem(op: Operation): ProblemError {
+  return new ProblemError({
+    code: "operation_conflict",
+    what: `Запись журнала операции ${op.id} повреждена (${op.damaged}) — повторная отправка заблокирована.`,
+    hint: op.plannedId
+      ? `Сверьте объект в 1С по plannedId: GET ${viewLocation(op) ?? op.plannedId}. Нужна запись — новый предпросмотр.`
+      : "Сверьте объект в 1С (GET объекта). Нужна запись — новый предпросмотр.",
+    details: {
+      operationStatus: op.status,
+      damaged: true,
+      ...(op.plannedId ? { plannedId: op.plannedId } : {}),
+    },
+    status: 409,
+  });
+}
+
+function viewLocation(op: Operation): string | undefined {
+  const r = getResource(op.plan.resource);
+  return r && op.plannedId ? `${resourcePath(r)}/${op.plannedId}` : undefined;
+}
+
+export async function getOperation(ctx: OperationsContext, id: string): Promise<OpResponse> {
+  const op = await requireOp(ctx, id);
   return { status: 200, headers: { "Content-Type": JSON_TYPE }, body: view(op, storeOf(ctx)) };
 }
 
@@ -588,8 +916,14 @@ const STATUSES: readonly OperationStatus[] = [
   "expired",
 ];
 
-/** GET /v1/operations?status=&limit= — недавние операции этого подключения, новые первыми. */
-export function listOperations(ctx: OperationsContext, query: Record<string, unknown>): OpResponse {
+/**
+ * GET /v1/operations?status=&limit= — недавние операции этого подключения, новые первыми. `status=outcome_unknown` —
+ * что сверить с 1С после сбоя (DECISIONS2 #10); у них в строке plannedId.
+ */
+export async function listOperations(
+  ctx: OperationsContext,
+  query: Record<string, unknown>,
+): Promise<OpResponse> {
   const extra = Object.keys(query).filter((k) => !LIST_PARAMS.includes(k));
   if (extra.length)
     throw new ProblemError({
@@ -622,39 +956,49 @@ export function listOperations(ctx: OperationsContext, query: Record<string, unk
       param: "limit",
       status: 422,
     });
-  const all = storeOf(ctx)
-    .list(connKeyOf(ctx.conn))
-    .filter((o) => !statuses.length || statuses.includes(o.status));
+  const { ops, total } = await storeOf(ctx).list(connKeyOf(ctx.conn), statuses as OperationStatus[], limit);
   return {
     status: 200,
     headers: { "Content-Type": JSON_TYPE },
     body: {
-      page: { limit, hasMore: all.length > limit, complete: all.length <= limit },
+      page: { limit, hasMore: total > limit, complete: total <= limit },
       appliedFilters: { ...(statuses.length ? { status: statuses } : {}) },
       traceId: ctx.traceId,
-      data: all.slice(0, limit).map((o) => ({
+      data: ops.map((o) => ({
         operationId: o.id,
         status: o.status,
-        method: o.method,
-        path: o.path,
+        ...(o.method ? { method: o.method, path: o.path } : {}),
         resource: o.plan.resource,
         kind: o.plan.kind,
         title: (o.preview.card as { title?: string } | undefined)?.title,
         createdAt: iso(o.createdAt),
         updatedAt: iso(o.updatedAt),
         ...(o.status === "preview" ? { expiresAt: iso(o.expiresAt) } : {}),
+        ...(o.plannedId && o.status !== "preview" ? { plannedId: o.plannedId } : {}),
+        ...(o.damaged ? { damaged: true } : {}),
       })),
     },
   };
 }
 
 /** POST /v1/operations/{id}/cancel: отменить предпросмотр (повтор — тот же ответ). Выполненную — нельзя. */
-export function cancelOperation(ctx: OperationsContext, id: string): OpResponse {
+export async function cancelOperation(ctx: OperationsContext, id: string): Promise<OpResponse> {
   const store = storeOf(ctx);
-  const op = requireOp(ctx, id);
-  if (op.status === "cancelled")
+  const found = await requireOp(ctx, id);
+  if (found.damaged) throw damagedProblem(found);
+  let replayed = false;
+  // Переход — под замком с перечитыванием: параллельный confirm (в т.ч. из другого процесса) не проскочит.
+  const op =
+    (await store.update(id, found.connKey, (cur) => {
+      replayed = cur.status === "cancelled";
+      if (cur.status !== "preview" && cur.status !== "expired") return false;
+      cur.status = "cancelled";
+      cur.updatedAt = store.now();
+    })) ?? found;
+  if (op.damaged) throw damagedProblem(op);
+  if (replayed)
     return { status: 200, headers: { "Content-Type": JSON_TYPE }, body: view(op, store, { replayed: true }) };
-  if (op.status !== "preview" && op.status !== "expired")
+  if (op.status !== "cancelled")
     throw new ProblemError({
       code: "operation_conflict",
       what: `Операция в статусе ${op.status} — отменить нельзя (отмена только у предпросмотра).`,
@@ -665,8 +1009,7 @@ export function cancelOperation(ctx: OperationsContext, id: string): OpResponse 
       details: { operationStatus: op.status },
       status: 409,
     });
-  op.status = "cancelled";
-  op.updatedAt = store.now();
+  if (op.plan.kind === "attachment") await store.dropBlob(op.id).catch(() => undefined);
   logger.info(
     { operationId: op.id, status: op.status, base: op.database, traceId: ctx.traceId },
     "rest operation",
@@ -681,11 +1024,44 @@ export function cancelOperation(ctx: OperationsContext, id: string): OpResponse 
  */
 export async function confirmOperation(ctx: OperationsContext, id: string): Promise<OpResponse> {
   const store = storeOf(ctx);
-  const op = requireOp(ctx, id);
-  if (op.running) {
-    await op.running;
-    return confirmResponse(op, true);
+  for (;;) {
+    const op = await requireOp(ctx, id);
+    const pending = store.running.get(op.id);
+    if (!pending) {
+      // Место занимается синхронно после чтения: параллельный confirm этого процесса ждёт, а не пишет второй раз.
+      let done!: () => void;
+      store.running.set(
+        op.id,
+        new Promise<void>((resolve) => {
+          done = resolve;
+        }),
+      );
+      try {
+        return await confirmClaimed(ctx, store, op);
+      } finally {
+        store.running.delete(op.id);
+        done();
+      }
+    }
+    await pending;
+    const after = await requireOp(ctx, id);
+    if (FINISHED.has(after.status)) return confirmResponse(after, true);
   }
+}
+
+/** Статусы, в которых confirm отдаёт сохранённый ответ и ничего не пишет. */
+const FINISHED: ReadonlySet<OperationStatus> = new Set([
+  "applied",
+  "already_applied",
+  "applied_with_conflict",
+  "incomplete",
+  "outcome_unknown",
+  "failed",
+]);
+
+/** Можно ли выполнять: отменён / истёк / повреждён — ошибка; завершён — сохранённый ответ; иначе undefined. */
+function settled(op: Operation, store: OperationStore): OpResponse | undefined {
+  if (op.damaged) throw damagedProblem(op);
   switch (op.status) {
     case "cancelled":
       throw new ProblemError({
@@ -706,10 +1082,19 @@ export async function confirmOperation(ctx: OperationsContext, id: string): Prom
     case "preview":
     case "outcome_unknown":
     case "executing":
-      break;
+      return undefined;
     default:
       return confirmResponse(op, true);
   }
+}
+
+async function confirmClaimed(
+  ctx: OperationsContext,
+  store: OperationStore,
+  op: Operation,
+): Promise<OpResponse> {
+  const early = settled(op, store);
+  if (early) return early;
   if (op.plan.previewOnly)
     throw new ProblemError({
       code: "write_disabled",
@@ -719,16 +1104,43 @@ export async function confirmOperation(ctx: OperationsContext, id: string): Prom
     });
   const block = writeBlock(ctx, op.tools);
   if (block) throw new ProblemError({ code: block.code, what: block.reason, status: 403 });
-  const retry = op.status !== "preview";
-  op.status = "executing";
-  op.attempts += 1;
-  op.confirmedAt ??= store.now();
-  op.running = execute(ctx, op, retry).finally(() => {
-    op.running = undefined;
-    op.updatedAt = store.now();
-  });
-  await op.running;
-  return confirmResponse(op, false);
+  // Замок выполнения: другой процесс на том же томе уже пишет эту операцию — 409, без второй записи.
+  const lock = await store.acquire(op.id);
+  if (!lock)
+    throw new ProblemError({
+      code: "operation_conflict",
+      what: "Операция сейчас выполняется (другой экземпляр коннектора).",
+      hint: `Проверьте состояние: GET /v1/operations/${op.id}; повторный confirm после завершения отдаст тот же результат.`,
+      details: { operationStatus: "executing" },
+      status: 409,
+    });
+  try {
+    let retry = false;
+    let response: OpResponse | undefined;
+    // Под замком — свежее состояние с диска: его мог завершить или отменить другой процесс.
+    const current = await store.update(op.id, op.connKey, (cur) => {
+      response = settled(cur, store);
+      if (response) return false;
+      // Повтор после неизвестного исхода или перехваченного замка — сначала досверка с 1С.
+      retry = cur.status !== "preview" || lock.takenOver;
+      cur.status = "executing";
+      cur.attempts += 1;
+      cur.confirmedAt ??= store.now();
+      cur.updatedAt = store.now();
+    });
+    if (!current) throw notFound(ctx, op.id);
+    if (current.damaged) throw damagedProblem(current);
+    if (response) return response;
+    await execute(ctx, current, retry);
+    current.updatedAt = store.now();
+    await store.save(current);
+    // Файл вложения после результата не нужен (результат остаётся); исход неизвестен — нужен для повтора.
+    if (current.plan.kind === "attachment" && current.status !== "outcome_unknown")
+      await store.dropBlob(current.id).catch(() => undefined);
+    return confirmResponse(current, false);
+  } finally {
+    await lock.release();
+  }
 }
 
 /**
@@ -751,43 +1163,228 @@ function postNotApplied(plan: WritePlan, e: unknown): ProblemError | undefined {
   });
 }
 
+/** Байтов файла вложения в журнале нет (или не те): в 1С ничего не отправлено — операция failed, нужен новый предпросмотр. */
+class AttachmentContentMissing extends ProblemError {}
+
 /** Исход записи не известен: запрос мог дойти до 1С (обрыв, недоступность, таймаут, непроверенная запись). */
 function unknownOutcome(e: unknown): boolean {
+  if (e instanceof AttachmentContentMissing) return false;
   if (e instanceof UncertainWrite) return true;
   if (e instanceof WriteReview) return e.report.outcome !== "applied_with_conflict";
-  if (e instanceof ProblemError) return e.problem.code === "operation_conflict";
+  if (e instanceof ProblemError)
+    return e.problem.code === "operation_conflict" || e.problem.code === "outcome_unknown";
   return e instanceof ODataError && (e.kind === "unavailable" || isLostWriteResponse(e));
+}
+
+/**
+ * Confirm сценария: тот же инструмент с теми же аргументами, confirm=true и его operationId — сверку карточки и payload,
+ * групповую запись и квитанцию делает журнал инструмента. Повтор после неизвестного исхода (retry) — сначала
+ * write.operation.status: всё создано — инструмент отдаст квитанцию из журнала без записи; ничего не ушло (prepared) —
+ * обычный confirm; иначе — снова «исход неизвестен», без вызова записи.
+ */
+async function runTool(
+  call: ToolCaller,
+  def: WorkflowDef,
+  plan: NonNullable<WritePlan["tool"]>,
+  retry: boolean,
+): Promise<ToolOutcome> {
+  if (retry) {
+    const status = await call("write.operation.status", { operationId: plan.operationId });
+    const sc = (status.structuredContent ?? {}) as Record<string, unknown>;
+    const state = String(sc.status ?? "");
+    const steps = Array.isArray(sc.operationSteps)
+      ? (sc.operationSteps as Array<Record<string, unknown>>).map((s) => ({
+          name: s.name,
+          state: s.state,
+          ...(s.savedRef ? { ref: s.savedRef } : {}),
+        }))
+      : undefined;
+    if (status.isError)
+      return def.noToolReplay
+        ? journalOutcome(def, plan, { status: "unverifiable", problem: toolProblem(status).problem.what })!
+        : {
+            status: "outcome_unknown",
+            problem: uncertainProblem(
+              `Досверка по журналу ${def.tool} не удалась: ${toolProblem(status).problem.what}`,
+            ),
+          };
+    if (state === "rejected")
+      return {
+        status: "failed",
+        problem: new ProblemError({
+          code: "onec_rejected",
+          what: "1С отклонила запись шага сценария — в 1С ничего не создано.",
+          hint: "Исправьте причину и сделайте новый предпросмотр.",
+          details: { ...(steps ? { operationSteps: steps } : {}) },
+          status: 422,
+        }),
+      };
+    // Инструмент вне ветки повтора server.ts (ЭДВС): исход — только по журналу; prepared — обычный confirm ниже.
+    if (def.noToolReplay) {
+      const settled = journalOutcome(def, plan, sc);
+      if (settled) return settled;
+    } else if (!["prepared", "succeeded", "found_reconciled"].includes(state))
+      return {
+        status: "outcome_unknown",
+        problem: uncertainProblem(
+          (typeof sc.problem === "string" && sc.problem) ||
+            `Состояние операции ${def.tool}: ${state || "неизвестно"}.`,
+          { toolStatus: state, ...(steps ? { operationSteps: steps } : {}) },
+        ),
+      };
+  }
+  const result = await call(plan.name, { ...plan.args, confirm: true, operationId: plan.operationId });
+  if (staleCandidate(result)) {
+    // Отказ «нужен новый предпросмотр» без needsNewCard: 412, только если журнал инструмента подтверждает, что
+    // ничего не отправлено; иначе — обычный разбор ответа.
+    const status = await call("write.operation.status", { operationId: plan.operationId }).catch(
+      () => undefined,
+    );
+    const state = (status?.structuredContent as Record<string, unknown> | undefined)?.status;
+    if (status && !status.isError && state === "prepared")
+      return { status: "failed", problem: staleProblem(def, textOf(result)) };
+  }
+  return toolOutcome(def, plan, result);
+}
+
+async function executeTool(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
+  const def = workflowOf(op.plan.resource, op.plan.action);
+  const plan = op.plan.tool;
+  let outcome: ToolOutcome;
+  if (!def || !plan || !ctx.callWriteTool)
+    // До вызова инструмента: в 1С ничего не ушло.
+    outcome = {
+      status: "failed",
+      problem: new ProblemError({
+        code: "internal_error",
+        what: `Сценарий ${op.plan.resource} не исполняется в этом процессе — в 1С ничего не записано.`,
+        status: 500,
+      }),
+    };
+  else
+    try {
+      outcome = await runTool(ctx.callWriteTool, def, plan, retry);
+    } catch (e) {
+      // Вызов оборвался (таймаут, сбой процесса инструмента): запись могла дойти — повтор confirm досверит.
+      outcome = {
+        status: "outcome_unknown",
+        problem:
+          e instanceof ProblemError && unknownOutcome(e)
+            ? e
+            : uncertainProblem(
+                `Вызов ${plan.name} прервался: ${e instanceof Error ? e.message : String(e)}.`,
+              ),
+      };
+    }
+  if (outcome.status === "applied") {
+    op.result = outcome.result;
+    op.problem = undefined;
+    op.status = "applied";
+    if (retry || outcome.reconciled) op.reconciled = true;
+  } else {
+    op.result = undefined;
+    op.problem = problemDetails(outcome.problem, ctx.traceId);
+    op.status = outcome.status;
+  }
+}
+
+/** Результат вложения: 201, Location файла, что записано и совпало ли прочитанное из 1С содержимое. */
+function attachmentResult(op: Operation, check: Record<string, unknown>): WriteResult {
+  const a = op.plan.attachment!;
+  const fileId = op.plannedId!;
+  const location = attachmentLocation(a, fileId);
+  return {
+    outcome: "applied",
+    resource: op.plan.resource,
+    id: fileId,
+    location,
+    steps: [{ op: "create", status: "done" }],
+    data: {
+      attachment: {
+        id: fileId,
+        name: a.name,
+        size: a.size,
+        sha256: a.sha256,
+        contentType: a.contentType,
+        filesCatalog: a.filesCatalog,
+        owner: { id: op.plan.id, path: a.ownerPath },
+        path: location,
+      },
+      contentCheck: check,
+    },
+    ...(check.verified === false
+      ? {
+          instruction:
+            `Файл записан в 1С (${a.filesCatalog}, ${fileId}), но прочитанное содержимое не подтверждено (${String(check.reason ?? "sha256 не совпал")}). ` +
+            `Откройте файл в 1С или GET ${location}; повторно не отправляем.`,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Запись вложения: байты — из журнала (sha256 сверяется с планом), POST элемента справочника файлов с назначенным
+ * Ref_Key (потерянный ответ досверяет клиент OData по нему же; содержимое и его тип при сверке не сравниваются —
+ * представление содержимого в 1С проверяет перечитывание ниже). Содержимое — base64 с полем типа «…_Type» (без него 1С — 400);
+ * тип добавляется здесь, а не в плане: так его получат и предпросмотры, сохранённые в журнале до исправления.
+ */
+async function executeAttachment(ctx: OperationsContext, op: Operation): Promise<WriteResult> {
+  const plan = op.plan;
+  const a = plan.attachment!;
+  const blob = await storeOf(ctx).getBlob(op.id);
+  if (!blob || sha256Hex(blob) !== a.sha256)
+    throw new AttachmentContentMissing({
+      code: "operation_conflict",
+      what: `Содержимое файла «${a.name}» в журнале операций ${blob ? "не совпадает с предпросмотром" : "недоступно"} — в 1С ничего не отправлено.`,
+      hint: "Сделайте новый предпросмотр с тем же файлом.",
+      details: { resend: false },
+      status: 409,
+    });
+  const command = {
+    ...(plan.payload ?? {}),
+    Ref_Key: op.plannedId!,
+    [FILE_CONTENT_TYPE]: FILE_CONTENT_TYPE_VALUE,
+    [FILE_CONTENT]: blob.toString("base64"),
+  };
+  await ctx.conn.client.create(plan.entitySet, command, undefined, (c) =>
+    Object.fromEntries(Object.entries(c).filter(([k]) => k !== FILE_CONTENT && k !== FILE_CONTENT_TYPE)),
+  );
+  return attachmentResult(op, await readBackCheck({ conn: ctx.conn }, a, op.plannedId!));
 }
 
 async function execute(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
   const core: CoreContext = { conn: ctx.conn, organizationHeader: ctx.organizationHeader };
-  try {
-    const reconciled = retry ? await reconcile(ctx.conn, op) : undefined;
-    if (reconciled) op.reconciled = true;
-    const result = reconciled ?? (await executePlan(core, op.plan));
-    op.result = result;
-    op.problem = undefined;
-    op.status = result.outcome;
-  } catch (e) {
-    if (e instanceof WriteReview && e.report.outcome === "applied_with_conflict") {
-      op.status = "applied_with_conflict";
-      op.result = {
-        outcome: "applied",
-        resource: op.plan.resource,
-        ...(op.plan.id ? { id: op.plan.id } : {}),
-        steps: op.plan.steps.map((s) => ({ op: s.op, status: "done" as const })),
-        instruction:
-          "Запись дошла, но объект за это время менял кто-то ещё (версия сдвинулась больше чем на 1). Откройте объект и проверьте поля" +
-          (e.report.differingFields?.length ? `: ${e.report.differingFields.join(", ")}` : "") +
-          ".",
-      };
+  if (op.plan.kind === "tool") await executeTool(ctx, op, retry);
+  else
+    try {
+      const reconciled = retry ? await reconcile(ctx.conn, op) : undefined;
+      if (reconciled) op.reconciled = true;
+      const result =
+        reconciled ??
+        (op.plan.kind === "attachment" ? await executeAttachment(ctx, op) : await executePlan(core, op.plan));
+      op.result = result;
       op.problem = undefined;
-    } else {
-      const refused = postNotApplied(op.plan, e);
-      op.problem = problemDetails(refused ?? e, ctx.traceId);
-      op.status = !refused && unknownOutcome(e) ? "outcome_unknown" : "failed";
+      op.status = result.outcome;
+    } catch (e) {
+      if (e instanceof WriteReview && e.report.outcome === "applied_with_conflict") {
+        op.status = "applied_with_conflict";
+        op.result = {
+          outcome: "applied",
+          resource: op.plan.resource,
+          ...(op.plan.id ? { id: op.plan.id } : {}),
+          steps: op.plan.steps.map((s) => ({ op: s.op, status: "done" as const })),
+          instruction:
+            "Запись дошла, но объект за это время менял кто-то ещё (версия сдвинулась больше чем на 1). Откройте объект и проверьте поля" +
+            (e.report.differingFields?.length ? `: ${e.report.differingFields.join(", ")}` : "") +
+            ".",
+        };
+        op.problem = undefined;
+      } else {
+        const refused = postNotApplied(op.plan, e);
+        op.problem = problemDetails(refused ?? e, ctx.traceId);
+        op.status = !refused && unknownOutcome(e) ? "outcome_unknown" : "failed";
+      }
     }
-  }
   logger.info(
     {
       operationId: op.id,
@@ -801,6 +1398,19 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
     },
     "rest operation",
   );
+  // Исход неизвестен — отдельная строка для разбора (DECISIONS2 #10): что сверить, по какой ссылке. Без тел.
+  if (op.status === "outcome_unknown")
+    logger.warn(
+      {
+        operationId: op.id,
+        resource: op.plan.resource,
+        kind: op.plan.kind,
+        ...(op.plannedId ? { plannedId: op.plannedId } : op.plan.id ? { objectId: op.plan.id } : {}),
+        base: op.database,
+        traceId: ctx.traceId,
+      },
+      "rest operation outcome unknown",
+    );
 }
 
 /**
@@ -811,6 +1421,13 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
 async function reconcile(conn: Connection, op: Operation): Promise<WriteResult | undefined> {
   const { plan } = op;
   const r = getResource(plan.resource)!;
+  // Вложение: файл по назначенному Ref_Key есть — записан прежней попыткой, повторно не отправляем.
+  if (plan.kind === "attachment") {
+    const found = await conn.client.readAssigned(plan.entitySet, op.plannedId!);
+    return found
+      ? attachmentResult(op, await readBackCheck({ conn }, plan.attachment!, op.plannedId!))
+      : undefined;
+  }
   if (plan.kind === "create") {
     const found = await conn.client.readAssigned(plan.entitySet, op.plannedId!);
     if (!found) return undefined;
@@ -845,8 +1462,11 @@ async function reconcile(conn: Connection, op: Operation): Promise<WriteResult |
       if (plan.action === "restore" && !deleted) return applied({ deleted: false });
       break;
     default: {
-      const fieldsMatch = Object.entries(plan.payload ?? {}).every(
-        ([k, v]) => Array.isArray(v) || (v !== null && typeof v === "object") || sameValue(current[k], v),
+      // Часть построчной правки сверяется по строкам; часть из PATCH объекта — как раньше (только шапка).
+      const fieldsMatch = Object.entries(plan.payload ?? {}).every(([k, v]) =>
+        Array.isArray(v)
+          ? !plan.lines || sameRows(current[k], v)
+          : (v !== null && typeof v === "object") || sameValue(current[k], v),
       );
       const repost = plan.steps.length === 3;
       if (fieldsMatch && (!repost || posted)) return applied(repost ? { posted: true } : {});
@@ -878,6 +1498,22 @@ async function reconcile(conn: Connection, op: Operation): Promise<WriteResult |
   });
 }
 
+/** Часть в 1С совпадает с планом построчной правки: столько же строк, присланные колонки — те же значения. */
+function sameRows(current: unknown, planned: unknown[]): boolean {
+  if (!Array.isArray(current) || current.length !== planned.length) return false;
+  const byNumber = new Map(
+    (current as Array<Record<string, unknown>>).map((row) => [String(row?.LineNumber), row]),
+  );
+  return planned.every((p) => {
+    const want = p as Record<string, unknown>;
+    const got = byNumber.get(String(want.LineNumber));
+    return (
+      !!got &&
+      Object.entries(want).every(([k, v]) => k.endsWith("_Type") || k.includes("@") || sameValue(got[k], v))
+    );
+  });
+}
+
 /** Ответ confirm: 201 (создано, Location) / 200 (изменено, исход неизвестен, частично) / problem+json (отказ). */
 function confirmResponse(op: Operation, replayed: boolean): OpResponse {
   const r = getResource(op.plan.resource)!;
@@ -888,6 +1524,13 @@ function confirmResponse(op: Operation, replayed: boolean): OpResponse {
       body: { ...op.problem, operationId: op.id, operationStatus: op.status, replayed },
     };
   const base = { operationId: op.id, status: op.status, replayed, resource: r.name };
+  // Сценарий без повтора (ЭДВС): журнал инструмента исход не подтвердил — 409, повторной отправки не будет.
+  if (op.status === "outcome_unknown" && op.plan.kind === "tool" && op.problem?.code === "operation_conflict")
+    return {
+      status: 409,
+      headers: { "Content-Type": PROBLEM_TYPE },
+      body: { ...op.problem, operationId: op.id, operationStatus: op.status, replayed },
+    };
   if (op.status === "outcome_unknown")
     return {
       status: 200,
@@ -903,7 +1546,11 @@ function confirmResponse(op: Operation, replayed: boolean): OpResponse {
       },
     };
   const result = op.result ? resultBody(op) : {};
-  const created = op.plan.kind === "create" && op.status === "applied";
+  // Сценарий создаёт документ (и при нужде договор, номенклатуру): 201 и Location документа, как у создания;
+  // вложение — 201 и Location файла (…/{id}/attachments/{fileId}).
+  const created =
+    (op.plan.kind === "create" || op.plan.kind === "tool" || op.plan.kind === "attachment") &&
+    op.status === "applied";
   return {
     status: created ? 201 : 200,
     headers: {

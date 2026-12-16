@@ -205,20 +205,194 @@ describe("реестр ресурсов /v1", () => {
     }
   });
 
-  it("DECISIONS #9: вторая волна видна как planned / published:false", async () => {
+  it("PLAN2 PR 8: в реестре нет planned — вторая волна уровня B читается (200 или 424), только чтение", async () => {
+    expect(RESOURCES.filter((r) => r.wave === 2).map((r) => r.name)).toEqual([]);
+    expect(apiIndex().groups.every((g) => g.planned === 0)).toBe(true);
     for (const name of [
-      "fixed-asset-acceptance",
-      "goods-transfers",
-      "inventory-counts",
-      "intangible-assets",
+      "processing-services-sales",
+      "routine-operations",
+      "activity-kinds",
+      "virtual-warehouse-docs",
       "stock",
-      "securities",
-    ])
-      expect(availability(getResource(name)!, new Set(getResource(name)!.onecNames)), name).toBe("planned");
+      "salary-returns",
+    ]) {
+      const r = getResource(name)!;
+      expect(availability(r, new Set(r.onecNames)), name).toBe("published");
+      expect(availability(r, new Set()), name).toBe("not_published");
+    }
     const docs = await groupIndex("documents");
-    const planned = docs.resources.find((r) => r.name === "goods-transfers")!;
-    expect(planned).toMatchObject({ wave: 2, status: "planned", published: false });
+    expect(docs.resources.find((r) => r.name === "processing-services-sales")).toMatchObject({
+      wave: 1,
+      status: "published",
+      methods: ["GET"],
+      actions: [],
+    });
     expect(apiIndex().groups.find((g) => g.name === "documents")).toMatchObject({ path: "/v1/documents" });
+    // Уровень B: справочники и документы — list/get без действий, у каждого — причина «только чтение»; регистры — list.
+    const levelB = [
+      ...[
+        "activity-kinds",
+        "biological-assets",
+        "construction-objects",
+        "virtual-warehouses",
+        "tax-accounting-kinds",
+        "contact-info-kinds",
+        "origin-sources",
+        "excise-rates",
+        "deferred-income",
+        "cash-movements",
+        "storage-places",
+        "other-payment-kinds",
+        "ipn-deductions",
+      ],
+      ...["processing-services-sales", "nonresident-vat", "routine-operations", "tax-reporting-entries"],
+      "virtual-warehouse-docs",
+      ...[
+        "payroll-opening-balances",
+        "planned-deductions-input",
+        "planned-accruals-input",
+        "salary-returns",
+        "one-time-deductions",
+        "ipn-opv-tax-deductions",
+        "salary-deposits",
+        "writs",
+        "writ-transfers",
+        "ipn-deduction-applications",
+        "ipn-deduction-requests",
+        "ipn-deduction-terminations",
+        "other-payment-statements",
+        "other-payment-returns",
+        "other-payments",
+        "single-payment-calculations",
+        "penalty-calculations",
+        "single-payment-refunds",
+        "pension-refunds",
+        "social-refunds",
+      ],
+    ];
+    expect(levelB).toHaveLength(38);
+    for (const name of levelB) {
+      const r = getResource(name)!;
+      expect(r.methods, name).toEqual(["list", "get"]);
+      expect(r.actions, name).toEqual([]);
+      expect(r.readOnlyNote, name).toMatch(/только чтение/i);
+    }
+    const registers = [
+      "item-accounts",
+      "item-gsvs-details",
+      "stock",
+      "stock-by-organization",
+      "virtual-stock",
+      "vat",
+      "vat-refundable",
+      "employee-settlements",
+      "ipn",
+      "opv",
+      "opvr",
+      "oppv",
+      "so",
+      "vosms",
+      "oosms",
+      "ep",
+      "ep-income",
+    ];
+    for (const name of registers) expect(getResource(name)!.methods, name).toEqual(["list"]);
+    expect(levelB.length + registers.length).toBe(55); // + 16 уровня A = 71 ресурс второй волны (PLAN2 §1.4)
+    // Расчёты 1С — только чтение навсегда (DECISIONS #1): пометка и расчётные части.
+    for (const name of [
+      "single-payment-calculations",
+      "penalty-calculations",
+      "routine-operations",
+      "ipn-opv-tax-deductions",
+    ])
+      expect(getResource(name)!.readOnlyNote, name).toMatch(/^Только чтение: расчёт 1С/);
+    expect(getResource("single-payment-calculations")!.calculatedTables).toEqual([
+      "ИсчисленныйЕП",
+      "Удержания",
+    ]);
+    expect(getResource("penalty-calculations")!.calculatedTables).toEqual(["ИсчислениеПени"]);
+    expect(getResource("nonresident-vat")!.readOnlyNote).toMatch(/DECISIONS2 #13/);
+    expect(getResource("virtual-warehouse-docs")!.useInstead).toBe("/v1/workflows/kitting-edvs");
+    expect(getResource("stock")!.filters.map((f) => f.name)).toEqual(
+      expect.arrayContaining(["item", "warehouse", "recorder", "organization"]),
+    );
+  });
+
+  it("PLAN2 PR 6–7 (DECISIONS2 #7): уровень A — первая волна, чтение и запись, фильтры и табличные части", () => {
+    const docs = [
+      "goods-transfers",
+      "goods-surplus",
+      "inventory-counts",
+      "supplier-returns",
+      "additional-costs",
+      "fixed-asset-acceptance",
+      "fixed-asset-disposal",
+      "intangible-receipts",
+      "intangible-acceptance",
+      "price-settings",
+    ];
+    const catalogs = [
+      "intangible-assets",
+      "countries",
+      "customs-numbers",
+      "packages",
+      "item-gsvs",
+      "securities",
+    ];
+    for (const name of [...docs, ...catalogs]) {
+      const r = getResource(name)!;
+      expect(r.wave, name).toBe(1);
+      expect(availability(r, new Set(r.onecNames)), name).toBe("published");
+      expect(availability(r, new Set()), name).toBe("not_published");
+    }
+    // Запись (PLAN2 PR 7): документы — как первая волна (черновик, PUT/PATCH, пометка, post/unpost/restore),
+    // справочники — без PUT; правила «что API не считает» — у каждого документа.
+    for (const name of docs) {
+      const r = getResource(name)!;
+      expect(r.methods, name).toEqual(["list", "get", "create", "replace", "patch", "delete"]);
+      expect(
+        r.actions.map((a) => a.name),
+        name,
+      ).toEqual(["post", "unpost", "copy", "restore"]);
+      expect(r.writeNotes?.length, name).toBeGreaterThan(0);
+    }
+    for (const name of catalogs) {
+      const r = getResource(name)!;
+      expect(r.methods, name).toEqual(["list", "get", "create", "patch", "delete"]);
+      expect(
+        r.actions.map((a) => a.name),
+        name,
+      ).toContain("restore");
+    }
+    expect(getResource("securities")).toMatchObject({
+      uniqueName: true,
+      tools: ["write.catalog.create_security"],
+    });
+    // Зарплатные и налоговые документы второй волны записи не получили (DECISIONS2 #7, #13).
+    for (const name of [
+      "salary-deposits",
+      "single-payment-calculations",
+      "nonresident-vat",
+      "tax-reporting-entries",
+    ])
+      expect(getResource(name)!.methods, name).toEqual(["list", "get"]);
+    for (const name of docs) expect(getResource(name)!.group, name).toBe("documents");
+    for (const name of catalogs) expect(getResource(name)!.group, name).toBe("catalogs");
+    const filters = (name: string) => getResource(name)!.filters.map((f) => f.name);
+    expect(filters("goods-transfers")).toEqual(
+      expect.arrayContaining(["warehouse", "targetWarehouse", "item"]),
+    );
+    expect(filters("inventory-counts")).toEqual(
+      expect.arrayContaining(["warehouse", "operationKind", "item"]),
+    );
+    expect(filters("fixed-asset-disposal")).toContain("fixedAsset");
+    expect(filters("intangible-acceptance")).toContain("intangibleAsset");
+    expect(filters("price-settings")).toEqual(expect.arrayContaining(["priceType", "item"]));
+    const item = getResource("goods-transfers")!.filters.find((f) => f.name === "item")!;
+    expect(item).toMatchObject({ rows: ["Товары"], onec: ["Номенклатура_Key"], ref: "items" });
+    expect(getResource("fixed-asset-acceptance")!.tables).toEqual(["ОС"]);
+    expect(resolveResource("Document_ПеремещениеТоваров")?.resource.name).toBe("goods-transfers");
+    expect(resolveResource("Catalog_НомераГТД")?.resource.name).toBe("customs-numbers");
   });
 
   it("DECISIONS #11: корректировка долга — чтение и предпросмотр создания, вместо — manual-entries", () => {

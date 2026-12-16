@@ -19,13 +19,13 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/evilbruce666/1c-odata-mcp.git"
+    "url": "git+https://github.com/malikyantizhanov/1c-odata-mcp-kz.git"
   },
-  "homepage": "https://github.com/evilbruce666/1c-odata-mcp#readme",
+  "homepage": "https://github.com/malikyantizhanov/1c-odata-mcp-kz#readme",
   "bugs": {
-    "url": "https://github.com/evilbruce666/1c-odata-mcp/issues"
+    "url": "https://github.com/malikyantizhanov/1c-odata-mcp-kz/issues"
   },
-  "author": "evilbruce666",
+  "author": "malikyantizhanov",
   "scripts": {
     "build": "tsc",
     "prepare": "tsc",
@@ -43,7 +43,8 @@
     "manifest": "npm run build && node dist/scripts/gen-manifest.js",
     "openapi": "npm run build && node dist/scripts/gen-openapi.js",
     "release": "node scripts/release.mjs",
-    "test:live": "npm run build && node --env-file=.env dist/scripts/live-write.js"
+    "test:live": "npm run build && node --env-file=.env dist/scripts/live-write.js",
+    "test:live:rest": "npm run build && node dist/scripts/live-rest.js"
   },
   "keywords": [
     "mcp",

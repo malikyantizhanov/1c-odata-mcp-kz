@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Connection } from "../context.js";
-import { ProblemError } from "../errors.js";
+import { InputError, ProblemError } from "../errors.js";
 import { DOC_FIELDS } from "../config/mapping.js";
+import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { ODataError } from "../odata/errors.js";
+import { documentAmounts } from "../odata/document-totals.js";
 import { EMPTY_GUID, guidValue, sameRef } from "../odata/guid.js";
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { locateRef } from "../odata/locate-ref.js";
@@ -10,12 +12,14 @@ import { ownerFilter, sameOwner } from "../odata/owner.js";
 import { publicationHelp } from "../odata/publication.js";
 import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import { COUNTERPARTY_KINDS, counterpartyRefsByKind, type CounterpartyKind } from "../odata/refilters.js";
-import { entityTag } from "../odata/write-verification.js";
+import { TABLES_FROM } from "../odata/vocab.js";
+import { byLineNumber, entityTag } from "../odata/write-verification.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { collectWarnings, type CallWarning } from "../tools/call-log.js";
 import { codeFilterValues } from "../tools/catalog-read.js";
 import { sameDocNumber } from "../tools/print.js";
-import { onecFieldOf, SERVICE_WRITE, toApi, toOnec } from "./mapping.js";
+import { changedSlotAccount } from "../tools/subconto.js";
+import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mapping.js";
 import { requestOrganization } from "./organization.js";
 import {
   COUNTERPARTY_TYPES,
@@ -36,7 +40,9 @@ import {
   resourceForEntitySet,
   resourcePath,
 } from "./registry/index.js";
-import type { ActionSpec, Method, ResourceDef } from "./registry/types.js";
+import type { ActionSpec, FilterSpec, Method, ResourceDef } from "./registry/types.js";
+import { additionalCostsRule, additionalCostsTouched, rowsMakeTotal } from "./write-rules.js";
+import type { AttachmentPlan } from "./attachments.js";
 
 /**
  * Ядро REST `/v1` (план §9): list / get / create / replace / patch / markDeleted / actions поверх существующего
@@ -94,11 +100,17 @@ export function methodNotAllowed(r: ResourceDef, method: Method | "action"): Pro
       method === "action"
         ? `У ${resourcePath(r)} нет действий.`
         : `${HTTP[method]} не поддерживается для ${resourcePath(r)}${readOnly ? " — ресурс только для чтения" : ""}.`,
-    hint: r.useInstead
-      ? `Используйте ${r.useInstead}.`
-      : r.kind.endsWith("register") || r.kind === "accounting-entries"
-        ? "Регистры и проводки меняются проведением документов."
-        : undefined,
+    hint:
+      [
+        r.readOnlyNote,
+        r.useInstead
+          ? `Используйте ${r.useInstead}.`
+          : r.kind.endsWith("register") || r.kind === "accounting-entries"
+            ? "Регистры и проводки меняются проведением документов."
+            : undefined,
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined,
     allowedValues: allow,
     details: { allow, ...(r.useInstead ? { useEndpoint: r.useInstead } : {}) },
     status: 405,
@@ -161,8 +173,8 @@ async function target(ctx: CoreContext, name: string, method: Method | "action")
   if (method !== "action" && !r.methods.includes(method)) throw methodNotAllowed(r, method);
   if (method === "action" && !r.actions.length) throw methodNotAllowed(r, "action");
   const available = await ctx.conn.available();
-  const entitySet = publishedEntitySet(r, available);
-  if (!entitySet) {
+  const published = publishedEntitySet(r, available);
+  if (!published) {
     const missing = [{ label: r.title, candidates: r.onecNames }];
     throw new ProblemError({
       code: "not_published",
@@ -175,11 +187,13 @@ async function target(ctx: CoreContext, name: string, method: Method | "action")
       status: 424,
     });
   }
-  const em = (await ctx.conn.getMetadata()).entities.get(entitySet);
+  const { entities } = await ctx.conn.getMetadata();
+  const readSet = recordsEntitySet(r, published, available, entities);
+  const em = entities.get(readSet);
   return {
     r,
     path: resourcePath(r),
-    entitySet,
+    entitySet: readSet,
     em,
     props: new Set((em?.properties ?? []).map((p) => p.name)),
     warnings,
@@ -192,6 +206,23 @@ async function target(ctx: CoreContext, name: string, method: Method | "action")
  */
 export const resolveTarget = (ctx: CoreContext, name: string, method: Method | "action"): Promise<Target> =>
   target(ctx, name, method);
+
+/**
+ * Откуда читать записи регистра (PLAN2 PR 8). У регистра, подчинённого регистратору, объект 1С — наборы записей
+ * (Recorder + коллекция RecordSet), а сами записи публикуются набором `<Регистр>_RecordType` (Period, Recorder,
+ * LineNumber, RecordType, измерения, ресурсы) — список читает его. Независимый регистр сведений — сам объект.
+ */
+export function recordsEntitySet(
+  r: ResourceDef,
+  entitySet: string,
+  available: ReadonlySet<string>,
+  entities: ReadonlyMap<string, EntityMeta>,
+): string {
+  const records = `${entitySet}_RecordType`;
+  if (!r.kind.endsWith("register") || !available.has(records)) return entitySet;
+  const props = entities.get(entitySet)?.properties ?? [];
+  return !props.length || props.some((p) => p.name === "RecordSet") ? records : entitySet;
+}
 
 const collectionProps = (em: EntityMeta | undefined): string[] =>
   (em?.properties ?? []).filter((p) => (p.type ?? "").startsWith("Collection(")).map((p) => p.name);
@@ -423,6 +454,19 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
   for (const [name, value] of Object.entries(f)) {
     if (SPECIAL.has(name)) continue;
     const spec = r.filters.find((s) => s.name === name);
+    // Колонка табличной части (PLAN2 PR 6): в шапке её нет — документы по строкам части.
+    if (spec?.rows && !(props.size && firstPresent(spec.onec, props))) {
+      const refs = await refsByRows(ctx, t, spec, value);
+      if (refs.size <= ROW_FILTER_KEYS)
+        parts.push(
+          refs.size
+            ? or(...[...refs].map((ref) => cmp("Ref_Key", "eq", odataGuid(ref))))
+            : cmp("Ref_Key", "eq", odataGuid(EMPTY_GUID)),
+        );
+      else client.push((row) => refs.has(guidValue(row["Ref_Key"]) ?? ""));
+      applied[name] = value;
+      continue;
+    }
     const field = spec && firstPresent(spec.onec, props);
     if (!spec || !field) continue;
     applied[name] = value;
@@ -465,6 +509,85 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     applied.ids = q.ids;
   }
   return { filter: and(...parts), client, select, applied };
+}
+
+/** Сколько документов фильтра по строкам уходит в 1С отбором по Ref_Key; больше — отбор на коннекторе. */
+const ROW_FILTER_KEYS = 20;
+/** Потолок строк табличной части для фильтра по строкам: больше — 422, а не неполный список. */
+export const ROW_FILTER_SCAN_ROWS = 5_000;
+
+/**
+ * Часть и колонка фильтра по строкам (PLAN2 PR 6) по $metadata: первая часть из `rows`, у строки которой есть колонка
+ * из `onec`. Метаданных объекта нет — первые кандидаты. Нет такой части или колонки — undefined (фильтр неприменим).
+ */
+export function rowFilterTarget(
+  entities: ReadonlyMap<string, EntityMeta>,
+  entitySet: string,
+  em: EntityMeta | undefined,
+  spec: FilterSpec,
+): { table: string; rowSet: string; column: string } | undefined {
+  const tables = spec.rows ?? [];
+  if (!em?.properties.length) {
+    const [table] = tables;
+    const column = spec.onec?.[0];
+    return table && column ? { table, rowSet: `${entitySet}_${table}`, column } : undefined;
+  }
+  for (const table of tables) {
+    const type = em.properties.find((p) => p.name === table)?.type ?? "";
+    if (!type.startsWith("Collection(")) continue;
+    const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${entitySet}_${table}`;
+    const column = firstPresent(
+      spec.onec,
+      new Set((entities.get(rowSet)?.properties ?? []).map((p) => p.name)),
+    );
+    if (column) return { table, rowSet, column };
+  }
+  return undefined;
+}
+
+/** Ref_Key документов, в строках части которых есть значение фильтра (набор строк `<Объект>_<Часть>`). */
+async function refsByRows(
+  ctx: CoreContext,
+  t: Target,
+  spec: FilterSpec,
+  value: string,
+): Promise<Set<string>> {
+  const { entities } = await ctx.conn.getMetadata();
+  const target = rowFilterTarget(entities, t.entitySet, t.em, spec);
+  if (!target)
+    throw new ProblemError({
+      code: "unknown_filter",
+      what:
+        `Фильтр «${spec.name}» неприменим к ${t.path}: в объекте 1С нет ${(spec.onec ?? []).join(" / ")} ни в шапке, ` +
+        `ни в табличной части ${(spec.rows ?? []).join(" / ")}.`,
+      hint: `Фильтры и табличные части — GET /v1/schema/${t.r.name}.`,
+      param: spec.name,
+      details: { useEndpoint: `/v1/schema/${t.r.name}` },
+      status: 422,
+    });
+  const { rows } = await fetchAll(
+    ctx.conn.client,
+    target.rowSet,
+    {
+      filter: cmp(target.column, "eq", literal(target.column, value, entities.get(target.rowSet))),
+      select: ["Ref_Key"],
+    },
+    1000,
+    ROW_FILTER_SCAN_ROWS + 1,
+  );
+  if (rows.length > ROW_FILTER_SCAN_ROWS)
+    throw new ProblemError({
+      code: "invalid_value",
+      what:
+        `Фильтр «${spec.name}»: значение есть больше чем в ${ROW_FILTER_SCAN_ROWS} строках «${target.table}» — ` +
+        "отбор не выполнен, чтобы не отдать неполный список.",
+      hint:
+        "Отберите документы другими фильтрами (from, to, warehouse…) и смотрите строки — GET …/{id}/lines/" +
+        target.table,
+      param: spec.name,
+      status: 422,
+    });
+  return new Set(rows.map((row) => guidValue(row["Ref_Key"])).filter((ref): ref is string => !!ref));
 }
 
 async function counterpartyByBin(ctx: CoreContext, bin: string): Promise<string> {
@@ -1012,8 +1135,27 @@ export interface WriteStep {
 }
 
 /** Подготовленная запись — содержимое предпросмотра (этап 4 фиксирует его в журнале операций). */
+/**
+ * Операция через проверенный MCP-инструмент (сценарий /v1/workflows/*, PLAN2 PR 3): что вызвать при confirm. Аргументы и
+ * operationId предпросмотра инструмента — только в зашифрованной части журнала, в ответах их нет.
+ */
+export interface ToolCallPlan {
+  /** Пишущий MCP-инструмент (`write.sales.quick_invoice`). */
+  name: string;
+  /** Аргументы предпросмотра как есть (без confirm, operationId, database). */
+  args: Record<string, unknown>;
+  /** operationId предпросмотра инструмента: confirm идёт с ним, повтор досверяется по нему. */
+  operationId: string;
+  /** Шаги групповой записи инструмента по порядку: имя шага и назначенный в предпросмотре Ref_Key. */
+  steps: Array<{ name?: string | undefined; plannedId?: string | undefined }>;
+}
+
 export interface WritePlan {
-  kind: "create" | "replace" | "patch" | "delete" | "action";
+  /**
+   * tool — сценарий через MCP-инструмент: исполнение и досверка — у инструмента и его журнала (src/core/workflows.ts);
+   * attachment — файл к объекту (PLAN2 PR 9, src/core/attachments.ts): создание элемента справочника файлов.
+   */
+  kind: "create" | "replace" | "patch" | "delete" | "action" | "tool" | "attachment";
   resource: string;
   path: string;
   entitySet: string;
@@ -1033,6 +1175,20 @@ export interface WritePlan {
   previewOnly?: boolean;
   /** Уже в нужном состоянии (повторная пометка, проведение проведённого): выполнять нечего. */
   alreadyApplied?: boolean;
+  /**
+   * Построчная правка (PLAN2 PR 2): часть, операция, номер строки и построчные изменения для карточки. Сам план —
+   * обычный patch с этой частью целиком, исполнение и досверка — общие.
+   */
+  lines?: {
+    table: string;
+    op: LinesOp;
+    lineNumber?: number;
+    changes: Array<Record<string, unknown>>;
+  };
+  /** Вид tool: вызов MCP-инструмента при confirm. */
+  tool?: ToolCallPlan;
+  /** Вид attachment: файл (без байтов — они в журнале операций отдельно), владелец — объект plan.id ресурса. */
+  attachment?: AttachmentPlan;
   warnings: CallWarning[];
   notes: string[];
 }
@@ -1046,15 +1202,22 @@ export interface WriteResult {
   steps: Array<{ op: WriteOp; status: "done" | "failed" | "skipped"; error?: string }>;
   instruction?: string;
   data?: Record<string, unknown>;
+  /** Путь результата, если это не `{ресурс}/{id}` (вложение — …/{id}/attachments/{fileId}). */
+  location?: string;
 }
 
 const writableDb = (ctx: CoreContext) => !ctx.conn.behavior.readOnly && ctx.conn.cfg.writable === true;
 const objectPath = (t: Target, id: string) => `${t.path}/${id}`;
 const tagOf = (v: string | undefined) => v?.replace(/^W\//, "").replace(/^"|"$/g, "");
 
-/** Текущее состояние объекта для проверок записи. */
-async function currentState(ctx: CoreContext, t: Target, id: string): Promise<ODataEntity> {
-  const fields = ["Ref_Key", "DataVersion", "Posted", "DeletionMark", "IsFolder"].filter(
+/** Текущее состояние объекта для проверок записи (extra — ещё реквизиты, если они есть у объекта этой базы). */
+export async function currentState(
+  ctx: CoreContext,
+  t: Target,
+  id: string,
+  extra: readonly string[] = [],
+): Promise<ODataEntity> {
+  const fields = ["Ref_Key", "DataVersion", "Posted", "DeletionMark", "IsFolder", ...extra].filter(
     (f) => !t.props.size || t.props.has(f),
   );
   return readEntity(ctx, t, id, t.props.size ? fields : undefined);
@@ -1078,32 +1241,64 @@ function checkVersion(current: ODataEntity, ifMatch: string | undefined): void {
 export function postedConflict(
   t: { path: string },
   id: string,
-  method: "PATCH" | "PUT" | "DELETE",
+  method: "PATCH" | "PUT" | "DELETE" | "POST",
+  /** Подпуть правки строк («/lines/Услуги/2»): любой метод — правка документа, repost разрешён. */
+  sub?: string,
 ): ProblemError {
   const obj = `${t.path}/${id}`;
+  const markOnly = method === "DELETE" && !sub;
   return new ProblemError({
     code: "document_posted",
     what: "Документ проведён. Правка возможна после отмены проведения.",
-    hint:
-      method === "DELETE"
-        ? "Сначала POST …/actions/unpost (отдельное согласие), затем DELETE."
-        : "Шаги: unpost → изменение → post (каждый — своё согласие) или одна операция с ?postedPolicy=repost.",
+    hint: markOnly
+      ? "Сначала POST …/actions/unpost (отдельное согласие), затем DELETE."
+      : "Шаги: unpost → изменение → post (каждый — своё согласие) или одна операция с ?postedPolicy=repost.",
     param: "id",
     details: {
       restSteps: [
         { method: "POST", path: `${obj}/actions/unpost` },
-        { method, path: obj },
-        ...(method === "DELETE" ? [] : [{ method: "POST", path: `${obj}/actions/post` }]),
+        { method, path: `${obj}${sub ?? ""}` },
+        ...(markOnly ? [] : [{ method: "POST", path: `${obj}/actions/post` }]),
       ],
-      ...(method === "DELETE" ? {} : { alternative: { query: "postedPolicy=repost" } }),
+      ...(markOnly ? {} : { alternative: { query: "postedPolicy=repost" } }),
     },
     status: 409,
   });
 }
 
-/** Колонки-суммы расчётных частей зарплаты: их заполняет только 1С («Рассчитать», план §11 п.1). */
+function postedPolicyOf(raw: string | undefined): PostedPolicy {
+  const policy = (raw ?? "reject").trim().toLowerCase();
+  if (policy !== "reject" && policy !== "repost")
+    throw new ProblemError({
+      code: "invalid_value",
+      what: `postedPolicy «${raw}» неизвестна.`,
+      param: "postedPolicy",
+      allowedValues: ["reject", "repost"],
+      status: 422,
+    });
+  return policy;
+}
+
+/** Шаги правки: одна правка или (проведённый документ, postedPolicy=repost) отменить проведение → правка → провести. */
+function editSteps(obj: string, change: WriteStep, repost: boolean): WriteStep[] {
+  return repost
+    ? [
+        { op: "unpost", method: "POST", path: `${obj}/actions/unpost`, title: "Отменить проведение" },
+        change,
+        { op: "post", method: "POST", path: `${obj}/actions/post`, title: "Провести снова" },
+      ]
+    : [change];
+}
+
+const REPOST_NOTE =
+  "Документ проведён: одна операция из трёх шагов (отменить проведение → изменить → провести). Документ временно будет непроведён.";
+
+/**
+ * Колонки-суммы расчётных частей зарплаты: их заполняет только 1С («Рассчитать», план §11 п.1). С учётом регистра:
+ * без него «СО» ловил «Сотрудник_Key», и строку расчётной части нельзя было поправить даже без сумм.
+ */
 const CALCULATED_COLUMN =
-  /^(Результат|Сумма|Налог|ИПН|ОПВ|ОППВ|ОПВР|СО|СН|ВОСМС|ООСМС|ЕП|Вычет|База|Начислено|Удержано|КВыплате)/i;
+  /^(Результат|Сумма|Налог|ИПН|ОПВ|ОППВ|ОПВР|СО|СН|ВОСМС|ООСМС|ЕП|Вычет|База|Начислено|Удержано|КВыплате)/;
 
 function checkCalculated(t: Target, tables: Record<string, Array<Record<string, unknown>>>): void {
   for (const table of t.r.calculatedTables ?? []) {
@@ -1231,8 +1426,17 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     }
     const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false });
     checkCalculated(t, mapped.tables);
+    const rules = additionalCostsRule({
+      r: t.r,
+      props: t.props,
+      create: true,
+      header: mapped.fields,
+      rows: (mapped.tables.Товары as Row[] | undefined) ?? [],
+    });
+    const similar = t.r.uniqueName ? await checkUniqueName(ctx, t, mapped.fields) : [];
     const lines = numberLines(mapped.tables);
     const notes = [
+      ...rules,
       ...(orgNote ? [orgNote] : []),
       ...(t.r.kind === "document"
         ? ["Документ создаётся непроведённым; проведение — отдельное действие post."]
@@ -1252,11 +1456,58 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
       steps: [{ op: "create" as const, method: "POST", path: t.path, title: `Создать: ${t.r.title}` }],
       writable: writableDb(ctx),
       ...(t.r.createPreviewOnly ? { previewOnly: true } : {}),
-      warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
+      warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines, ...similar],
       notes,
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+/**
+ * Дубль по наименованию и коду при создании (ресурс с `uniqueName`, PLAN2 PR 7) — та же проверка, что у профильного
+ * MCP-инструмента (write.catalog.create_security): найден — 422 invalid_input с Ref_Key существующего, похожие —
+ * предупреждение similar_names.
+ */
+async function checkUniqueName(ctx: CoreContext, t: Target, fields: Row): Promise<CallWarning[]> {
+  const name = typeof fields.Description === "string" ? fields.Description.trim() : "";
+  if (!name)
+    throw new ProblemError({
+      code: "missing_fields",
+      what: `${t.r.title}: нужно наименование (name) — по нему проверяется дубль.`,
+      param: "name",
+      allowedValues: ["Description"],
+      details: { missing: ["Description"] },
+      status: 422,
+    });
+  const code = typeof fields.Code === "string" && fields.Code.trim() ? fields.Code.trim() : undefined;
+  try {
+    const similar = await checkNewCatalogName(ctx.conn, t.entitySet, [name], {
+      fullName: t.props.has("НаименованиеПолное"),
+      code,
+      select: ["Code", "DeletionMark"],
+    });
+    return similar.length
+      ? [
+          {
+            code: "similar_names",
+            param: "name",
+            detail: `Похожие элементы: ${similar
+              .slice(0, 10)
+              .map((r) => String(r.Description))
+              .join(", ")} — проверьте, что нужен новый.`,
+          },
+        ]
+      : [];
+  } catch (e) {
+    if (!(e instanceof InputError)) throw e;
+    throw new ProblemError({
+      code: "invalid_input",
+      what: e.message,
+      hint: `Используйте существующий элемент (GET ${t.path}/{id}) или другое наименование.`,
+      param: "name",
+      status: 422,
+    });
+  }
 }
 
 export type PostedPolicy = "reject" | "repost";
@@ -1277,15 +1528,7 @@ export async function prepareUpdate(
     const t = await target(ctx, name, opts.mode);
     const input = { ...plainBody(body) };
     const offset = advanceOffset(t.r, input);
-    const policy = (opts.postedPolicy ?? "reject").trim().toLowerCase();
-    if (policy !== "reject" && policy !== "repost")
-      throw new ProblemError({
-        code: "invalid_value",
-        what: `postedPolicy «${opts.postedPolicy}» неизвестна.`,
-        param: "postedPolicy",
-        allowedValues: ["reject", "repost"],
-        status: 422,
-      });
+    const policy = postedPolicyOf(opts.postedPolicy);
     if (opts.mode === "replace" && !opts.ifMatch)
       throw new ProblemError({
         code: "precondition_required",
@@ -1332,6 +1575,20 @@ export async function prepareUpdate(
         status: 422,
       });
     checkCalculated(t, mapped.tables);
+    // Доп. расходы (PLAN2 PR 7): сумма шапки и распределение строк — после правки, с текущим документом.
+    let rules: string[] = [];
+    const given = { ...mapped.fields, ...mapped.tables };
+    if (additionalCostsTouched(t.r, given)) {
+      const whole = await readEntity(ctx, t, guid);
+      const rows = mapped.tables.Товары ?? whole.Товары;
+      rules = additionalCostsRule({
+        r: t.r,
+        props: t.props,
+        create: false,
+        header: { ...whole, ...mapped.fields },
+        rows: Array.isArray(rows) ? (rows as Row[]) : undefined,
+      });
+    }
     const lines = numberLines(mapped.tables);
     const obj = objectPath(t, guid);
     const change: WriteStep = { op: "patch", method: "PATCH", path: obj, title: "Изменить поля" };
@@ -1343,32 +1600,473 @@ export async function prepareUpdate(
       entitySet: t.entitySet,
       id: guid,
       payload: payloadOf(mapped),
-      steps: repost
-        ? [
-            {
-              op: "unpost" as const,
-              method: "POST",
-              path: `${obj}/actions/unpost`,
-              title: "Отменить проведение",
-            },
-            change,
-            { op: "post" as const, method: "POST", path: `${obj}/actions/post`, title: "Провести снова" },
-          ]
-        : [change],
+      steps: editSteps(obj, change, repost),
       ...(entityTag(current) ? { basisVersion: entityTag(current)! } : {}),
       ...(opts.ifMatch ? { ifMatch: opts.ifMatch } : {}),
       posted,
       writable: writableDb(ctx),
       warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
-      notes: repost
-        ? [
-            "Документ проведён: одна операция из трёх шагов (отменить проведение → изменить → провести). Документ временно будет непроведён.",
-          ]
-        : [],
+      notes: [...rules, ...(repost ? [REPOST_NOTE] : [])],
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
 }
+
+// ─── Построчная правка табличных частей (PLAN2 PR 2) ─────────────────────────────────────────────────────────────
+
+/** add — POST …/lines/{table}; update — PATCH …/{n}; delete — DELETE …/{n}; replace — PUT …/lines/{table}. */
+export type LinesOp = "add" | "update" | "delete" | "replace";
+
+export interface LinesSpec {
+  table: string;
+  op: LinesOp;
+  /** Номер строки из пути (1…n) — у update и delete. */
+  lineNumber?: string | undefined;
+}
+
+type Row = Record<string, unknown>;
+
+/** Равенство значений для карточки и досверки: пустые — равны, числа — по значению, ссылки — без регистра и скобок. */
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if ((a === undefined || a === null || a === "") && (b === undefined || b === null || b === "")) return true;
+  const ga = guidValue(a);
+  const gb = guidValue(b);
+  if (ga && gb) return ga === gb;
+  const na = Number(a);
+  const nb = Number(b);
+  if (typeof a !== "boolean" && typeof b !== "boolean" && a !== "" && b !== "" && !isNaN(na) && !isNaN(nb))
+    return na === nb;
+  return String(a) === String(b);
+}
+
+/** Колонки, от которых зависят суммы строки: их правка без присланных сумм — 422 (DECISIONS2 #4, как keepRowColumns). */
+const AMOUNT_INPUT = /^(Цена|Количество|СтавкаНДС|Скидк|Наценк|Коэффициент|Номенклатура|Сумма)/;
+/** Суммы строки, которые присылает клиент: коннектор их не считает. СуммаСНДС — если такая колонка у части есть. */
+const ROW_AMOUNTS = ["Сумма", "СуммаНДС", "СуммаСНДС"];
+/** Части, из строк которых складывается СуммаДокумента (как odata/document-totals.ts). */
+const DETAIL_TABLES = ["Товары", "Услуги", "ОсновныеСредства", "НематериальныеАктивы"];
+/** Служебные колонки строки из ответа 1С: в запись не идут (номер проставляется заново, Ref_Key — ссылка документа). */
+const serviceColumn = (k: string) => k === "LineNumber" || k === "Ref_Key" || k.includes("@");
+const LINE_NUMBER_KEYS = new Set(["LineNumber", "lineNumber", "line_number"]);
+
+const cleanRow = (row: Row): Row =>
+  Object.fromEntries(Object.entries(row).filter(([k]) => !serviceColumn(k)));
+const baseColumn = (k: string) => k.replace(/_(Key|Type)$/, "");
+
+/** Имя табличной части из пути: имя 1С; английское (services, goods) и регистр — с предупреждением. */
+function tableOf(t: Target, given: string): { table: string; warnings: CallWarning[] } {
+  const collections = collectionProps(t.em);
+  if (!t.props.size || collections.includes(given)) return { table: given, warnings: [] };
+  const fixed =
+    (TABLES_FROM[given] && collections.includes(TABLES_FROM[given]) ? TABLES_FROM[given] : undefined) ??
+    collections.find((c) => c.toLowerCase() === given.toLowerCase());
+  if (fixed)
+    return {
+      table: fixed,
+      warnings: [
+        {
+          code: "autocorrected",
+          param: "table",
+          from: given,
+          to: fixed,
+          detail: `Табличная часть «${given}» принята как «${fixed}».`,
+        },
+      ],
+    };
+  throw new ProblemError({
+    code: "resource_unknown",
+    what: `У ${t.entitySet} нет табличной части «${given}».`,
+    hint: `Части объекта — GET ${t.path}/{id}/lines.`,
+    param: "table",
+    allowedValues: collections,
+    status: 404,
+  });
+}
+
+/** Колонки строки части по $metadata (тип строки Collection(StandardODATA.X_RowType)); нет метаданных — пусто. */
+async function rowColumns(ctx: CoreContext, t: Target, table: string): Promise<Set<string>> {
+  const type = t.em?.properties.find((p) => p.name === table)?.type ?? "";
+  const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${t.entitySet}_${table}`;
+  const rm = (await ctx.conn.getMetadata()).entities.get(rowSet);
+  return new Set((rm?.properties ?? []).map((p) => p.name));
+}
+
+/** Номер строки из пути: целое ≥ 1, иначе 422. */
+function lineNumberOf(raw: string | undefined): number {
+  const n = Number(raw);
+  if (!raw || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(n))
+    throw new ProblemError({
+      code: "invalid_value",
+      what: `Номер строки — целое от 1, получено «${raw ?? ""}».`,
+      param: "lineNumber",
+      status: 422,
+    });
+  return n;
+}
+
+/** Номер строки в теле: допускается только совпадающий с позицией (номер задаёт путь, не тело). */
+function dropLineNumber(row: Row, expected: number | undefined, table: string): Row {
+  const out: Row = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (!LINE_NUMBER_KEYS.has(k)) {
+      out[k] = v;
+      continue;
+    }
+    if (expected === undefined || String(v) !== String(expected))
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `${table}: номер строки задаёт путь${expected === undefined ? "" : ` (строка ${expected})`}, а в теле — «${String(v)}».`,
+        hint: "Уберите LineNumber из тела: добавление — POST …/lines/{table}, правка — PATCH …/lines/{table}/{n}.",
+        param: k,
+        status: 422,
+      });
+  }
+  return out;
+}
+
+/** Правка строки (merge-patch): присланные колонки поверх прежних; субконто сменённого счёта и тип заменённого составного поля не переносятся. */
+function mergeRow(prev: Row, patch: Row): Row {
+  const kept = Object.entries(prev).filter(
+    ([k]) =>
+      !serviceColumn(k) &&
+      !Object.hasOwn(patch, k) &&
+      !(k.endsWith("_Type") && Object.hasOwn(patch, k.slice(0, -5))) &&
+      !changedSlotAccount(k, prev as ODataEntity, patch as ODataEntity),
+  );
+  return { ...Object.fromEntries(kept), ...patch };
+}
+
+const shown = (v: unknown): string => (v === undefined || v === null || v === "" ? "—" : String(v));
+
+/** Изменённые ячейки строки: [{table, line, field, from, to, text}]. Типы составных полей — вместе со значением. */
+function cellChanges(table: string, line: number, from: Row | undefined, to: Row): Row[] {
+  const fields = [...new Set([...Object.keys(from ?? {}), ...Object.keys(to)])].filter(
+    (k) => !serviceColumn(k) && !k.endsWith("_Type"),
+  );
+  return fields
+    .filter((k) => !sameValue(from?.[k], to[k]))
+    .map((k) => ({
+      table,
+      line,
+      field: k,
+      from: from?.[k] ?? null,
+      to: to[k] ?? null,
+      text: `${table}, строка ${line}: ${k} ${shown(from?.[k])} → ${shown(to[k])}`,
+    }));
+}
+
+/**
+ * Суммы строки (DECISIONS2 #4): меняются цена, количество, ставка, скидка, номенклатура или сама сумма — клиент
+ * присылает Сумма и СуммаНДС (и СуммаСНДС, если она у части есть) в той же строке, иначе 422 missing_fields.
+ * Коннектор суммы и НДС не считает и прежние не переносит.
+ */
+function requireAmounts(
+  table: string,
+  line: number,
+  row: Row,
+  prev: Row | undefined,
+  columns: string[],
+): void {
+  if (!columns.length) return;
+  const changed = Object.keys(row).filter(
+    (k) =>
+      !k.endsWith("_Type") &&
+      AMOUNT_INPUT.test(baseColumn(k)) &&
+      (prev ? !sameValue(prev[k], row[k]) : !sameValue(row[k], undefined)),
+  );
+  if (!changed.length) return;
+  const missing = columns.filter((c) => !Object.hasOwn(row, c));
+  if (missing.length)
+    throw new ProblemError({
+      code: "missing_fields",
+      what: `${table}, строка ${line}: ${prev ? "меняются" : "заданы"} ${changed.map(baseColumn).join(", ")} — нужны и суммы строки: ${missing.join(", ")}. Коннектор суммы и НДС строки не считает.`,
+      hint: "Передайте в той же строке Сумма и СуммаНДС, рассчитанные как в форме 1С (по ставке НДС строки), и повторите предпросмотр.",
+      param: `lines.${table}`,
+      allowedValues: missing,
+      details: { missing },
+      status: 422,
+    });
+}
+
+/**
+ * СуммаДокумента после правки строк — сумма присланных сумм строк (+ НДС, если он не включён в сумму), как
+ * odata/document-totals.ts. Ставку и НДС коннектор не считает; режим неизвестен или сумма строки не число — не трогаем.
+ */
+function documentTotalAfter(current: Row, table: string, rows: Row[]): number | undefined {
+  if (!DETAIL_TABLES.includes(table) || !Object.hasOwn(current, "СуммаДокумента")) return undefined;
+  if (typeof current.СуммаВключаетНДС !== "boolean") return undefined;
+  const command: Row = { СуммаВключаетНДС: current.СуммаВключаетНДС };
+  for (const name of DETAIL_TABLES) {
+    const value = name === table ? rows : current[name];
+    if (Array.isArray(value)) command[name] = value;
+  }
+  // У пустых частей итог — 0 (documentAmounts без строк итога не даёт).
+  if (DETAIL_TABLES.every((n) => !Array.isArray(command[n]) || !(command[n] as unknown[]).length)) return 0;
+  return documentAmounts(command as ODataEntity).totals?.total;
+}
+
+/**
+ * Построчная правка табличной части (PLAN2 PR 2): POST …/lines/{table} — строка в конец, PATCH …/{n} — merge-patch
+ * строки, DELETE …/{n} — удалить (остальные перенумеровываются), PUT …/lines/{table} — заменить часть ({rows: […]}).
+ * Под капотом — чтение части целиком, изменение и обычный план patch с этой частью (номера 1…n): confirm, журнал,
+ * досверка, 409/412/repost — общие. Суммы строк присылает клиент (DECISIONS2 #4).
+ */
+export async function prepareLines(
+  ctx: CoreContext,
+  name: string,
+  id: string,
+  spec: LinesSpec,
+  body: unknown,
+  opts: { ifMatch?: string | undefined; postedPolicy?: string | undefined } = {},
+): Promise<WritePlan> {
+  const { value, warnings } = await collectWarnings(async () => {
+    const t = await target(ctx, name, "patch");
+    const policy = postedPolicyOf(opts.postedPolicy);
+    const { table, warnings: tableWarnings } = tableOf(t, spec.table);
+    const position = spec.op === "update" || spec.op === "delete" ? lineNumberOf(spec.lineNumber) : undefined;
+    const input: Row = spec.op === "delete" ? {} : { ...plainBody(body) };
+    const offset = advanceOffset(t.r, input);
+    let given: Row[] = [];
+    if (spec.op === "replace") {
+      const extra = Object.keys(input).filter((k) => k !== "rows");
+      if (extra.length || !Array.isArray(input.rows) || !input.rows.every(isPlainRow))
+        throw new ProblemError({
+          code: "invalid_value",
+          what: `PUT …/lines/${table}: тело — {"rows": [строки]} (часть заменяется целиком)${extra.length ? `; лишние поля: ${extra.join(", ")}` : ""}.`,
+          hint: 'Пустая часть — {"rows": []}. Одна строка — PATCH …/lines/{table}/{n} или POST …/lines/{table}.',
+          param: "rows",
+          status: 422,
+        });
+      given = input.rows;
+    } else if (spec.op !== "delete") given = [input];
+
+    // Документ целиком: часть, шапка (итог, режим НДС), состояние и версия — из одного чтения.
+    const current = await readEntity(ctx, t, id);
+    const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
+    checkVersion(current, opts.ifMatch);
+    if (current.DeletionMark === true)
+      throw new ProblemError({
+        code: "deletion_marked",
+        what: "Объект помечен на удаление — его строки не меняются.",
+        hint: "Снимите пометку (POST …/actions/restore) или создайте новый документ.",
+        param: "id",
+        status: 409,
+      });
+    const posted = current.Posted === true;
+    const sub = `/lines/${table}${position ? `/${position}` : ""}`;
+    const method = { add: "POST", update: "PATCH", delete: "DELETE", replace: "PUT" }[spec.op] as
+      "POST" | "PATCH" | "DELETE" | "PUT";
+    if (posted && policy !== "repost") throw postedConflict(t, guid, method, sub);
+    const old = byLineNumber(
+      (Array.isArray(current[table]) ? (current[table] as unknown[]) : []).filter(isPlainRow),
+    );
+    const index =
+      position === undefined ? -1 : old.findIndex((r) => String(r.LineNumber) === String(position));
+    if (position !== undefined && index < 0)
+      throw new ProblemError({
+        code: "object_not_found",
+        what: `В части «${table}» нет строки ${position}: строк ${old.length}.`,
+        hint: `Строки — GET ${t.path}/${guid}/lines/${table}; добавить — POST …/lines/${table}.`,
+        param: "lineNumber",
+        status: 404,
+      });
+
+    // Колонки строки — входным маппингом (английские синонимы, ссылки по названию, _Type), затем проверка по $metadata.
+    const columns = await rowColumns(ctx, t, table);
+    const rows = given.map((row) =>
+      Object.fromEntries(
+        Object.entries(
+          spec.op === "replace" ? row : dropLineNumber(row, position ?? old.length + 1, table),
+        ).filter(([k]) => k !== "Ref_Key" && !k.includes("@")),
+      ),
+    );
+    const mapped = rows.length
+      ? await toOnec(ctx.conn, t.r, t.entitySet, { tables: { [table]: rows } }, { editing: false })
+      : { tables: {} as Record<string, Row[]>, warnings: [] };
+    const patchRows = (mapped.tables[table] ?? []) as Row[];
+    if (columns.size) {
+      const allowed = [...columns].filter((c) => !c.endsWith("_Type") && !serviceColumn(c));
+      for (const row of patchRows)
+        for (const k of Object.keys(row))
+          if (!columns.has(k) && k !== "LineNumber") throw unknownField(k, allowed, t.r, "columns");
+    }
+    checkCalculated(t, { [table]: patchRows });
+    const calculated = (t.r.calculatedTables ?? []).includes(table);
+    // Какие суммы нужны — по колонкам части ($metadata); без метаданных — по прежним строкам, пустая часть — Сумма и СуммаНДС.
+    const amountColumns = calculated
+      ? []
+      : ROW_AMOUNTS.filter((c) =>
+          columns.size
+            ? columns.has(c)
+            : old.length
+              ? old.some((r) => Object.hasOwn(r, c))
+              : c !== "СуммаСНДС",
+        );
+
+    let next = old.map(cleanRow);
+    const changes: Row[] = [];
+    const notes: string[] = [];
+    let title = "";
+    switch (spec.op) {
+      case "add": {
+        const row = patchRows[0]!;
+        requireAmounts(table, old.length + 1, row, undefined, amountColumns);
+        next.push(row);
+        changes.push({
+          table,
+          line: next.length,
+          added: true,
+          row,
+          text: `${table}: добавлена строка ${next.length}`,
+        });
+        title = `Добавить строку ${next.length} в «${table}»`;
+        break;
+      }
+      case "update": {
+        const prev = old[index]!;
+        const patch = patchRows[0]!;
+        if (!Object.keys(patch).length)
+          throw new ProblemError({
+            code: "invalid_value",
+            what: "Нет колонок для изменения.",
+            param: "body",
+            status: 422,
+          });
+        requireAmounts(table, position!, patch, prev, amountColumns);
+        const merged = mergeRow(prev, patch);
+        next[index] = merged;
+        changes.push(...cellChanges(table, position!, cleanRow(prev), merged));
+        const nom = Object.keys(patch).find((k) => baseColumn(k) === "Номенклатура");
+        if (nom && !sameValue(prev[nom], patch[nom]))
+          notes.push(
+            `Номенклатура строки ${position} изменена: прочие колонки (счета, единица, субконто) перенесены из прежней строки — проверьте.`,
+          );
+        title = `Изменить строку ${position} в «${table}»`;
+        break;
+      }
+      case "delete": {
+        const removed = cleanRow(old[index]!);
+        next.splice(index, 1);
+        const shifted = old.length - index - 1;
+        changes.push({
+          table,
+          line: position,
+          deleted: true,
+          row: removed,
+          text:
+            `${table}: удалена строка ${position}` +
+            (shifted ? `; строки ${position! + 1}…${old.length} станут ${position}…${old.length - 1}` : ""),
+        });
+        title = `Удалить строку ${position} из «${table}»`;
+        break;
+      }
+      case "replace": {
+        for (const [i, row] of patchRows.entries())
+          requireAmounts(
+            table,
+            i + 1,
+            cleanRow(row),
+            i < old.length ? cleanRow(old[i]!) : undefined,
+            amountColumns,
+          );
+        next = patchRows;
+        changes.push({
+          table,
+          rows: { from: old.length, to: next.length },
+          text: `${table}: часть заменяется целиком — строк ${old.length} → ${next.length}`,
+        });
+        for (const [i, row] of patchRows.entries()) {
+          const cells = cleanRow(row);
+          if (i < old.length) changes.push(...cellChanges(table, i + 1, cleanRow(old[i]!), cells));
+          else
+            changes.push({
+              table,
+              line: i + 1,
+              added: true,
+              row: cells,
+              text: `${table}: строка ${i + 1} новая`,
+            });
+        }
+        for (let i = patchRows.length; i < old.length; i++)
+          changes.push({
+            table,
+            line: i + 1,
+            deleted: true,
+            row: cleanRow(old[i]!),
+            text: `${table}: строки ${i + 1} больше не будет`,
+          });
+        title = `Заменить часть «${table}» целиком`;
+        break;
+      }
+    }
+    const tables = { [table]: next };
+    // Доп. расходы (PLAN2 PR 7): распределение строк после правки должно сходиться с шапкой документа.
+    if (table === "Товары")
+      notes.push(
+        ...additionalCostsRule({ r: t.r, props: t.props, create: false, header: current, rows: next }),
+      );
+    const renumbered = numberLines(tables);
+    const payload: Row = {};
+    // У доп. расходов Сумма строки — база распределения (стоимость товара), а не расход: итог из строк не собирается.
+    const totals = rowsMakeTotal(t.r);
+    const total = totals ? documentTotalAfter(current, table, tables[table]!) : undefined;
+    if (total !== undefined && !sameValue(current.СуммаДокумента, total)) {
+      payload.СуммаДокумента = total;
+      changes.push({
+        field: "СуммаДокумента",
+        from: current.СуммаДокумента ?? null,
+        to: total,
+        text: `СуммаДокумента ${shown(current.СуммаДокумента)} → ${total}`,
+      });
+      notes.push(
+        `СуммаДокумента = ${total}: сумма сумм строк, присланных клиентом${current.СуммаВключаетНДС === false ? " плюс их НДС (НДС не включён в сумму)" : ""}. Ставку и НДС коннектор не считает.`,
+      );
+    } else if (
+      totals &&
+      DETAIL_TABLES.includes(table) &&
+      Object.hasOwn(current, "СуммаДокумента") &&
+      total === undefined
+    )
+      notes.push(
+        "СуммаДокумента не пересчитана (режим НДС документа неизвестен или сумма строки не число) — проверьте итог.",
+      );
+    payload[table] = tables[table];
+    notes.unshift(
+      `Часть «${table}» уходит в 1С целиком: остальные строки — как сейчас в 1С, номера строк — 1…${tables[table]!.length} по порядку.`,
+    );
+    if (amountColumns.length && spec.op !== "delete")
+      notes.push(
+        "Суммы строк — как их прислал клиент: коннектор их не пересчитывает и НДС не считает. НДС строки должен быть рассчитан по ставке так же, как в форме 1С — проверьте.",
+      );
+    if (calculated)
+      notes.push(
+        `Расчётные колонки части «${table}» не меняются: пересчёт делает 1С (действие calculate, onec-calc).`,
+      );
+    const repost = posted && policy === "repost";
+    if (repost) notes.push(REPOST_NOTE);
+    const obj = objectPath(t, guid);
+    return {
+      kind: "patch" as const,
+      resource: t.r.name,
+      path: t.path,
+      entitySet: t.entitySet,
+      id: guid,
+      payload,
+      steps: editSteps(obj, { op: "patch", method: "PATCH", path: obj, title }, repost),
+      ...(entityTag(current) ? { basisVersion: entityTag(current)! } : {}),
+      ...(opts.ifMatch ? { ifMatch: opts.ifMatch } : {}),
+      posted,
+      writable: writableDb(ctx),
+      lines: { table, op: spec.op, ...(position ? { lineNumber: position } : {}), changes },
+      warnings: [...t.warnings, ...tableWarnings, ...offset, ...mapped.warnings, ...renumbered],
+      notes,
+    };
+  });
+  return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+const isPlainRow = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** DELETE — только пометка на удаление (физического удаления в API нет). Повтор — alreadyApplied. */
 export async function prepareDelete(

@@ -6,16 +6,16 @@
   "description": "MCP-сервер для 1С:Бухгалтерии для Казахстана через OData: аналитика (дебиторка, остатки, продажи, деньги, ОСВ, проводки) и создание/изменение документов — на естественном языке.",
   "long_description": "105 инструментов для 1С:Бухгалтерии для Казахстана через OData. Справочники, продажи, закупки, банк и касса, ОСВ, проводки, зарплата, ЭСФ и ЭАВР. По умолчанию доступно чтение. Запись требует предпросмотра и явного подтверждения.",
   "author": {
-    "name": "evilbruce666",
-    "url": "https://github.com/evilbruce666"
+    "name": "malikyantizhanov",
+    "url": "https://github.com/malikyantizhanov"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/evilbruce666/1c-odata-mcp.git"
+    "url": "https://github.com/malikyantizhanov/1c-odata-mcp-kz.git"
   },
-  "homepage": "https://github.com/evilbruce666/1c-odata-mcp#readme",
-  "documentation": "https://github.com/evilbruce666/1c-odata-mcp/blob/main/docs/CONNECTING.md",
-  "support": "https://github.com/evilbruce666/1c-odata-mcp/issues",
+  "homepage": "https://github.com/malikyantizhanov/1c-odata-mcp-kz#readme",
+  "documentation": "https://github.com/malikyantizhanov/1c-odata-mcp-kz/blob/main/docs/CONNECTING.md",
+  "support": "https://github.com/malikyantizhanov/1c-odata-mcp-kz/issues",
   "license": "MIT",
   "keywords": [
     "mcp",

@@ -11,17 +11,43 @@ import {
   resolveResource,
   resourcePath,
   resourcesOf,
+  subresourcesOf,
   type Availability,
   type GroupName,
   type ResourceDef,
 } from "./registry/index.js";
-import { requireResource } from "./engine.js";
+import { KZ_FLOW_BY_SET, type KzFlowDoc } from "../tools/kz-flow.js";
+import { recordsEntitySet, requireResource, rowFilterTarget } from "./engine.js";
+import { workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
+import { ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES } from "./attachments.js";
 
 /**
  * Самоописание API из реестра (план §10): индекс групп `GET /v1`, ресурсы группы `GET /v1/{group}` (с published для
  * этой базы, wave; вторая волна — planned / published:false, DECISIONS #9), `GET /v1/schema/{resource}` (поля для
  * этой базы из $metadata) и `GET /v1/resolve?name=…`.
  */
+
+/** Вложения ресурса с правкой (PLAN2 PR 9): как прикрепить файл — путь, тело, типы, потолок. */
+function attachmentsSchema(r: ResourceDef) {
+  if (!subresourcesOf(r).includes("attachments") || !r.methods.includes("patch")) return {};
+  return {
+    attachments: {
+      list: `${resourcePath(r)}/{id}/attachments`,
+      upload: {
+        method: "POST",
+        path: `${resourcePath(r)}/{id}/attachments`,
+        body: {
+          name: "имя файла с расширением",
+          contentBase64: "содержимое в base64",
+          description: "необязательно",
+        },
+        types: [...ATTACHMENT_EXTENSIONS],
+        maxBytes: MAX_ATTACHMENT_BYTES,
+        note: "Предпросмотр (202) → confirm токеном бэкенда (201, Location …/attachments/{fileId}). Тип проверяется по содержимому. Удаления файла через REST нет.",
+      },
+    },
+  };
+}
 
 const HTTP = {
   list: "GET",
@@ -126,6 +152,68 @@ export function resolveName(name: string) {
   });
 }
 
+/** Сценарий (PLAN2 PR 3): тело — аргументы MCP-инструмента (JSON Schema из его входной схемы), запрещённые поля. */
+function workflowSchema(r: ResourceDef): Record<string, unknown> {
+  const def = r.kind === "workflow" ? workflowOf(r.name) : undefined;
+  if (!def) return {};
+  return {
+    tool: def.tool,
+    ...(def.prepare ? { prepareTool: def.prepare.tool } : {}),
+    body: workflowBodySchema(def),
+    forbiddenFields: Object.fromEntries(Object.entries(def.forbidden)),
+    result: {
+      resource: def.target,
+      printForms: def.printForms,
+      note: "Предпросмотр — 202 и operationId (в 1С ничего не записано); не хватает данных — 200 needs_input без операции. Записывает только POST /v1/operations/{id}/confirm с токеном бэкенда.",
+    },
+  };
+}
+
+/**
+ * Типовая схема проводок документа из справочника KZ (`KZ_FLOW`, PLAN2 PR 6) — подсказка, а не расчёт: проводки
+ * делает 1С при проведении.
+ */
+export function kzFlowOf(r: ResourceDef, entitySet: string | undefined): KzFlowDoc | undefined {
+  if (r.kind !== "document") return undefined;
+  return [entitySet, ...r.onecNames].map((n) => (n ? KZ_FLOW_BY_SET.get(n) : undefined)).find((d) => !!d);
+}
+
+const POSTING_NOTE =
+  "Типовая схема (справочник KZ): проводки делает 1С при проведении, API их не считает. Фактические — GET /{id}/entries.";
+
+/** Ожидаемые проводки в карточке предпросмотра записи документа (PLAN2 PR 7) — подсказка, а не расчёт. */
+export function cardPostingHints(
+  r: ResourceDef,
+  entitySet: string | undefined,
+): Record<string, unknown> | undefined {
+  const flow = kzFlowOf(r, entitySet);
+  if (!flow) return undefined;
+  return {
+    postings: flow.postings,
+    ...(flow.noPostings ? { noPostings: true } : {}),
+    ...(flow.expect ? { expectAccounts: flow.expect } : {}),
+    note: POSTING_NOTE,
+  };
+}
+
+function postingHints(r: ResourceDef, entitySet: string | undefined): Record<string, unknown> {
+  const flow = kzFlowOf(r, entitySet);
+  if (!flow) return {};
+  return {
+    postingHints: {
+      title: flow.title,
+      block: flow.block,
+      postings: flow.postings,
+      ...(flow.noPostings ? { noPostings: true } : {}),
+      ...(flow.expect ? { expectAccounts: flow.expect } : {}),
+      ...(flow.hints?.length ? { hints: flow.hints } : {}),
+      ...(flow.enums ? { enums: flow.enums } : {}),
+      legal: flow.legal,
+      note: POSTING_NOTE,
+    },
+  };
+}
+
 interface SchemaField {
   name: string;
   onecName: string;
@@ -145,10 +233,14 @@ interface SchemaField {
 export async function describeResource(name: string, conn?: Connection) {
   const { r, warnings } = requireResource(name, { write: false });
   const available = conn ? await conn.available() : undefined;
-  const entitySet = available ? publishedEntitySet(r, available) : undefined;
-  const em: EntityMeta | undefined =
-    entitySet && conn ? (await conn.getMetadata()).entities.get(entitySet) : undefined;
+  const published = available ? publishedEntitySet(r, available) : undefined;
+  const meta = published && conn ? (await conn.getMetadata()).entities : undefined;
+  // Регистр, подчинённый регистратору (PLAN2 PR 8): поля — записи `<Регистр>_RecordType`, как их читает список.
+  const entitySet =
+    published && meta && available ? recordsEntitySet(r, published, available, meta) : published;
+  const em: EntityMeta | undefined = entitySet ? meta?.get(entitySet) : undefined;
   const props = new Set((em?.properties ?? []).map((p) => p.name));
+  const entities = em ? meta : undefined;
   const writableResource = r.methods.some((m) => m === "create" || m === "patch" || m === "replace");
   const filterFields = new Set<string>(
     r.filters
@@ -195,26 +287,51 @@ export async function describeResource(name: string, conn?: Connection) {
           calculatedBy1c: !!r.calculatedTables?.includes(c.name),
         }))
       : (r.tables ?? []).map((t) => ({ name: t, calculatedBy1c: !!r.calculatedTables?.includes(t) })),
-    filters: r.filters.map((f) => ({
-      name: f.name,
-      type: f.type,
-      aliases: f.aliases,
-      ...(f.values ? { allowedValues: f.values } : {}),
-      ...(f.default ? { default: f.default } : {}),
-      ...(f.onec ? { onecName: (props.size ? firstPresent(f.onec, props) : undefined) ?? f.onec[0] } : {}),
-      applicable: !f.onec?.length || !props.size || !!firstPresent(f.onec, props),
-      description: f.description,
-    })),
+    filters: r.filters.map((f) => {
+      const header = props.size ? firstPresent(f.onec, props) : undefined;
+      // Фильтр по строкам табличной части (PLAN2 PR 6): часть и колонка — по $metadata этой базы.
+      const row =
+        f.rows && !header && entities && entitySet ? rowFilterTarget(entities, entitySet, em, f) : undefined;
+      return {
+        name: f.name,
+        type: f.type,
+        aliases: f.aliases,
+        ...(f.values ? { allowedValues: f.values } : {}),
+        ...(f.default ? { default: f.default } : {}),
+        ...(f.onec ? { onecName: header ?? row?.column ?? f.onec[0] } : {}),
+        ...(f.rows && !header ? { table: row?.table ?? f.rows[0] } : {}),
+        applicable: !f.onec?.length || !props.size || !!header || !!row,
+        description: f.description,
+      };
+    }),
     sorts: r.sorts.map((s) => s.name),
     ...(r.defaultSort ? { defaultSort: r.defaultSort } : {}),
-    actions: r.actions.map((a) => ({
-      name: a.name,
-      title: a.title,
-      via: a.via,
-      ...(a.collection ? { collection: true } : {}),
-      ...(a.description ? { description: a.description } : {}),
-    })),
+    actions: r.actions.map((a) => {
+      // Действие через MCP-инструмент (PLAN2 PR 5): тело — аргументы инструмента, как у сценария.
+      const def = workflowOf(r.name, a.name);
+      return {
+        name: a.name,
+        title: a.title,
+        via: a.via,
+        ...(a.collection ? { collection: true } : {}),
+        ...(a.description ? { description: a.description } : {}),
+        ...(def
+          ? {
+              path: workflowPath(def),
+              body: workflowBodySchema(def),
+              forbiddenFields: { ...def.forbidden },
+            }
+          : {}),
+      };
+    }),
     ...(r.printForms ? { printForms: r.printForms } : {}),
+    ...postingHints(r, entitySet),
+    ...(r.writeNotes?.length ? { writeNotes: r.writeNotes } : {}),
+    ...(r.readOnlyNote ? { readOnlyNote: r.readOnlyNote } : {}),
+    ...attachmentsSchema(r),
+    ...(r.uniqueName
+      ? { createNote: "Создание с проверкой дубля по наименованию и коду: найден — 422 invalid_input." }
+      : {}),
     ...(r.tools ? { mcpTools: r.tools } : {}),
     ...(r.oftenUnpublished
       ? {
@@ -225,6 +342,7 @@ export async function describeResource(name: string, conn?: Connection) {
     ...(r.createPreviewOnly
       ? { createNote: `Создание — только предпросмотр (DECISIONS #11); вместо — ${r.useInstead}.` }
       : {}),
+    ...workflowSchema(r),
     ...(warnings.length ? { warnings } : {}),
   };
 }

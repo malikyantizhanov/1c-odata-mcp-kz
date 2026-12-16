@@ -8,7 +8,13 @@
 REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-шлюз `onec.request` / `onec.schema`; запись
 через REST — предпросмотр (`202`, `operationId`) и `POST /v1/operations/{id}/confirm` только токеном бэкенда
 (`src/core/operations.ts`). Этап 5 — вне репозитория (rag-buh, контракт — раздел 7). Этап 6 — ресурсы второй волны
-зарегистрированы в индексе как `planned` / `published:false` (с этапа 2), реализация — по запросам.
+были в индексе как `planned` / `published:false` (с этапа 2); с волны 2 (PR 6–8) читаются все, уровень A и пишется.
+
+**Волна 2** (план `PLAN2.md`, решения `DECISIONS2.md`; ветка `feat/rest-api-v1-wave2`) — **сделана (PR 1–9)**: журнал
+операций REST на диске, якоря кодов ошибок (раздел 9) и стенд живых проверок `src/scripts/live-rest.ts` (PR 1),
+построчная правка `/lines` (PR 2), сценарии `/v1/workflows/*` через проверенные MCP-инструменты (PR 3–5), вторая волна
+ресурсов — чтение всех 71, запись уровня A (PR 6–8), вложения `POST …/attachments` (PR 9); итог — раздел 5, «Итог
+волны 2». PR 10 и PR 11 плана не делаются (DECISIONS2 #12).
 
 ---
 
@@ -75,9 +81,31 @@ REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-ш
 ³ Расчётные части (Начисления, ИсчисленныйИПН, СН/СО, ОтражениеВУчете): суммы пишет только 1С; `calculate` —
 onec-calc в rag-buh (DECISIONS #1), коннектор его не вызывает.
 
-Вторая волна (ОС, НМА, перемещения, инвентаризация…) в индексе — `planned` / `published:false` (DECISIONS #9).
-Ресурсы со 100 % ошибок (vat-receipt-kinds, budget-payment-kinds, commission-sales-reports, fund-transfers) при
-неопубликованном объекте — `424 not_published` с подсказкой (DECISIONS #10).
+Вторая волна, уровень A (PLAN2 PR 6–7, DECISIONS2 #7) — читается и пишется как первая волна (`wave: 1`):
+
+| Группа | Ресурсы уровня A |
+|---|---|
+| catalogs | securities, countries, customs-numbers, packages, item-gsvs, intangible-assets |
+| documents | goods-transfers, goods-surplus, inventory-counts, supplier-returns, additional-costs, fixed-asset-acceptance, fixed-asset-disposal, intangible-receipts, intangible-acceptance, price-settings |
+
+Вторая волна, уровень B (PLAN2 PR 8; DECISIONS2 #7, #13) — только чтение (`wave: 1`, `GET`; запись — `405` с
+причиной):
+
+| Группа | Ресурсы уровня B |
+|---|---|
+| catalogs | activity-kinds, biological-assets, construction-objects, virtual-warehouses, tax-accounting-kinds, contact-info-kinds, origin-sources, excise-rates, deferred-income, cash-movements, storage-places |
+| documents | processing-services-sales, nonresident-vat⁴, routine-operations⁵, tax-reporting-entries⁴ |
+| e-docs | virtual-warehouse-docs (создание ЭДВС комплектации — `/v1/workflows/kitting-edvs`) |
+| registers/information | item-accounts, item-gsvs-details |
+| registers/accumulation | stock, stock-by-organization, virtual-stock, vat, vat-refundable, employee-settlements, ipn, opv, opvr, oppv, so, vosms, oosms, ep, ep-income |
+| payroll | payroll-opening-balances, planned-deductions-input, planned-accruals-input, salary-returns, one-time-deductions, ipn-opv-tax-deductions⁵, salary-deposits, writs, writ-transfers, ipn-deduction-applications, ipn-deduction-requests, ipn-deduction-terminations, other-payment-statements, other-payment-returns, other-payments, single-payment-calculations⁵, penalty-calculations⁵, single-payment-refunds, pension-refunds, social-refunds, other-payment-kinds, ipn-deductions |
+
+⁴ Налоговые документы второй волны — только чтение (DECISIONS2 #13).
+⁵ Расчёты 1С — только чтение навсегда (DECISIONS #1): «Только чтение: расчёт 1С».
+
+В индексе `planned` больше нет. Ресурсы со 100 % ошибок (vat-receipt-kinds, budget-payment-kinds,
+commission-sales-reports, fund-transfers) и любой неопубликованный объект — `424 not_published` с подсказкой
+(DECISIONS #10).
 
 ## 3. Переменные окружения
 
@@ -87,7 +115,11 @@ onec-calc в rag-buh (DECISIONS #1), коннектор его не вызыва
 | `ODATA_TOOL_LOG_ARGS` | `sanitized` | 0 | Аргументы в журнале: `sanitized` — значения без секретов, обрезанные; `keys` — только имена; `off` — ничего (хеш пишется всегда) |
 | `ODATA_REST_ENABLED` | `false` | 3 | `true`/`1`/`yes`/`on` — поднять `/v1/*` в HTTP-режиме (`src/http.ts`, только там, где уже работает `/mcp`, за тем же `MCP_HTTP_TOKEN`). Выключен — `/v1` отдаёт 404, как любой неизвестный путь. В stdio-режиме REST по HTTP нет — только шлюз `onec.request` |
 | `ODATA_REST_CONFIRM_TOKEN` | — | 3 (правило), 4 (операции) | Токен бэкенда для `POST /v1/operations/{id}/confirm` в заголовке `X-Confirm-Token` (сравнение в постоянное время, не логируется). Не короче 24 символов и не равен `MCP_HTTP_TOKEN` — иначе коннектор не стартует. Не задан — confirm `403 confirm_disabled`; через шлюз `onec.request` — `403` всегда |
-| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | 4 | Срок жизни предпросмотра записи REST (1–1440 мин; иное значение — 30). Истёк — confirm `410 operation_expired`. Результат подтверждённой операции хранится 24 ч (повторный confirm отдаёт его же). Хранилище — в памяти процесса (раздел 5, этап 4) |
+| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | 4 | Срок жизни предпросмотра записи REST (1–1440 мин; иное значение — 30). Истёк — confirm `410 operation_expired` |
+| `ODATA_REST_OPERATIONS_STORE` | `file` (HTTP) | В2 PR 1 | Журнал операций записи REST: `file` — на диске (переживает перезапуск), `memory` — в памяти процесса (откат). Иное значение — ошибка старта. В stdio — всегда память (confirm там невозможен) |
+| `ODATA_REST_OPERATIONS_DIR` | `<родитель ODATA_WRITE_JOURNAL_DIR>/rest-operations` (Docker: `/data/rest-operations`) | В2 PR 1 | Каталог журнала (0700, файлы 0600). Недоступен на запись: при `ODATA_REST_CONFIRM_TOKEN` или явном `file` — коннектор не стартует; иначе — предупреждение в лог и память (DECISIONS2 #9) |
+| `ODATA_REST_OPERATIONS_RETAIN_HOURS` | `168` | В2 PR 1 | Сколько хранится завершённая операция (1–8760 ч; иное — ошибка старта). Повторный confirm в этот срок отдаёт сохранённый ответ. Неопределённый исход — год, нечитаемые записи — не удаляются (DECISIONS2 #2) |
+| `ODATA_REST_MAX_UPLOAD_BYTES` | `10000000` | В2 PR 9 | Потолок файла вложения `POST …/{id}/attachments`, байт (1–10 000 000: 10 МБ — DECISIONS2 #3, можно только уменьшить; иное — ошибка старта). Тело этого маршрута — до потолка в base64 + 64 КБ, остальных — 1 МБ. Больше — `413 payload_too_large` |
 | `ODATA_HTTP_WRITE_TOOLS` | — (пусто) | (было) / 4 | Белый список пишущих MCP-инструментов командного режима; с этапа 4 действует и на REST-запись: операция разрешена, если в списке есть хоть один равнозначный ей инструмент (таблица в разделе 5, этап 4). Пусто — запись через REST невозможна (`write_not_allowed`), предпросмотр показывает причину |
 | `ODATA_MAX_RESPONSE_CHARS` | `200000` | 3 | Потолок данных одного ответа списка REST (символов JSON): страница режется по размеру, остаток — `page.nextCursor`, предупреждение `response_truncated` |
 
@@ -262,7 +294,7 @@ problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (�
 | `GET /v1/{group}/{resource}/{id}` | объект: шапка, ссылки `tableLinks`, `fields`, `expand`; `ETag: W/"DataVersion"`; план счетов — и по коду (`/accounts/1210`) |
 | `GET …/{id}/lines[/{table}]` | табличные части; строки постранично (`limit` ≤ 500, `cursor`) |
 | `GET …/{id}/entries` · `/movements` · `/history` | проводки, движения, история документа — MCP-инструменты `read.accounting.get_document_postings`, `read.document.get_document_movements`, `read.audit.get_document_history` с EntitySet ресурса |
-| `GET …/{id}/attachments[/{fileId}]` | вложения (`read.files.*`); файл — двоичный ответ |
+| `GET …/{id}/attachments[/{fileId}]` | вложения (`read.files.*`); файл — двоичный ответ (прикрепить — `POST …/attachments`, волна 2 PR 9) |
 | `GET …/{id}/print/{form}` | PDF печатной формы (`invoice`, `invoice-waybill`, `service-act`, `tax-invoice`, `reconciliation`, `power-of-attorney`) |
 | `GET /v1/catalogs/counterparties/{id}/contact-info` | контактная информация (регистр, пусто — `[]`) |
 | `GET /v1/accounting/entries?document=…` / `?account=&from=&to=` | проводки документа (вид — по GUID среди частых документов или `documentType`; `account`/`debitAccount`/`creditAccount` — отбор внутри проводок, явно в `filtered`) / карточка счёта |
@@ -415,16 +447,16 @@ confirm по подключению запроса confirm): `READ_ONLY=true` и
 | PUT / PATCH справочника | профильный `update_*` ресурса или `write.entity.update_entity` |
 | DELETE, `actions/restore` | `write.entity.mark_for_deletion` |
 | `actions/post`, `actions/unpost` | `write.document.post_document` |
+| `POST …/{id}/attachments` (волна 2, PR 9) | `write.entity.update_entity` |
 
 Операция привязана к подключению (хеш имени базы, адреса и логина; пароль в операции не хранится): из другого
 подключения она не видна (`404 operation_not_found`). Журнал: строка `rest operation` (operationId, ресурс, вид,
 статус, попытка, код ошибки, база, traceId) — без тела записи и заголовков.
 
-**Хранилище — в памяти процесса** (`OperationStore`): предпросмотр живёт `ODATA_REST_PREVIEW_TTL_MINUTES`
-(30 мин), завершённая операция — 24 ч, не больше 5 000 операций (сначала уходят самые старые завершённые).
-**Ограничение: один процесс.** Перезапуск коннектора или второй экземпляр операций не видят — confirm отдаёт
-`404 operation_not_found`, нужен новый предпросмотр; объект, созданный до перезапуска, ищется по `plannedId`
-(`GET /v1/{group}/{resource}/{plannedId}`). Для нескольких экземпляров нужен общий журнал (см. раздел 8).
+**Хранилище на этапе 4 — в памяти процесса** (`OperationStore`): предпросмотр живёт `ODATA_REST_PREVIEW_TTL_MINUTES`
+(30 мин), завершённая операция — 24 ч, не больше 5 000 операций. Перезапуск коннектора операции стирал (`404
+operation_not_found`). **С волны 2 (PR 1) — журнал на диске**, см. раздел 5 «Волна 2, PR 1»: предпросмотр, идущая и
+завершённая операция переживают перезапуск.
 
 **Правила предметной области в записи:**
 - Документ создаётся непроведённым (`posted` во входе — `422 read_only_field`); проведение — отдельная операция и
@@ -441,8 +473,9 @@ confirm по подключению запроса confirm): `READ_ONLY=true` и
 
 **Не выполняется через REST на этом этапе** (`501 not_implemented` с `useTool` — MCP-инструментом): сценарии
 `/v1/workflows/*`, действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`, `link-invoice`,
-`set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`), построчная правка `/lines/{table}[/{n}]`,
-прикрепление файлов `POST …/attachments`, запись проводок `PUT /manual-entries/{id}/entries` (раздел 8).
+`set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`), построчная правка `/lines/{table}[/{n}]`
+(сделана в волне 2, PR 2), прикрепление файлов `POST …/attachments` (сделано в волне 2, PR 9), запись проводок `PUT
+/manual-entries/{id}/entries` (раздел 8).
 
 **HTTP** (`src/rest/http.ts`): тело читается до места в пуле подключений, до 1 МБ (`413 payload_too_large`), не JSON —
 `400`; в лог не пишутся ни тело, ни `If-Match`/`Idempotency-Key`/`X-Confirm-Token`. **Шлюз** `onec.request`:
@@ -466,7 +499,7 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
   (`numberLines` в `engine.ts`): во всех путях записи с табличными частями — POST, PUT, PATCH с заменой части —
   строки получают `LineNumber` `"1"`, `"2"`, … по порядку массива (как `normalizeTables` у `create_document`);
   присланные клиентом номера, не совпадающие с порядком, перенумеровываются с предупреждением `lines_renumbered`.
-  Других путей записи строк в REST нет (`/lines` — `501`).
+  Других путей записи строк в REST тогда не было (`/lines` — `501` до волны 2, PR 2).
 - `plannedId` теперь UUID v1 (`uuidV1()` из `src/odata/uuid-v1.ts`), как ссылки самой 1С и Ref_Key, которые задаёт MCP
   (было `randomUUID()` v4).
 - `type` в problem+json вёл на апстрим (`evilbruce666/1c-odata-mcp`); теперь
@@ -474,6 +507,732 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
   `PROBLEM_TYPE_BASE` в `src/core/problem-details.ts` (единственное место; в OpenAPI URL не встречается).
 - Тесты (`rest-write.test.ts`): подставная 1С, отвергающая строки без `LineNumber` (500, как Aru), — POST, PATCH
   (перенумерация + предупреждение) и PUT проходят; `plannedId` — v1; `type` — URL этого репозитория.
+
+### Волна 2, PR 1 — журнал операций на диске, якоря кодов ошибок, стенд живых проверок
+
+**Хранилище операций** (`src/core/operation-store.ts`): интерфейс `OperationStore` и две реализации —
+`MemoryOperationStore` (stdio, тесты, откат) и `FileOperationStore` (HTTP-режим по умолчанию). `operations.ts` работает
+только через интерфейс: переходы состояния — `store.update(id, fn)` под замком с перечитыванием файла; идущий confirm
+этого процесса — `store.running` (параллельный confirm ждёт ту же запись); замок выполнения — `store.acquire(id)`.
+Хранилище создаётся при старте HTTP-режима (`startRestOperations` в `src/http.ts`, только при `ODATA_REST_ENABLED`)
+и становится общим для процесса — предпросмотр через шлюз `onec.request` подтверждается по HTTP.
+
+**Формат на диске** (`ODATA_REST_OPERATIONS_DIR`, в Docker `/data/rest-operations`; каталог 0700, файлы 0600):
+- `op_<uuid>.json` — открытые поля для индекса и уборки `{v:1, id, connKey, database, channel, status, kind, resource,
+  objectId, createdAt, updatedAt, expiresAt, confirmedAt, attempts, fingerprint, idemKeyHash, plannedId}` и `sealed` —
+  AES-256-GCM (`WriteSnapshots` журнала MCP, ключ `.snapshot-key` в каталоге) от `{method, path, plan, tools, preview,
+  result, problem, reconciled}`. AAD — все открытые поля: файл нельзя переставить, а статус — подменить (подмена =
+  «повреждена»). Payload, тела, комментарии, адрес базы и учётка на диске открытым текстом не лежат (тест ищет значение
+  комментария, ключ идемпотентности, адрес базы).
+- `idem-<sha256(connKey + Idempotency-Key)>` — индекс ключа (создаётся `wx`: два процесса с одним ключом получают одну
+  операцию); сам ключ не хранится.
+- запись атомарная: tmp (`wx`, 0600) → `fsync` → rename → `fsync` каталога; переход — под `<id>.update.lock`;
+  confirm — под `<id>.lock` (`{pid, host, run, at}`).
+- индекс открытых полей — в памяти, строится при старте; расшифровка — при `GET`/confirm/списке (страница).
+
+**Что после перезапуска:**
+
+| Было до перезапуска | После |
+|---|---|
+| `preview` | подтверждается как обычно до `expiresAt` (права и версия объекта проверяются заново при confirm); истёк — `410` |
+| `executing` (процесс упал посреди записи) | при загрузке → `outcome_unknown` (если замок брошен); повторный confirm сначала досверяет (`reconcile`: создание — по `plannedId`, правка — по версии и полям), второй записи нет |
+| `outcome_unknown` / `incomplete` | как раньше: инструкция в ответе, повтор confirm безопасен |
+| завершённые | повторный confirm — `replayed: true` с сохранённым ответом |
+| файл не читается / не расшифровывается / неизвестная версия | confirm и cancel — `409 operation_conflict` с `damaged: true` и `plannedId`; `GET` — `outcome_unknown`, `damaged: true`, `instruction`; файл не удаляется никогда |
+
+**Два процесса на одном томе** (перекрытие при перезапуске): confirm берёт `<id>.lock` (`open wx`) и под ним
+перечитывает файл; замок занят живым исполнителем — `409 operation_conflict` «операция выполняется, проверьте `GET
+/v1/operations/{id}`». Брошенный замок (старше 15 мин; или на этом хосте его процесса уже нет — pid мёртв либо тот же
+pid после перезапуска контейнера) перехватывается: операция досверяется как «исход неизвестен».
+
+**Сроки** (DECISIONS2 #2): предпросмотр — `ODATA_REST_PREVIEW_TTL_MINUTES` по `expiresAt`; завершённые (`applied`,
+`already_applied`, `failed`, `cancelled`, `expired`) — `ODATA_REST_OPERATIONS_RETAIN_HOURS` (7 дней); неопределённые
+(`executing`, `outcome_unknown`, `incomplete`, `applied_with_conflict`) — год; потолок 5 000 — только для завершённых.
+Уборка — при старте, раз в час (таймер `unref`) и при добавлении; заодно — брошенные `.tmp` старше суток. Те же сроки —
+у хранилища в памяти.
+
+**Наблюдаемость** (DECISIONS2 #10): при старте — строка `rest operations restored` (`dir`, `loaded`, `recovered` —
+сколько `executing` стало `outcome_unknown`, `unreadable`, `outcomeUnknown`, `store`, `retainHours`,
+`previewTtlMinutes`); при наличии — `warn` со списком нечитаемых id и `warn` «rest operations outcome unknown» с
+`operationId`/`plannedId`/ресурсом/базой (без тел). Каждый переход в `outcome_unknown` — строка `warn` «rest operation
+outcome unknown». `GET /v1/operations?status=outcome_unknown` — что сверить (в строке списка — `plannedId`, у
+повреждённых — `damaged: true`). `GET /v1/system/capabilities` — поле `operations: {store, retainHours,
+previewTtlMinutes}`.
+
+**Старт** (DECISIONS2 #9): каталог создаётся и проверяется записью пробного файла. Недоступен — при
+`ODATA_REST_CONFIRM_TOKEN` или `ODATA_REST_OPERATIONS_STORE=file` коннектор не стартует (ошибка с путём и причиной),
+иначе — `warn` и хранилище в памяти. Откат — `ODATA_REST_OPERATIONS_STORE=memory` или revert PR: старый код каталог не
+читает, защита от дубля создания по `plannedId` остаётся.
+
+**Якоря кодов ошибок** — раздел 9: у каждого кода `PROBLEM_CODES` (`src/core/problem-details.ts`) строка с
+`<a id="код">`, статусом, смыслом и что делать. В `TITLES` добавлен недостающий `document_not_supported`.
+
+**Метаданные пакета** (DECISIONS2 #1): `package.json` (`repository`, `homepage`, `bugs`, `author`) и `manifest.json`
+(`author`, `repository`, `homepage`, `documentation`, `support`) → `malikyantizhanov/1c-odata-mcp-kz`; имя пакета
+`1c-odata-mcp` прежнее. Ссылки «этого проекта» в README, CONTRIBUTING, CODE_OF_CONDUCT и комментарии `publish.yml` —
+тоже. `evilbruce666` намеренно остаётся: `LICENSE` (copyright MIT нельзя убирать), строка 3 README (атрибуция
+апстрима), ссылки релизов в `CHANGELOG.md` (релизные записи не трогаем) и историческая заметка этапа 4 выше.
+
+**Стенд живых проверок** `src/scripts/live-rest.ts`, `npm run test:live:rest -- --db <имя> --yes [--organization
+<id|БИН>] [--counterparty <id>] [--keep]` — настоящий процесс коннектора (`dist/http.js`, HTTP-режим, REST и confirm
+включены, токены случайные, журнал записи и операций — во временном каталоге), запросы — как у бэкенда; «перезапуск»
+— перезапуск процесса. Защиты в коде (юнит-тест `test/live-rest.test.ts`): адрес базы обязан содержать
+`/a/ea20/267624`, иначе выход без запросов; создаются только объекты с `ZZ-TEST` в комментарии/наименовании; перед
+правкой, действием и пометкой объект перечитывается — без `ZZ-TEST` или с номером, оканчивающимся на `16`, — отказ; в
+конце всё созданное непроводится и помечается на удаление; документы № 16 (реализации и счета) читаются до и после —
+ETag должен совпасть. Сценарии — список `SCENARIOS` по PR плана (следующие PR дописывают свои). Сценарий PR 1:
+`capabilities` → `POST /v1/documents/sales` (ZZ-TEST) → перезапуск → `GET` операции (`preview`) → confirm `201` →
+перезапуск → повтор confirm `replayed: true` и ровно один документ с этим комментарием → строка лога `rest operations
+restored` → `GET /v1/operations?status=outcome_unknown`. Контрагент — `--counterparty`, иначе первый с `ZZ-TEST` в
+наименовании, иначе создаётся `ZZ-TEST … контрагент` (тоже помечается). Живой прогон делает оркестратор (нужны доступ к
+1С и локальная правка safe-fetch на боксе — раздел 2 плана волны 2).
+
+**Тесты:** `rest-write.test.ts` — все 27 сценариев записи на обеих реализациях (`describe.each`);
+`rest-operations-store.test.ts` — перезапуск между предпросмотром и confirm и после confirm (`replayed`, одна запись),
+`executing` при загрузке → `outcome_unknown` (замок прежнего запуска брошен; в 1С есть — досверка без POST, нет — один
+POST с той же ссылкой), истёкший предпросмотр после перезапуска (`410`), отмена переживает перезапуск, параллельный
+confirm из двух экземпляров (одна запись), живой и брошенный (> 15 мин) замок, повреждённый файл / чужой ключ /
+неизвестная версия / подменённый статус (confirm заблокирован, файл цел через два года), `Idempotency-Key` между
+экземплярами, нет открытых бизнес-данных на диске, права 0700/0600, сроки и потолок (обе реализации), разбор переменных,
+недоступный каталог (с токеном — ошибка, без — память), строка лога старта, `capabilities.operations`;
+`docs-anchors.test.ts` — якоря и метаданные пакета; `live-rest.test.ts` — защиты стенда.
+
+### Волна 2, PR 2 — построчная правка `/lines`
+
+Вместо `501` у `…/{id}/lines/{table}[/{n}]` — предпросмотр (`202`, `operationId`), записывает, как всё остальное,
+только confirm с токеном бэкенда; через шлюз `onec.request` — предпросмотр, confirm — `403`.
+
+| Запрос | Что делает |
+|---|---|
+| `POST /v1/{group}/{r}/{id}/lines/{table}` | строка в конец; тело — строка (колонки 1С или синонимы: `nomenclature`, `quantity`, `price`, `sum`, `vat_amount`…) |
+| `PATCH …/lines/{table}/{n}` | merge-patch строки: присланные колонки поверх прежних, остальные колонки сохраняются |
+| `DELETE …/lines/{table}/{n}` | удалить строку (тело пустое); остальные перенумеровываются; последнюю удалить можно |
+| `PUT …/lines/{table}` | заменить часть целиком: `{"rows": [...]}` (то же, что `PATCH /{id}` с `tables.{table}`) |
+
+Заголовки `If-Match`, `Idempotency-Key`; параметр — только `?postedPolicy=repost`. Ресурсы — те, у кого есть PATCH
+(документы и справочники первой волны); у остальных (корректировка долга — DECISIONS #11, ресурсы только для чтения) —
+`405`. `GET …/lines/{table}/{n}` — `404` (строки читаются страницей `GET …/lines/{table}`).
+
+**Как устроено** (`prepareLines` в `src/core/engine.ts`): документ читается целиком одним запросом (часть, шапка, версия,
+`Posted`, `DeletionMark`); строки сортируются по `LineNumber`; клиентская строка проходит входной маппинг
+(`toOnec`: синонимы, ссылки по названию, `_Type`) и проверку колонок по `$metadata` типа строки (`…_RowType`);
+затем часть меняется, служебные `Ref_Key`/`LineNumber`/аннотации из ответа 1С убираются, номера проставляются
+заново 1…n (`numberLines`), и получается обычный `WritePlan` вида `patch` с этой частью — confirm, журнал на диске
+(PR 1), досверка, `409`/`412`/repost исполняются прежним кодом. В плане — поле `lines {table, op, lineNumber, changes}`;
+в предпросмотре — `lines {table, op, lineNumber}`, заголовок карточки («Изменить строку 2 в «Услуги»») и `changes`
+построчно: `{table, line, field, from, to, text: "Услуги, строка 2: Количество 2 → 3"}`, добавленная/удалённая
+строка (`added`/`deleted` + `row`; у удаления — «строки 3…5 станут 2…4»), у `PUT` — «строк N → M» и разница по позициям.
+Отпечаток запроса (дедупликация 10 мин) включает часть, операцию и номер строки.
+
+**Суммы строки (DECISIONS2 #4 — коннектор ничего не считает):** если в строке меняются (`PATCH`) или задаются (`POST`,
+строки `PUT`) цена, количество, ставка НДС, скидка/наценка, коэффициент, номенклатура или сама сумма, клиент обязан
+прислать в той же строке `Сумма` и `СуммаНДС` (и `СуммаСНДС`, если такая колонка у части есть), иначе `422
+missing_fields` с `missing: [...]` и подсказкой «рассчитайте как в форме 1С». Прежние суммы при этом не переносятся
+(их просто нет — запрос отклонён), новые не вычисляются. Значение, равное прежнему, изменением не считается. В карточке —
+пометка «суммы — как прислал клиент… НДС строки должен быть рассчитан по ставке так же, как в форме 1С — проверьте».
+`quick_invoice`/`quick_sale` не менялись (DECISIONS2 #4).
+
+**Итог документа:** у частей `Товары`/`Услуги`/`ОсновныеСредства`/`НематериальныеАктивы` при известном
+`СуммаВключаетНДС` в план добавляется `СуммаДокумента` = сумма присланных `Сумма` строк всех этих частей (+ их
+`СуммаНДС`, если НДС не включён) — сложение чисел клиента, как `odata/document-totals.ts`; в `changes` — «СуммаДокумента
+300 → 400» и заметка. Режим НДС неизвестен или сумма строки не число — итог не трогаем, заметка «проверьте итог».
+
+**Прочие правила:** проведённый документ — `409 document_posted` (`restSteps` с путём строки, `alternative:
+postedPolicy=repost` — и у `DELETE` строки) или `?postedPolicy=repost` — три шага, одно согласие; помеченный на удаление
+— `409 deletion_marked`; номер строки не число — `422 invalid_value` (`lineNumber`), нет строки — `404
+object_not_found` (`lineNumber`); нет части — `404 resource_unknown` (`table`, `allowedValues`), английское имя части
+(`services`, `goods`) и регистр — с `autocorrected`; неизвестная колонка — `422 unknown_field` (с ближайшим именем);
+`LineNumber` в теле — только совпадающий с путём, иначе `422`; расчётная часть зарплаты — колонки сумм `422
+calculated_by_1c`, правка прочих колонок сохраняет расчётные из прежней строки (суммы не требуются); `manual-entries` —
+та же проверка зачёта аванса (`offsetAdvance`), что у PATCH. Номенклатура строки сменилась — прочие колонки (счета,
+единица) перенесены из прежней строки с заметкой «проверьте»; субконто сменённого счёта и тип заменённого составного
+поля не переносятся (`changedSlotAccount`, как `keepRowColumns`). Досверка после `outcome_unknown` у построчной правки
+сравнивает часть построчно (число строк и присланные колонки): не совпало — конфликт, повторно не отправляем.
+
+**Исправление по ходу:** `CALCULATED_COLUMN` (колонки сумм расчётных частей зарплаты) стал чувствителен к регистру —
+раньше «СО» ловил `Сотрудник_Key`, и строку `Начисления` нельзя было поправить даже без сумм (и через `PATCH /{id}`).
+
+**OpenAPI:** на группу — `POST`/`PUT /v1/{group}/{resource}/{id}/lines/{table}` и `PATCH`/`DELETE …/{lineNumber}`
+(перечень ресурсов с PATCH), компонент `LineBody`, у `Operation` — поле `lines` (`docs/openapi.json`, 248 путей).
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 2»): образец — проведённая реализация базы с услугами (только
+чтение: шапка и строка со счетами, чтобы документ проводился) → реализация ZZ-TEST с двумя строками услуг (`201`) →
+`PATCH lines/Услуги/2` без сумм — `422 missing_fields` → `PATCH lines/Услуги/2` (количество + суммы, «строка 2:
+Количество 1 → 3») → confirm → `POST lines/Услуги` → confirm → `DELETE lines/Услуги/1` → confirm → `GET lines/Услуги`
+(2 строки, номера 1, 2, суммы как присланы) и `СуммаДокумента` = сумма строк → провести → `PATCH` строки — `409
+document_posted` → `?postedPolicy=repost` → confirm (три шага, снова проведён) → уборка (unpost + пометка). Защиты
+стенда теперь перечитывают сам объект и для путей `…/lines/…` (`guardedObjectPath`).
+
+**Тесты:** `rest-lines.test.ts` (обе реализации хранилища) — PATCH (merge, `changes`, итог, payload всей части с
+номерами, confirm, `replayed`); правило сумм (количество/номенклатура/новая строка без сумм — `422`, та же цена — не
+изменение); POST с синонимами; DELETE с перенумерацией и удаление последней строки; PUT `{rows}`; ошибки (`404`
+строки/части, `422` номера/колонки/`LineNumber`, `405` + `Allow`, `deletion_marked`, корректировка долга, лишний
+параметр); проведённый — `409` со шагами и repost; `412` (чужой If-Match, гонка правок разных строк); шлюз `403`, белый
+список; дедупликация по номеру строки; потерянный ответ (досверка без второго PATCH; чужая правка — конфликт);
+зарплата; зачёт аванса; перезапуск на журнале на диске. `live-rest.test.ts` — защиты путей строк, образец шапки/строки.
+
+### Волна 2, PR 3 — операция через MCP-инструмент и сценарий `quick-invoice`
+
+Сценарии REST **не переписывают** проверенные MCP-инструменты, а вызывают их. `POST /v1/workflows/quick-invoice` вместо
+`501`: тело — аргументы `write.sales.quick_invoice` (имена — как у инструмента: `buyer`, `lines[]` с `name`/`ref`,
+`quantity`, `price`, `kind`, `content`, `vatRate`, `createNew`; `contract`, `date`, `paymentCode`, `bankAccount`,
+`currency`, `rate`, `sumIncludesVat`, `buyerName`, `organization`). `quick-sale`, `reconciliation`, `services-receipt`
+подключены в PR 4 (ниже); `import-receipt`, `kitting-edvs` — пока `501` с `useTool` (PR 5).
+
+| Ответ инструмента на предпросмотр (`confirm=false`, в 1С ничего не пишется) | Ответ REST |
+|---|---|
+| `ready: false`, варианты (`choices`) или вопросы | `200 {status: "needs_input", choices, questions, possibleDuplicates?, summary, notes, hint}` — **без операции** (DECISIONS2 #5) |
+| план готов | `202` операция вида `tool` (`kind: "tool"`), как у остальных записей |
+| ошибка (покупатель не найден и т.п.) | problem+json с кодом инструмента (`422 invalid_input`, `424`, …) |
+
+**Карточка операции:** `card.title` («Счёт на оплату покупателю: создать (без проведения)»), `card.steps` — шаги
+групповой записи инструмента «договор / номенклатура / счёт» (`path` ресурса и `plannedId` — Ref_Key, назначенный
+журналом инструмента в предпросмотре), `card.summary` — сводка инструмента (организация с признаком НДС, покупатель,
+договор — найден / создать / подставлен, валюта и курс, банковский счёт, строки с суммой и НДС, итоги), `card.organization`
+(`{id, name, source: param | header | single}`), `card.possibleDuplicates` (счета того же покупателя на ту же дату и
+сумму; не пуст — предупреждение `possible_duplicate` в `card.warnings`), `card.notes` — всегда «НДС строки рассчитан по
+ставке так же, как в форме 1С — проверьте» (DECISIONS2 #4: `quick_invoice` не менялся) и «Счёт создаётся без
+проведения», плюс пометки инструмента. `plannedId`/`location` операции — будущий счёт
+`/v1/documents/customer-invoices/{plannedId}`; `changes` — «Создать: …» по шагам; `writable`/`writeBlocked`,
+`equivalentTools: ["write.sales.quick_invoice"]`.
+
+**Тело — только аргументы инструмента:** `confirm`, `operationId`, `database`, `outputDir`, **`batchKey`** (DECISIONS2
+#6 — пакеты через REST запрещены) и любое поле вне схемы — `422 unknown_field` (с причиной и `allowedValues`);
+неверное значение — `422 invalid_value` (`field` — путь, `lines.0.price`); параметры запроса — `422 unknown_filter`.
+Инструмент при этом не вызывается. Организация (DECISIONS #7) разрешается коннектором до вызова: поле `organization`
+→ `X-Organization` → единственная организация базы; несколько и ничего не задано — `422 organization_required`
+с `candidates`; в аргументы инструмента уходит её Ref_Key.
+
+**Confirm** (как у всех операций — только `X-Confirm-Token` бэкенда; шлюз `onec.request` — `403`): право — `writeBlock`
+по самому инструменту (`READ_ONLY`, `writable`, в `ODATA_HTTP_WRITE_TOOLS` должен быть `write.sales.quick_invoice`),
+затем вызов инструмента с **теми же** аргументами + `confirm: true` + operationId его предпросмотра. Дальше всё делает
+журнал инструмента: сверка карточки и payload (`withGroupStatus`, `confirmPreview`), групповая запись с назначенными
+Ref_Key, квитанция, повтор без дубля.
+
+| Результат инструмента | Ответ confirm |
+|---|---|
+| создано (`created: true`) | `201`, `Location: /v1/documents/customer-invoices/{id}` (`id` = `plannedId`), `posted: false`, `data`: `invoice` (номер, дата, сумма), `ids` шагов (`[{step, resource, id, location}]` — договор, номенклатура, счёт), `createdObjects`, `possibleDuplicates`, `print: [{form: "invoice", path: …/print/invoice}]` (PDF не встраивается) |
+| «карточка изменилась» (`needsNewCard`: покупатель, договор, номенклатура, банковский счёт, дубли) | операция `failed`, **`412 version_mismatch`** «нужен новый предпросмотр», `writeAttempted: false` — в 1С ничего не ушло |
+| неопределённый исход (`outcome_unknown`, `creation_conflict`, `incomplete`) или вызов оборвался | `200 outcome_unknown` (`problem.code = outcome_unknown`, шаги — имя/состояние/ссылка); повтор confirm сначала `write.operation.status`: всё создано — инструмент отдаёт квитанцию из журнала (без записи, `reconciled: true`), ничего не ушло (`prepared`) — обычный confirm, иначе — снова `outcome_unknown` без вызова записи; `rejected` — `422 onec_rejected` |
+| прочая ошибка | операция `failed`, problem+json с кодом инструмента |
+
+**Пишущий вызывающий** (`toolWriteCaller` в `src/rest/tool-caller.ts`): отдельный MCP-сервер в памяти процесса на
+подключение с `toolFilter` = `REST_TOOL_WRITES` (`src/core/workflows.ts`: инструменты сценариев и
+`write.operation.status`); имя вне списка отклоняется ещё до вызова. Его получают только сценарии и confirm их операций
+(`RestContext.callWriteTool`); маршруты чтения и отчёты — по-прежнему только `read.*` (`connectionToolCaller`). В
+HTTP-режиме — на каждый запрос с подключением; в шлюзе `onec.request` — тоже отдельный (предпросмотр не зависит от
+белого списка командного режима; confirm шлюзу запрещён маршрутизатором). Каждый вызов инструмента — строка журнала
+вызовов (как у `/mcp`), каждая операция — строка `rest operation` с `tool`.
+
+**Журнал (PR 1):** операция `tool` хранит `plan.tool = {name, args, operationId, steps}` — в зашифрованной части файла;
+открыто — только `kind: "tool"`, ресурс и `plannedId` счёта. operationId инструмента и аргументы в ответах REST не
+выдаются (подтвердить запись в обход REST-confirm по ним нельзя). Перезапуск между предпросмотром и confirm: журнал
+инструмента тоже на диске — confirm работает, повтор — `replayed`.
+
+**Описание:** `GET /v1/schema/quick-invoice` — `tool`, `body` (JSON Schema из входной схемы инструмента, `z.toJSONSchema`,
+без полей сервера), `forbiddenFields` (поле → причина), `result` (ресурс, печатные формы). OpenAPI — путь `POST
+/v1/workflows/quick-invoice` с той же схемой тела, ответы `200 NeedsInput`, `202 Operation`, ошибки записи; у
+`Operation.kind` — `tool` (`docs/openapi.json`, 249 путей). Описание `onec.request` упоминает сценарий.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 3»; в `ODATA_HTTP_WRITE_TOOLS` стенда добавлен
+`write.sales.quick_invoice`): покупатель — контрагент ZZ-TEST стенда, строка — новая услуга «ZZ-TEST … PR3 услуга»
+(`createNew`), у инструмента нет комментария — метка в наименовании и содержании строки. `batchKey` — `422` →
+предпросмотр (`202`, `kind: tool`, шаги с `plannedId`, пометка про НДС) → confirm (`201`, `Location` счёта, `ids` шагов)
+→ `GET` счёта (непроведён, 1000) → печать по ссылке (`application/pdf`) → повтор confirm (`replayed`, второго счёта нет)
+→ уборка: счёт, номенклатура и (если создан) договор «б/н» помечаются на удаление. Защиты стенда: тело сценария — «ZZ-TEST» в
+каждой строке; счёт без комментария трогаем, только если «ZZ-TEST» во **всех** строках услуг; договор без «ZZ-TEST» в
+имени — только если его владелец — контрагент ZZ-TEST.
+
+**Тесты:** `rest-workflows.test.ts` (обе реализации хранилища, подставная 1С + настоящий `toolWriteCaller`) — предпросмотр
+→ confirm → `201`, `replayed` без второй записи; payload счёта совпадает с прямым MCP-вызовом `quick_invoice`; договор
+и номенклатура шагами с `plannedId` и `ids`; смена БИН / номера договора между предпросмотром и confirm — `412`, в 1С
+ничего; потерянный ответ инструмента — `outcome_unknown` → повтор (статус → квитанция) без второй записи; обрыв до вызова —
+повтор пишет один раз; `needs_input` без операции; поля `batchKey`/`confirm`/`operationId`/`database`/`outputDir`/лишнее —
+`422`, неверные значения, без тела, параметры; шлюз (предпросмотр — да, confirm — `403`); белый список (writeBlocked и
+`403`, с инструментом — запись); read-only база; `X-Organization`; Idempotency-Key; отмена и истечение; прочие сценарии —
+`501`; перезапуск на журнале на диске; в файле операции нет открытых аргументов. Безопасность: пишущий вызывающий
+отказывает всему вне `REST_TOOL_WRITES` (запись и чтение), отчёт без вызывающего чтения — `500`, пишущий не вызван;
+схема и OpenAPI. `live-rest.test.ts` — защиты сценария (строки, счёт, договор).
+
+### Волна 2, PR 4 — сценарии `quick-sale`, `reconciliation`, `services-receipt`
+
+Тот же механизм PR 3 без нового кода исполнения: по описанию в `WORKFLOWS` (`src/core/workflows.ts`) и инструменту в
+`REST_TOOL_WRITES`. Сами MCP-инструменты не менялись (DECISIONS2 #4: `quick_sale` не трогаем); у
+`create_services_receipt` входная схема только вынесена в экспортируемую константу `servicesReceiptInput`.
+
+| Сценарий | Инструмент | Тело (имена — как у инструмента) | Документ-результат | Печать (`data.print`) |
+|---|---|---|---|---|
+| `POST /v1/workflows/quick-sale` | `write.sales.quick_sale` | `basis` (счёт — Ref_Key или номер; `basisDate`, `basisYear`) **или** `buyer` + `lines` (как quick-invoice); `date`, `periodStart`/`periodEnd`, `contract`, `bankAccount`, `warehouse`, `sumIncludesVat`, `print`, `organization` | `sales` (`data.sale`: номер, дата, сумма, вид операции, `posted: false`) | по виду операции: «Услуги» — `service-act`, «Товары» — `invoice-waybill`, «ПродажаКомиссия» — обе |
+| `POST /v1/workflows/reconciliation` | `write.counterparty.quick_reconciliation` | `counterparty` (Ref_Key, БИН/ИИН, наименование), `contract`, `from`, `to`, `organization` | `reconciliation-acts` (`data.act`) | `reconciliation` |
+| `POST /v1/workflows/services-receipt` | `write.purchase.create_services_receipt` | `counterpartyRef`, `contractRef`, `date`, `comment`, `lines[]` (`nomenclatureRef`, `price`, `amount`, `vatRateRef`, `vatAmount`, аналитика), `expenseAccount`, `costArticle`, `department`, `settlementAccount`, `advanceAccount`, `sampleRef`, `fields`, `organization` | `purchases` (`data.document`) | нет (`[]`) |
+
+У всех — `confirm`, `operationId`, `database`, `outputDir`, `batchKey` и поля вне схемы инструмента — `422
+unknown_field` (как PR 3). Ни один сценарий документ не проводит: создаётся черновик, проведение — отдельной операцией
+`POST …/{id}/actions/post` с отдельным согласием (в карточке — пометка). **Риск плана «quick_sale проводит
+счёт-основание?» проверен:** нет — инструмент счёт только читает (тест: ни PATCH, ни Post по счёту, `Posted` счёта не
+меняется).
+
+**quick-sale.** Карточка: «Реализация товаров и услуг: создать (без проведения)», шаги договор / номенклатура (только в
+режиме `buyer + lines`, когда их нет) / реализация с `plannedId`, `card.summary` — сводка инструмента (основание,
+покупатель, договор, валюта и курс, строки, итоги, образец счетов учёта), `card.possibleDuplicates` (на основании того же
+счёта или тот же покупатель, день и сумма), пометки — «НДС строки рассчитан по ставке так же, как в форме 1С — проверьте»
+(DECISIONS2 #4) и «создаётся без проведения». С `basis` организацию берёт инструмент из счёта (как «на основании» в 1С):
+коннектор её не разрешает и не передаёт, `X-Organization` не применяется — пометка в `card.notes`, `card.organization`
+нет. Без `basis` — организация как у quick-invoice (поле → `X-Organization` → единственная). «Карточка изменилась»
+(договор, покупатель, дубли — `needsNewCard` инструмента) — `412`.
+
+**reconciliation.** Шаг один — «Акт сверки (без проведения)». `card.summary` — организация, контрагент (и
+`counterpartyMatch`, если найден по похожему имени), договор, период, `opening`, `rows` (дата, документ, дебет, кредит),
+`turnovers`, `closing`, `debt`; всё это инструмент читает из регистра бухгалтерии 1С (как «Заполнить» в форме акта) —
+коннектор ничего не начисляет, пометка в карточке. Несколько подходящих контрагентов/договоров — `200 needs_input`.
+Дубль — акт с тем же контрагентом и концом периода.
+
+**services-receipt.** Инструмент — общая обёртка согласия `server.ts` (не групповая запись): один шаг `receipt`,
+`plannedId` — назначенный журналом обёртки Ref_Key поступления. `card.summary` — `payload` документа (шапка, строки
+«Услуги» с субконто затрат и `_Type`), `view`, `notes` инструмента (итоговые субконто, незаполненные слоты, счёт
+расчётов). Пометка: суммы, ставки и НДС строк — как переданы в теле, коннектор их не считает. Нет статьи затрат в
+образце (`sampleRef`/`costSample`) — инструмент отвечает `ready: false` с `questions` → `200 needs_input`. Результат —
+`data.document` (`ref`, `number`, `date`, `total`, `posted`), `ids: [{step: "receipt", resource: "purchases", …}]`.
+
+**«Карточка изменилась» у инструментов без `needsNewCard`.** Флаг ставят только `quick_invoice` и `quick_sale`; акт
+сверки и общая обёртка отвечают на confirm просто текстом ошибки («… Выполните новый предпросмотр»). REST такой отказ
+считает `412 version_mismatch` (операция `failed`, `writeAttempted: false`), только если журнал инструмента подтверждает,
+что ничего не отправлено: `write.operation.status` → `prepared`. Иначе — обычный разбор ответа (ошибка инструмента,
+`outcome_unknown`). Так покрыты: изменились движения регистра (акт), изменился план счетов/субконто (поступление),
+снимок учёта образца потерян.
+
+**`pendingAccounting` поступления услуг** (снимок согласованных счетов и субконто образца, память процесса, 30 мин)
+есть только при `sampleRef`/`costSample`: после перезапуска коннектора confirm такой операции получает от инструмента
+«Снимок операции недоступен. Получите новый предпросмотр» → `412` (журнал — `prepared`), в 1С ничего не уходит; нужен
+новый предпросмотр. Без образца снимка нет — confirm после перезапуска работает, повтор — `replayed` (тест на журнале
+на диске). Инструмент не переписывался (план PR 4).
+
+**Описание:** `GET /v1/schema/{quick-sale|reconciliation|services-receipt}` — `tool`, `body`, `forbiddenFields`,
+`result` (ресурс, печатные формы); OpenAPI — три новых пути `POST /v1/workflows/*` (`docs/openapi.json`, 252 пути).
+Описание `onec.request` перечисляет четыре сценария.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 4»; в `ODATA_HTTP_WRITE_TOOLS` стенда добавлены три инструмента):
+1. `quick-sale` по счёту PR 3 (`basis` — его Ref_Key, `print: "none"`) → `202` → confirm `201` (`Location` реализации,
+   непроведена) → `GET` реализации: `ДокументОснование` — счёт PR 3, счёт не проведён → печать `service-act` по ссылке
+   (PDF) → повтор confirm — `replayed`;
+2. `reconciliation` за прошлый месяц для того же контрагента ZZ-TEST → confirm → `GET` акта (непроведён) → печать
+   `reconciliation` (PDF) → повтор — `replayed`;
+3. `services-receipt` от контрагента ZZ-TEST стенда, комментарий ZZ-TEST, услуга — номенклатура ZZ-TEST из PR 3, счёт
+   затрат 7210, счёт расчётов 3310 → confirm → `GET` (непроведено) → повтор — `replayed`;
+4. уборка — всё созданное помечается на удаление (как у PR 1–3).
+
+Защиты: тело quick-sale с `basis` метки не несёт — основание принимается только Ref_Key, и стенд до предпросмотра
+перечитывает счёт («ZZ-TEST» во всех строках); акт сверки — только для контрагента по Ref_Key, который сам ZZ-TEST;
+при уборке реализация без комментария — «ZZ-TEST» во всех строках услуг (копия строк счёта), акт сверки — его
+контрагент ZZ-TEST (`workflowGuard`, `guardPath`).
+
+**Тесты:** `rest-workflows-more.test.ts` (обе реализации хранилища, подставная 1С + настоящий `toolWriteCaller`) —
+quick-sale: по счёту (организация из основания, `X-Organization` не применяется, `201` + печать `service-act`, счёт не
+тронут, повтор `replayed`), payload совпадает с прямым MCP-вызовом, напрямую (`X-Organization`) и `needs_input`, смена
+договора — `412`, потерянный ответ — `outcome_unknown` → досверка без второй записи, шлюз `403`, `outputDir`/`batchKey`
+`422`; reconciliation: предпросмотр (сальдо, обороты из регистра) → `201` → `replayed`, новое движение регистра — `412`
+после `write.operation.status`, `needs_input`, шлюз и белый список; services-receipt: один шаг с `plannedId` → `201`
+(`Location`, строки = карточке) → `replayed`, смена субконто счёта — `412`, `needs_input` по образцу без статьи, по
+образцу — `201`, снимок потерян — `412`, «новый предпросмотр» при записанном документе — не `412`, шлюз и токен,
+перезапуск на журнале на диске; схема и OpenAPI трёх сценариев. `rest-workflows.test.ts` — `REST_TOOL_WRITES` (пять
+инструментов), `501` — у `import-receipt`. `live-rest.test.ts` — `workflowGuard`, `previousMonth`.
+
+### Волна 2, PR 5 — `import-receipt` (+ `copy-import-item`) и `kitting-edvs`
+
+Тот же механизм PR 3–4 (описание в `WORKFLOWS`, инструмент в `REST_TOOL_WRITES`); MCP-инструменты не менялись — у
+`create_import_receipt`, `copy_import_item` и `prepare_kitting_edvs` входные схемы вынесены в экспортируемые константы
+(`receiptSchema`, `copyImportItemInput`, `prepareKittingInput`). Новое в `WorkflowDef`: `action` (действие на коллекции
+вместо сценария), `prepare` (инструмент чтения до предпросмотра записи), `extraSteps` (шаги карточки после основного),
+`needsInputParts` (свои поля `needs_input`), `resultFields` (поля ответа инструмента → `data` результата),
+`noToolReplay` (инструмент вне ветки повтора `server.ts`).
+
+| Запрос | Инструмент | Тело | Результат |
+|---|---|---|---|
+| `POST /v1/workflows/import-receipt` | `write.purchase.create_import_receipt` | аргументы инструмента: `supplierRef`, `contractNumber`, `invoiceNumber`, `invoiceDate`, `date`, `lines[]` (`name` с артикулом в скобках, `article`, `quantity`, `price`, `amount`, `grossKg`, `itemRef`, `sampleRef`), `total`, `answers`, `lineDecisions`, `checkSnt`, `inspectExisting`, `separateFrom`, `warehouseSampleRef`, `supplierName`/`supplierInn`, `organizationRef` | `purchases` (`data.document`, `currency`, `foundArticles`), печати нет |
+| `POST /v1/catalogs/items/actions/copy-import-item` | `write.catalog.copy_import_item` | `name`, `article`, `sampleRef` | `items` (`data.document`: `ref`, `code`, `description`) |
+| `POST /v1/workflows/kitting-edvs` | `read.warehouse.prepare_kitting_edvs` → `write.warehouse.create_kitting_edvs` | аргументы подготовки: `basisRef`, `date` (`YYYY-MM-DDTHH:MM:SS`), `warehouseRef`/`warehouse`, `lotChoices`, `answers`, `proposedPlan`, `organizationRef` | `virtual-warehouse-docs` (`data.document`, `productSourceRef`, `catalogUpdates`), печати нет |
+
+`organizationRef` (у инструментов — обязательная ссылка) в теле REST необязателен и принимает id, БИН/ИИН или
+наименование: ссылку подставляет коннектор (поле → `X-Organization` → единственная организация, DECISIONS #7).
+
+**import-receipt.** Новые артикулы инструмент сам не создаёт: предпросмотр с `pendingItems` → `200 needs_input` без
+операции, с `pendingItems`, вопросом на каждый товар и готовыми запросами `actions: [{method: "POST", path:
+"/v1/catalogs/items/actions/copy-import-item", body: {name, article, sampleRef}}]`. Каждое действие — обычная операция
+(предпросмотр `202` → confirm `201`, `Location: /v1/catalogs/items/{id}`, повтор — `replayed`); после создания —
+новый предпросмотр `import-receipt` с тем же телом → `202`: шаг «Поступление товаров и услуг, вид операции «Импорт»
+(без проведения)» с `plannedId`, `card.summary` — `payload` документа (строки, курс RUB из 1С), `view`, `foundArticles`,
+`sntPreview` (при `checkSnt`). Вопросы формы (`answers`: договор, склад, валюта, счета — у поставщика без прошлого
+импорта; ТН ВЭД, раздел, происхождение — при `checkSnt`) — `200 needs_input` с `questions` инструмента. Пометки:
+строки и итог — как в ТОРГ-12 (коннектор не считает), документ — без проведения.
+
+**Уже есть.** Предпросмотр нашёл объект — поступление по той же ТОРГ-12, карточку того же артикула, ЭДВС по той же
+комплектации — `200 already_applied` без операции (`id`, `path`, `existing`; расхождения с запросом — `warnings[]
+existing_differs`): второй объект не создаётся. На confirm инструмент ответил «уже есть»: тот же Ref_Key, что назначен в
+предпросмотре, — запись дошла раньше (`applied`, `reconciled`, `data.existing`); другой объект — `409
+operation_conflict` («новый объект не создан», `details.existing`).
+
+**kitting-edvs.** `POST` вызывает `prepare_kitting_edvs` с телом. Не `ready` — `200 needs_input` без операции:
+`prepareStatus` (`warehouse`, `origin`, `review`), `questions` (`field`, `text`, `options`, `answerIn` — куда положить
+ответ: `answers`, `lotChoices`, `warehouseRef` или `proposedPlan`), `currentPlan` (пересмотренная карточка с
+`basisVersion`), `warehouses`, `message`. ЭДВС по комплектации уже есть (`existing`) — `200 already_applied` с
+`existing.documents`. `ready` (с `proposedPlan` или без) — предпросмотр `create_kitting_edvs` с планом подготовки как
+есть → `202`. Шаги карточки — в порядке инструмента: 1) ЭДВС, детализация «Комплектация» (черновик, `plannedId`);
+2) источник изделия (справочник «Источники происхождения»: найти или создать по изделию и этому ЭДВС, указать в
+черновике); 3…) согласованные поля номенклатуры (`catalogChanges` плана — `PATCH /v1/catalogs/items/{id}`: `КодТНВЭД`,
+`ГСВС_Key`, `ПризнакУчетаНаВиртуальномСкладе`). Пометки: партии и стоимость — из данных 1С (коннектор не считает),
+проводит бухгалтер в 1С. Остатки или стоимость изменились до confirm — инструмент отвечает `needsNewCard` → `412`, ЭДВС
+не записан.
+
+**Повтор ЭДВС без инструмента.** `create_kitting_edvs` исключён из ветки повтора `server.ts` (сам перечитывает 1С и
+дозаполняет). Поэтому `noToolReplay`: повтор завершённой операции — сохранённый результат REST (`replayed`), без
+вызова; после `outcome_unknown` повтор confirm зовёт только `write.operation.status`: `succeeded` / `found_reconciled` —
+результат по журналу (`201`, `reconciled`), `prepared` (ничего не ушло) — обычный confirm, всё прочее (`unverifiable`,
+`incomplete`, `not_found`, ошибка статуса) — `409 operation_conflict` (`resend: false`, `savedRef`), операция остаётся
+`outcome_unknown` (видна в `?status=outcome_unknown`), повторной отправки нет. Ответ инструмента «черновик записан,
+карточка изменилась» (`needsNewCard` + `incomplete`) и `manualReview` — `outcome_unknown`, а не `412`.
+
+**Описание:** `GET /v1/schema/{import-receipt|kitting-edvs}` (у ЭДВС — `prepareTool`), у `GET /v1/schema/items` в
+`actions[]` действия `copy-import-item` — `path`, `body`, `forbiddenFields`; OpenAPI — три новых пути
+(`docs/openapi.json`, 255 путей), `200` сценариев — `NeedsInput` или `AlreadyApplied`. Описание `onec.request`
+перечисляет все сценарии и действие. В реестре `copy-import-item` — действие на коллекции (`collection: true`).
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 5»; в `ODATA_HTTP_WRITE_TOOLS` стенда — `create_import_receipt` и
+`copy_import_item`, `create_kitting_edvs` — нет):
+1. Образец импорта — только чтение: первое проведённое поступление «Импорт» (не № 16) — организация, поставщик, номер
+   договора, товар с 10-значным ТН ВЭД из его строк.
+2. Есть образец — ТОРГ-12 `ZZ-TEST-<метка>` на 1 RUB с новым артикулом `ZZT<метка>` «ZZ-TEST … PR5 товар» (`sampleRef` —
+   товар образца) → `200 needs_input` с действием → `copy-import-item` → confirm `201` (карточка «ZZ-TEST …») → повтор
+   `replayed` → тот же `import-receipt` → `202` → confirm `201` (непроведено, «Импорт», строка — новый товар, комментарий
+   с ТОРГ-12 ZZ-TEST) → повтор `replayed` → ещё раз та же ТОРГ-12 — `200 already_applied`. Уборка помечает поступление и
+   карточку.
+3. Нет образца — только предпросмотр (`answers: {}` → `needs_input` или `422`), операции и записи нет.
+4. ЭДВС — только предпросмотр по первой проведённой комплектации базы (`needs_input` / `already_applied` / `202` с шагами
+   ЭДВС и источника изделия; `202` стенд отменяет); confirm стенд не отправит (`workflowGuard` → `previewOnly`).
+   Комплектации нет — предпросмотр по несуществующему основанию → ошибка без операции.
+
+**Тесты:** `rest-workflows-import.test.ts` (обе реализации хранилища, подставная 1С + настоящий `toolWriteCaller` и
+инструменты): import-receipt — `202` → `201` (`Location`, «Импорт», без проведения) → `replayed`, та же ТОРГ-12 —
+`already_applied`; новый артикул — `needs_input` с `actions` → `copy-import-item` `202` → `201` → `replayed`, повтор
+артикула — `already_applied` → новый предпросмотр → поступление с новым товаром; курс изменился — `412`, ничего не
+записано; потерянный ответ — `outcome_unknown` → досверка без второй записи (и после перезапуска); запрещённые и
+лишние поля — `422`, шлюз `403`, белый список `write_not_allowed`; в файле операции нет открытых аргументов.
+kitting-edvs — `202` (шаги, план подготовки с `basisVersion`, организация подставлена) → `201` (`productSourceRef`,
+POST ЭДВС и источника) → повтор без вызова инструмента → `already_applied`; склад не определён — `needs_input`
+(`warehouseRef`) → ответ → `202`; остатки изменились — `412`; потерянный ответ → повтор по журналу без вызова записи;
+черновик записан без источника → повтор — `409 operation_conflict` без отправки, операция `outcome_unknown`; шлюз и
+read-only база. Схема и OpenAPI. `rest-workflows.test.ts` — `REST_TOOL_WRITES` (девять инструментов), `501` — у
+действий вне объёма (`copy`). `live-rest.test.ts` — `previewOnly`, `isCreatePath`, `importReceiptBody`, `kzLocalNow`.
+
+### Волна 2, PR 6 — чтение уровня A второй волны
+
+Ресурсы уровня A (DECISIONS2 #7) больше не отдают `501 resource_planned`: в реестре — `wave: 1`, методы `list`/`get`
+(запись — PR 7: на момент PR 6 `POST`/`PATCH`/`DELETE` — `405 method_not_allowed`, действий нет — `404 action_unknown`,
+как у ресурсов первой волны только для чтения; с PR 7 — запись, см. ниже).
+
+| Ресурс | Объект 1С | Фильтры сверх общих |
+|---|---|---|
+| `documents/goods-transfers` | `Document_ПеремещениеТоваров` | `warehouse` (`СкладОтправитель_Key`), `targetWarehouse` (`СкладПолучатель_Key`), `item` |
+| `documents/goods-surplus` | `Document_ОприходованиеТоваров` | `warehouse`, `item` |
+| `documents/inventory-counts` | `Document_ИнвентаризацияТоваровНаСкладе` | `warehouse`, `operationKind`, `item` |
+| `documents/supplier-returns` | `Document_ВозвратТоваровПоставщику` | `warehouse`, `operationKind`, `item` |
+| `documents/additional-costs` | `Document_ПоступлениеДопРасходов` | `incomingNumber`, `operationKind`, `item` |
+| `documents/fixed-asset-acceptance` | `Document_ПринятиеКУчетуОС` | `warehouse`, `operationKind`, `fixedAsset` |
+| `documents/fixed-asset-disposal` | `Document_СписаниеОС` | `fixedAsset` |
+| `documents/intangible-receipts` | `Document_ПоступлениеНМА` | `intangibleAsset` |
+| `documents/intangible-acceptance` | `Document_ПринятиеКУчетуНМА` | `intangibleAsset` |
+| `documents/price-settings` | `Document_УстановкаЦенНоменклатуры` | `priceType` (`ТипЦен_Key`), `item` |
+| `catalogs/securities`, `countries`, `customs-numbers`, `packages`, `item-gsvs`, `intangible-assets` | `Catalog_ЦенныеБумаги`, `…КлассификаторСтранМира`, `…НомераГТД`, `…УпаковкиНоменклатуры` / `…УпаковкиЕдиницыИзмерения`, `…ГСВС`, `…НематериальныеАктивы` | общие справочников (`q`, `code`, `owner`, `parent`…) |
+
+**Чтение — как у первой волны:** `GET` списка (итоги, курсор, `appliedFilters`, `X-Organization`) и объекта, подресурсы
+документов `/lines` (части; известные заранее — `Товары`, у ОС — `ОС`; полный список — из `$metadata`), `/entries`,
+`/movements`, `/history`, `/attachments`. Объект не опубликован в базе — `424 not_published` с подсказкой «добавить в
+Состав OData» (`/v1/system/publication` перечисляет их в `notPublished`); публикацию коннектор не делает (DECISIONS2
+#8б). Неприменимый к объекту этой базы фильтр — `422 unknown_filter`, как везде.
+
+**Фильтр по строкам табличной части** (новое в `FilterSpec` — `rows`): `item` (`Номенклатура_Key` в «Товары»),
+`fixedAsset` (`ОсновноеСредство_Key` в «ОС» / «ОсновныеСредства»), `intangibleAsset` (`НематериальныйАктив_Key` в
+«НематериальныеАктивы» / «НМА»). Есть реквизит в шапке объекта этой базы — отбор по шапке. Иначе ядро читает набор
+строк части `<Объект>_<Часть>` (`$filter` по колонке, `$select=Ref_Key`, до 5 000 строк) и отбирает документы: до 20 —
+`Ref_Key eq …` в `$filter` 1С, больше — на коннекторе (как перечисления), итоги и курсор — по отбору. Значения нет ни в
+одной строке — `200` и `[]`; строк больше 5 000 — `422 invalid_value` (неполный список не отдаётся); нет ни реквизита в
+шапке, ни части с колонкой — `422 unknown_filter`. В `/v1/schema` у такого фильтра — `table` и `applicable` по
+`$metadata` базы.
+
+**Подсказки проводок.** `GET /v1/schema/{документ}` отдаёт `postingHints` из справочника KZ (`KZ_FLOW`): типовая схема,
+блок, ожидаемые счета, особенности заполнения, значения перечислений шапки, нормы — с пометкой «проводки делает 1С при
+проведении, API их не считает». Есть у всех десяти документов уровня A и у документов первой волны с описанием в
+`KZ_FLOW`; фактические проводки — `GET /{id}/entries`.
+
+**OpenAPI** — 32 новых пути (`docs/openapi.json`, 287 путей), фильтры — параметрами запроса из реестра.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 6»; только чтение, ни одного предпросмотра): для каждого из 16
+ресурсов `GET` списка — `200` или `424 not_published` (иное, в т.ч. `501`, — провал); у документов — `postingHints` в
+`/v1/schema`; у опубликованного — первый объект (не № 16): `GET /{id}`, у документа `/lines` и `/entries`, и при части
+«Товары» — `?item=<товар первой строки>` находит этот документ (проверка набора строк части на настоящей 1С);
+`/v1/system/publication` — уровня A нет в `planned`. Последняя строка отчёта — таблица «ресурс = да (N) /
+not_published» для описания PR.
+
+**Тесты:** `rest-wave2-read.test.ts` (подставная 1С): все 16 ресурсов — `200` или `424` (список и объект), индекс и
+`publication`; список, объект, строки, `/entries`, `/movements` перемещения; склады шапки и синоним; `item` — по набору
+строк (документы с товаром, итоги, пусто — `[]`, не GUID — `422`), больше 20 документов — отбор на коннекторе
+постранично без длинного `$filter`, больше 5 000 строк — `422`; `intangibleAsset` по шапке без чтения строк,
+`fixedAsset` без части — `422 unknown_filter`; запись — `405`, действие — `404`; справочник стран; `/v1/schema` —
+`table`/`applicable` фильтра и `postingHints` у всех десяти документов. `core-registry.test.ts` — волна, методы,
+фильтры, группы, resolve; `core-engine.test.ts`, `rest-router.test.ts` — `501` теперь у ресурса уровня B, у уровня A —
+`424`; `live-rest.test.ts` — `LEVEL_A_READS`, `levelAVerdict`.
+
+### Волна 2, PR 7 — запись уровня A второй волны
+
+Ресурсы уровня A (DECISIONS2 #7) пишутся так же, как первая волна, через существующий движок и журнал операций (PR 1):
+любой мутирующий запрос — предпросмотр `202` с `operationId`, записывает только confirm с `X-Confirm-Token` бэкенда,
+через шлюз `onec.request` — только предпросмотр (confirm `403`). Зарплатные и налоговые документы второй волны записи не
+получили (DECISIONS2 #7, #13): запись — `405 method_not_allowed`, чтение — `501 resource_planned` до PR 8.
+
+| Ресурсы | Методы | Действия | Права (`ODATA_HTTP_WRITE_TOOLS`) |
+|---|---|---|---|
+| 10 документов: `goods-transfers`, `goods-surplus`, `inventory-counts`, `supplier-returns`, `additional-costs`, `fixed-asset-acceptance`, `fixed-asset-disposal`, `intangible-receipts`, `intangible-acceptance`, `price-settings` | `POST` (черновик), `PUT`, `PATCH` (`postedPolicy=repost`), `DELETE` (пометка), `/lines` (PR 2) | `post`, `unpost`, `restore`; `copy` — `501` с `useTool` | `create_document` / `update_document` / `post_document` / `mark_for_deletion` |
+| `catalogs/securities` | `POST`, `PATCH`, `DELETE` | `restore` | создание — `write.catalog.create_security`; правка — `write.entity.update_entity` |
+| `catalogs/countries`, `customs-numbers`, `packages`, `item-gsvs`, `intangible-assets` | `POST`, `PATCH`, `DELETE` | `restore` | `write.entity.update_entity` (своего инструмента создания нет) |
+
+**Правила предметной области.** Коннектор ничего не считает и не подставляет; что именно — новое поле реестра
+`writeNotes`: заметки карточки предпросмотра (создание, правка, `/lines`, проведение), `writeNotes` в
+`/v1/schema/{ресурс}` и описание `POST` в OpenAPI.
+- `goods-transfers`, `goods-surplus`, `supplier-returns`: себестоимость 1С берёт при проведении, оценку излишков и суммы
+  возврата задаёт клиент — API суммы не подставляет.
+- `fixed-asset-acceptance`, `fixed-asset-disposal`, `intangible-acceptance`: амортизацию и остаточную стоимость считает 1С
+  (закрытие месяца, проведение) — API не считает.
+- `inventory-counts`: проводок нет; создание и правка без ограничений; учётные остатки API не подставляет.
+- `price-settings`: цены пишутся только этим документом — регистр `item-prices` остаётся только для чтения.
+- **`additional-costs` (DECISIONS2 #8а — коннектор не распределяет):** сумму доп. расходов (`Сумма` шапки; `amount`
+  ведёт на неё) задаёт клиент — без неё создание `422 missing_fields`, ноль или не число — `422 invalid_value`.
+  Строки без `СуммаРаспределения`/`СуммаРаспределенияНДС` — документ **без распределения**, в карточке заметка
+  «распределите в 1С („Распределить“) до проведения». Распределение, присланное клиентом, сверяется с шапкой (сумма
+  строк = `Сумма`, НДС строк = `СуммаНДС`): не сошлось — `422 invalid_value` (`header`, `distributed`), в 1С ничего не
+  уходит. Сверка — та же при `PUT`/`PATCH` (шапка или строки; документ перечитывается целиком) и при `/lines/Товары`;
+  итог документа из `Сумма` строк при построчной правке не собирается (это база распределения, а не расход).
+- `securities`: дубль по наименованию (без регистра) или коду — `422 invalid_input` с `Ref_Key` существующего, похожие —
+  предупреждение `similar_names` (та же проверка, что у `write.catalog.create_security`); без наименования — `422
+  missing_fields`.
+
+**Карточка предпросмотра.** У документов с описанием в `KZ_FLOW` (все десять уровня A и документы первой волны) —
+`card.postingHints` при создании, правке и проведении: `postings` (типовая схема), `expectAccounts`, `noPostings`,
+`note` «проводки делает 1С при проведении, API их не считает» — подсказка, не расчёт; фактические — `GET /{id}/entries`.
+У пометки, отмены проведения и снятия пометки подсказок и правил нет.
+
+**OpenAPI** (`docs/openapi.json`, 287 путей): у 16 ресурсов — операции записи (`202 Operation`), в описании `POST` —
+правила ресурса.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 7»; DECISIONS2 #11 — только ZZ-TEST, № 16 не трогаем):
+неопубликованный на Aru ресурс — отметка «только юнит-тесты» (публикацию не делаем, #8б);
+- `goods-transfers` ZZ-TEST: строка — копия строки проведённого перемещения базы (образец только читается), количество 1
+  → confirm `201` → повтор `replayed` → при двух складах провести → `PATCH` `409` → `repost` (три шага) → отменить
+  проведение. Если 1С не проводит по данным базы (остатки) — отметка без провала (`postRefusedByData`), repost пропущен;
+- `inventory-counts` ZZ-TEST (склад базы, без строк) — тот же путь с проведением;
+- `price-settings` ZZ-TEST — цена 1 ₸ только для услуги ZZ-TEST из PR 3 — с проведением;
+- `additional-costs`: без суммы — `422`; с суммой 1 — `202` с заметкой «без распределения» → confirm, черновик;
+- `fixed-asset-acceptance` — только если в базе есть ОС «ZZ-TEST» (вопрос 11): черновик без проведения;
+- `securities`: «ZZ-TEST … ценная бумага» → `201` → то же имя — `422` → `PATCH` наименования;
+- уборка: всё созданное — непроведено и помечено на удаление. Белый список стенда (`STAND_WRITE_TOOLS`) дополнен
+  `write.catalog.create_security` и `write.entity.update_entity`.
+
+**Тесты** (подставная 1С): `rest-wave2-write.test.ts` — для `goods-transfers`, `fixed-asset-acceptance`,
+`price-settings` весь путь: предпросмотр (правила, `postingHints`, `equivalentTools`, в 1С ничего) → confirm `201`
+(черновик, строки пронумерованы) → повтор без дубля → post (подсказки в карточке) → `PATCH` проведённого `409` →
+`repost` → unpost → пометка; права (`writeToolsFor`, белый список — `write_not_allowed`, confirm `403`); `copy` — `501`;
+ценные бумаги — дубль по имени и по коду `422`, похожие — `similar_names`, без имени — `422`, правка и пометка; страны —
+`update_entity`; доп. расходы — без суммы `422`, без распределения (заметка, в 1С без `СуммаРаспределения`),
+распределение клиента сошлось / не сошлось, правка шапки при распределённых строках, `/lines/Товары` — та же сверка и
+без `СуммаДокумента`. Обновлены `core-registry` (методы, действия, `writeNotes`, зарплатные и налоговые — только
+чтение), `rest-wave2-read` (запись уровня B — `405`, только чтение), `live-rest` (`STAND_WRITE_TOOLS`, `postRefusedByData`, «PR 7»).
+
+### Волна 2, PR 8 — только чтение уровня B второй волны
+
+В индексе не осталось `planned`: 55 ресурсов уровня B (11 справочников, 4 документа, ЭДВС, 17 регистров, 20 зарплатных
+документов и 2 зарплатных справочника) читаются как первая волна — `200` или `424 not_published` с подсказкой «добавить
+в Состав OData» (публикацию коннектор не делает, DECISIONS2 #8б), но не `501`. Вместе с уровнем A (PR 6–7) — все 71
+ресурс второй волны PLAN2 §1.4. `501 resource_planned` (код и якорь остаются) реестр больше не отдаёт.
+
+| Ресурсы | Методы | Запись |
+|---|---|---|
+| справочники и документы уровня B, ЭДВС, зарплатные документы и справочники | `GET` списка и объекта, подресурсы как у первой волны (`/lines`, у документов `/entries`, `/movements`, `/history`, `/attachments`) | `POST`/`PUT`/`PATCH`/`DELETE`, `/lines` — `405 method_not_allowed` (`allow: ["GET"]`), действия — `404 action_unknown` (действий нет) |
+| 17 регистров | `GET` списка записей | `GET /{id}` и запись — `405`, «регистры меняются проведением документов» |
+
+**Почему только чтение** — новое поле реестра `readOnlyNote`: подсказка `405` (`detail`), `readOnlyNote` в
+`/v1/schema/{ресурс}`, описание `GET` в OpenAPI. Тексты: справочник второй волны (DECISIONS2 #7); документ второй волны;
+налоговый документ (`nonresident-vat`, `tax-reporting-entries` — DECISIONS2 #13); зарплатный документ (DECISIONS2 #7, «API
+зарплату не считает»); **«Только чтение: расчёт 1С»** у `single-payment-calculations`, `penalty-calculations`,
+`routine-operations`, `ipn-opv-tax-deductions` (DECISIONS #1). У расчётов ЕП и пени — `calculatedTables`
+(`ИсчисленныйЕП`, `Удержания`; `ИсчислениеПени` — имена из `payroll-sums.ts` и `KZ_FLOW`), в схеме — `calculatedBy1c`.
+ЭДВС: `useEndpoint: /v1/workflows/kitting-edvs` в `405` (запись ЭДВС через OData запрещена, `capabilities.ts`);
+`Location` ЭДВС из сценария PR 5 теперь читается (`GET /v1/e-docs/virtual-warehouse-docs/{id}` — `200`/`424`).
+
+**Регистры — только записи** (режимы `balance`/`turnover` не делаются, итоги не считаются, `limit ≤ 500`). Регистр,
+подчинённый регистратору (в `$metadata` у объекта есть `RecordSet`), читается набором записей `<Регистр>_RecordType`
+(`Period`, `Recorder`, `LineNumber`, `RecordType`, измерения, ресурсы — в `attributes`); независимый регистр сведений —
+сам объект (как у регистров первой волны). Новое в ядре — `recordsEntitySet` (`engine.ts`), им же пользуется
+`/v1/schema` (поля записей, `entitySet` = `_RecordType`); публикация — по самому объекту регистра. Отборы: общие
+(`from`/`to` по `Period`, `recorder`, `organization`), измерение именем 1С (`?Склад_Key=…`), у складских регистров —
+`item` и `warehouse`, у `item-accounts`/`item-gsvs-details` — `item`.
+
+**OpenAPI** — 93 новых пути (`docs/openapi.json`, 380 путей): у справочников и документов уровня B — список и объект, у
+регистров — список; операций записи нет.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 8»; только чтение, ни одного предпросмотра): для каждого из 55
+ресурсов (`LEVEL_B_READS`) `GET ?limit=1` — `200` или `424 not_published` (иное, в т.ч. `501`, — провал); у
+опубликованного справочника/документа — первый объект (не № 16) по id; `POST` в расчёт ЕП, депонирование, НДС за
+нерезидента и ЭДВС — `405` (до 1С не доходит); `/v1/system/publication` — `planned` пуст. Последняя строка — таблица
+«ресурс = да / not_published» для описания PR.
+
+**Тесты** (подставная 1С): `rest-wave2-level-b.test.ts` — все 55 ресурсов `200` или `424` (список и объект), индекс без
+`planned`, `publication`; регистр накопления — чтение только `_RecordType` (объект с `RecordSet` не запрашивается),
+`item`, `warehouse`, измерение именем 1С, `from`, `recorder`, `mode=balance` — `422`; регистр сведений без регистратора —
+сам объект; `GET /{id}` регистра и запись — `405`; расчёт ЕП — список, объект, строки; `POST`/`PATCH`/`DELETE`/`PATCH
+lines` — `405` «Только чтение: расчёт 1С», в 1С ничего, `calculate` — `404`; схема — `readOnlyNote`, `calculatedBy1c`,
+`postingHints`; зарплатный и налоговый документ — свои причины; ЭДВС — объект `200`, запись `405` с `useEndpoint`;
+схема регистра — поля `_RecordType`. Обновлены `core-registry` (ни одного `wave: 2`, 55 ресурсов уровня B только для
+чтения с причиной, регистры — `list`), `core-engine`, `rest-router` (уровень B — `424`, а не `501`), `live-rest`
+(`LEVEL_B_READS` — 55, вместе с уровнем A — 71).
+
+### Волна 2, PR 9 — вложения `POST …/attachments`
+
+Вместо `501` у `POST /v1/{group}/{resource}/{id}/attachments` — предпросмотр (`202`, `operationId`) прикрепления файла
+к объекту; записывает, как всё остальное, только confirm с `X-Confirm-Token` бэкенда, через шлюз `onec.request` —
+только предпросмотр (confirm `403`). Решение владельца — DECISIONS2 #3 (в коннекторе, с предпросмотром и
+подтверждением; типы pdf, jpg, png, xls/xlsx, doc/docx, xml, zip, txt; 10 МБ). Образца `attach_files` из rag-buh нет,
+пробы на Aru из бокса нет (нет доступа к 1С) — устройство по метаданным БСП «ПрисоединенныеФайлы» и тому, что уже есть в
+репозитории (`read.files.*`, расширение `extensions/1c-print-attachments`); живую проверку делает стенд (ниже).
+
+| Запрос | Ответ |
+|---|---|
+| `POST …/{id}/attachments` с телом `{"name": "Счёт 12.pdf", "contentBase64": "…", "description": "…"}` | `202` операция вида `attachment` |
+| confirm | `201`, `Location: …/{id}/attachments/{fileId}` (`fileId` = `plannedId`), `data.attachment`, `data.contentCheck` |
+| `GET …/{id}/attachments/{fileId}` | те же байты (двоичный ответ, как раньше) |
+| `PUT`/`DELETE …/attachments/{fileId}`, `PATCH …/attachments` | `405` — удаления и замены файла через REST нет (PLAN2 §5) |
+
+**Проверки тела — до обращения к 1С** (`src/core/attachments.ts`, `parseAttachmentBody`): поля только `name`,
+`contentBase64`, `description` (иное — `422 unknown_field`); `name` — имя с расширением до 150 символов без пути и
+`\ / : * ? " < > |` (`422 invalid_value`); расширение не из списка — **`415 unsupported_media_type`** (новый код, якорь
+в разделе 9, `allowedValues` — список); **тип по сигнатуре** содержимого: `%PDF-`, PNG, JPEG (`FF D8 FF`), ZIP (`PK`) —
+zip, а xlsx/docx ещё и с частями `xl/` / `word/`, OLE (`D0 CF 11 E0…`) — xls/doc, XML — текст, начинающийся с `<`, txt
+— текст без двоичных байтов; содержимое не того типа, что в имени (PDF как `.png`, exe как `.txt`) — тоже `415`; не
+base64 или пустой файл — `422 invalid_value`, нет `contentBase64` — `422 missing_fields`; больше потолка
+(`ODATA_REST_MAX_UPLOAD_BYTES`, 10 000 000 байт) — **`413 payload_too_large`** (по длине base64, до декодирования).
+HTTP: только у этого маршрута тело до потолка в base64 + 64 КБ (`isAttachmentUpload` в `src/rest/http.ts`), у
+остальных — по-прежнему 1 МБ. Параметры запроса — `422 unknown_filter`.
+
+**Владелец и справочник файлов** (`prepareAttachment`): ресурс — с правкой (`PATCH` в реестре: документы и
+справочники первой волны и уровня A); у остальных (только чтение, корректировка долга) — `405` с причиной. Объект
+читается: нет — `404 object_not_found`, помечен на удаление — `409 deletion_marked`, проведён — можно (документ не
+меняется и не перепроводится, пометка в карточке). Справочник файлов — `Catalog_<Объект>ПрисоединенныеФайлы` (как у
+`read.files.list_attachments`): не опубликован — `424 not_published` с подсказкой «добавить в Состав OData»
+(публикацию коннектор не делает, DECISIONS2 #8б); в `$metadata` нет `ВладелецФайла_Key` или
+`ФайлХранилище_Base64Data` (содержимое хранится не в справочнике) — тоже `424`.
+
+**Элемент справочника** (реквизиты БСП; чего нет в `$metadata` этой базы — не отправляется): `Ref_Key` = `plannedId`
+(UUID v1, назначен в предпросмотре), `Description` — имя без расширения, `ВладелецФайла_Key` (и `ВладелецФайла_Type`,
+если поле составное), `Расширение`, `Размер`, `ДатаСоздания` (время Казахстана), `ДатаМодификацииУниверсальная` (UTC),
+`ТипХраненияФайла = ВИнформационнойБазе`, `Описание` — `description`; содержимое — `ФайлХранилище_Base64Data` (байты
+файла в base64, как их отдаёт `read.files.get_attachment`).
+
+**Предпросмотр:** `card.title` («Реализация товаров и услуг: прикрепить файл «Счёт 12.pdf»»), `card.attachment` —
+`name`, `size`, `sha256`, `contentType`, `extension`, `owner {id, path, resource}`, `filesCatalog`; `plannedId`,
+`location` будущего файла; `changes` — «Новый файл … (N байт)»; `payload` — реквизиты элемента **без содержимого**;
+`card.notes` — тип проверен по содержимому, размер и sha256, документ не меняется, удаления через REST нет. Права — как
+у справочника без своего инструмента создания: `equivalentTools: ["write.entity.update_entity"]` (белый список
+`ODATA_HTTP_WRITE_TOOLS`, `READ_ONLY`, `writable` — `writeBlocked` в предпросмотре и `403` на confirm). Тот же файл
+(имя, sha256, описание, объект) в течение 10 минут — прежняя операция; `Idempotency-Key` с другим файлом — `422`.
+
+**Байты в журнале операций** (PR 1): в операции и её файле — только sha256; содержимое — отдельным файлом
+`op_<id>.blob` рядом с `op_<id>.json` (0600, AES-256-GCM тем же ключом `.snapshot-key`, метка — id операции; в памяти —
+своя карта у `MemoryOperationStore`). Живёт, пока операцию можно выполнить (`preview`, `executing`, `outcome_unknown`):
+после результата (`applied`, `failed`) и отмены удаляется сразу, истёкший предпросмотр и осиротевший файл — уборкой
+(при старте и раз в час); файл операции другого процесса на том же томе не трогается. Поэтому предпросмотр переживает
+перезапуск (confirm после перезапуска пишет тот же файл).
+
+**Confirm** (`executeAttachment` в `operations.ts`): байты из журнала сверяются с sha256 предпросмотра (нет или не те —
+`409 operation_conflict`, операция `failed`, в 1С ничего, нужен новый предпросмотр) → POST элемента с назначенным
+Ref_Key и `ФайлХранилище_Type: application/octet-stream` рядом с содержимым (без типа 1С — `400`; живой прогон на Aru,
+отклонение 111) (сверка клиента OData после потерянного ответа — по нему же, без сравнения содержимого) → **перечитывание**
+`ФайлХранилище_Base64Data` из 1С и сравнение sha256 (`attachmentBytes`: сырые байты или упакованные deflate):
+`data.contentCheck = {verified, sha256Match, size, decoded?}`; не совпало или не читается — всё равно `201` (файл
+записан), но с `instruction` «откройте файл в 1С; повторно не отправляем». Потерянный ответ — `outcome_unknown`
+(байты сохраняются); повтор confirm сначала читает файл по `plannedId`: есть — `201` (`reconciled`) без второго POST,
+нет — отправка с той же ссылкой. Повтор завершённой — `replayed: true`.
+
+**Описание:** `GET /v1/schema/{ресурс}` с правкой — `attachments: {list, upload: {method, path, body, types, maxBytes,
+note}}`; OpenAPI — `POST /v1/{group}/{resource}/{id}/attachments` на группу (перечень ресурсов с правкой), тело
+`AttachmentBody`, ответы `202`, `413` (`PayloadTooLarge`), `415` (`UnsupportedMediaType`) и ошибки записи; у
+`Operation.kind` — `attachment` (`docs/openapi.json`, путей по-прежнему 380 — метод добавлен к пути списка вложений).
+Описание `onec.request` упоминает вложения.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 9»): реализация ZZ-TEST (черновик) → файл `.exe` — `415`, PDF под
+именем `.png` — `415`, файл 10 000 001 байт — `413` (в 1С ничего) → PDF `ZZ-TEST PR9.pdf` (маленький настоящий PDF с
+меткой стенда в тексте) — `202` (вид, имя, размер, sha256, `plannedId`); справочник файлов реализаций не опубликован
+(`424`) — отметка «только юнит-тесты» → **перезапуск** → confirm `201`, `Location` файла, `contentCheck.verified` →
+`GET` файла — те же байты (sha256) → повтор confirm — `replayed`, файл один. Уборка: файл помечается на удаление
+**MCP-инструментом** `write.entity.mark_for_deletion` того же процесса (`/mcp`, предпросмотр → confirm с `operationId`),
+перед пометкой — владелец ZZ-TEST (перечитывается, не № 16) и «ZZ-TEST» в имени файла; документ — как всё созданное
+(непроведён, пометка). Защиты: прикрепляет только файл с «ZZ-TEST» в имени к объекту ZZ-TEST (`guardAttachmentBody`,
+`guardedObjectPath` — владелец и для `…/attachments`). Именно стенд — проба формата хранилища 1С (план, шаг 0): байты,
+отданные `GET` после записи, должны совпасть.
+
+**Тесты** (подставная 1С): `rest-attachments.test.ts` — разрешённые типы, сигнатуры (pdf, png, jpg, zip/xlsx/docx,
+xls/doc, xml с BOM, текст, exe), `415` (расширение, без расширения, PDF как `.png`, docx без `word/`, exe как `.txt`),
+`413` до декодирования, `422` (не base64, пустой, путь в имени, лишнее поле, нет содержимого), base64 с переносами,
+`ODATA_REST_MAX_UPLOAD_BYTES`; на обеих реализациях хранилища: предпросмотр (карточка, payload без содержимого, в 1С
+ничего, байты в журнале) → confirm `201` (POST с назначенным Ref_Key и содержимым, документ не менялся, байты удалены) →
+`GET` файла — те же байты, список вложений → повтор `replayed` без второго POST; дедупликация и `Idempotency-Key`;
+отмена удаляет байты; потерянный ответ (не записан — повтор пишет один раз; записан — досверка без POST); 1С хранит
+упакованно — `verified` с `decoded: inflated`, пустое содержимое — `201` с инструкцией; байты пропали — `409`, в 1С
+ничего; проведённый владелец — можно, помеченный — `409`, нет — `404`, не GUID — `422`; справочник не опубликован / без
+`ФайлХранилище` — `424`; реквизиты по `$metadata`; ошибки тела до 1С (ни одного GET); `405` (корректировка долга, PUT /
+DELETE файла, PATCH списка); шлюз — confirm `403`; белый список и read-only база; схема и OpenAPI; журнал на диске —
+перезапуск между предпросмотром и confirm, нет открытых байтов и описания в файлах, `.blob` удалён после результата и
+уборкой после истечения, чужой ключ не расшифровывает. `rest-http.test.ts` — тело вложения больше 1 МБ принимается,
+сверх потолка — `413`, байты не в логе, `ODATA_REST_MAX_UPLOAD_BYTES` в `restOptionsFrom`. `live-rest.test.ts` —
+защиты PR 9, PDF стенда.
+
+### Итог волны 2 (PLAN2 PR 1–9)
+
+| PR | Что сделано | Где |
+|---|---|---|
+| 1 | Журнал операций REST на диске (`/data/rest-operations`, шифрование, замки, сроки 7 дней / год), якоря кодов ошибок, стенд `npm run test:live:rest` | `operation-store.ts`, раздел 9, `live-rest.ts` |
+| 2 | Построчная правка `POST`/`PATCH`/`DELETE`/`PUT …/lines/{table}[/{n}]`; суммы строки присылает клиент (DECISIONS2 #4) | `prepareLines` |
+| 3–5 | Сценарии `quick-invoice`, `quick-sale`, `reconciliation`, `services-receipt`, `import-receipt` (+ `copy-import-item`), `kitting-edvs` — вызов проверенных MCP-инструментов; `needs_input` без операции (#5), `batchKey` — `422` (#6) | `workflows.ts`, `tool-caller.ts` |
+| 6–8 | Все 71 ресурс второй волны читаются (`200`/`424`, `planned` нет); уровень A пишется (черновик → провести, доп. расходы без распределения — #7, #8а); уровень B, налоговые и зарплатные — только чтение (#7, #13) | `resources.ts`, `write-rules.ts` |
+| 9 | Вложения `POST …/attachments`: тип по сигнатуре, 10 МБ, предпросмотр → confirm (#3) | `attachments.ts` |
+
+Не делались по решению владельца: PR 10–11 (действия-инструменты `copy`/`create-based-on`/…, проводки ручной операции
+— DECISIONS2 #12), публикация объектов в OData (#8б — неопубликованное покрыто юнит-тестами), доработка rag-buh. Живой
+прогон всех сценариев стенда на Aru Market — оркестратор после этапов (из бокса доступа к 1С нет).
+
+### Волна 2 — живой прогон стенда на Aru Market (16.12.2026) и исправления
+
+Оркестратор прогнал `dist/scripts/live-rest.js` на коммите `9364aae`: **171 из 176**, помечено на удаление 13 из 13
+(№ 16 не тронут). Пять провалов и что сделано (один коммит «Волна 2: исправления по живому прогону на Aru»):
+
+| # | Провал | Причина | Исправление |
+|---|---|---|---|
+| 1 | PR 9: confirm `POST …/attachments` → `422 onec_rejected` | **Баг коннектора.** 1С не принимает двоичное поле без поля типа: POST `Catalog_РеализацияТоваровУслугПрисоединенныеФайлы` с `ФайлХранилище_Base64Data` → `400` «Для свойства 'ФайлХранилище_Base64Data' составного или бинарного типа не найдено поле с указанием типа!» (проверено оркестратором напрямую). С `"ФайлХранилище_Type": "application/octet-stream"` → `201`, а `GET …?$select=ФайлХранилище_Base64Data,ФайлХранилище_Type` отдаёт тот же base64 (sha256 совпал) | `executeAttachment` (`operations.ts`) шлёт `ФайлХранилище_Type: application/octet-stream` рядом с содержимым (`FILE_CONTENT_TYPE` в `attachments.ts`). Тип ставит запись, а не план — его получат и предпросмотры, сохранённые в журнале до исправления. Сверка созданного (`client.create`) не сравнивает ни содержимое, ни его тип: содержимое проверяет перечитывание (`readBackCheck` — сырые base64-байты → `verified: true`). Подставная 1С теперь отвечает `400`, как Aru, на любое `…_Base64Data` без `…_Type` |
+| 2 | PR 1: «лог старта: rest operations restored» не найден | **Окружение стенда.** Стенд запускает коннектор с `stdin: ignore` (не TTY); логгер (`src/logger.ts`) считает такой процесс stdio-клиентом и пишет в `<tmpdir>/1c-odata-mcp/server.log`, а не в stderr. В Docker-образе это закрыто `MCP_LOG_STDERR=1` (Dockerfile), у стенда переменной не было. Сама строка пишется всегда (`startRestOperations`, файловый журнал всегда даёт отчёт) | `connectorEnv` стенда — как у образа, с `MCP_LOG_STDERR=1`; выбор назначения логгера — чистая функция `logTarget`. Сбор лога стенда — целыми строками (кусок трубы мог разрезать JSON-строку). Проверка **строже**: строка разбирается как JSON pino, нужна строка на каждый старт и `loaded ≥ 1` после перезапусков |
+| 3 | PR 4: `POST /v1/workflows/services-receipt` → `200 needs_input` | **Поведение коннектора верное** (DECISIONS2 #5). Договор ни при чём: без `contractRef` инструмент лишь пишет заметку «без договора 1С не проведёт». У счёта 7210 на Aru есть субконто «Статьи затрат», а тело стенда не передавало `costArticle` — `write.purchase.create_services_receipt` на предпросмотре отвечает `ready:false` с вопросом «укажите статью затрат для счёта 7210 (БУ), субконто N» | Стенд печатает, чего не хватило (вопросы `needs_input`), отдельной проверкой подтверждает «операции нет, вопросы перечислены» и отвечает: `costArticle` — статья затрат базы «ZZ-TEST …», иначе первая статья (`/v1/catalogs/cost-items`, только чтение; новых объектов не создаёт). Другие вопросы стенд не угадывает — печатает их, проверка `202` проваливается с текстом вопросов |
+| 4 | PR 7: «goods-transfers: образец — проведённое перемещение со строкой не найден» | **Нет данных на базе** (на Aru проведённых перемещений нет: `goods-transfers=да (0)`) | Новый статус стенда `○ … пропущено (нет данных на базе): <причина>` (`t.skip`): не «✓» и не «✗», в итоге — отдельный счёт (`Итог: X из Y прошли; пропущено (нет данных на базе): Z; …`), код возврата не портит. Так же — «inventory-counts: склад базы» (складов нет). Строку перемещения из другого складского документа стенд не собирает (необязательно по заданию; запись перемещения покрыта юнит-тестами `rest-wave2-write.test.ts`) |
+| 5 | PR 9: `contentCheck.verified` | Следствие п. 1 (записи не было) | После п. 1: подставная 1С хранит `ФайлХранилище_Type` и тот же base64 — `contentCheck = {verified: true, sha256Match: true, size}` |
+
+Защиты стенда не менялись (только Aru, только ZZ-TEST, № 16 — никогда). Тесты: `rest-attachments.test.ts` — тело POST
+файла с `ФайлХранилище_Type`, подставная 1С без типа — `400` как Aru, `verified: true`, тип не в плане и предпросмотре;
+`live-rest.test.ts` — настоящий дочерний процесс с `stdin: ignore`: со средой стенда строка `rest operations restored`
+в stderr, без `MCP_LOG_STDERR` — только в файле (причина провала), разбор строк старта, вопросы `needs_input` и ответ
+статьёй затрат, итог со статусом «пропущено».
+
+**CI на Node 20 (коммит «Волна 2: тест лога стенда совместим с Node 20 (CI)»).** Дочерний процесс этого теста
+импортировал `src/logger.ts`; Node 20 не умеет снимать типы (локально Node 24 — проходило), и CI упал
+(`expected 1 to be +0`). Теперь процесс берёт собранный `dist/logger.js` (в CI и у оркестратора build идёт до test),
+как `startup.test.ts` — `dist/index.js`. Проверка не ослаблена: код выхода обоих запусков, строка в stderr со средой
+стенда, без `MCP_LOG_STDERR` — только в файле. Без `dist/logger.js` проверка дочернего процесса явно пропускается
+(`it.skipIf`, в названии — «нужен dist/logger.js: npm run build»), проверки `logTarget` и Dockerfile — отдельным
+тестом, всегда. Других тестов, где дочерний процесс импортирует `.ts` напрямую, нет (`review-1211` запускает vitest,
+он сам транслирует TS; `startup` — `dist/index.js`; остальные — `pdftotext`, `git`, Python).
 
 ## 6. Отклонения от плана
 
@@ -558,10 +1317,9 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
     по реестру (`424`/`404`), а инструменты, которые он вызывает, префлайт проходят.
 29. **Ajv в тесте OpenAPI** — транзитивная зависимость MCP SDK (в `node_modules` есть); в `devDependencies` не
     добавлен: без сети `package-lock.json` не обновить.
-30. **Операции REST — в памяти процесса, а не в зашифрованном журнале записи на диске** (план §9: «operationId =
-    previewId» поверх `write-journal.ts`). Так задано на этап 4: хранилище в памяти с TTL. Цена — один процесс
-    (раздел 5, этап 4). Защита от дубля создания при этом не теряется: `Ref_Key` назначается в предпросмотре
-    (`plannedId`, UUID v1 — `uuidV1()`, как у ссылок 1С и Ref_Key MCP) и уходит в POST — тот же механизм, что у журнала MCP, но без записи на диск.
+30. ~~Операции REST — в памяти процесса, а не в зашифрованном журнале записи на диске~~ — закрыто в волне 2, PR 1:
+    журнал операций на диске (`FileOperationStore`, свой каталог `rest-operations` и формат; сам журнал MCP
+    `write-journal.ts` не менялся, переиспользовано шифрование `WriteSnapshots`). Память — только stdio и откат.
 31. **Права REST-записи — по белому списку инструментов `ODATA_HTTP_WRITE_TOOLS`**, а не по новому
     `ODATA_HTTP_WRITE_RESOURCES` (план §8): одна настройка для MCP и REST, «проверки записи существующих
     MCP-инструментов соблюдаются и в REST». Соответствие операций инструментам — таблица в разделе 5. POST справочника
@@ -592,6 +1350,246 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
     confirm той же операции не повторяет проведение — нужен новый предпросмотр после исправления в 1С.
 41. **OpenAPI вырос до ~1,2 МБ** (операции записи на каждом ресурсе с общими `$ref`-ответами); действия
     `post`/`unpost`/`restore` описаны на группу (`/v1/{group}/{resource}/{id}/actions/{action}`), как подресурсы.
+
+**Волна 2 (PLAN2 / DECISIONS2):**
+
+42. **AAD записи журнала — все открытые поля**, а не только `id + connKey + kind` (PLAN2 PR 1): так нельзя руками
+    подменить и статус («applied» → «preview» дал бы повторную запись). Подмена любого открытого поля = «повреждена»
+    (confirm заблокирован). Каждый переход перешифровывает запись (3–4 раза на операцию).
+43. **Открытое поле `objectId`** (GUID изменяемого объекта у PATCH/PUT/DELETE/действий) — сверх перечня плана: без него
+    повреждённую операцию правки нечем сверить (у неё нет `plannedId`). Это ссылка, не бизнес-строка.
+44. **Список `GET /v1/operations` в файловом хранилище — по индексу своего процесса** (загружен при старте + свои
+    записи); `GET /{id}`, confirm и cancel всегда перечитывают файл. Дедупликация без `Idempotency-Key` — тоже по
+    индексу своего процесса (как в плане). Для одного контейнера этого достаточно.
+45. **Файл, который не разбирается как JSON** (нет `connKey`), виден по id любому подключению как `outcome_unknown`,
+    `damaged: true` (confirm и cancel — `409`), в список не попадает; его id — в строке лога старта. id операции
+    случаен и известен только получившему предпросмотр.
+46. **Брошенный замок — не только по сроку 15 мин:** если процесс-владелец на этом же хосте мёртв (или это прежний запуск
+    с тем же pid — перезапуск контейнера), замок перехватывается сразу. Иначе после падения коннектора confirm 15 минут
+    отвечал бы `409`.
+47. **Неверные `ODATA_REST_OPERATIONS_STORE` / `ODATA_REST_OPERATIONS_RETAIN_HOURS` — ошибка старта**;
+    `ODATA_REST_PREVIEW_TTL_MINUTES` по-прежнему мягкая (иное значение — 30), как на этапе 4. Журнал на диске
+    открывается только при `ODATA_REST_ENABLED=true`; в stdio — всегда память (`ODATA_REST_OPERATIONS_STORE` не
+    читается).
+48. **`operations` в `GET /v1/system/capabilities` — поле конверта**, рядом с `data` (там ответ MCP-инструмента
+    `read.system.capabilities`, его контракт не меняем). В OpenAPI ответ системных ресурсов описан общим конвертом —
+    `docs/openapi.json` не изменился.
+49. **Сроки хранения памяти тоже новые**: завершённые — 7 дней (было 24 ч), неопределённые — год (раньше их вытеснял
+    потолок), потолок 5 000 — только для завершённых.
+50. **Стенд `live-rest` поднимает настоящий процесс `dist/http.js`** (перезапуск = перезапуск процесса), а не вызывает
+    маршрутизатор в памяти: так проверяются загрузка журнала, строка лога старта и заголовки бэкенда. Документ № 16
+    ищется среди реализаций и счетов (`number=16`); защита по номеру консервативна — отказ для любого номера,
+    оканчивающегося на «16».
+51. **`evilbruce666` остаётся в LICENSE, в атрибуции апстрима (README, строка 3), в ссылках релизов CHANGELOG и в
+    исторической заметке этапа 4** — copyright MIT и релизные записи менять нельзя; метаданные пакета и ссылки «этого
+    проекта» переведены (DECISIONS2 #1).
+52. **`СуммаДокумента` при построчной правке ставит коннектор** — сумма присланных клиентом `Сумма` строк частей
+    Товары/Услуги/ОС/НМА (+ их `СуммаНДС` при `СуммаВключаетНДС = false`). План не говорит, кто обновляет итог, а
+    критерий PR 2 — «сумма документа в 1С совпадает с суммой строк, присланных клиентом»; MCP `update_document`
+    требует передать итог самому. Это сложение чисел клиента, не расчёт НДС по ставке (DECISIONS2 #4 соблюдён); режим
+    НДС неизвестен или сумма строки не число — итог не трогаем (заметка в карточке).
+53. **Правило сумм строки — и для новых строк** (`POST`, строки `PUT …/lines`): план говорит «если меняется»; новая
+    строка с количеством/ценой/номенклатурой без `Сумма`/`СуммаНДС` записалась бы в 1С с нулями. `СуммаСНДС` — тоже
+    обязательна, если такая колонка есть у части. `PATCH /{id}` с `tables` (этап 4) не менялся — правило только у
+    `/lines`.
+54. **Тело `PUT …/lines/{table}` — `{"rows": [...]}`**, а не голый массив: тело записи во всём API — JSON-объект.
+55. **Merge-patch строки переносит прежние колонки и при смене номенклатуры** (в отличие от `keepRowColumns` MCP,
+    где при смене номенклатуры строка собирается заново) — так определён merge-patch в плане; карточка предупреждает
+    «прочие колонки перенесены — проверьте». Суммы при смене номенклатуры обязательны (правило 53/DECISIONS2 #4).
+56. **Конфликт досверки у построчной правки** (часть в 1С не совпала с планом после `outcome_unknown`) — как у `PATCH
+    /{id}`: операция остаётся `outcome_unknown` с `problem.code = operation_conflict`, повторно не отправляем.
+57. **`GET …/lines/{table}/{n}` — `404`**: отдельной строки по номеру в чтении нет (страница строк — `GET
+    …/lines/{table}`); путь существует только для `PATCH`/`DELETE`.
+58. **Исправлен `CALCULATED_COLUMN`** (вне плана PR 2): регистр учитывается — «СО» больше не ловит `Сотрудник_Key`.
+59. **`needs_input` — только когда инструмент сам просит уточнений** (`ready: false`, `choices`, `questions`).
+    Отказ инструмента «не найдено» (покупатель по БИН, договор, вне профиля РК) — problem+json с его кодом (`422
+    invalid_input`), а не `needs_input`: вариантов для выбора у него нет.
+60. **Организацию сценария разрешает коннектор до вызова инструмента** (`requestOrganization`, как у записи ядра): поле
+    тела → `X-Organization` → единственная; в аргументы инструмента уходит Ref_Key. В многоорганизационной базе без
+    заголовка — `422 organization_required` с `candidates`, а не текст инструмента.
+61. **Любое поле тела вне входной схемы инструмента — `422 unknown_field`** (план называет только запрещённые поля):
+    MCP SDK лишние ключи молча отбрасывает, а REST по плану §5 тихого пропуска не допускает. Значения проверяются той же
+    схемой (zod) до вызова — `422 invalid_value` с путём поля.
+62. **`creation_conflict` и `incomplete` инструмента — операция `outcome_unknown`** (`problem.code = outcome_unknown`,
+    `toolOutcome`, шаги), а не `applied_with_conflict`/`incomplete` ядра: состояние шагов знает журнал инструмента, и
+    повтор confirm только досверяет его (`write.operation.status`), ничего не отправляя. Отказ 1С по шагу (`rejected`)
+    при досверке — `422 onec_rejected`.
+63. **`payload` у операции `tool` нет** — вместо него `card.summary` (сводка инструмента) и `card.possibleDuplicates`;
+    `changes` — «Создать: …» по шагам. Аргументы и operationId инструмента — только в зашифрованной части журнала, в
+    ответах их нет. Если запись в базу закрыта (read-only / нет `writable`), инструмент группу не готовит — шаги карточки
+    без `plannedId`, у операции нет `plannedId` (confirm всё равно `403`).
+64. **Результат сценария — в `data`** (`invoice`, `ids` шагов, `print`, `createdObjects`, `possibleDuplicates`), как у
+    результата ядра; `id`/`Location` — счёт; `resource` ответа — `quick-invoice`.
+65. **В шлюзе `onec.request` пишущий вызывающий тоже отдельный** (свой MCP-сервер в памяти с `REST_TOOL_WRITES`), а не
+    сервер шлюза: иначе предпросмотр сценария зависел бы от белого списка командного режима; белый список проверяет REST
+    (`writeBlocked`, confirm — `403`). Импорт `tool-caller` в шлюзе ленивый (иначе цикл модулей `mcp/server`).
+66. **Стенд PR 3 — покупатель ZZ-TEST стенда, а не «существующий покупатель Aru»** (DECISIONS2 #11: менять только
+    объекты ZZ-TEST). Счёт без комментария (у инструмента его нет) стенд считает своим, если «ZZ-TEST» во всех строках;
+    договор «Договор б/н», который инструмент создаёт контрагенту без договора, в имени метки не несёт — стенд помечает его
+    на удаление, только если владелец — контрагент ZZ-TEST (план PR 3 требует убрать созданный договор).
+67. **quick-sale с `basis`: организацию коннектор не разрешает** (отклонение 60 — не для этого режима): инструмент берёт
+    её из счёта, а `organization` в этом режиме игнорирует. Поэтому `X-Organization` не применяется, в
+    многоорганизационной базе нет `422 organization_required`, в карточке — пометка «Организация — из
+    счёта-основания», `card.organization` нет.
+68. **`412` у инструментов без `needsNewCard`** (акт сверки, общая обёртка поступления услуг) — по тексту отказа
+    «… новый предпросмотр» **и** подтверждению журнала инструмента (`write.operation.status` → `prepared`, ничего не
+    отправлено); лишний вызов статуса — только на таком отказе. Флаг `needsNewCard` в инструменты не добавлялся
+    (инструменты не меняем).
+69. **Печать quick-sale — по виду операции созданной реализации**, а не обе формы: «Услуги» — `service-act`, «Товары» —
+    `invoice-waybill`, «ПродажаКомиссия» — обе (как `print_sale`). Поле тела `print` (у инструмента) разрешено: оно влияет
+    только на PDF, который инструмент строит для ответа MCP (в REST не встраивается); `print: "none"` ускоряет confirm.
+70. **У services-receipt печати нет** (`data.print: []`, `result.printForms: []`): у ресурса `purchases` в реестре нет
+    печатных форм, а поступление по плану печатать не нужно.
+71. **Результат services-receipt — `data.document`**: у общей обёртки нет ключа документа в ответе (`ref`, `number`,
+    `date`, `total`, `posted` — в корне), шаг — `receipt`. Шаги карточки reconciliation и services-receipt — один шаг с
+    заголовком сценария («Акт сверки (без проведения)», «Поступление товаров и услуг, вид операции «Услуги» (без
+    проведения)»): `willCreate` инструмента — строка («… + PDF») или имя набора, а не список.
+72. **`data.act.closing` акта сверки — не всегда**: инструмент возвращает его из печати или перечитывая акт
+    (`ОстатокНаКонец` считает 1С); сальдо и обороты предпросмотра — в `card.summary` операции.
+73. **Предупреждение `possible_duplicate` — общий текст** «Похожий документ уже есть (N: правило сценария)» вместо
+    «У покупателя уже есть документ…» PR 3: правило дубля у каждого сценария своё (`duplicateRule`).
+74. **Стенд PR 4 — поступление услуг от контрагента ZZ-TEST стенда**, а не «от поставщика Aru» (DECISIONS2 #11:
+    менять только ZZ-TEST); услуга — номенклатура ZZ-TEST из PR 3 (без неё сценарий пропускается с отметкой). Акт сверки
+    и реализация по счёту меток в теле не несут — стенд принимает основание и контрагента только Ref_Key и перечитывает их
+    до предпросмотра (счёт — «ZZ-TEST» во всех строках, контрагент — в наименовании).
+75. **`copy-import-item` — действие на коллекции** (`POST /v1/catalogs/items/actions/copy-import-item`, как в плане): в
+    реестре волны 1 оно было действием объекта (`…/items/{id}/actions/…`) — теперь `collection: true` (создаёт новую
+    карточку, а не меняет существующую). Тело и исполнение — как у сценария (`WorkflowDef` с `action`).
+76. **`200 already_applied` без операции, если предпросмотр инструмента нашёл уже созданный объект** (поступление по той
+    же ТОРГ-12, карточку артикула, ЭДВС по комплектации) — в плане не описано; форма — как у `already_applied` ядра
+    (`id`, `path`, `existing`), расхождения с запросом — `warnings[] existing_differs`. На confirm «уже есть» с другим
+    Ref_Key — `409 operation_conflict` (новый объект не создан), с назначенным — `applied` (`reconciled`).
+77. **kitting-edvs: `ready` с первого запроса — сразу `202`** с планом подготовки (план PR 5: «когда тело содержит ответы и
+    `proposedPlan`»). `proposedPlan` нужен только для пересмотренной карточки (`review` → `currentPlan`); куда класть
+    ответ на вопрос — поле `answerIn` (`answers` / `lotChoices` / `warehouseRef` / `proposedPlan`).
+78. **`organizationRef` импорта и ЭДВС в теле необязателен и принимает id, БИН/ИИН или наименование** (у инструментов —
+    обязательный GUID): ссылку подставляет коннектор, как `organization` прочих сценариев (отклонение 60).
+79. **Повтор ЭДВС после неизвестного исхода не продолжает запись**: только `write.operation.status`; неясно (в т.ч.
+    `incomplete` — черновик записан без источника изделия) — `409 operation_conflict` при статусе операции
+    `outcome_unknown` (хранится год, видна в `?status=outcome_unknown`). «Продолжите исходную операцию» инструмента
+    (дозаполнение) через REST не выполняется — сверка и исправление черновика в 1С (`details.savedRef`); `operationId`
+    инструмента REST не показывает (как PR 3).
+80. **Порядок разбора ответа confirm**: признаки «запись могла дойти» (`outcome` неопределённый, `incomplete`, `unknown`,
+    `manualReview`) проверяются раньше `needsNewCard` — у ЭДВС «черновик записан, карточка изменилась» приходит с обоими
+    флагами и это `outcome_unknown`, а не `412`. Для PR 3–4 ничего не меняется (там флаги вместе не приходят).
+81. **Шаги карточки ЭДВС — в порядке инструмента** (черновик → источник изделия → поля номенклатуры), а не «PATCH
+    номенклатуры → POST ЭДВС → дозаполнение» плана: так их выполняет `create_kitting_edvs`. Шаг источника — «найти или
+    создать» (1С может заполнить его сама при записи черновика).
+82. **`Location` ЭДВС — `/v1/e-docs/virtual-warehouse-docs/{id}`**: ресурс второй волны, `GET` по нему — `501
+    resource_planned` до PR 8 (чтение уровня B). Реквизиты созданного ЭДВС — в `data.document` результата.
+83. **В `REST_TOOL_WRITES` — и инструмент чтения `read.warehouse.prepare_kitting_edvs`**: подготовку ЭДВС вызывает тот же
+    вызывающий сценариев (другого у `previewTool` нет); записи он не делает.
+84. **`200` сценариев в OpenAPI — `oneOf` `NeedsInput` / `AlreadyApplied`** (у всех сценариев, не только PR 5).
+85. **Стенд PR 5: ЭДВС — только предпросмотр** при любых данных Aru (основание — комплектация базы, а не ZZ-TEST; запись
+    меняет номенклатуру и справочник источников; ЭДВС — ресурс второй волны, через REST его не пометить): `previewOnly`
+    в `workflowGuard`, `create_kitting_edvs` нет в `ODATA_HTTP_WRITE_TOOLS` стенда. Импорт — по реальному поставщику
+    с проведённым «Импортом» (инструмент берёт образец его прошлого импорта, ZZ-TEST-поставщик без истории даёт только
+    вопросы формы); создаются только поступление с ТОРГ-12 «ZZ-TEST-…» и карточка «ZZ-TEST …», поставщик и договор не
+    меняются. Проверить данные Aru чтением до PR (план) из бокса нельзя (нет доступа к 1С) — стенд проверяет их сам и
+    без данных ограничивается предпросмотром.
+86. **Фильтры `item`, `fixedAsset`, `intangibleAsset` — по строкам табличной части** (план PR 6: «по реквизитам из
+    `KZ_FLOW` и `$metadata`»): у документов уровня A товар и ОС — в строках, а не в шапке, и фильтр только по шапке был
+    бы неприменим (`422`) почти везде. Ядро читает набор строк `<Объект>_<Часть>` (стандартный OData 1С); на Aru это не
+    проверено из бокса — стенд PR 6 проверяет `?item=` на опубликованных документах. Отклонение 9 (`501
+    resource_planned`) с PR 6 касается только уровня B.
+87. **Имена реквизитов и частей — по конфигурации, без `$metadata` Aru** (`СкладОтправитель_Key`/`СкладПолучатель_Key`
+    — как в ЭДВС, `ОсновноеСредство_Key`, `НематериальныйАктив_Key`, части «ОС», «НематериальныеАктивы»): в боксе нет
+    доступа к 1С. Неверное имя не даёт тихого пропуска — фильтр по `$metadata` базы неприменим (`422 unknown_filter`,
+    `applicable: false` в `/v1/schema`); у фильтров по строкам — по несколько кандидатов частей.
+88. **`goods-transfers`: `warehouse` — склад-отправитель, плюс `targetWarehouse`** (склад-получатель): в плане один
+    `warehouse`, а у перемещения склада два (отправитель и получатель).
+89. **`securities` в PR 6 — только чтение** (в реестре волны 1 было `list, get, create` при `wave: 2`, т.е. фактически
+    `501`): создание через REST — PR 7 (`write.catalog.create_security`), до него `POST` — `405`.
+90. **`postingHints` в `/v1/schema` — у всех документов с описанием в `KZ_FLOW`**, не только уровня A: источник один, поле
+    добавочное (у первой волны тоже закрывает хвост этапа 2 «описания схемы из `KZ_FLOW`»).
+91. **Действие у документа уровня A — `404 action_unknown`** (пустой `allowedValues`), а не `405`: так же, как у
+    документов первой волны только для чтения (`opening-balances`, `retail-sales-reports`). С PR 7 у них действия
+    первой волны (`post`, `unpost`, `restore`, `copy` — `501`).
+92. **Пишутся все шесть справочников уровня A**, а не только `POST securities` (план PR 7): DECISIONS2 #7 называет
+    запись «справочников НМА, страны, ГТД, упаковки, ГСВС, ценные бумаги». Методы — как у справочников первой волны
+    (`POST`/`PATCH`/`DELETE`, без `PUT`); своего инструмента создания у пяти из них нет — право `write.entity.update_entity`
+    (отклонение 31).
+93. **Проверка дубля — только у `securities`** и только в предпросмотре: так делает `write.catalog.create_security`
+    (наименование без регистра и код → отказ). Confirm пишет план, не проверяя заново: дубль, созданный другим путём между
+    предпросмотром и confirm (≤ 30 мин), не ловится. У остальных справочников уровня A (как у справочников первой волны
+    без своего инструмента) проверки дубля нет: у упаковок одинаковые имена у разных владельцев — норма.
+94. **Правило доп. расходов — по DECISIONS2 #8а, а не «422 до ответа» плана**: создание без распределения разрешено
+    (заметка), `422` — только без суммы шапки и при несходящемся распределении клиента (сложение чисел клиента, не
+    расчёт). `amount` у `additional-costs` ведёт на `Сумма` шапки (KZ_FLOW), а не на `СуммаДокумента`; построчная
+    правка (PR 2) итог из сумм строк у них не собирает — отклонение 52 к доп. расходам не применяется. Имена
+    `Сумма`/`СуммаНДС`/`СуммаРаспределения*` — по KZ_FLOW, без `$metadata` Aru (отклонение 87).
+95. **Правила уровня A — заметки, а не запреты**, кроме доп. расходов: присланные клиентом суммы себестоимости или
+    амортизации не отвергаются (колонки — по `$metadata`; несуществующая — `422 unknown_field`, как везде). Правило сумм
+    строки DECISIONS2 #4 (`422 missing_fields`) — по-прежнему только у `/lines` (отклонение 53).
+96. **`card.postingHints` — у всех документов с описанием в `KZ_FLOW`**, не только уровня A (источник один, как
+    отклонение 90), и только у создания, правки и проведения. Поле реестра `writeNotes` — новое (план правила
+    перечисляет, но не говорит, где их показывать).
+97. **Стенд PR 7 — данные Aru только читаются, пишутся объекты ZZ-TEST** (DECISIONS2 #11): строка перемещения — копия
+    строки проведённого перемещения базы, цены — только для услуги ZZ-TEST из PR 3, доп. расходы и принятие ОС —
+    черновики без проведения, инвентаризация — без строк. Отказ 1С провести документ по данным базы (`onec_rejected`,
+    `post_not_applied`) — отметка без провала, путь API проверен до проведения. Опубликованность уровня A на Aru из бокса
+    не проверить — стенд отмечает неопубликованное и не пишет в него.
+98. **Регистр, подчинённый регистратору, читается набором `<Регистр>_RecordType`** (план PR 8: «регистры — только
+    записи», без набора). Объект `AccumulationRegister_<Имя>` в OData 1С — наборы записей регистратора (`Recorder` +
+    коллекция `RecordSet`), список по нему отдал бы наборы, а не записи; так же читают регистры MCP-инструменты
+    (`registers-info.ts`, `payroll-month.ts`). Опубликованность — по самому объекту регистра. На Aru не проверено из
+    бокса — стенд PR 8 читает все 17 регистров.
+99. **Причина «только чтение» — новое поле реестра `readOnlyNote`** (в `405` — `detail`, в `/v1/schema`, в OpenAPI);
+    `useEndpoint` — только у ЭДВС (`/v1/workflows/kitting-edvs`): у прочих ресурсов уровня B пути записи через REST нет
+    (DECISIONS2 #7, #13; расчёты — DECISIONS #1), поэтому `405` с подсказкой, без `useEndpoint`.
+100. **`calculatedTables` — только у расчёта ЕП (`ИсчисленныйЕП`, `Удержания`) и пени (`ИсчислениеПени`)**: имена частей
+    — из `payroll-sums.ts` и `KZ_FLOW`. У `routine-operations` и `ipn-opv-tax-deductions` части без `$metadata` Aru
+    неизвестны — пометка «Только чтение: расчёт 1С» без списка частей (записи нет всё равно, `405`). Действия
+    `calculate` (`external_action`) у расчётов второй волны нет — `404 action_unknown`: onec-calc для них не заявлен.
+101. **Фильтры `item`/`warehouse` у складских регистров и `item` у `item-accounts`/`item-gsvs-details`** — сверх плана
+    (там только общие отборы и измерения именем 1С); имена `Номенклатура_Key`/`Склад_Key` — по конфигурации, без
+    `$metadata` Aru: нет реквизита — `422 unknown_filter` (`applicable: false` в схеме), тихого пропуска нет (как
+    отклонение 87).
+102. **Закрыты отклонения 9 и 82:** ни один ресурс реестра не отдаёт `501 resource_planned` (код и якорь остаются для
+    явно отложенного, `wave: 2` в типе — тоже); `Location` ЭДВС сценария kitting-edvs читается.
+103. **Сортировка записей регистра — по `Period`**, как у регистров первой волны: ключа записи (`Recorder` +
+    `LineNumber`) в `$orderby` нет (составное поле `Recorder` в сортировке 1С ненадёжно), продолжение — по `$skip` в том
+    же порядке.
+104. **Шаг 0 плана PR 9 (проба на Aru и образец `attach_files`) не выполнен** — образца нет (DECISIONS2 #3), доступа к
+    1С из бокса нет. Формат принят такой, какой читает `read.files.get_attachment`: в `ФайлХранилище_Base64Data` —
+    байты файла в base64. Если 1С хранит иначе (сериализованное `ХранилищеЗначения`), запись пройдёт, но confirm
+    покажет `contentCheck.verified: false` и инструкцию (тихой порчи нет), а стенд PR 9 провалит проверку «те же байты»
+    — тогда формат дорабатывается по факту прогона (риск плана «оценка растёт до L»).
+105. **Новый код `415 unsupported_media_type`** (плана «415 (тип не разрешён)» — без кода): тип не из списка и
+    содержимое не того типа, что в имени. Якорь — в разделе 9. `413` — существующий `payload_too_large` (у файла — с
+    `maxBytes`).
+106. **Тома на диске — без `424` при записи** (план: «такая база получит `424`»): через OData файл всегда пишется в
+    информационную базу (`ТипХраненияФайла = ВИнформационнойБазе`, так БСП допускает смешанное хранение), настройку
+    тома (константы базы) коннектор не читает. `424` — только если справочник файлов не опубликован или в нём нет
+    `ФайлХранилище_Base64Data`. Чтение файла из тома — как раньше: ошибка `read.files.get_attachment` с причиной.
+107. **Право на вложение — `write.entity.update_entity`**: своего MCP-инструмента записи файлов в репозитории нет
+    (`attach_files` — в rag-buh), файл — элемент справочника без профильного инструмента создания (правило этапа 4,
+    отклонение 31). Ресурсы — только с правкой (`PATCH`), как у построчной правки (PR 2): у только-чтения и
+    корректировки долга — `405`.
+108. **Реквизиты элемента — по БСП, без `$metadata` Aru**: `Автор`, `ИндексКартинки`, `СтатусИзвлеченияТекста`,
+    `ТекстХранилище` не заполняются (автор — пользователь OData неизвестен; пиктограмму и текст для поиска 1С строит
+    сама при открытии/индексации). Чего нет в `$metadata` справочника этой базы — не отправляется; без
+    `ВладелецФайла_Key` / `ФайлХранилище_Base64Data` — `424`.
+109. **Пометка файла стендом — MCP-инструментом** `write.entity.mark_for_deletion`, а не REST: удаление вложений через
+    REST план не делает (§5), `DELETE …/attachments/{fileId}` — `405`. Через REST файл только создаётся и читается.
+110. **Предпросмотр вложения через шлюз `onec.request`** принимает тот же файл (тело MCP-сообщения — JSON с base64; в
+    HTTP-режиме `/mcp` своего лимита тела нет, в stdio — тоже); потолок — тот же `ODATA_REST_MAX_UPLOAD_BYTES` (неверное
+    значение в stdio — 10 МБ без ошибки). Confirm через шлюз — `403`, как у всех операций.
+111. **Формат содержимого вложения — по пробе на Aru** (закрывает отклонение 104): `ФайлХранилище_Base64Data` — сырые
+    байты файла в base64, рядом обязательно `ФайлХранилище_Type = application/octet-stream` (без него 1С — `400`).
+    MIME-тип файла (`application/pdf` и т.п.) в поле типа не пишем: проверен только `application/octet-stream`; тип
+    файла хранится в `Расширение`, при чтении — как раньше (`read.files.get_attachment`).
+112. **Лог стенда — через `MCP_LOG_STDERR=1`**, как в Docker-образе. Логгер коннектора не менялся по поведению:
+    процесс без TTY по-прежнему пишет в файл (иначе ломаются stdio-клиенты, которые считают stderr ошибкой); вынесена
+    только функция выбора `logTarget`. HTTP-режим вне Docker без TTY (systemd, pm2) — тоже нужна `MCP_LOG_STDERR=1`
+    (`docs/HTTP-MODE.md`).
+113. **services-receipt на стенде — с ответом на `needs_input`**: стенд берёт существующую статью затрат базы (сначала
+    «ZZ-TEST …»), а не создаёт новую — ссылка на справочник в документе ZZ-TEST его не меняет (как счета, организация,
+    номенклатура образцов). Договор стенд не передаёт: поступление не проводится, а договор «СПоставщиком» у контрагента
+    ZZ-TEST на Aru не нужен для проверяемого пути API.
+114. **Статус стенда «пропущено (нет данных на базе)»** — только там, где у базы нет образца (перемещение, склад);
+    провалы зависимостей стенда (нет услуги PR 3 и т. п.) остаются «✗». Отметки «только юнит-тесты» (ОС ZZ-TEST,
+    неопубликованный справочник файлов) — как были, «✓» с пояснением.
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
@@ -662,40 +1660,171 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
    `outcome_unknown` — **не создавать заново**: повторить тот же confirm (безопасно: досверка по `plannedId`/версии,
    второй записи не будет) или опросить `GET /v1/operations/{id}`; `410`/`412` — новый предпросмотр; `409
    document_posted` на PATCH — предложить `?postedPolicy=repost` (одна карточка) или шаги `restSteps`.
+   *Строки (волна 2, PR 2):* правка одной строки — `PATCH …/{id}/lines/{table}/{n}`, добавление — `POST
+   …/lines/{table}`, удаление — `DELETE …/lines/{table}/{n}`; меняя количество, цену, ставку или номенклатуру, бэкенд
+   (или агент) присылает `Сумма` и `СуммаНДС` строки, рассчитанные как в форме 1С, — иначе `422 missing_fields`
+   (коннектор не считает). Карточка — `changes[].text` («Услуги, строка 2: Количество 2 → 3»).
+   *Сценарии (волна 2, PR 3):* `POST /v1/workflows/quick-invoice` с аргументами `write.sales.quick_invoice` (`buyer`,
+   `lines`, …; без `batchKey`, `confirm`, `operationId`, `database`, `outputDir`). `200 needs_input` — операции нет:
+   показать `choices`/`questions` агенту (пользователю), уточнить тело и повторить POST. `202` — карточка: `card.summary`
+   (покупатель, договор, строки, итоги), `card.steps` (что будет создано), `card.possibleDuplicates` (не пуст — спросить
+   «использовать существующий» или «создать ещё» **до** подтверждения), `card.notes` (НДС строки — по ставке, как в
+   форме 1С). Confirm — как у всех операций: `201` + `Location` счёта, `data.ids`, `data.print[].path` (PDF — `GET` по
+   ссылке); `412 version_mismatch` — данные изменились, новый предпросмотр; `outcome_unknown` — повторить confirm. В
+   `ODATA_HTTP_WRITE_TOOLS` нужен `write.sales.quick_invoice`.
+   *Сценарии (волна 2, PR 4)* — так же: `POST /v1/workflows/quick-sale` (`basis` — счёт, или `buyer` + `lines`; с
+   `basis` организация — из счёта), `/reconciliation` (`counterparty`, `from`, `to`; цифры — из регистра 1С, в
+   `card.summary`), `/services-receipt` (аргументы `create_services_receipt`; суммы и НДС строк присылает клиент). Документ
+   создаётся непроведённым, провести — отдельная операция `…/actions/post`. Поступление по образцу (`sampleRef`) после
+   перезапуска коннектора — `412`, новый предпросмотр. В `ODATA_HTTP_WRITE_TOOLS` — `write.sales.quick_sale`,
+   `write.counterparty.quick_reconciliation`, `write.purchase.create_services_receipt`.
+   *Сценарии (волна 2, PR 5):* `POST /v1/workflows/import-receipt` (аргументы `create_import_receipt`); `200
+   needs_input` с `pendingItems` — сначала создать товары запросами из `actions` (`POST
+   /v1/catalogs/items/actions/copy-import-item`, каждая — своя карточка и confirm), затем повторить тот же POST.
+   `POST /v1/workflows/kitting-edvs` (`basisRef`, `date`, …): `needs_input` — показать `questions`, ответ положить в поле
+   `answerIn`, пересмотренную карточку `currentPlan` — в `proposedPlan`. `200 already_applied` — объект уже есть,
+   подтверждать нечего. ЭДВС после `outcome_unknown`: повтор confirm безопасен, но может ответить `409
+   operation_conflict` — тогда сверить черновик в 1С, автоматически не повторять. В `ODATA_HTTP_WRITE_TOOLS` —
+   `write.purchase.create_import_receipt`, `write.catalog.copy_import_item`, `write.warehouse.create_kitting_edvs`.
+   *Уровень A второй волны (PR 7):* склад, ОС/НМА, возврат поставщику, доп. расходы, цены и их справочники — обычные
+   `POST`/`PATCH`/`DELETE` и `actions/post` с теми же карточками; показывать пользователю `card.notes` (что 1С посчитает
+   сама) и `card.postingHints` (ожидаемые проводки — подсказка). Доп. расходы: `Сумма`/`СуммаНДС` шапки — из документа
+   поставщика; распределение по товарам коннектор не делает — либо прислать `СуммаРаспределения` строк (сумма = шапке,
+   иначе `422`), либо распределить в 1С до проведения. Ценная бумага с тем же наименованием — `422 invalid_input`
+   (предложить существующую). В `ODATA_HTTP_WRITE_TOOLS` — как у документов первой волны; ценные бумаги —
+   `write.catalog.create_security`, прочие справочники — `write.entity.update_entity`.
+   *Уровень B второй волны (PR 8)* — только `GET`: зарплатные, налоговые, регламентные документы, ЭДВС, их справочники
+   и 17 регистров (записи; остатки и обороты не считаются — для остатков отчёты `/v1/reports/*`). Запись — `405
+   method_not_allowed`, причина — в `detail` (и `readOnlyNote` схемы): показать пользователю, не повторять; ЭДВС
+   комплектации — `useEndpoint` `/v1/workflows/kitting-edvs`.
+   *Вложения (PR 9):* `POST /v1/{group}/{resource}/{id}/attachments` с телом `{"name": "Счёт 12.pdf",
+   "contentBase64": "<base64>", "description": "…"}` (pdf, jpg, png, xls/xlsx, doc/docx, xml, zip, txt; до 10 МБ;
+   `Content-Type: application/json`). Карточка — `card.attachment` (имя, размер, sha256, тип, владелец); confirm — `201`,
+   `Location` файла, `data.contentCheck.verified` (false — показать `instruction`, проверить файл в 1С, не повторять).
+   `415` — другой тип файла (или расширение не совпадает с содержимым), `413` — файл больше потолка, `424` — справочник
+   файлов объекта не опубликован. Удалить файл через REST нельзя. В `ODATA_HTTP_WRITE_TOOLS` — `write.entity.update_entity`.
 7. *Отмена:* `POST /v1/operations/{id}/cancel` (пользователь отказался) — операция `cancelled`, confirm по ней — `409`.
-8. *Ограничения:* операции живут в памяти одного процесса коннектора (30 мин предпросмотр, 24 ч результат); после
-   перезапуска — `404 operation_not_found` → новый предпросмотр (созданный объект ищется `GET …/{plannedId}`).
-   Агент confirm вызвать не может: через `onec.request` — всегда `403 forbidden_scope`.
+8. *Хранение (волна 2, PR 1):* операции — в журнале на томе коннектора (`/data/rest-operations`): предпросмотр 30 мин,
+   результат 7 дней, неопределённый исход — год; перезапуск коннектора их не стирает (confirm прежнего предпросмотра
+   работает, повтор — `replayed`). `409 operation_conflict` с `damaged: true` — запись журнала не читается: сверить
+   объект по `plannedId`, новый предпросмотр. После сбоя — `GET /v1/operations?status=outcome_unknown`. Агент confirm
+   вызвать не может: через `onec.request` — всегда `403 forbidden_scope`.
 9. *Коды ошибок записи* (поле `code` в problem+json и в `structuredContent.error` шлюза): `document_posted`,
    `deletion_marked`, `folder_not_empty`, `version_mismatch`, `precondition_required`, `missing_fields`,
    `unknown_field`, `read_only_field`, `calculated_by_1c`, `offset_requires_consent`, `organization_required`,
    `ambiguous_reference`, `ref_not_found`, `write_disabled`, `write_not_allowed`, `database_read_only`,
    `unsupported_profile`, `idempotency_key_reused`, `operation_not_found`, `operation_conflict`, `operation_expired`,
-   `post_not_applied`, `confirm_disabled`, `forbidden_scope`, `payload_too_large`, `external_action` (calculate —
-   onec-calc), `not_implemented` (с `useTool` — чем это сделать сейчас).
+   `post_not_applied`, `confirm_disabled`, `forbidden_scope`, `payload_too_large`, `unsupported_media_type` (вложение),
+   `external_action` (calculate — onec-calc), `not_implemented` (с `useTool` — чем это сделать сейчас).
 
 ## 8. Что осталось
 
 - Этап 1 (хвост): продолжение (`nextCursor`) во **всех** списках MCP (в REST — есть: списки, строки, отчёты с
   продолжением), разбиение периода при таймауте, `ODATA_MAX_RESPONSE_CHARS` для ответов MCP (в REST — есть), дедлайн
   вызова, лимит параллельности на базу в stdio-режиме (в HTTP и REST — пул), подсказки субсчетов для «счёт не найден».
-- Этап 2 (хвост): keyset-курсор (риск R3 — проверка на Aru Market); описания и примеры схемы из `KZ_FLOW`; перевод тел
+- Этап 2 (хвост): keyset-курсор (риск R3 — проверка на Aru Market); примеры схемы (подсказки проводок `KZ_FLOW` в
+  `/v1/schema` — есть с волны 2 PR 6); перевод тел
   `search_documents` / `get_document` / `list_catalog` / create/update/post/copy на ядро без изменения их ответов
   (отклонение 16).
 - Этап 3 (хвост): `GET /v1/documents/similar` (поиск образца — замена `onec_similar_documents`); режимы регистров
   `balance` / `turnover` / `slice-last`; живая проверка на Aru Market (`published` всех ресурсов В1, `424` для
   неопубликованных) и теневой режим rag-buh на боевых базах (`writable:false`) — вне репозитория, нужен доступ к 1С;
   замер p95 REST против MCP.
-- Этап 4 (хвост): сценарии `/v1/workflows/*` (quick-invoice, quick-sale, reconciliation, services-receipt,
-  import-receipt, kitting-edvs) как операции; действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`,
-  `link-invoice`, `set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`); построчная правка
-  `/lines/{table}[/{n}]`; прикрепление файлов `POST …/attachments`; запись проводок `PUT
-  /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам); `X-Batch-Key` (пакеты
-  quick_invoice/quick_sale); `409 preview_stale` при смене источника/договора; общий журнал операций для нескольких
-  экземпляров коннектора (сейчас — память одного процесса, отклонение 30); таблица токенов со scope / `X-Consent-Token`
-  (план §8, риск R5); живой прогон на Aru Market (документы ZZ-TEST, не трогать № 16): потеря ответа, repost, ETag —
-  вне репозитория, нужен доступ к 1С.
+- Этап 4 (хвост): все сценарии `/v1/workflows/*` подключены (волна 2, PR 3–5) и действие `copy-import-item` (PR 5);
+  остальные действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`, `link-invoice`, `set-basis`,
+  `create-import`, `link-import-receipt`) — `501` с `useTool` (PR 10 не делается, DECISIONS2 #12); прикрепление файлов
+  `POST …/attachments` — сделано (волна 2, PR 9; удаления и замены файла через REST нет — PLAN2 §5); запись проводок
+  `PUT /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам) — PR 11 не делается
+  (DECISIONS2 #12), проводки — MCP `write.accounting.set_operation_entries`. Не делаются:
+  `X-Batch-Key`/`batchKey` (DECISIONS2 #6 — в REST `422`), `409 preview_stale` (смена данных сценария —
+  `412 version_mismatch`); общий журнал операций для нескольких
+  экземпляров коннектора за пределами одного тома (Redis/БД — вне объёма: в проде один контейнер; на одном томе —
+  файловые замки, волна 2 PR 1); таблица токенов со scope / `X-Consent-Token` (план §8, риск R5).
+- Волна 2 (PLAN2, DECISIONS2): **все PR 1–9 сделаны** (итог — раздел 5, «Итог волны 2»); PR 10–11 не делаются
+  (DECISIONS2 #12). Что осталось по волне 2 — только проверки на живой базе, их делает оркестратор (`npm run
+  test:live:rest -- --db <Aru> --yes`, нужен доступ к 1С и локальная правка safe-fetch сборки стенда — PLAN2 §2):
+  - первый прогон (16.12.2026, `9364aae`) — 171 из 176, все 5 провалов разобраны и исправлены (раздел 5, «Живой
+    прогон стенда на Aru Market»); **повторный прогон** — после коммита исправлений: ожидаются зелёные PR 1 (лог старта),
+    PR 4 (services-receipt — `needs_input` → ответ статьёй затрат → `202`), PR 9 (confirm `201`, `verified`, те же
+    байты), перемещение — «пропущено (нет данных на базе)», код возврата 0;
+  - сценарии стенда PR 1–9 зелёные, всё ZZ-TEST непроведено и помечено (в т.ч. файл PR 9), № 16 не тронут;
+  - вложения (PR 9): формат `ФайлХранилище` на Aru проверен оркестратором напрямую (отклонение 111) — через стенд
+    («те же байты», `contentCheck.verified`) подтверждается повторным прогоном;
+  - опубликованность второй волны на Aru — таблицы из последних строк стенда PR 6 и PR 8; записи регистров через
+    `_RecordType` (отклонение 98), имена реквизитов и частей уровня A (отклонение 87);
+  - неопубликованные на Aru объекты не публикуются самостоятельно (DECISIONS2 #8б) — они проверены только юнит-тестами;
+    публикация — по отдельной команде владельца.
+  После прогона — merge PR волны 2 в main только после «да» владельца (DECISIONS §общие правила).
 - Этап 5 (вне репозитория): rag-buh — карточка согласования по операции REST и confirm своим токеном (раздел 7),
   A/B REST ↔ MCP.
-- Этап 6: ресурсы второй волны уже видны в индексе как `planned` / `published:false`; реализация (чтение, затем запись)
-  — по запросам бухгалтеров (DECISIONS #9).
+- Этап 6: вторая волна читается вся (уровень A — PR 6, уровень B — PR 8), уровень A и пишется (PR 7); запись уровня B
+  не делается (DECISIONS2 #7, #13; расчёты 1С — DECISIONS #1). Режимы регистров `balance`/`turnover` — по запросу.
+  Живая запись уровня A на Aru — стенд «PR 7» (оркестратор); неопубликованные на Aru ресурсы второй волны проверены
+  только юнит-тестами.
+- По запросу (вне волны 2): действия-инструменты PR 10 и проводки PR 11 (DECISIONS2 #12), `DELETE`/замена вложений,
+  `move`/`create-folder`, режимы регистров, MIME-типы xls/doc/zip при чтении вложения (сейчас
+  `application/octet-stream`, как у `read.files.get_attachment`).
+
+## 9. Коды ошибок
+
+Поле `type` в `application/problem+json` — ссылка на строку этой таблицы:
+`https://github.com/malikyantizhanov/1c-odata-mcp-kz/blob/main/docs/REST.md#<code>` (`PROBLEM_TYPE_BASE` в
+`src/core/problem-details.ts`). Те же коды — в `structuredContent.error.code` MCP-инструментов и шлюза
+`onec.request`. Тест `test/docs-anchors.test.ts`: у каждого кода из `PROBLEM_CODES` есть якорь, лишних якорей нет.
+`retryable: true` — только у 429/502/503/504 на чтении.
+
+| Код | Статус | Что значит | Что делать |
+|---|---|---|---|
+| <a id="malformed_request"></a>`malformed_request` | 400 | Запрос не разобран: путь вне `/v1`, тело не JSON или не объект, неверная кодировка, заголовок `X-OneC-Connection`, тело у DELETE/действия/confirm, `Idempotency-Key` не ASCII | Исправить запрос по `detail` |
+| <a id="unknown_filter"></a>`unknown_filter` | 422 | Неизвестный или неприменимый к ресурсу параметр (тихого пропуска нет) | Параметры — `allowedValues`, `GET /v1/schema/{r}` |
+| <a id="unknown_field"></a>`unknown_field` | 422 | Неизвестное поле в теле записи или в `fields`; в теле сценария — поле вне схемы инструмента или поле сервера (`confirm`, `operationId`, `database`, `outputDir`, `batchKey`) | Ближайшее имя — `suggestion`; поля — `GET /v1/schema/{r}` |
+| <a id="unknown_sort"></a>`unknown_sort` | 422 | Сортировка не из белого списка | `allowedValues` |
+| <a id="invalid_value"></a>`invalid_value` | 422 | Значение не того типа или вне диапазона (дата, число, GUID, `limit`, `status`) | Исправить значение `field` |
+| <a id="conflicting_params"></a>`conflicting_params` | 422 | Синоним и канонический параметр с разными значениями | Оставить один |
+| <a id="resource_unknown"></a>`resource_unknown` | 404 | Нет такой группы или ресурса (на записи нечёткое имя не исправляется) | `suggestion`, `GET /v1/resolve?name=` |
+| <a id="resource_planned"></a>`resource_planned` | 501 | Ресурс второй волны ещё не реализован (с волны 2 PR 8 таких в реестре нет — код для явно отложенных) | MCP-инструмент из `useTool` или позже |
+| <a id="object_not_found"></a>`object_not_found` | 404 | Объекта с таким id нет (или он в другом ресурсе — подсказка) | Проверить id, `suggestion` |
+| <a id="method_not_allowed"></a>`method_not_allowed` | 405 | Метод не поддерживается ресурсом (отчёты, регистры, классификаторы — только чтение) | `allow`, `useEndpoint` |
+| <a id="document_posted"></a>`document_posted` | 409 | Правка или пометка проведённого документа | `?postedPolicy=repost` (одна операция, три шага) или шаги `restSteps` |
+| <a id="deletion_marked"></a>`deletion_marked` | 409 | Объект помечен на удаление — проводить/править нельзя | Снять пометку: `actions/restore` |
+| <a id="folder_not_empty"></a>`folder_not_empty` | 409 | Пометка папки с живыми элементами | Сначала элементы |
+| <a id="version_mismatch"></a>`version_mismatch` | 412 | Объект изменился после предпросмотра (`If-Match`/`basisVersion`); у сценария — данные в 1С (покупатель, договор, номенклатура, дубли) изменились после предпросмотра, в 1С ничего не записано (`writeAttempted: false`) | Новый `GET` и новый предпросмотр |
+| <a id="precondition_required"></a>`precondition_required` | 428 | `PUT` без `If-Match` | Передать ETag из `GET /{id}` |
+| <a id="missing_fields"></a>`missing_fields` | 422 | Не хватает обязательных полей (`missing`) | Дополнить тело |
+| <a id="read_only_field"></a>`read_only_field` | 422 | Поле только для чтения (`posted`, `deleted`, `id`, `version`) | Проведение — `actions/post`, пометка — `DELETE` |
+| <a id="calculated_by_1c"></a>`calculated_by_1c` | 422 | Суммы расчётной части зарплаты пишет только 1С | Расчёт — onec-calc «Рассчитать» в rag-buh |
+| <a id="organization_required"></a>`organization_required` | 422 | В базе несколько организаций, а `X-Organization` нет | Заголовок `X-Organization` из `candidates` |
+| <a id="ambiguous_reference"></a>`ambiguous_reference` | 422 | Название ссылки подходит к нескольким объектам | Передать id из `candidates` |
+| <a id="ref_not_found"></a>`ref_not_found` | 422 | Ссылка (id, БИН, название) не найдена | Проверить значение, найти через список ресурса |
+| <a id="not_published"></a>`not_published` | 424 | Объект 1С не опубликован в составе OData этой базы | Добавить объект в состав OData (по просьбе владельца) |
+| <a id="database_read_only"></a>`database_read_only` | 403 | `READ_ONLY=true` или `writable:false` у подключения | Включает администратор коннектора / бэкенд |
+| <a id="write_disabled"></a>`write_disabled` | 403 | Запись этим путём отключена (корректировка долга — только предпросмотр, DECISIONS #11) | `manual-entries` с согласием |
+| <a id="cursor_mismatch"></a>`cursor_mismatch` | 422 | Курсор от запроса с другими параметрами | Те же параметры, что у первой страницы |
+| <a id="external_action"></a>`external_action` | 501 | Действие выполняется вне коннектора (`calculate` — onec-calc) | Вызвать onec-calc в rag-buh, затем `GET` |
+| <a id="not_implemented"></a>`not_implemented` | 501 | Запись этим путём через REST пока не выполняется | MCP-инструмент из `useTool` |
+| <a id="onec_rejected"></a>`onec_rejected` | 422 | 1С детерминированно отклонила запрос (реквизиты, XDTO, права на объект) | Исправить данные по `onec.message`; повтор без изменений не поможет |
+| <a id="onec_unavailable"></a>`onec_unavailable` | 503 | 1С недоступна (сеть, публикация) | Повторить позже (`Retry-After`) |
+| <a id="onec_timeout"></a>`onec_timeout` | 504 | 1С не ответила вовремя | Чтение — повторить; запись — смотреть статус операции |
+| <a id="onec_bad_response"></a>`onec_bad_response` | 502 | Ответ 1С не разобран | Повторить; при повторении — в issue |
+| <a id="too_many_requests"></a>`too_many_requests` | 429 | Лимит запросов 1С или коннектора | Повторить позже |
+| <a id="internal_error"></a>`internal_error` | 500 | Сбой коннектора | `traceId` — в лог контейнера |
+| <a id="unauthorized"></a>`unauthorized` | 401 | Нет или неверный `Authorization: Bearer <MCP_HTTP_TOKEN>` | Ключ `/mcp` |
+| <a id="forbidden_scope"></a>`forbidden_scope` | 403 | Недостаточно прав: confirm через шлюз агента (всегда) или неверный `X-Confirm-Token` | Подтверждает только бэкенд по нажатию пользователя |
+| <a id="confirm_disabled"></a>`confirm_disabled` | 403 | `ODATA_REST_CONFIRM_TOKEN` не задан — confirm через REST выключен | Запись — MCP-инструментами `write.*` |
+| <a id="action_unknown"></a>`action_unknown` | 404 | У ресурса нет такого действия | `allowedValues` |
+| <a id="invalid_input"></a>`invalid_input` | 422 | Неверные аргументы MCP-инструмента | Исправить по тексту ошибки |
+| <a id="aggregate_overflow"></a>`aggregate_overflow` | 422 | Слишком много строк для точного итога | Сузить период или отбор |
+| <a id="onec_error"></a>`onec_error` | 502 | Ошибка 1С (5xx) | Повторить чтение; запись — статус операции |
+| <a id="onec_forbidden"></a>`onec_forbidden` | 403 | 1С отказала в доступе (логин, права пользователя OData) | Проверить учётку подключения |
+| <a id="operation_not_found"></a>`operation_not_found` | 404 | Операции нет: неверный id, другое подключение, истёк срок хранения (журнал в памяти — ещё и перезапуск) | Новый предпросмотр; созданное ищите по `plannedId` |
+| <a id="operation_conflict"></a>`operation_conflict` | 409 | Операция в другом состоянии (отменена, выполнена, исход не подтверждён), выполняется другим экземпляром коннектора или её запись в журнале повреждена (`damaged: true`) | По `detail`: `GET /v1/operations/{id}`; повреждена — сверить объект по `plannedId`, новый предпросмотр |
+| <a id="operation_expired"></a>`operation_expired` | 410 | Срок предпросмотра истёк | Новый предпросмотр |
+| <a id="idempotency_key_reused"></a>`idempotency_key_reused` | 422 | Тот же `Idempotency-Key` с другим запросом | Новый ключ; прежняя операция — `operationId` |
+| <a id="write_not_allowed"></a>`write_not_allowed` | 403 | Нет равнозначного инструмента в `ODATA_HTTP_WRITE_TOOLS` | Включает администратор коннектора |
+| <a id="unsupported_profile"></a>`unsupported_profile` | 422 | Конфигурация не подтверждена как «Бухгалтерия для Казахстана» — запись не выполняется | `GET /v1/system/capabilities` |
+| <a id="offset_requires_consent"></a>`offset_requires_consent` | 422 | Тело похоже на зачёт аванса 3510/1210 без `offsetAdvance: true` | Явное решение бухгалтера; автозачёта нет |
+| <a id="payload_too_large"></a>`payload_too_large` | 413 | Тело больше 1 МБ; у вложения (`POST …/attachments`) — файл больше потолка (10 МБ, `ODATA_REST_MAX_UPLOAD_BYTES`) | Разбить запись; файл — уменьшить |
+| <a id="unsupported_media_type"></a>`unsupported_media_type` | 415 | Вложение: расширение не из разрешённых (pdf, jpg, png, xls/xlsx, doc/docx, xml, zip, txt) или содержимое (сигнатура) не того типа, что в имени | Прислать файл разрешённого типа с верным расширением |
+| <a id="outcome_unknown"></a>`outcome_unknown` | 200 / ошибка MCP | Исход записи неизвестен (1С не ответила) | Не создавать заново: повторить confirm (досверка без дубля), список — `GET /v1/operations?status=outcome_unknown` |
+| <a id="post_not_applied"></a>`post_not_applied` | 409 | 1С приняла проведение (отмену), но `Posted` не изменился | Исправить документ в 1С, новый предпросмотр действия |
+| <a id="document_not_supported"></a>`document_not_supported` | 422 | MCP: вид документа не поддерживается профилем Казахстана | `read.system.capabilities` — доступные документы |

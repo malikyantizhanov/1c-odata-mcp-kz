@@ -176,7 +176,7 @@ describe("list", () => {
     expect(res.data).toHaveLength(2);
   });
 
-  it("неизвестный фильтр — 422, неопубликованный объект — 424, вторая волна — 501, отчёт — через инструмент", async () => {
+  it("неизвестный фильтр — 422, неопубликованный объект (и вторая волна) — 424, отчёт — через инструмент", async () => {
     const { ctx } = setup();
     await expect(listResource(ctx, "sales", { vatRate: "16" })).rejects.toMatchObject({
       problem: { code: "unknown_filter", status: 422 },
@@ -184,9 +184,11 @@ describe("list", () => {
     await expect(listResource(ctx, "vat-receipt-kinds", {})).rejects.toMatchObject({
       problem: { code: "not_published", status: 424 },
     });
-    await expect(listResource(ctx, "goods-transfers", {})).rejects.toMatchObject({
-      problem: { code: "resource_planned", status: 501 },
-    });
+    // Вторая волна читается: уровень A — с PLAN2 PR 6, уровень B — с PR 8; объекта нет в «Составе OData» — 424, а не 501.
+    for (const name of ["goods-transfers", "processing-services-sales", "stock"])
+      await expect(listResource(ctx, name, {}), name).rejects.toMatchObject({
+        problem: { code: "not_published", status: 424 },
+      });
     await expect(listResource(ctx, "trial-balance", {})).rejects.toMatchObject({
       problem: { code: "not_implemented", useTool: "read.accounting.get_account_turnover" },
     });

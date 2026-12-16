@@ -13,18 +13,23 @@ import {
   requireResource,
   resolveTarget,
   type CoreContext,
+  type LinesSpec,
 } from "../core/engine.js";
 import { apiIndex, describeResource, groupIndex, resolveName } from "../core/describe.js";
 import {
   cancelOperation,
   confirmOperation,
+  defaultOperationStore,
   getOperation,
   listOperations,
+  previewAttachment,
+  previewTool,
   previewWrite,
   type OperationsContext,
-  type OperationStore,
   type WriteRequest,
 } from "../core/operations.js";
+import { workflowOf } from "../core/workflows.js";
+import type { OperationStore } from "../core/operation-store.js";
 import { problemDetails } from "../core/problem-details.js";
 import { callToolData, runReport, type ToolCaller } from "../core/reports.js";
 import { parseParams, type RawQuery } from "../core/query.js";
@@ -46,10 +51,12 @@ import { buildOpenApi } from "./openapi.js";
  * за той же аутентификацией, что /mcp) и MCP-шлюз onec.request (DECISIONS #2).
  *
  * GET: индекс, группы, схема, resolve, OpenAPI, списки и объекты ресурсов первой волны, подресурсы, отчёты, система,
- * операции. Запись (этап 4): POST коллекции, PUT/PATCH/DELETE объекта и actions post/unpost/restore — только
- * предпросмотр (202, operationId, src/core/operations.ts); записывает POST /v1/operations/{id}/confirm — только с
- * токеном бэкенда (DECISIONS #3), через шлюз — никогда. Ресурсы «только чтение» — 405 с Allow и подсказкой; записи,
- * которые REST пока не выполняет (сценарии, строки, вложения, действия-инструменты), — 501 с useTool.
+ * операции. Запись (этап 4): POST коллекции, PUT/PATCH/DELETE объекта, строки …/lines/{table}[/{n}] (волна 2, PR 2)
+ * и actions post/unpost/restore, сценарии /v1/workflows/* и действие items/actions/copy-import-item через
+ * MCP-инструмент (волна 2, PR 3–5), вложения POST …/{id}/attachments (волна 2, PR 9) — только предпросмотр (202,
+ * operationId, src/core/operations.ts); записывает POST /v1/operations/{id}/confirm — только с токеном бэкенда
+ * (DECISIONS #3), через шлюз — никогда. Ресурсы «только чтение» — 405 с Allow и подсказкой; записи, которые REST пока
+ * не выполняет (прочие действия-инструменты: copy, move, create-folder…), — 501 с useTool.
  */
 
 export interface RestContext {
@@ -59,6 +66,11 @@ export interface RestContext {
   organizationHeader?: string | undefined;
   /** Вызов MCP-инструмента чтения (отчёты, проводки, движения, печать…). */
   callTool?: ToolCaller | undefined;
+  /**
+   * Вызов пишущего MCP-инструмента сценария (src/rest/tool-caller.ts, toolWriteCaller: только REST_TOOL_WRITES). Получают
+   * только сценарии /v1/workflows/* и confirm их операций; маршрутам чтения он не передаётся.
+   */
+  callWriteTool?: ToolCaller | undefined;
   /** Откуда запрос: HTTP (rag-buh) или MCP-шлюз агента (onec.request) — шлюзу confirm запрещён всегда. */
   channel: "http" | "gateway";
   /** Подтверждение записи: задан ли ODATA_REST_CONFIRM_TOKEN и совпал ли он в запросе (только HTTP). */
@@ -67,6 +79,8 @@ export interface RestContext {
   writeTools?: ReadonlySet<string> | undefined;
   /** Хранилище операций (по умолчанию — общее для процесса). */
   operations?: OperationStore | undefined;
+  /** Потолок файла вложения (ODATA_REST_MAX_UPLOAD_BYTES; по умолчанию 10 МБ). */
+  maxUploadBytes?: number | undefined;
   traceId?: string | undefined;
 }
 
@@ -164,6 +178,8 @@ const opsCtx = (ctx: RestContext): OperationsContext => ({
   channel: ctx.channel,
   writeTools: ctx.writeTools,
   store: ctx.operations,
+  callWriteTool: ctx.callWriteTool,
+  maxUploadBytes: ctx.maxUploadBytes,
   traceId: ctx.traceId,
 });
 
@@ -180,7 +196,10 @@ async function writePreview(
 ): Promise<RestResponse> {
   const q = queryOf(req);
   noParams(req, write.kind === "patch" || write.kind === "replace" ? ["postedPolicy"] : []);
-  const needsBody = write.kind === "create" || write.kind === "patch" || write.kind === "replace";
+  // Удаление строки — без тела, как DELETE объекта.
+  const needsBody = write.lines
+    ? write.lines.op !== "delete"
+    : write.kind === "create" || write.kind === "patch" || write.kind === "replace";
   if (!needsBody && req.body !== undefined && !(isPlainObject(req.body) && !Object.keys(req.body).length))
     throw new ProblemError({
       code: "malformed_request",
@@ -190,7 +209,11 @@ async function writePreview(
   if (needsBody && !isPlainObject(req.body))
     throw new ProblemError({
       code: "malformed_request",
-      what: "Тело запроса — JSON-объект с полями (общие поля по-английски, реквизиты 1С, tables).",
+      what: write.lines
+        ? write.lines.op === "replace"
+          ? 'Тело PUT …/lines/{table} — JSON-объект {"rows": [строки]}.'
+          : "Тело — JSON-объект строки: колонки (реквизиты 1С или английские синонимы)."
+        : "Тело запроса — JSON-объект с полями (общие поля по-английски, реквизиты 1С, tables).",
       hint: `Поля ресурса — GET /v1/schema/${r.name}.`,
       status: 400,
     });
@@ -344,7 +367,7 @@ async function groupRoute(
     case "workflow":
       if (sub.length) throw notFound(`У ${resourcePath(r)} нет подресурсов.`);
       if (method !== "POST") throw notAllowed(["POST"], `${resourcePath(r)} — сценарий записи: только POST.`);
-      throw writeLater(r, "POST");
+      return workflow(ctx, req, r, warnings);
     case "accounting-entries":
       if (sub.length) throw notFound(`У ${resourcePath(r)} нет подресурсов.`);
       if (method !== "GET" && method !== "HEAD") throw methodNotAllowed(r, writeMethod(method));
@@ -392,7 +415,7 @@ const HTTP_TO_METHOD: Record<string, Method> = {
 };
 const writeMethod = (method: string): Method => HTTP_TO_METHOD[method] ?? "create";
 
-/** Запись, которую REST пока не выполняет (сценарии, строки, вложения, действия-инструменты): 501 с инструментом. */
+/** Запись, которую REST пока не выполняет (сценарии, вложения, действия-инструменты): 501 с инструментом. */
 function writeLater(r: ResourceDef, method: string, what?: string): ProblemError {
   const tool = r.tools?.find((t) => t.startsWith("write."));
   return new ProblemError({
@@ -410,6 +433,42 @@ function writeLater(r: ResourceDef, method: string, what?: string): ProblemError
           : "write.operation.status"),
     status: 501,
   });
+}
+
+/**
+ * Сценарий (PLAN2 PR 3–4): тело — аргументы MCP-инструмента (имена — как у инструмента) → его предпросмотр → операция
+ * вида tool (202) или 200 needs_input без операции. Записывает только confirm токеном бэкенда. Ещё не подключённые
+ * сценарии — 501 с useTool.
+ */
+async function workflow(
+  ctx: RestContext,
+  req: RestRequest,
+  r: ResourceDef,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  if (!workflowOf(r.name)) throw writeLater(r, "POST");
+  return toolAction(ctx, req, r, undefined, warnings);
+}
+
+/** Сценарий или действие на коллекции через MCP-инструмент (PLAN2 PR 3–5): тело — аргументы инструмента. */
+async function toolAction(
+  ctx: RestContext,
+  req: RestRequest,
+  r: ResourceDef,
+  action: string | undefined,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  noParams(req);
+  const res = await previewTool(opsCtx(ctx), {
+    resource: r.name,
+    ...(action ? { action } : {}),
+    body: req.body,
+    idempotencyKey: req.headers?.idempotencyKey,
+    method: "POST",
+    path: req.path,
+    warnings,
+  });
+  return withTrace(res, ctx);
 }
 
 const ITEM_PARAMS = ["fields", "expand"] as const;
@@ -441,6 +500,8 @@ async function entityRoute(
         status: 404,
       });
     if (method !== "POST") throw notAllowed(["POST"], "Действия вызываются методом POST.");
+    // Действие-инструмент (copy-import-item, PLAN2 PR 5) — механизм сценариев: предпросмотр → операция tool.
+    if (workflowOf(r.name, action.name)) return toolAction(ctx, req, r, action.name, warnings);
     throw writeLater(r, "POST", `действие «${action.title}» через REST пока не выполняется`);
   }
   const id = sub[0]!;
@@ -503,18 +564,99 @@ async function entityRoute(
       param: "subresource",
     });
   if (!isGet) {
-    // Построчная правка и прикрепление файлов через REST — в списке «осталось» (docs/REST.md).
-    if (kind === "lines")
-      throw writeLater(
-        r,
-        method,
-        "построчная правка пока не выполняется — PATCH объекта с tables.{Имя} целиком",
-      );
-    if (kind === "attachments")
-      throw writeLater(r, method, "прикрепление файлов через REST пока не выполняется");
+    if (kind === "lines") return linesWrite(ctx, req, method, r, id, more, warnings);
+    if (kind === "attachments") return attachmentWrite(ctx, req, method, r, id, more, warnings);
     throw notAllowed(["GET"], `${resourcePath(r)}/{id}/${kind} — только чтение.`);
   }
   return subresource(ctx, req, r, id, kind!, more, warnings);
+}
+
+/**
+ * Построчная правка (PLAN2 PR 2) — предпросмотр patch документа с этой частью целиком: POST …/lines/{table} —
+ * строка в конец, PUT …/lines/{table} — часть целиком ({rows}), PATCH / DELETE …/lines/{table}/{n} — строка.
+ */
+function linesWrite(
+  ctx: RestContext,
+  req: RestRequest,
+  method: string,
+  r: ResourceDef,
+  id: string,
+  more: string[],
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  if (!more.length)
+    throw notAllowed(
+      ["GET"],
+      `${resourcePath(r)}/{id}/lines — перечень табличных частей, только GET. Строки — …/lines/{table}.`,
+    );
+  if (more.length > 2) throw notFound("Путь строки: …/lines/{table}/{lineNumber}.", { param: "lineNumber" });
+  const [table, lineNumber] = more as [string, string | undefined];
+  const op: LinesSpec["op"] | undefined =
+    lineNumber === undefined
+      ? method === "POST"
+        ? "add"
+        : method === "PUT"
+          ? "replace"
+          : undefined
+      : method === "PATCH"
+        ? "update"
+        : method === "DELETE"
+          ? "delete"
+          : undefined;
+  if (!op)
+    throw notAllowed(
+      lineNumber === undefined ? ["GET", "POST", "PUT"] : ["PATCH", "DELETE"],
+      lineNumber === undefined
+        ? `${method} …/lines/${table}: строка в конец — POST, часть целиком — PUT; строка по номеру — …/lines/${table}/{n}.`
+        : `${method} …/lines/${table}/${lineNumber}: строку меняют PATCH и удаляют DELETE.`,
+    );
+  // Строки — правка объекта: у ресурса без PATCH (корректировка долга, DECISIONS #11; только чтение) — 405.
+  if (!r.methods.includes("patch")) throw methodNotAllowed(r, "patch");
+  return writePreview(ctx, req, r, { kind: "patch", id, lines: { table, op, lineNumber } }, warnings);
+}
+
+/**
+ * Вложение (PLAN2 PR 9, DECISIONS2 #3): POST …/{id}/attachments с телом {name, contentBase64, description?} —
+ * предпросмотр создания файла (202, operationId); записывает только confirm токеном бэкенда. Ресурсы — те, у кого
+ * есть правка (PATCH), как у построчной правки; у остальных (только чтение, корректировка долга) — 405. Удаления и
+ * замены файла через REST нет (PLAN2 §5): файл — только GET, пометка на удаление — в 1С.
+ */
+async function attachmentWrite(
+  ctx: RestContext,
+  req: RestRequest,
+  method: string,
+  r: ResourceDef,
+  id: string,
+  more: string[],
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  if (more.length || method !== "POST")
+    throw notAllowed(
+      more.length ? ["GET"] : ["GET", "POST"],
+      more.length
+        ? `${method} …/attachments/${more.join("/")}: файл только читается (GET); удаление и замена вложений через REST не делаются — пометка на удаление в 1С.`
+        : `${method} …/attachments: прикрепить файл — POST; список — GET.`,
+    );
+  if (!r.methods.includes("patch"))
+    throw new ProblemError({
+      code: "method_not_allowed",
+      what: `${resourcePath(r)}/{id}/attachments — только чтение: у ресурса нет правки, файлы через REST к нему не прикрепляются.`,
+      ...(r.readOnlyNote || r.useInstead ? { hint: r.readOnlyNote ?? `Используйте ${r.useInstead}.` } : {}),
+      allowedValues: ["GET"],
+      details: { allow: ["GET"] },
+      status: 405,
+    });
+  noParams(req);
+  const res = await previewAttachment(opsCtx(ctx), {
+    resource: r.name,
+    id,
+    body: req.body,
+    idempotencyKey: req.headers?.idempotencyKey,
+    method: "POST",
+    path: req.path,
+    warnings,
+  });
+  return withTrace(res, ctx);
 }
 
 async function list(
@@ -560,6 +702,8 @@ async function reportResponse(
     asOf: res.asOf,
     warnings: [...warnings, ...res.warnings],
     source: res.source,
+    // Журнал операций записи REST: где хранится и сколько живёт (PLAN2 PR 1).
+    ...(r.name === "capabilities" ? { operations: (ctx.operations ?? defaultOperationStore()).info() } : {}),
     traceId: ctx.traceId,
     data: res.data,
   });
@@ -631,7 +775,11 @@ async function subresource(
 ): Promise<RestResponse> {
   const c = core(ctx);
   if (kind === "lines") {
-    if (more.length > 1) throw notFound("Строка табличной части по номеру — этап 4 (правка строк).");
+    if (more.length > 1)
+      throw notFound(
+        "GET отдельной строки по номеру нет: строки части — GET …/lines/{table} (limit, cursor); строку меняют PATCH и удаляют DELETE по этому пути.",
+        { param: "lineNumber" },
+      );
     const res = await listLines(c, r.name, rawId, more[0], queryOf(req));
     return ok({ ...res, warnings: [...warnings, ...("warnings" in res ? res.warnings : [])] });
   }
@@ -893,7 +1041,7 @@ async function operations(
   const isGet = method === "GET" || method === "HEAD";
   if (id === undefined) {
     if (!isGet) throw notAllowed(["GET"], "Операции создаются записью в ресурс (POST/PUT/PATCH/DELETE).");
-    return withTrace(listOperations(opsCtx(ctx), queryOf(req)), ctx);
+    return withTrace(await listOperations(opsCtx(ctx), queryOf(req)), ctx);
   }
   if (action === "confirm") {
     if (method !== "POST") throw notAllowed(["POST"], "Подтверждение — POST …/confirm без тела.");
@@ -931,13 +1079,13 @@ async function operations(
   if (action === "cancel") {
     if (method !== "POST") throw notAllowed(["POST"], "Отмена — POST …/cancel.");
     noParams(req);
-    return withTrace(cancelOperation(opsCtx(ctx), id), ctx);
+    return withTrace(await cancelOperation(opsCtx(ctx), id), ctx);
   }
   if (action !== undefined)
     throw notFound(`У операции нет действия «${action}».`, { allowedValues: ["confirm", "cancel"] });
   if (!isGet) throw notAllowed(["GET"], "Операция читается GET; подтверждение — POST …/confirm.");
   noParams(req);
-  return withTrace(getOperation(opsCtx(ctx), id), ctx);
+  return withTrace(await getOperation(opsCtx(ctx), id), ctx);
 }
 
 /** Ответ модуля операций → ответ REST (traceId в теле, как у списков). */

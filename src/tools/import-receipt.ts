@@ -57,7 +57,10 @@ const lineSchema = z.object({
   sampleRef: guid.optional().describe("Выбранный бухгалтером образец той же группы для нового артикула"),
 });
 type Line = z.infer<typeof lineSchema>;
-const receiptSchema = {
+export const IMPORT_RECEIPT_TOOL = "write.purchase.create_import_receipt";
+export const COPY_IMPORT_ITEM_TOOL = "write.catalog.copy_import_item";
+/** Входная схема инструмента; она же — схема тела REST-сценария import-receipt (src/core/workflows.ts). */
+export const receiptSchema = {
   answers: sntAnswers,
   database: databaseField,
   organizationRef: guid.describe("Ref_Key организации"),
@@ -727,6 +730,15 @@ async function articleCandidates(conn: Connection, a: { article: string; name: s
   return { rows };
 }
 
+/** Входная схема copy_import_item; она же — тело REST-действия items/actions/copy-import-item. */
+export const copyImportItemInput = {
+  database: databaseField,
+  name: z.string().min(1),
+  article: z.string().min(1),
+  sampleRef: guid.describe("Ref_Key номенклатуры-образца"),
+  confirm: confirmField,
+};
+
 export function registerImportReceiptTools(server: McpServer, ctx: ServerContext) {
   server.registerTool(
     "write.purchase.create_import_receipt",
@@ -831,13 +843,7 @@ export function registerImportReceiptTools(server: McpServer, ctx: ServerContext
       title: "Номенклатура для импорта по образцу",
       description:
         "Создаёт отсутствующий артикул с единицей, группой, ТН ВЭД и ставкой импорта выбранного товара. Код национального каталога уникален для товара и из образца не переносится.",
-      inputSchema: {
-        database: databaseField,
-        name: z.string().min(1),
-        article: z.string().min(1),
-        sampleRef: guid.describe("Ref_Key номенклатуры-образца"),
-        confirm: confirmField,
-      },
+      inputSchema: copyImportItemInput,
       outputSchema: createResultSchema,
     },
     (input) =>

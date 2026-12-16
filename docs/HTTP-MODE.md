@@ -26,10 +26,14 @@ docker run -d --name onec-connector -e MCP_HTTP_TOKEN=<случайная стр
 | `ODATA_HTTP_WRITE_TOOLS` | — (пусто) | Пишущие инструменты общего режима через запятую, напр. `write.sales.quick_invoice,write.sales.quick_sale`; пусто — ни одного |
 | `ODATA_RETRIES` | `1` | Повторы запросов к 1С при сбоях |
 | `ODATA_WRITE_JOURNAL_DIR`, `ODATA_CACHE_DIR` | `/data/…` | Журнал записи и кеш `$metadata` — на томе `/data` |
-| `MCP_LOG_STDERR` | `1` | Логи в stderr (`docker logs`), а не в файл, как под stdio-клиентом |
+| `MCP_LOG_STDERR` | `1` | Логи в stderr (`docker logs`), а не в файл, как под stdio-клиентом. Вне Docker процессу без TTY (systemd, pm2, стенд `live-rest`) тоже нужна, иначе лог — в `<tmpdir>/1c-odata-mcp/server.log` |
 | `ODATA_REST_ENABLED` | `false` | `true` — поднять REST `/v1` (чтение; запись — предпросмотр + confirm бэкендом) в этом же процессе за тем же ключом `MCP_HTTP_TOKEN`; выключен — `/v1` отдаёт 404. Подробно — [REST.md](REST.md) |
 | `ODATA_REST_CONFIRM_TOKEN` | — | Токен бэкенда для `POST /v1/operations/{id}/confirm` (заголовок `X-Confirm-Token`, ≥ 24 символов, не равен `MCP_HTTP_TOKEN`); не задан — confirm через REST `403`, запись — MCP-инструментами |
-| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | Срок жизни предпросмотра записи REST (1–1440 мин). Операции хранятся в памяти процесса: перезапуск их стирает |
+| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | Срок жизни предпросмотра записи REST (1–1440 мин) |
+| `ODATA_REST_OPERATIONS_STORE` | `file` | Журнал операций записи REST: `file` — файл на операцию в каталоге ниже (предпросмотр и результат переживают перезапуск, повторный confirm не пишет второй раз); `memory` — в памяти процесса (откат) |
+| `ODATA_REST_OPERATIONS_DIR` | `/data/rest-operations` | Каталог журнала (по умолчанию — `rest-operations` рядом с `ODATA_WRITE_JOURNAL_DIR`), права 0700, файлы 0600, данные операции зашифрованы (ключ `.snapshot-key` в каталоге). Каталог недоступен на запись: при заданном `ODATA_REST_CONFIRM_TOKEN` или явном `file` коннектор не стартует, иначе — предупреждение и память |
+| `ODATA_REST_OPERATIONS_RETAIN_HOURS` | `168` | Сколько хранить завершённую операцию (1–8760 ч, 7 дней). Операции с неопределённым исходом (`outcome_unknown` и т.п.) хранятся год, нечитаемые записи не удаляются |
+| `ODATA_REST_MAX_UPLOAD_BYTES` | `10000000` | Потолок файла вложения `POST /v1/…/{id}/attachments` (1–10 000 000 байт, 10 МБ; больше нельзя, иное — ошибка старта). Тело этого маршрута — до ~13,4 МБ (base64), остальных — 1 МБ. Байты файла до confirm — в каталоге журнала отдельным зашифрованным файлом `op_…blob` |
 | `ODATA_MAX_RESPONSE_CHARS` | `200000` | Потолок данных одного ответа списка REST (символов JSON): остаток — продолжением `nextCursor` |
 
 Остальные `ODATA_*` (таймаут, размер страницы, лимиты строк) — как в `.env.example`. Переменные баз

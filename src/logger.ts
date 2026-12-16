@@ -12,12 +12,19 @@ import pino from "pino";
  *
  * Причина файла: некоторые MCP-клиенты (Kilo Code, OpenCode и др.) трактуют ЛЮБОЙ
  * вывод в stderr как фатальную ошибку — оставляем их stderr чистым. Принудительно
- * вернуть вывод в stderr: переменная `MCP_LOG_STDERR=1`.
+ * вернуть вывод в stderr: переменная `MCP_LOG_STDERR=1` (так в Docker-образе HTTP-режима — иначе процесс без TTY,
+ * в том числе запущенный стендом live-rest с stdin=ignore, пишет лог в файл, а не в `docker logs`/трубу родителя).
  */
+export function logTarget(
+  env: Record<string, string | undefined>,
+  stdinIsTTY: boolean | undefined,
+): "stderr" | "file" {
+  const forceStderr = env.MCP_LOG_STDERR === "1" || env.MCP_LOG_STDERR === "true";
+  return !forceStderr && !stdinIsTTY ? "file" : "stderr";
+}
+
 function makeDestination(): pino.DestinationStream {
-  const forceStderr = process.env.MCP_LOG_STDERR === "1" || process.env.MCP_LOG_STDERR === "true";
-  const underClient = !process.stdin.isTTY;
-  if (!forceStderr && underClient) {
+  if (logTarget(process.env, process.stdin.isTTY) === "file") {
     try {
       // sync: файл открывается сразу. Асинхронный пишет только после открытия — ошибка старта,
       // записанная перед process.exit(1), терялась, а pino падал с «sonic boom is not ready yet».

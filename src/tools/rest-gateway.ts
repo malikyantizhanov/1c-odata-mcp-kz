@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
+import { maxUploadBytesFrom } from "../core/attachments.js";
 import { apiIndex, describeResource, groupIndex } from "../core/describe.js";
 import { GROUPS } from "../core/registry/index.js";
 import { dispatch, problemResponse, type RestResponse } from "../rest/router.js";
@@ -103,7 +104,12 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
         '"to":"2026-11-30","counterparty":"<id или БИН>"}}. Ответ — HTTP-статус и JSON: список — totals, page ' +
         "(complete, nextCursor), appliedFilters, warnings, data; ошибка — problem+json (code, detail, allowedValues). " +
         "Неизвестный фильтр — 422, пусто — 200 и []. Запись (POST коллекции, PATCH/PUT/DELETE объекта, " +
-        "POST …/{id}/actions/post|unpost|restore) — только предпросмотр: 202 и operationId с карточкой (шаги, " +
+        "POST …/{id}/actions/post|unpost|restore, сценарии POST /v1/workflows/quick-invoice|quick-sale|reconciliation|" +
+        "services-receipt|import-receipt|kitting-edvs и POST /v1/catalogs/items/actions/copy-import-item — тело как " +
+        "аргументы их MCP-инструмента (поля — GET /v1/schema/{сценарий}); не хватает данных — 200 needs_input с " +
+        "вариантами, объект уже есть — 200 already_applied; файл к объекту — POST …/{id}/attachments с телом " +
+        '{"name":"Счёт.pdf","contentBase64":"…","description":"…"}: pdf, jpg, png, xls/xlsx, doc/docx, xml, zip, txt до ' +
+        "10 МБ) — только предпросмотр: 202 и operationId с карточкой (шаги, " +
         "изменения). Покажите карточку пользователю: подтверждает бэкенд по его нажатию, этот инструмент " +
         "подтвердить запись не может (confirm — 403). Проведённый документ: 409 document_posted или ?postedPolicy=repost.",
       inputSchema: {
@@ -166,8 +172,15 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
           organizationHeader: typeof args.organization === "string" ? args.organization : undefined,
           callTool: (name, toolArgs) =>
             callRegisteredTool(server, name, { ...toolArgs, ...(database ? { database } : {}) }, extra),
+          // Сценарии (PLAN2 PR 3): через шлюз — только предпросмотр (confirm шлюзу запрещён маршрутизатором).
+          // Отдельный пишущий вызывающий (только REST_TOOL_WRITES); импорт ленивый — tool-caller сам создаёт MCP-сервер.
+          callWriteTool: conn
+            ? async (name, toolArgs) =>
+                (await import("../rest/tool-caller.js")).toolWriteCaller(conn)(name, toolArgs)
+            : undefined,
           channel: "gateway",
           ...(ctx.shared ? { writeTools: new Set(ctx.shared.writeTools) } : {}),
+          maxUploadBytes: maxUploadBytesFrom(process.env),
         },
         {
           method: String(args.method ?? "GET"),

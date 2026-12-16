@@ -37,7 +37,10 @@ export type ResourceKind =
 /** L G C R P D из плана: list, get, create (POST), replace (PUT), patch (PATCH), delete (пометка на удаление). */
 export type Method = "list" | "get" | "create" | "replace" | "patch" | "delete";
 
-/** Волна: 1 — опубликована в /v1; 2 — видна в индексе как planned / published:false (DECISIONS #9). */
+/**
+ * Волна: 1 — опубликована в /v1; 2 — видна в индексе как planned / published:false (DECISIONS #9). С PLAN2 PR 8 все
+ * ресурсы реестра — волны 1; значение 2 остаётся для явно отложенных.
+ */
 export type Wave = 1 | 2;
 
 /** Тип значения поля или фильтра. */
@@ -89,6 +92,11 @@ export interface FilterSpec {
   argValues?: Readonly<Record<string, string>>;
   /** Обязательный параметр отчёта: без него — 422 до вызова 1С. */
   required?: boolean;
+  /**
+   * Фильтр по колонке табличной части (PLAN2 PR 6): кандидаты частей, `onec` — колонки строки. Документы отбираются
+   * по строкам части (набор `<Объект>_<Часть>`); есть такой реквизит в шапке — отбор по шапке.
+   */
+  rows?: readonly string[];
   description: string;
 }
 
@@ -167,6 +175,21 @@ export interface ResourceDef {
   createPreviewOnly?: boolean;
   /** Куда идти вместо запрещённого метода (405 / отключённой записи). */
   useInstead?: string;
+  /**
+   * Почему ресурс только для чтения (PLAN2 PR 8: вторая волна уровня B, расчёты 1С, зарплатные и налоговые документы —
+   * DECISIONS #1, DECISIONS2 #7, #13): подсказка 405 на запись и `readOnlyNote` в `/v1/schema`.
+   */
+  readOnlyNote?: string;
+  /**
+   * Правила предметной области записи (PLAN2 PR 7): что API не считает и не подставляет. Идут в заметки карточки
+   * предпросмотра (создание, правка, проведение) и в `/v1/schema` (`writeNotes`).
+   */
+  writeNotes?: readonly string[];
+  /**
+   * Создание с проверкой дубля по наименованию и коду — как у профильного MCP-инструмента создания (найден — отказ
+   * 422, похожие — предупреждение).
+   */
+  uniqueName?: boolean;
   /** Использование на проде (inventory.md, 23.10–15.12.2026): чтения / записи. */
   prod?: { read: number; write: number };
   description?: string;

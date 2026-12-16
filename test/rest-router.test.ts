@@ -164,7 +164,7 @@ function setup(
 const body = (res: RestResponse) => res.body as Record<string, any>;
 
 describe("REST /v1: самоописание", () => {
-  it("GET /v1 — группы; /v1/{group} — ресурсы с published/planned для этой базы", async () => {
+  it("GET /v1 — группы; /v1/{group} — ресурсы с published/not_published для этой базы", async () => {
     const { get } = setup();
     const index = body(await get("/v1"));
     expect(index.groups.map((g: { name: string }) => g.name)).toContain("documents");
@@ -177,7 +177,15 @@ describe("REST /v1: самоописание", () => {
       wave: 1,
       path: "/v1/documents/sales",
     });
-    expect(byName["goods-transfers"]).toMatchObject({ published: false, status: "planned", wave: 2 });
+    // Вторая волна уровня B (PLAN2 PR 8) — только чтение, как первая волна: не опубликована — not_published.
+    expect(byName["processing-services-sales"]).toMatchObject({
+      published: false,
+      status: "not_published",
+      wave: 1,
+      methods: ["GET"],
+    });
+    expect(index.groups.every((g: any) => g.planned === 0)).toBe(true);
+    expect(byName["goods-transfers"]).toMatchObject({ published: false, status: "not_published", wave: 1 });
     expect(byName["commission-sales-reports"]).toMatchObject({ published: false, status: "not_published" });
     const regs = body(await get("/v1/registers"));
     expect(regs.groups.map((g: any) => g.path)).toEqual([
@@ -338,14 +346,14 @@ describe("REST /v1: списки и объекты", () => {
     expect(body(bad).candidates).toHaveLength(2);
   });
 
-  it("неопубликованный объект — 424 not_published, вторая волна — 501 resource_planned", async () => {
+  it("неопубликованный объект — 424 not_published, в том числе вторая волна (PLAN2 PR 8 — не 501)", async () => {
     const { get } = setup();
     const unpublished = await get("/v1/catalogs/vat-receipt-kinds");
     expect(unpublished.status).toBe(424);
     expect(body(unpublished).code).toBe("not_published");
-    expect(body(await get("/v1/documents/goods-transfers"))).toMatchObject({
-      code: "resource_planned",
-      status: 501,
+    expect(body(await get("/v1/documents/processing-services-sales"))).toMatchObject({
+      code: "not_published",
+      status: 424,
     });
   });
 
@@ -363,7 +371,7 @@ describe("REST /v1: методы и границы записи", () => {
     return dispatch(ctx(extra), { method, path });
   };
 
-  it("не-GET на отчёты, регистры, проводки — 405 с Allow; запись без тела — 400; сценарии — 501 с инструментом", async () => {
+  it("не-GET на отчёты, регистры, проводки — 405 с Allow; запись без тела — 400; действие-инструмент вне объёма — 501", async () => {
     const report = await call("POST", "/v1/reports/debtors");
     expect(report.status).toBe(405);
     expect(report.headers.Allow).toBe("GET");
@@ -375,9 +383,9 @@ describe("REST /v1: методы и границы записи", () => {
     const create = await call("POST", "/v1/documents/sales");
     expect(create.status).toBe(400);
     expect(body(create)).toMatchObject({ code: "malformed_request" });
-    const workflow = await call("POST", "/v1/workflows/quick-sale");
+    const workflow = await call("POST", `/v1/documents/sales/${id(9)}/actions/copy`);
     expect(workflow.status).toBe(501);
-    expect(body(workflow)).toMatchObject({ code: "not_implemented", useTool: "write.sales.quick_sale" });
+    expect(body(workflow)).toMatchObject({ code: "not_implemented" });
     const readOnly = await call("PATCH", `/v1/catalogs/vat-rates/${id(9)}`);
     expect(readOnly.status).toBe(405);
     const calc = await call("POST", `/v1/payroll/accruals/${id(800)}/actions/calculate`);

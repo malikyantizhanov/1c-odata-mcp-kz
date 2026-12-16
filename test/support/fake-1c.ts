@@ -516,6 +516,16 @@ export function fake1C(
     if (method === "POST") {
       const err = failNext?.(set);
       if (err) throw err;
+      // Как настоящая 1С (Aru, 16.12.2026): двоичное поле (ХранилищеЗначения) без «…_Type» рядом — 400.
+      const binary = Object.keys(body ?? {}).find(
+        (k) => k.endsWith("_Base64Data") && !(`${k.slice(0, -"_Base64Data".length)}_Type` in body!),
+      );
+      if (binary)
+        throw new ODataError({
+          kind: "bad_request",
+          status: 400,
+          message: `Для свойства '${binary}' составного или бинарного типа не найдено поле с указанием типа!`,
+        });
       const ref = (body?.["Ref_Key"] as string) ?? id(900 + ++counter);
       if ((store[set] ?? []).some((row) => row.Ref_Key === ref))
         throw new ODataError({

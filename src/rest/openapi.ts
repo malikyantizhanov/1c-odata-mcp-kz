@@ -7,6 +7,8 @@ import {
   type GroupName,
   type ResourceDef,
 } from "../core/registry/index.js";
+import { workflowBodySchema, workflowOf, type WorkflowDef } from "../core/workflows.js";
+import { ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES } from "../core/attachments.js";
 
 /**
  * OpenAPI 3.1 из реестра (план §10, DECISIONS #8): контракт /v1 генерируется, а не пишется руками. Файл
@@ -134,6 +136,10 @@ const RESPONSES: Record<string, Json> = {
   MethodNotAllowed: problem("Метод не поддерживается (method_not_allowed, заголовок Allow)"),
   Unprocessable: problem("Неизвестный фильтр, неверное значение (unknown_filter, invalid_value, …)"),
   NotPublished: problem("Объект не опубликован в OData этой базы (not_published)"),
+  PayloadTooLarge: problem("Тело или файл больше потолка (payload_too_large)"),
+  UnsupportedMediaType: problem(
+    "Тип файла не из разрешённых или содержимое не того типа, что в имени (unsupported_media_type)",
+  ),
   BadGateway: problem("1С вернула ошибку или мусор (onec_error, onec_bad_response)"),
   Unavailable: problem("1С недоступна (onec_unavailable)"),
   Timeout: problem("1С не ответила вовремя (onec_timeout)"),
@@ -174,9 +180,12 @@ function writeOps(r: ResourceDef): { collection: Json; item: Json } {
   const collection: Json = {};
   const item: Json = {};
   const id = pathParam("id", ID_DESCRIPTION);
-  const note = r.createPreviewOnly
-    ? " Подтверждение создания отключено (DECISIONS #11): только предпросмотр, confirm — 403 write_disabled."
-    : "";
+  const note =
+    (r.createPreviewOnly
+      ? " Подтверждение создания отключено (DECISIONS #11): только предпросмотр, confirm — 403 write_disabled."
+      : "") +
+    (r.uniqueName ? " Дубль по наименованию или коду — 422 invalid_input." : "") +
+    (r.writeNotes?.length ? ` ${r.writeNotes.join(" ")}` : "");
   if (r.methods.includes("create"))
     collection.post = {
       operationId: opId("create", r.group, r.name),
@@ -263,6 +272,70 @@ function actionPaths(group: GroupName): Record<string, Json> {
   };
 }
 
+/**
+ * Сценарий через MCP-инструмент (PLAN2 PR 3): тело — JSON Schema из входной схемы инструмента (zod → JSON Schema),
+ * ответы — 202 операция или 200 needs_input. Ещё не подключённые сценарии в документе не описываются (501).
+ */
+function workflowPath(r: ResourceDef): Record<string, Json> {
+  const def = workflowOf(r.name);
+  if (!def) return {};
+  return { [resourcePath(r)]: { post: toolOperation(def, opId("workflow", r.name), [r.group], r.title) } };
+}
+
+/** Действия на коллекции через MCP-инструмент (copy-import-item, PLAN2 PR 5): тот же механизм, что у сценария. */
+function toolActionPaths(r: ResourceDef): Record<string, Json> {
+  const out: Record<string, Json> = {};
+  for (const a of r.actions) {
+    const def = a.collection ? workflowOf(r.name, a.name) : undefined;
+    if (def)
+      out[`${resourcePath(r)}/actions/${a.name}`] = {
+        post: toolOperation(
+          def,
+          opId("action", r.group, r.name, a.name),
+          [r.group],
+          `${r.title}: ${a.title}`,
+        ),
+      };
+  }
+  return out;
+}
+
+function toolOperation(def: WorkflowDef, operationId: string, tags: string[], title: string): Json {
+  return {
+    operationId,
+    tags,
+    summary: `${title} (предпросмотр через ${def.tool})`,
+    description:
+      (def.prepare
+        ? `Тело — аргументы ${def.prepare.tool} (подготовка): пока план не готов — 200 needs_input (вопросы, склад, ` +
+          `пересмотр карточки); готов — предпросмотр ${def.tool} с планом подготовки. `
+        : `Тело — аргументы ${def.tool} (имена — как у инструмента). `) +
+      (def.organizationArg ? "Организация — из X-Organization, если в теле её нет. " : "") +
+      `Не принимаются (422 unknown_field): ${Object.keys(def.forbidden).join(", ")} — batchKey (пакеты) через REST запрещён. ` +
+      "Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), " +
+      "possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input " +
+      "без операции; объект уже есть — 200 already_applied. Записывает только POST /v1/operations/{operationId}/confirm " +
+      "с токеном бэкенда: 201, Location документа, ids шагов, ссылки на печать; данные в 1С изменились после " +
+      "предпросмотра — 412 version_mismatch." +
+      (def.noToolReplay
+        ? " Повтор confirm после неизвестного исхода инструмент не вызывает: исход — по его журналу, неясно — 409 operation_conflict без повторной отправки."
+        : ""),
+    parameters: WRITE_HEADERS,
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: workflowBodySchema(def) } },
+    },
+    responses: {
+      "200": json(
+        { oneOf: [ref("NeedsInput"), ref("AlreadyApplied")] },
+        "Не хватает данных (needs_input: варианты и вопросы) или объект уже есть (already_applied): операции нет",
+      ),
+      "202": resp("OperationAccepted"),
+      ...WRITE_ERRORS,
+    },
+  };
+}
+
 /** /v1/operations: список, статус, confirm (только бэкенд), cancel. */
 function operationPaths(): Record<string, Json> {
   const opParam = pathParam("operationId", "operationId предпросмотра (op_…)");
@@ -339,7 +412,16 @@ function entityPaths(params: ParamRegistry, r: ResourceDef): Record<string, Json
         operationId: opId("list", r.group, r.name),
         tags: [r.group],
         summary: `${r.title}: список`,
-        description: [r.description, `Объект 1С: ${r.onecNames.join(" | ")}.`].filter(Boolean).join(" "),
+        description: [
+          r.description,
+          r.readOnlyNote,
+          `Объект 1С: ${r.onecNames.join(" | ")}.`,
+          r.kind.endsWith("register")
+            ? "Записи регистра (у подчинённого регистратору — набор <Объект>_RecordType); остатки и обороты не считаются."
+            : undefined,
+        ]
+          .filter(Boolean)
+          .join(" "),
         parameters: [...HEADERS, ...queryParams(params, r)],
         responses: { "200": json(ref("ListEnvelope")), ...ERRORS },
       },
@@ -365,6 +447,7 @@ function entityPaths(params: ParamRegistry, r: ResourceDef): Record<string, Json
         },
       },
     };
+  Object.assign(out, toolActionPaths(r));
   const writes = writeOps(r);
   if (Object.keys(writes.collection).length) out[base] = { ...(out[base] ?? {}), ...writes.collection };
   if (Object.keys(writes.item).length)
@@ -420,6 +503,94 @@ function subresourcePaths(group: GroupName): Record<string, Json> {
     envelope,
     "lines_table",
   );
+  // Построчная правка (PLAN2 PR 2): предпросмотр patch объекта с этой частью целиком; ресурсы с PATCH.
+  const editable = resources
+    .filter((r) => subresourcesOf(r).includes("lines") && r.methods.includes("patch"))
+    .map((r) => r.name);
+  if (editable.length) {
+    const linesParams = (withNumber: boolean): Json[] => [
+      ...WRITE_HEADERS,
+      pathParam("resource", "Ресурс группы", { type: "string", enum: editable }),
+      pathParam("id", ID_DESCRIPTION),
+      pathParam("table", "Имя табличной части 1С (Товары, Услуги…)"),
+      ...(withNumber ? [pathParam("lineNumber", "Номер строки (1…n)", { type: "integer", minimum: 1 })] : []),
+      { $ref: "#/components/parameters/IfMatch" },
+      ...(resources.some((r) => editable.includes(r.name) && r.kind === "document")
+        ? [{ $ref: "#/components/parameters/PostedPolicy" }]
+        : []),
+    ];
+    const amounts =
+      " Меняются цена, количество, ставка, скидка, номенклатура или сумма — в той же строке нужны Сумма и СуммаНДС (коннектор их не считает), иначе 422 missing_fields.";
+    const linesOp = (
+      name: string,
+      summary: string,
+      description: string,
+      withNumber: boolean,
+      body?: Json,
+    ) => ({
+      operationId: opId(name, group, "resource", "lines"),
+      tags: [group],
+      summary,
+      description:
+        description +
+        " Часть уходит в 1С целиком с номерами 1…n; проведённый документ — 409 document_posted или ?postedPolicy=repost.",
+      parameters: linesParams(withNumber),
+      ...(body ? { requestBody: body } : {}),
+      responses: { "202": resp("OperationAccepted"), ...WRITE_ERRORS },
+    });
+    const rowBody = (description: string): Json => ({
+      required: true,
+      description,
+      content: { "application/json": { schema: ref("LineBody") } },
+    });
+    const tablePath = `/v1/${group}/{resource}/{id}/lines/{table}`;
+    out[tablePath] = {
+      ...(out[tablePath] ?? {}),
+      post: linesOp(
+        "add",
+        "Добавить строку в конец части (предпросмотр)",
+        "Тело — строка: колонки 1С или английские синонимы, ссылки — GUID или {id,type}." + amounts,
+        false,
+        rowBody("Новая строка"),
+      ),
+      put: linesOp(
+        "replace",
+        "Заменить часть целиком (предпросмотр)",
+        'Тело — {"rows": [строки]}; то же, что PATCH объекта с tables.{table}.' + amounts,
+        false,
+        {
+          required: true,
+          description: "Все строки части",
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["rows"],
+                additionalProperties: false,
+                properties: { rows: { type: "array", items: ref("LineBody") } },
+              },
+            },
+          },
+        },
+      ),
+    };
+    out[`${tablePath}/{lineNumber}`] = {
+      patch: linesOp(
+        "update",
+        "Изменить строку (merge-patch, предпросмотр)",
+        "Присланные колонки — поверх прежних, остальные колонки строки сохраняются; changes — «строка N: поле было → стало»." +
+          amounts,
+        true,
+        rowBody("Изменяемые колонки строки"),
+      ),
+      delete: linesOp(
+        "delete",
+        "Удалить строку (предпросмотр)",
+        "Остальные строки перенумеровываются; удалить последнюю строку можно. Тело пустое.",
+        true,
+      ),
+    };
+  }
   op("entries", "/entries", "Проводки документа (регистр «Типовой»)", [], envelope);
   op(
     "movements",
@@ -430,6 +601,41 @@ function subresourcePaths(group: GroupName): Record<string, Json> {
   );
   op("history", "/history", "История документа (что доказуемо по OData)", [], envelope);
   op("attachments", "/attachments", "Присоединённые файлы", [], envelope);
+  // Вложение (PLAN2 PR 9): предпросмотр создания файла; ресурсы с правкой (PATCH), как у построчной правки.
+  const attachable = resources
+    .filter((r) => subresourcesOf(r).includes("attachments") && r.methods.includes("patch"))
+    .map((r) => r.name);
+  const attachmentsPath = `/v1/${group}/{resource}/{id}/attachments`;
+  if (attachable.length && out[attachmentsPath])
+    out[attachmentsPath] = {
+      ...out[attachmentsPath],
+      post: {
+        operationId: opId("attach", group, "resource"),
+        tags: [group],
+        summary: "Прикрепить файл (предпросмотр)",
+        description:
+          `Файл — новый элемент справочника «<Объект>ПрисоединенныеФайлы» (владелец — этот объект), содержимое — в информационной базе. ` +
+          `Типы — ${ATTACHMENT_EXTENSIONS.join(", ")}: проверяются по расширению и по сигнатуре содержимого (иначе 415 unsupported_media_type); ` +
+          `не больше ${MAX_ATTACHMENT_BYTES} байт (ODATA_REST_MAX_UPLOAD_BYTES; больше — 413). Ответ — операция вида attachment: имя, размер, sha256, ` +
+          "тип, владелец, plannedId файла; записывает POST /v1/operations/{operationId}/confirm с токеном бэкенда — 201, Location …/attachments/{fileId}, " +
+          "data.contentCheck (содержимое перечитано из 1С). Справочник файлов не опубликован — 424. Удаления и замены файла через REST нет.",
+        parameters: [
+          ...WRITE_HEADERS,
+          pathParam("resource", "Ресурс группы", { type: "string", enum: attachable }),
+          pathParam("id", ID_DESCRIPTION),
+        ],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: ref("AttachmentBody") } },
+        },
+        responses: {
+          "202": resp("OperationAccepted"),
+          ...WRITE_ERRORS,
+          "413": resp("PayloadTooLarge"),
+          "415": resp("UnsupportedMediaType"),
+        },
+      },
+    };
   op(
     "attachments",
     "/attachments/{fileId}",
@@ -701,6 +907,29 @@ const SCHEMAS: Json = {
       "Поля записи: общие по-английски (counterparty, contract, date, comment…), реквизиты 1С (Комментарий, Склад_Key…), табличные части — tables.{ИмяТЧ} или под своим именем 1С. Ссылки — GUID, {id, type} или наименование. Неизвестное поле — 422 unknown_field.",
     additionalProperties: true,
   },
+  LineBody: {
+    type: "object",
+    description:
+      "Строка табличной части: колонки 1С (Номенклатура_Key, Количество, Цена, Сумма, СуммаНДС…) или английские синонимы (nomenclature, quantity, price, amount, vat…). Номер строки задаёт путь (LineNumber в теле — только совпадающий). Неизвестная колонка — 422 unknown_field.",
+    additionalProperties: true,
+  },
+  AttachmentBody: {
+    type: "object",
+    required: ["name", "contentBase64"],
+    additionalProperties: false,
+    description:
+      "Файл вложения. Лишнее поле — 422 unknown_field; имя, base64, пустой файл — 422 invalid_value; больше потолка — 413; тип не разрешён — 415.",
+    properties: {
+      name: {
+        type: "string",
+        maxLength: 150,
+        description:
+          "Имя файла с расширением (без пути): «Счёт 12.pdf» — Description = «Счёт 12», Расширение = pdf",
+      },
+      contentBase64: { type: "string", contentEncoding: "base64", description: "Содержимое файла в base64" },
+      description: { type: "string", maxLength: 1000, description: "Описание файла (реквизит «Описание»)" },
+    },
+  },
   Operation: {
     type: "object",
     required: ["operationId", "status"],
@@ -725,8 +954,22 @@ const SCHEMAS: Json = {
       replayed: { type: "boolean" },
       expiresAt: { type: "string", format: "date-time" },
       resource: { type: "string" },
-      kind: { type: "string", enum: ["create", "replace", "patch", "delete", "action"] },
+      kind: {
+        type: "string",
+        enum: ["create", "replace", "patch", "delete", "action", "tool", "attachment"],
+        description:
+          "tool — сценарий через MCP-инструмент (/v1/workflows/*); attachment — файл к объекту (…/{id}/attachments)",
+      },
       id: { type: "string" },
+      lines: {
+        type: "object",
+        description: "Построчная правка: часть, операция (add, update, delete, replace), номер строки",
+        properties: {
+          table: { type: "string" },
+          op: { type: "string", enum: ["add", "update", "delete", "replace"] },
+          lineNumber: { type: "integer" },
+        },
+      },
       plannedId: { type: "string", description: "Ref_Key, назначенный создаваемому объекту" },
       card: {
         type: "object",
@@ -766,6 +1009,35 @@ const SCHEMAS: Json = {
       steps: { type: "array", items: { type: "object" } },
       instruction: { type: "string" },
       data: ref("Item"),
+    },
+    additionalProperties: true,
+  },
+  NeedsInput: {
+    type: "object",
+    required: ["status", "choices", "questions"],
+    description:
+      "Сценарию не хватает данных (DECISIONS2 #5): операции нет, подтверждать нечего. Уточните тело по choices/questions и повторите POST.",
+    properties: {
+      status: { type: "string", enum: ["needs_input"] },
+      resource: { type: "string" },
+      path: { type: "string" },
+      choices: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            field: { type: "string" },
+            reason: { type: "string" },
+            options: { type: "array", items: { type: "object" } },
+            howTo: { type: "string" },
+          },
+        },
+      },
+      questions: { type: "array", items: { type: "object" } },
+      possibleDuplicates: { type: "array", items: { type: "object" } },
+      summary: { type: "object" },
+      notes: { type: "array", items: { type: "string" } },
+      hint: { type: "string" },
     },
     additionalProperties: true,
   },
@@ -871,6 +1143,7 @@ export function buildOpenApi(): Json {
     if (r.kind === "report" || r.kind === "system") Object.assign(paths, reportPath(params, r));
     else if (r.kind === "accounting-entries") Object.assign(paths, entriesPath(params, r));
     else if (ENTITY.has(r.kind)) Object.assign(paths, entityPaths(params, r));
+    else if (r.kind === "workflow") Object.assign(paths, workflowPath(r));
   }
   Object.assign(paths, operationPaths());
   return {

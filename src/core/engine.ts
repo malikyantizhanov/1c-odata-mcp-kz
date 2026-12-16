@@ -39,7 +39,7 @@ import {
   resourceForEntitySet,
   resourcePath,
 } from "./registry/index.js";
-import type { ActionSpec, Method, ResourceDef } from "./registry/types.js";
+import type { ActionSpec, FilterSpec, Method, ResourceDef } from "./registry/types.js";
 
 /**
  * Ядро REST `/v1` (план §9): list / get / create / replace / patch / markDeleted / actions поверх существующего
@@ -426,6 +426,19 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
   for (const [name, value] of Object.entries(f)) {
     if (SPECIAL.has(name)) continue;
     const spec = r.filters.find((s) => s.name === name);
+    // Колонка табличной части (PLAN2 PR 6): в шапке её нет — документы по строкам части.
+    if (spec?.rows && !(props.size && firstPresent(spec.onec, props))) {
+      const refs = await refsByRows(ctx, t, spec, value);
+      if (refs.size <= ROW_FILTER_KEYS)
+        parts.push(
+          refs.size
+            ? or(...[...refs].map((ref) => cmp("Ref_Key", "eq", odataGuid(ref))))
+            : cmp("Ref_Key", "eq", odataGuid(EMPTY_GUID)),
+        );
+      else client.push((row) => refs.has(guidValue(row["Ref_Key"]) ?? ""));
+      applied[name] = value;
+      continue;
+    }
     const field = spec && firstPresent(spec.onec, props);
     if (!spec || !field) continue;
     applied[name] = value;
@@ -468,6 +481,85 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     applied.ids = q.ids;
   }
   return { filter: and(...parts), client, select, applied };
+}
+
+/** Сколько документов фильтра по строкам уходит в 1С отбором по Ref_Key; больше — отбор на коннекторе. */
+const ROW_FILTER_KEYS = 20;
+/** Потолок строк табличной части для фильтра по строкам: больше — 422, а не неполный список. */
+export const ROW_FILTER_SCAN_ROWS = 5_000;
+
+/**
+ * Часть и колонка фильтра по строкам (PLAN2 PR 6) по $metadata: первая часть из `rows`, у строки которой есть колонка
+ * из `onec`. Метаданных объекта нет — первые кандидаты. Нет такой части или колонки — undefined (фильтр неприменим).
+ */
+export function rowFilterTarget(
+  entities: ReadonlyMap<string, EntityMeta>,
+  entitySet: string,
+  em: EntityMeta | undefined,
+  spec: FilterSpec,
+): { table: string; rowSet: string; column: string } | undefined {
+  const tables = spec.rows ?? [];
+  if (!em?.properties.length) {
+    const [table] = tables;
+    const column = spec.onec?.[0];
+    return table && column ? { table, rowSet: `${entitySet}_${table}`, column } : undefined;
+  }
+  for (const table of tables) {
+    const type = em.properties.find((p) => p.name === table)?.type ?? "";
+    if (!type.startsWith("Collection(")) continue;
+    const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${entitySet}_${table}`;
+    const column = firstPresent(
+      spec.onec,
+      new Set((entities.get(rowSet)?.properties ?? []).map((p) => p.name)),
+    );
+    if (column) return { table, rowSet, column };
+  }
+  return undefined;
+}
+
+/** Ref_Key документов, в строках части которых есть значение фильтра (набор строк `<Объект>_<Часть>`). */
+async function refsByRows(
+  ctx: CoreContext,
+  t: Target,
+  spec: FilterSpec,
+  value: string,
+): Promise<Set<string>> {
+  const { entities } = await ctx.conn.getMetadata();
+  const target = rowFilterTarget(entities, t.entitySet, t.em, spec);
+  if (!target)
+    throw new ProblemError({
+      code: "unknown_filter",
+      what:
+        `Фильтр «${spec.name}» неприменим к ${t.path}: в объекте 1С нет ${(spec.onec ?? []).join(" / ")} ни в шапке, ` +
+        `ни в табличной части ${(spec.rows ?? []).join(" / ")}.`,
+      hint: `Фильтры и табличные части — GET /v1/schema/${t.r.name}.`,
+      param: spec.name,
+      details: { useEndpoint: `/v1/schema/${t.r.name}` },
+      status: 422,
+    });
+  const { rows } = await fetchAll(
+    ctx.conn.client,
+    target.rowSet,
+    {
+      filter: cmp(target.column, "eq", literal(target.column, value, entities.get(target.rowSet))),
+      select: ["Ref_Key"],
+    },
+    1000,
+    ROW_FILTER_SCAN_ROWS + 1,
+  );
+  if (rows.length > ROW_FILTER_SCAN_ROWS)
+    throw new ProblemError({
+      code: "invalid_value",
+      what:
+        `Фильтр «${spec.name}»: значение есть больше чем в ${ROW_FILTER_SCAN_ROWS} строках «${target.table}» — ` +
+        "отбор не выполнен, чтобы не отдать неполный список.",
+      hint:
+        "Отберите документы другими фильтрами (from, to, warehouse…) и смотрите строки — GET …/{id}/lines/" +
+        target.table,
+      param: spec.name,
+      status: 422,
+    });
+  return new Set(rows.map((row) => guidValue(row["Ref_Key"])).filter((ref): ref is string => !!ref));
 }
 
 async function counterpartyByBin(ctx: CoreContext, bin: string): Promise<string> {

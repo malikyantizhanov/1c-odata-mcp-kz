@@ -18,6 +18,7 @@ import {
   REGISTER_SORTS,
   boolFilter,
   eqFilter,
+  rowFilter,
   specialFilter,
   textFilter,
 } from "./common.js";
@@ -25,7 +26,7 @@ import type { ActionSpec, FieldSpec, FilterSpec, GroupName, Method, ResourceDef 
 
 /**
  * Ресурсы `/v1` (план §2.1–§2.9 с поправками DECISIONS: #4 — e-docs/service-acts и e-docs/snt; #9 — вторая волна
- * в индексе как planned; #10 — vat-receipt-kinds, budget-payment-kinds, commission-sales-reports, fund-transfers
+ * в индексе как planned, уровень A читается с PLAN2 PR 6; #10 — vat-receipt-kinds, budget-payment-kinds, commission-sales-reports, fund-transfers
  * остаются и при неопубликованном объекте дают 424; #11 — корректировка долга только чтение и предпросмотр).
  * Цифры `prod` — чтения/записи агента на проде (inventory.md).
  */
@@ -242,6 +243,34 @@ const DF = {
   employee: eqFilter("employee", ["Сотрудник_Key"], "Сотрудник: id", ["сотрудник"], { ref: "employees" }),
 } as const;
 
+/** Фильтры по строкам табличных частей (PLAN2 PR 6): документы, в строках которых есть товар, ОС или НМА. */
+const RF = {
+  item: rowFilter(
+    "item",
+    ["Товары"],
+    ["Номенклатура_Key"],
+    "Номенклатура в строках «Товары»: id",
+    ["nomenclature", "номенклатура", "товар"],
+    { ref: "items" },
+  ),
+  fixedAsset: rowFilter(
+    "fixedAsset",
+    ["ОС", "ОсновныеСредства"],
+    ["ОсновноеСредство_Key"],
+    "Основное средство (в шапке или строках): id",
+    ["основноесредство", "fixedAssetRef", "ос"],
+    { ref: "fixed-assets" },
+  ),
+  intangibleAsset: rowFilter(
+    "intangibleAsset",
+    ["НематериальныеАктивы", "НМА"],
+    ["НематериальныйАктив_Key"],
+    "Нематериальный актив (в шапке или строках): id",
+    ["нематериальныйактив", "intangibleAssetRef", "нма"],
+    { ref: "intangible-assets" },
+  ),
+} as const;
+
 const print = (...forms: string[]) => ({ printForms: forms });
 
 // ─── /v1/catalogs ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -427,11 +456,11 @@ const CATALOGS: ResourceDef[] = [
   catalog("subconto-kinds", "ChartOfCharacteristicTypes_ВидыСубконтоТиповые", "Виды субконто", {
     methods: RO,
   }),
-  // Вторая волна (DECISIONS #9): в индексе planned / published:false.
+  // Вторая волна, уровень A (PLAN2 PR 6, DECISIONS2 #7): чтение как у первой волны; запись — PR 7.
   catalog("securities", "Catalog_ЦенныеБумаги", "Ценные бумаги", {
-    wave: 2,
-    methods: ["list", "get", "create"],
+    methods: RO,
     tools: ["write.catalog.create_security"],
+    description: "Создание через REST — следующий этап; сейчас — MCP write.catalog.create_security.",
   }),
   ...(
     [
@@ -443,8 +472,13 @@ const CATALOGS: ResourceDef[] = [
         "Упаковки номенклатуры",
       ],
       ["item-gsvs", "Catalog_ГСВС", "ГСВС"],
-      ["activity-kinds", "Catalog_ВидыДеятельности", "Виды деятельности"],
       ["intangible-assets", "Catalog_НематериальныеАктивы", "Нематериальные активы"],
+    ] as const
+  ).map(([name, onec, title]) => catalog(name, onec, title, { methods: RO })),
+  // Вторая волна, уровень B (DECISIONS #9): в индексе planned / published:false до PR 8.
+  ...(
+    [
+      ["activity-kinds", "Catalog_ВидыДеятельности", "Виды деятельности"],
       ["biological-assets", "Catalog_БиологическиеАктивы", "Биологические активы"],
       ["construction-objects", "Catalog_ОбъектыСтроительства", "Объекты строительства"],
       ["virtual-warehouses", "Catalog_ВиртуальныеСклады", "Виртуальные склады"],
@@ -665,21 +699,75 @@ const DOCUMENTS: ResourceDef[] = [
       prod: { read: 7, write: 0 },
     },
   ),
+  // Вторая волна, уровень A (PLAN2 PR 6, DECISIONS2 #7): чтение как у первой волны; запись — PR 7.
   document("supplier-returns", "Document_ВозвратТоваровПоставщику", "Возврат товаров поставщику", {
-    wave: 2,
     ...RO_DOC,
+    tables: ["Товары"],
+    extraFilters: [DF.warehouse, DF.operationKind, RF.item],
   }),
+  document("goods-transfers", "Document_ПеремещениеТоваров", "Перемещение товаров", {
+    ...RO_DOC,
+    tables: ["Товары"],
+    extraFilters: [
+      eqFilter("warehouse", ["СкладОтправитель_Key"], "Склад-отправитель: id", ["складотправитель"], {
+        ref: "warehouses",
+      }),
+      eqFilter("targetWarehouse", ["СкладПолучатель_Key"], "Склад-получатель: id", ["складполучатель"], {
+        ref: "warehouses",
+      }),
+      RF.item,
+    ],
+    description: "Сумм в строках нет: себестоимость 1С берёт при проведении.",
+  }),
+  document("goods-surplus", "Document_ОприходованиеТоваров", "Оприходование товаров", {
+    ...RO_DOC,
+    tables: ["Товары"],
+    extraFilters: [DF.warehouse, RF.item],
+  }),
+  document("inventory-counts", "Document_ИнвентаризацияТоваровНаСкладе", "Инвентаризация товаров на складе", {
+    ...RO_DOC,
+    tables: ["Товары"],
+    extraFilters: [DF.warehouse, DF.operationKind, RF.item],
+  }),
+  document("additional-costs", "Document_ПоступлениеДопРасходов", "Поступление доп. расходов", {
+    ...RO_DOC,
+    tables: ["Товары"],
+    extraFilters: [DF.incomingNumber, DF.operationKind, RF.item],
+    description:
+      "Распределение по строкам 1С через OData не выполняет — суммы строк задаёт клиент (DECISIONS2 #8а).",
+  }),
+  document("intangible-receipts", "Document_ПоступлениеНМА", "Поступление НМА", {
+    ...RO_DOC,
+    extraFilters: [RF.intangibleAsset],
+  }),
+  document("intangible-acceptance", "Document_ПринятиеКУчетуНМА", "Принятие к учёту НМА", {
+    ...RO_DOC,
+    extraFilters: [RF.intangibleAsset],
+  }),
+  document("fixed-asset-acceptance", "Document_ПринятиеКУчетуОС", "Принятие к учёту ОС", {
+    ...RO_DOC,
+    tables: ["ОС"],
+    extraFilters: [DF.warehouse, DF.operationKind, RF.fixedAsset],
+    description: "Амортизацию начисляет 1С закрытием месяца; API её не считает.",
+  }),
+  document("fixed-asset-disposal", "Document_СписаниеОС", "Списание ОС", {
+    ...RO_DOC,
+    tables: ["ОС"],
+    extraFilters: [RF.fixedAsset],
+  }),
+  document("price-settings", "Document_УстановкаЦенНоменклатуры", "Установка цен номенклатуры", {
+    ...RO_DOC,
+    tables: ["Товары"],
+    extraFilters: [
+      eqFilter("priceType", ["ТипЦен_Key"], "Тип цен: id", ["типцен"], { ref: "price-types" }),
+      RF.item,
+    ],
+    description:
+      "Цены пишутся в регистр «Цены номенклатуры» на дату документа (GET /v1/registers/information/item-prices).",
+  }),
+  // Вторая волна, уровень B (DECISIONS #9): в индексе planned / published:false до PR 8.
   ...(
     [
-      ["goods-transfers", "Document_ПеремещениеТоваров", "Перемещение товаров"],
-      ["goods-surplus", "Document_ОприходованиеТоваров", "Оприходование товаров"],
-      ["inventory-counts", "Document_ИнвентаризацияТоваровНаСкладе", "Инвентаризация товаров на складе"],
-      ["additional-costs", "Document_ПоступлениеДопРасходов", "Поступление доп. расходов"],
-      ["intangible-receipts", "Document_ПоступлениеНМА", "Поступление НМА"],
-      ["intangible-acceptance", "Document_ПринятиеКУчетуНМА", "Принятие к учёту НМА"],
-      ["fixed-asset-acceptance", "Document_ПринятиеКУчетуОС", "Принятие к учёту ОС"],
-      ["fixed-asset-disposal", "Document_СписаниеОС", "Списание ОС"],
-      ["price-settings", "Document_УстановкаЦенНоменклатуры", "Установка цен номенклатуры"],
       [
         "processing-services-sales",
         "Document_РеализацияУслугПоПереработке",

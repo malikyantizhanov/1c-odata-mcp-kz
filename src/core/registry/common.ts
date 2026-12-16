@@ -432,6 +432,19 @@ export const boolFilter = (
   aliases: readonly string[] = [],
 ): FilterSpec => filter(name, "boolean", "eq", description, [...aliases, ...onec], { onec });
 
+/**
+ * Фильтр по колонке табличной части (PLAN2 PR 6): документы, в строках которых есть это значение (`rows` — кандидаты
+ * частей, `onec` — колонки); реквизит есть и в шапке — отбор по шапке.
+ */
+export const rowFilter = (
+  name: string,
+  rows: readonly string[],
+  onec: readonly string[],
+  description: string,
+  aliases: readonly string[] = [],
+  extra: Partial<FilterSpec> = {},
+): FilterSpec => filter(name, "ref", "eq", description, aliases, { onec, rows, ...extra });
+
 export const specialFilter = filter;
 
 export const DOCUMENT_SORTS: readonly SortSpec[] = [

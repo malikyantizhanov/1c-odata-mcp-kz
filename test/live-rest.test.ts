@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getResource, resourcePath } from "../src/core/registry/index.js";
 import {
   ARU_PATH,
   guardBase,
@@ -11,6 +12,8 @@ import {
   isCreatePath,
   isDocument16,
   kzLocalNow,
+  LEVEL_A_READS,
+  levelAVerdict,
   ownerIdOf,
   previousMonth,
   rowFromTemplate,
@@ -154,9 +157,24 @@ describe("стенд live-rest: защиты", () => {
     expect(kzLocalNow(new Date("2026-12-16T20:30:00Z"))).toBe("2026-12-17T01:30:00");
   });
 
+  it("PR 6: уровень A — только чтение; 200 или 424 not_published, всё прочее (501) — ошибка", () => {
+    expect(LEVEL_A_READS).toHaveLength(16);
+    for (const path of LEVEL_A_READS) {
+      const r = getResource(path.split("/").pop()!)!;
+      expect(resourcePath(r), path).toBe(path);
+      expect(r.wave, path).toBe(1);
+      expect(r.methods, path).toEqual(["list", "get"]);
+    }
+    expect(levelAVerdict(200, undefined)).toBe("published");
+    expect(levelAVerdict(424, "not_published")).toBe("not_published");
+    expect(levelAVerdict(501, "resource_planned")).toBeUndefined();
+    expect(levelAVerdict(424, "other")).toBeUndefined();
+    expect(levelAVerdict(500, undefined)).toBeUndefined();
+  });
+
   it("сценарии размечены по PR плана; импорт модуля ничего не запускает", () => {
     expect(SCENARIOS.map((s) => s.pr)).toEqual(
-      expect.arrayContaining(["PR 1", "PR 2", "PR 3", "PR 4", "PR 5"]),
+      expect.arrayContaining(["PR 1", "PR 2", "PR 3", "PR 4", "PR 5", "PR 6"]),
     );
   });
 });

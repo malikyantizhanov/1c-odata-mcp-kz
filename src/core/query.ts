@@ -259,10 +259,11 @@ export function parseListQuery(
       status: 422,
     });
   // Применимость: у фильтра по реквизиту 1С этого реквизита нет у объекта — тоже 422, а не пропуск (7,5 % на проде).
+  // Фильтр по строкам табличной части (rows) проверяет ядро по метаданным части.
   if (props.size)
     for (const name of Object.keys(filters)) {
       const spec = r.filters.find((f) => f.name === name)!;
-      if (spec.onec?.length && !firstPresent(spec.onec, props))
+      if (spec.onec?.length && !spec.rows && !firstPresent(spec.onec, props))
         throw new ProblemError({
           code: "unknown_filter",
           what: `Фильтр «${name}» неприменим к ${resourcePath(r)}: в объекте 1С нет поля ${spec.onec.join(" / ")}.`,

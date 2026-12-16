@@ -79,8 +79,16 @@ REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-ш
 ³ Расчётные части (Начисления, ИсчисленныйИПН, СН/СО, ОтражениеВУчете): суммы пишет только 1С; `calculate` —
 onec-calc в rag-buh (DECISIONS #1), коннектор его не вызывает.
 
-Вторая волна (ОС, НМА, перемещения, инвентаризация…) в индексе — `planned` / `published:false` (DECISIONS #9).
-Ресурсы со 100 % ошибок (vat-receipt-kinds, budget-payment-kinds, commission-sales-reports, fund-transfers) при
+Вторая волна, уровень A (PLAN2 PR 6, DECISIONS2 #7) — читается как первая волна (`wave: 1`, только GET; запись —
+следующий этап):
+
+| Группа | Ресурсы уровня A |
+|---|---|
+| catalogs | securities, countries, customs-numbers, packages, item-gsvs, intangible-assets |
+| documents | goods-transfers, goods-surplus, inventory-counts, supplier-returns, additional-costs, fixed-asset-acceptance, fixed-asset-disposal, intangible-receipts, intangible-acceptance, price-settings |
+
+Остальная вторая волна (уровень B: справочники, регистры, зарплатные и налоговые документы) в индексе — `planned` /
+`published:false` (DECISIONS #9), до PR 8. Ресурсы со 100 % ошибок (vat-receipt-kinds, budget-payment-kinds, commission-sales-reports, fund-transfers) при
 неопубликованном объекте — `424 not_published` с подсказкой (DECISIONS #10).
 
 ## 3. Переменные окружения
@@ -896,6 +904,64 @@ POST ЭДВС и источника) → повтор без вызова инс
 read-only база. Схема и OpenAPI. `rest-workflows.test.ts` — `REST_TOOL_WRITES` (девять инструментов), `501` — у
 действий вне объёма (`copy`). `live-rest.test.ts` — `previewOnly`, `isCreatePath`, `importReceiptBody`, `kzLocalNow`.
 
+### Волна 2, PR 6 — чтение уровня A второй волны
+
+Ресурсы уровня A (DECISIONS2 #7) больше не отдают `501 resource_planned`: в реестре — `wave: 1`, методы `list`/`get`
+(запись — PR 7: `POST`/`PATCH`/`DELETE` сейчас `405 method_not_allowed`, действий у них нет — `404 action_unknown`, как
+у ресурсов первой волны только для чтения).
+
+| Ресурс | Объект 1С | Фильтры сверх общих |
+|---|---|---|
+| `documents/goods-transfers` | `Document_ПеремещениеТоваров` | `warehouse` (`СкладОтправитель_Key`), `targetWarehouse` (`СкладПолучатель_Key`), `item` |
+| `documents/goods-surplus` | `Document_ОприходованиеТоваров` | `warehouse`, `item` |
+| `documents/inventory-counts` | `Document_ИнвентаризацияТоваровНаСкладе` | `warehouse`, `operationKind`, `item` |
+| `documents/supplier-returns` | `Document_ВозвратТоваровПоставщику` | `warehouse`, `operationKind`, `item` |
+| `documents/additional-costs` | `Document_ПоступлениеДопРасходов` | `incomingNumber`, `operationKind`, `item` |
+| `documents/fixed-asset-acceptance` | `Document_ПринятиеКУчетуОС` | `warehouse`, `operationKind`, `fixedAsset` |
+| `documents/fixed-asset-disposal` | `Document_СписаниеОС` | `fixedAsset` |
+| `documents/intangible-receipts` | `Document_ПоступлениеНМА` | `intangibleAsset` |
+| `documents/intangible-acceptance` | `Document_ПринятиеКУчетуНМА` | `intangibleAsset` |
+| `documents/price-settings` | `Document_УстановкаЦенНоменклатуры` | `priceType` (`ТипЦен_Key`), `item` |
+| `catalogs/securities`, `countries`, `customs-numbers`, `packages`, `item-gsvs`, `intangible-assets` | `Catalog_ЦенныеБумаги`, `…КлассификаторСтранМира`, `…НомераГТД`, `…УпаковкиНоменклатуры` / `…УпаковкиЕдиницыИзмерения`, `…ГСВС`, `…НематериальныеАктивы` | общие справочников (`q`, `code`, `owner`, `parent`…) |
+
+**Чтение — как у первой волны:** `GET` списка (итоги, курсор, `appliedFilters`, `X-Organization`) и объекта, подресурсы
+документов `/lines` (части; известные заранее — `Товары`, у ОС — `ОС`; полный список — из `$metadata`), `/entries`,
+`/movements`, `/history`, `/attachments`. Объект не опубликован в базе — `424 not_published` с подсказкой «добавить в
+Состав OData» (`/v1/system/publication` перечисляет их в `notPublished`); публикацию коннектор не делает (DECISIONS2
+#8б). Неприменимый к объекту этой базы фильтр — `422 unknown_filter`, как везде.
+
+**Фильтр по строкам табличной части** (новое в `FilterSpec` — `rows`): `item` (`Номенклатура_Key` в «Товары»),
+`fixedAsset` (`ОсновноеСредство_Key` в «ОС» / «ОсновныеСредства»), `intangibleAsset` (`НематериальныйАктив_Key` в
+«НематериальныеАктивы» / «НМА»). Есть реквизит в шапке объекта этой базы — отбор по шапке. Иначе ядро читает набор
+строк части `<Объект>_<Часть>` (`$filter` по колонке, `$select=Ref_Key`, до 5 000 строк) и отбирает документы: до 20 —
+`Ref_Key eq …` в `$filter` 1С, больше — на коннекторе (как перечисления), итоги и курсор — по отбору. Значения нет ни в
+одной строке — `200` и `[]`; строк больше 5 000 — `422 invalid_value` (неполный список не отдаётся); нет ни реквизита в
+шапке, ни части с колонкой — `422 unknown_filter`. В `/v1/schema` у такого фильтра — `table` и `applicable` по
+`$metadata` базы.
+
+**Подсказки проводок.** `GET /v1/schema/{документ}` отдаёт `postingHints` из справочника KZ (`KZ_FLOW`): типовая схема,
+блок, ожидаемые счета, особенности заполнения, значения перечислений шапки, нормы — с пометкой «проводки делает 1С при
+проведении, API их не считает». Есть у всех десяти документов уровня A и у документов первой волны с описанием в
+`KZ_FLOW`; фактические проводки — `GET /{id}/entries`.
+
+**OpenAPI** — 32 новых пути (`docs/openapi.json`, 287 путей), фильтры — параметрами запроса из реестра.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 6»; только чтение, ни одного предпросмотра): для каждого из 16
+ресурсов `GET` списка — `200` или `424 not_published` (иное, в т.ч. `501`, — провал); у документов — `postingHints` в
+`/v1/schema`; у опубликованного — первый объект (не № 16): `GET /{id}`, у документа `/lines` и `/entries`, и при части
+«Товары» — `?item=<товар первой строки>` находит этот документ (проверка набора строк части на настоящей 1С);
+`/v1/system/publication` — уровня A нет в `planned`. Последняя строка отчёта — таблица «ресурс = да (N) /
+not_published» для описания PR.
+
+**Тесты:** `rest-wave2-read.test.ts` (подставная 1С): все 16 ресурсов — `200` или `424` (список и объект), индекс и
+`publication`; список, объект, строки, `/entries`, `/movements` перемещения; склады шапки и синоним; `item` — по набору
+строк (документы с товаром, итоги, пусто — `[]`, не GUID — `422`), больше 20 документов — отбор на коннекторе
+постранично без длинного `$filter`, больше 5 000 строк — `422`; `intangibleAsset` по шапке без чтения строк,
+`fixedAsset` без части — `422 unknown_filter`; запись — `405`, действие — `404`; справочник стран; `/v1/schema` —
+`table`/`applicable` фильтра и `postingHints` у всех десяти документов. `core-registry.test.ts` — волна, методы,
+фильтры, группы, resolve; `core-engine.test.ts`, `rest-router.test.ts` — `501` теперь у ресурса уровня B, у уровня A —
+`424`; `live-rest.test.ts` — `LEVEL_A_READS`, `levelAVerdict`.
+
 ## 6. Отклонения от плана
 
 1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
@@ -1149,6 +1215,23 @@ read-only база. Схема и OpenAPI. `rest-workflows.test.ts` — `REST_TO
     вопросы формы); создаются только поступление с ТОРГ-12 «ZZ-TEST-…» и карточка «ZZ-TEST …», поставщик и договор не
     меняются. Проверить данные Aru чтением до PR (план) из бокса нельзя (нет доступа к 1С) — стенд проверяет их сам и
     без данных ограничивается предпросмотром.
+86. **Фильтры `item`, `fixedAsset`, `intangibleAsset` — по строкам табличной части** (план PR 6: «по реквизитам из
+    `KZ_FLOW` и `$metadata`»): у документов уровня A товар и ОС — в строках, а не в шапке, и фильтр только по шапке был
+    бы неприменим (`422`) почти везде. Ядро читает набор строк `<Объект>_<Часть>` (стандартный OData 1С); на Aru это не
+    проверено из бокса — стенд PR 6 проверяет `?item=` на опубликованных документах. Отклонение 9 (`501
+    resource_planned`) с PR 6 касается только уровня B.
+87. **Имена реквизитов и частей — по конфигурации, без `$metadata` Aru** (`СкладОтправитель_Key`/`СкладПолучатель_Key`
+    — как в ЭДВС, `ОсновноеСредство_Key`, `НематериальныйАктив_Key`, части «ОС», «НематериальныеАктивы»): в боксе нет
+    доступа к 1С. Неверное имя не даёт тихого пропуска — фильтр по `$metadata` базы неприменим (`422 unknown_filter`,
+    `applicable: false` в `/v1/schema`); у фильтров по строкам — по несколько кандидатов частей.
+88. **`goods-transfers`: `warehouse` — склад-отправитель, плюс `targetWarehouse`** (склад-получатель): в плане один
+    `warehouse`, а у перемещения склада два (отправитель и получатель).
+89. **`securities` в PR 6 — только чтение** (в реестре волны 1 было `list, get, create` при `wave: 2`, т.е. фактически
+    `501`): создание через REST — PR 7 (`write.catalog.create_security`), до него `POST` — `405`.
+90. **`postingHints` в `/v1/schema` — у всех документов с описанием в `KZ_FLOW`**, не только уровня A: источник один, поле
+    добавочное (у первой волны тоже закрывает хвост этапа 2 «описания схемы из `KZ_FLOW`»).
+91. **Действие у документа уровня A — `404 action_unknown`** (пустой `allowedValues`), а не `405`: так же, как у
+    документов первой волны только для чтения (`opening-balances`, `retail-sales-reports`).
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
@@ -1264,7 +1347,8 @@ read-only база. Схема и OpenAPI. `rest-workflows.test.ts` — `REST_TO
 - Этап 1 (хвост): продолжение (`nextCursor`) во **всех** списках MCP (в REST — есть: списки, строки, отчёты с
   продолжением), разбиение периода при таймауте, `ODATA_MAX_RESPONSE_CHARS` для ответов MCP (в REST — есть), дедлайн
   вызова, лимит параллельности на базу в stdio-режиме (в HTTP и REST — пул), подсказки субсчетов для «счёт не найден».
-- Этап 2 (хвост): keyset-курсор (риск R3 — проверка на Aru Market); описания и примеры схемы из `KZ_FLOW`; перевод тел
+- Этап 2 (хвост): keyset-курсор (риск R3 — проверка на Aru Market); примеры схемы (подсказки проводок `KZ_FLOW` в
+  `/v1/schema` — есть с волны 2 PR 6); перевод тел
   `search_documents` / `get_document` / `list_catalog` / create/update/post/copy на ядро без изменения их ответов
   (отклонение 16).
 - Этап 3 (хвост): `GET /v1/documents/similar` (поиск образца — замена `onec_similar_documents`); режимы регистров
@@ -1282,15 +1366,17 @@ read-only база. Схема и OpenAPI. `rest-workflows.test.ts` — `REST_TO
   файловые замки, волна 2 PR 1); таблица токенов со scope / `X-Consent-Token` (план §8, риск R5).
 - Волна 2 (PLAN2, DECISIONS2): PR 1 (журнал на диске), PR 2 (построчная правка `/lines`), PR 3 (операция через
   MCP-инструмент, сценарий `quick-invoice`), PR 4 (`quick-sale`, `reconciliation`, `services-receipt`) и PR 5
-  (`import-receipt` + `copy-import-item`, `kitting-edvs`) сделаны; PR 6–8 — ресурсы второй волны (чтение уровня A,
-  запись уровня A, остальное — чтение; PR 8 делает читаемым и `virtual-warehouse-docs` — `Location` ЭДВС, отклонение
-  82); PR 9 — вложения `POST …/attachments`. PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
+  (`import-receipt` + `copy-import-item`, `kitting-edvs`) и PR 6 (чтение уровня A: 10 документов и 6 справочников,
+  фильтры по строкам частей, `postingHints`) сделаны; PR 7 — запись уровня A (черновик → провести; `securities` —
+  `POST`); PR 8 — остальное только чтение (уровень B: справочники, регистры, зарплатные и налоговые документы; делает
+  читаемым и `virtual-warehouse-docs` — `Location` ЭДВС, отклонение 82); PR 9 — вложения `POST …/attachments`.
+  Опубликованность уровня A на Aru — таблица из последней строки стенда PR 6 (прогон — оркестратор). PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
   `npm run test:live:rest` на Aru Market после всех этапов — оркестратор (нужен доступ к 1С); неопубликованные на Aru
   объекты не публикуются самостоятельно (DECISIONS2 #8б) — только юнит-тесты.
 - Этап 5 (вне репозитория): rag-buh — карточка согласования по операции REST и confirm своим токеном (раздел 7),
   A/B REST ↔ MCP.
-- Этап 6: ресурсы второй волны уже видны в индексе как `planned` / `published:false`; реализация (чтение, затем запись)
-  — по запросам бухгалтеров (DECISIONS #9).
+- Этап 6: ресурсы второй волны уровня B видны в индексе как `planned` / `published:false` (до PR 8); уровень A
+  читается (PR 6), запись — PR 7.
 
 ## 9. Коды ошибок
 

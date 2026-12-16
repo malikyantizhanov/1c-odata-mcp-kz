@@ -17,6 +17,8 @@
  *    импорта — ТОРГ-12 «ZZ-TEST-…» со строкой этого товара; ЭДВС по комплектации — только предпросмотр (confirm стенд
  *    не отправит, create_kitting_edvs нет в ODATA_HTTP_WRITE_TOOLS стенда); нет данных импорта на базе — тоже только
  *    предпросмотр;
+ *  - PR 6: ресурсы уровня A второй волны — только чтение (200 или 424 not_published; неопубликованное не публикуется,
+ *    DECISIONS2 #8б);
  *  - в конце всё созданное непроводится и помечается на удаление (физически не удаляется);
  *  - документы с номером 16 читаются до и после прогона: версия (ETag) должна совпасть;
  *  - журнал записи MCP и журнал операций REST — во временном каталоге (рабочие не трогаются).
@@ -121,6 +123,36 @@ export function ownerIdOf(data: Json | undefined): string | undefined {
   if (typeof owner === "string" && owner) return owner;
   const id = (owner as Json | null | undefined)?.id;
   return typeof id === "string" && id ? id : undefined;
+}
+
+/** Ресурсы уровня A второй волны (PLAN2 PR 6, DECISIONS2 #7): стенд их только читает. */
+export const LEVEL_A_READS: readonly string[] = [
+  "/v1/documents/goods-transfers",
+  "/v1/documents/goods-surplus",
+  "/v1/documents/inventory-counts",
+  "/v1/documents/supplier-returns",
+  "/v1/documents/additional-costs",
+  "/v1/documents/fixed-asset-acceptance",
+  "/v1/documents/fixed-asset-disposal",
+  "/v1/documents/intangible-receipts",
+  "/v1/documents/intangible-acceptance",
+  "/v1/documents/price-settings",
+  "/v1/catalogs/intangible-assets",
+  "/v1/catalogs/countries",
+  "/v1/catalogs/customs-numbers",
+  "/v1/catalogs/packages",
+  "/v1/catalogs/item-gsvs",
+  "/v1/catalogs/securities",
+];
+
+/**
+ * Ответ чтения ресурса уровня A: 200 — опубликован, 424 not_published — не опубликован на базе (публикует только
+ * владелец, DECISIONS2 #8б); всё прочее (501 resource_planned, 5xx) — ошибка этапа.
+ */
+export function levelAVerdict(status: number, code: unknown): "published" | "not_published" | undefined {
+  if (status === 200) return "published";
+  if (status === 424 && code === "not_published") return "not_published";
+  return undefined;
 }
 
 /** Номер документа № 16 (в т.ч. с префиксом и нулями: «0000-000016») — не трогаем никогда. */
@@ -885,6 +917,74 @@ export const SCENARIOS: Scenario[] = [
           statusOf(cancel),
         );
       }
+    },
+  },
+  {
+    pr: "PR 6",
+    name: "чтение уровня A второй волны: 200 или 424 (не 501), объект, строки, проводки, фильтр по строкам",
+    async run(t) {
+      // Только чтение: ни предпросмотров, ни записи. Неопубликованное не публикуется (DECISIONS2 #8б).
+      const table: string[] = [];
+      for (const path of LEVEL_A_READS) {
+        const name = path.split("/").pop()!;
+        const list = await t.rest("GET", path, { query: { limit: "5" } });
+        const verdict = levelAVerdict(list.status, list.body.code);
+        t.check(
+          `${name}: 200 или 424 not_published`,
+          !!verdict,
+          `${list.status} ${String(list.body.code ?? "")}`,
+        );
+        const rows = (list.body.data as Json[] | undefined) ?? [];
+        table.push(`${name}=${verdict === "published" ? `да (${rows.length})` : (verdict ?? list.status)}`);
+        const doc = path.startsWith("/v1/documents/");
+        if (doc) {
+          const schema = await t.rest("GET", `/v1/schema/${name}`);
+          t.check(
+            `${name}: /v1/schema — подсказка проводок из KZ_FLOW`,
+            schema.status === 200 &&
+              typeof (schema.body.postingHints as Json | undefined)?.postings === "string",
+            `${schema.status}`,
+          );
+        }
+        const first = rows.find((r) => !isDocument16(r.number));
+        if (verdict !== "published" || !first) continue;
+        const id = String(first.id);
+        const one = await t.rest("GET", `${path}/${id}`);
+        t.check(
+          `${name}/{id} → 200`,
+          one.status === 200 && (one.body.data as Json)?.id === id,
+          `${one.status}`,
+        );
+        if (!doc) continue;
+        const lines = await t.rest("GET", `${path}/${id}/lines`);
+        const entries = await t.rest("GET", `${path}/${id}/entries`);
+        t.check(
+          `${name}/{id}/lines и /entries → 200`,
+          lines.status === 200 && entries.status === 200,
+          `${lines.status} ${entries.status}`,
+        );
+        // Фильтр по строкам: товар первой строки «Товары» → этот документ есть в выборке по item.
+        const tables = ((lines.body.tables as Json[] | undefined) ?? []).map((x) => x.name);
+        if (!tables.includes("Товары")) continue;
+        const goods = await t.rest("GET", `${path}/${id}/lines/Товары`, { query: { limit: "1" } });
+        const item = refId(((goods.body.data as Json[] | undefined) ?? [])[0]?.Номенклатура_Key);
+        if (!item) continue;
+        const byItem = await t.rest("GET", path, { query: { item, limit: "200" } });
+        t.check(
+          `${name}?item=<товар первой строки> — документ в выборке (набор строк части)`,
+          byItem.status === 200 && ((byItem.body.data as Json[] | undefined) ?? []).some((d) => d.id === id),
+          `${byItem.status} ${String(byItem.body.code ?? "")}`,
+        );
+      }
+      const publication = await t.rest("GET", "/v1/system/publication");
+      const planned = ((publication.body.data as Json | undefined)?.planned as string[] | undefined) ?? [];
+      t.check(
+        "publication: уровень A не в planned",
+        publication.status === 200 && LEVEL_A_READS.every((p) => !planned.includes(p)),
+        `${publication.status}`,
+      );
+      // Итог для описания PR: что из уровня A опубликовано на этой базе.
+      t.check("уровень A на базе (опубликован — да, иначе not_published)", true, table.join(", "));
     },
   },
 ];

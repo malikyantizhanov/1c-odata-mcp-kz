@@ -177,7 +177,12 @@ describe("REST /v1: самоописание", () => {
       wave: 1,
       path: "/v1/documents/sales",
     });
-    expect(byName["goods-transfers"]).toMatchObject({ published: false, status: "planned", wave: 2 });
+    expect(byName["processing-services-sales"]).toMatchObject({
+      published: false,
+      status: "planned",
+      wave: 2,
+    });
+    expect(byName["goods-transfers"]).toMatchObject({ published: false, status: "not_published", wave: 1 });
     expect(byName["commission-sales-reports"]).toMatchObject({ published: false, status: "not_published" });
     const regs = body(await get("/v1/registers"));
     expect(regs.groups.map((g: any) => g.path)).toEqual([
@@ -343,7 +348,7 @@ describe("REST /v1: списки и объекты", () => {
     const unpublished = await get("/v1/catalogs/vat-receipt-kinds");
     expect(unpublished.status).toBe(424);
     expect(body(unpublished).code).toBe("not_published");
-    expect(body(await get("/v1/documents/goods-transfers"))).toMatchObject({
+    expect(body(await get("/v1/documents/processing-services-sales"))).toMatchObject({
       code: "resource_planned",
       status: 501,
     });

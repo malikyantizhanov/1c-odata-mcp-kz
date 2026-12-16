@@ -184,8 +184,12 @@ describe("list", () => {
     await expect(listResource(ctx, "vat-receipt-kinds", {})).rejects.toMatchObject({
       problem: { code: "not_published", status: 424 },
     });
-    await expect(listResource(ctx, "goods-transfers", {})).rejects.toMatchObject({
+    await expect(listResource(ctx, "processing-services-sales", {})).rejects.toMatchObject({
       problem: { code: "resource_planned", status: 501 },
+    });
+    // Уровень A второй волны (PLAN2 PR 6) читается: объекта нет в «Составе OData» — 424, а не 501.
+    await expect(listResource(ctx, "goods-transfers", {})).rejects.toMatchObject({
+      problem: { code: "not_published", status: 424 },
     });
     await expect(listResource(ctx, "trial-balance", {})).rejects.toMatchObject({
       problem: { code: "not_implemented", useTool: "read.accounting.get_account_turnover" },

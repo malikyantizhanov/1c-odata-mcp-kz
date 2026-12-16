@@ -737,7 +737,13 @@
                 "taxes",
                 "vat-receipt-kinds",
                 "budget-payment-kinds",
-                "subconto-kinds"
+                "subconto-kinds",
+                "securities",
+                "countries",
+                "customs-numbers",
+                "packages",
+                "item-gsvs",
+                "intangible-assets"
               ]
             }
           },
@@ -836,7 +842,13 @@
                 "taxes",
                 "vat-receipt-kinds",
                 "budget-payment-kinds",
-                "subconto-kinds"
+                "subconto-kinds",
+                "securities",
+                "countries",
+                "customs-numbers",
+                "packages",
+                "item-gsvs",
+                "intangible-assets"
               ]
             }
           },
@@ -954,7 +966,13 @@
                 "taxes",
                 "vat-receipt-kinds",
                 "budget-payment-kinds",
-                "subconto-kinds"
+                "subconto-kinds",
+                "securities",
+                "countries",
+                "customs-numbers",
+                "packages",
+                "item-gsvs",
+                "intangible-assets"
               ]
             }
           },
@@ -1053,7 +1071,13 @@
                 "taxes",
                 "vat-receipt-kinds",
                 "budget-payment-kinds",
-                "subconto-kinds"
+                "subconto-kinds",
+                "securities",
+                "countries",
+                "customs-numbers",
+                "packages",
+                "item-gsvs",
+                "intangible-assets"
               ]
             }
           },
@@ -5143,6 +5167,172 @@
         }
       }
     },
+    "/v1/catalogs/countries": {
+      "get": {
+        "operationId": "list_catalogs_countries",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Классификатор стран мира: список",
+        "description": "Объект 1С: Catalog_КлассификаторСтранМира.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_q_1fpebwb"
+          },
+          {
+            "$ref": "#/components/parameters/q_code_uewq3q"
+          },
+          {
+            "$ref": "#/components/parameters/q_owner_1aenctv"
+          },
+          {
+            "$ref": "#/components/parameters/q_parent_9848j0"
+          },
+          {
+            "$ref": "#/components/parameters/q_folders_1xalldt"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/countries/{id}": {
+      "get": {
+        "operationId": "get_catalogs_countries",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Классификатор стран мира: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
     "/v1/catalogs/currencies": {
       "get": {
         "operationId": "list_catalogs_currencies",
@@ -5240,6 +5430,172 @@
           "catalogs"
         ],
         "summary": "Валюты: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/customs-numbers": {
+      "get": {
+        "operationId": "list_catalogs_customs_numbers",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Номера ГТД: список",
+        "description": "Объект 1С: Catalog_НомераГТД.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_q_1fpebwb"
+          },
+          {
+            "$ref": "#/components/parameters/q_code_uewq3q"
+          },
+          {
+            "$ref": "#/components/parameters/q_owner_1aenctv"
+          },
+          {
+            "$ref": "#/components/parameters/q_parent_9848j0"
+          },
+          {
+            "$ref": "#/components/parameters/q_folders_1xalldt"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/customs-numbers/{id}": {
+      "get": {
+        "operationId": "get_catalogs_customs_numbers",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Номера ГТД: объект",
         "parameters": [
           {
             "$ref": "#/components/parameters/XOneCConnection"
@@ -7287,6 +7643,172 @@
         }
       }
     },
+    "/v1/catalogs/intangible-assets": {
+      "get": {
+        "operationId": "list_catalogs_intangible_assets",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Нематериальные активы: список",
+        "description": "Объект 1С: Catalog_НематериальныеАктивы.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_q_1fpebwb"
+          },
+          {
+            "$ref": "#/components/parameters/q_code_uewq3q"
+          },
+          {
+            "$ref": "#/components/parameters/q_owner_1aenctv"
+          },
+          {
+            "$ref": "#/components/parameters/q_parent_9848j0"
+          },
+          {
+            "$ref": "#/components/parameters/q_folders_1xalldt"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/intangible-assets/{id}": {
+      "get": {
+        "operationId": "get_catalogs_intangible_assets",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Нематериальные активы: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
     "/v1/catalogs/item-groups": {
       "get": {
         "operationId": "list_catalogs_item_groups",
@@ -7663,6 +8185,172 @@
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/item-gsvs": {
+      "get": {
+        "operationId": "list_catalogs_item_gsvs",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "ГСВС: список",
+        "description": "Объект 1С: Catalog_ГСВС.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_q_1fpebwb"
+          },
+          {
+            "$ref": "#/components/parameters/q_code_uewq3q"
+          },
+          {
+            "$ref": "#/components/parameters/q_owner_1aenctv"
+          },
+          {
+            "$ref": "#/components/parameters/q_parent_9848j0"
+          },
+          {
+            "$ref": "#/components/parameters/q_folders_1xalldt"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/item-gsvs/{id}": {
+      "get": {
+        "operationId": "get_catalogs_item_gsvs",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "ГСВС: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -8448,6 +9136,172 @@
         }
       }
     },
+    "/v1/catalogs/packages": {
+      "get": {
+        "operationId": "list_catalogs_packages",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Упаковки номенклатуры: список",
+        "description": "Объект 1С: Catalog_УпаковкиНоменклатуры | Catalog_УпаковкиЕдиницыИзмерения.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_q_1fpebwb"
+          },
+          {
+            "$ref": "#/components/parameters/q_code_uewq3q"
+          },
+          {
+            "$ref": "#/components/parameters/q_owner_1aenctv"
+          },
+          {
+            "$ref": "#/components/parameters/q_parent_9848j0"
+          },
+          {
+            "$ref": "#/components/parameters/q_folders_1xalldt"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/packages/{id}": {
+      "get": {
+        "operationId": "get_catalogs_packages",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Упаковки номенклатуры: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
     "/v1/catalogs/price-types": {
       "get": {
         "operationId": "list_catalogs_price_types",
@@ -8824,6 +9678,172 @@
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/securities": {
+      "get": {
+        "operationId": "list_catalogs_securities",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Ценные бумаги: список",
+        "description": "Создание через REST — следующий этап; сейчас — MCP write.catalog.create_security. Объект 1С: Catalog_ЦенныеБумаги.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_q_1fpebwb"
+          },
+          {
+            "$ref": "#/components/parameters/q_code_uewq3q"
+          },
+          {
+            "$ref": "#/components/parameters/q_owner_1aenctv"
+          },
+          {
+            "$ref": "#/components/parameters/q_parent_9848j0"
+          },
+          {
+            "$ref": "#/components/parameters/q_folders_1xalldt"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/catalogs/securities/{id}": {
+      "get": {
+        "operationId": "get_catalogs_securities",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Ценные бумаги: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -10450,7 +11470,17 @@
                 "other-vat-purchase-operations",
                 "vat-invoices-received",
                 "vat-invoices-issued",
-                "commission-sales-reports"
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings"
               ]
             }
           },
@@ -10555,7 +11585,17 @@
                 "other-vat-purchase-operations",
                 "vat-invoices-received",
                 "vat-invoices-issued",
-                "commission-sales-reports"
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings"
               ]
             }
           },
@@ -10679,7 +11719,17 @@
                 "other-vat-purchase-operations",
                 "vat-invoices-received",
                 "vat-invoices-issued",
-                "commission-sales-reports"
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings"
               ]
             }
           },
@@ -10784,7 +11834,17 @@
                 "other-vat-purchase-operations",
                 "vat-invoices-received",
                 "vat-invoices-issued",
-                "commission-sales-reports"
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings"
               ]
             }
           },
@@ -10889,7 +11949,17 @@
                 "other-vat-purchase-operations",
                 "vat-invoices-received",
                 "vat-invoices-issued",
-                "commission-sales-reports"
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings"
               ]
             }
           },
@@ -10994,7 +12064,17 @@
                 "other-vat-purchase-operations",
                 "vat-invoices-received",
                 "vat-invoices-issued",
-                "commission-sales-reports"
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings"
               ]
             }
           },
@@ -11677,7 +12757,17 @@
                 "other-vat-purchase-operations",
                 "vat-invoices-received",
                 "vat-invoices-issued",
-                "commission-sales-reports"
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings"
               ]
             }
           },
@@ -11812,6 +12902,214 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/additional-costs": {
+      "get": {
+        "operationId": "list_documents_additional_costs",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Поступление доп. расходов: список",
+        "description": "Распределение по строкам 1С через OData не выполняет — суммы строк задаёт клиент (DECISIONS2 #8а). Объект 1С: Document_ПоступлениеДопРасходов.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_incomingNumber_29ymcw"
+          },
+          {
+            "$ref": "#/components/parameters/q_operationKind_o5rrci"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_11g5kzr"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/additional-costs/{id}": {
+      "get": {
+        "operationId": "get_documents_additional_costs",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Поступление доп. расходов: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -17028,6 +18326,829 @@
         }
       }
     },
+    "/v1/documents/fixed-asset-acceptance": {
+      "get": {
+        "operationId": "list_documents_fixed_asset_acceptance",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Принятие к учёту ОС: список",
+        "description": "Амортизацию начисляет 1С закрытием месяца; API её не считает. Объект 1С: Document_ПринятиеКУчетуОС.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_warehouse_33c2nx"
+          },
+          {
+            "$ref": "#/components/parameters/q_operationKind_o5rrci"
+          },
+          {
+            "$ref": "#/components/parameters/q_fixedAsset_b90ef0"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/fixed-asset-acceptance/{id}": {
+      "get": {
+        "operationId": "get_documents_fixed_asset_acceptance",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Принятие к учёту ОС: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/fixed-asset-disposal": {
+      "get": {
+        "operationId": "list_documents_fixed_asset_disposal",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Списание ОС: список",
+        "description": "Объект 1С: Document_СписаниеОС.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_fixedAsset_b90ef0"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/fixed-asset-disposal/{id}": {
+      "get": {
+        "operationId": "get_documents_fixed_asset_disposal",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Списание ОС: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/goods-surplus": {
+      "get": {
+        "operationId": "list_documents_goods_surplus",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Оприходование товаров: список",
+        "description": "Объект 1С: Document_ОприходованиеТоваров.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_warehouse_33c2nx"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_11g5kzr"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/goods-surplus/{id}": {
+      "get": {
+        "operationId": "get_documents_goods_surplus",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Оприходование товаров: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/goods-transfers": {
+      "get": {
+        "operationId": "list_documents_goods_transfers",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Перемещение товаров: список",
+        "description": "Сумм в строках нет: себестоимость 1С берёт при проведении. Объект 1С: Document_ПеремещениеТоваров.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_warehouse_5qaz73"
+          },
+          {
+            "$ref": "#/components/parameters/q_targetWarehouse_10mwwqf"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_11g5kzr"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/goods-transfers/{id}": {
+      "get": {
+        "operationId": "get_documents_goods_transfers",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Перемещение товаров: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
     "/v1/documents/import-declarations": {
       "get": {
         "operationId": "list_documents_import_declarations",
@@ -17529,6 +19650,618 @@
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/intangible-acceptance": {
+      "get": {
+        "operationId": "list_documents_intangible_acceptance",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Принятие к учёту НМА: список",
+        "description": "Объект 1С: Document_ПринятиеКУчетуНМА.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_intangibleAsset_k0ogxu"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/intangible-acceptance/{id}": {
+      "get": {
+        "operationId": "get_documents_intangible_acceptance",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Принятие к учёту НМА: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/intangible-receipts": {
+      "get": {
+        "operationId": "list_documents_intangible_receipts",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Поступление НМА: список",
+        "description": "Объект 1С: Document_ПоступлениеНМА.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_intangibleAsset_k0ogxu"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/intangible-receipts/{id}": {
+      "get": {
+        "operationId": "get_documents_intangible_receipts",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Поступление НМА: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/inventory-counts": {
+      "get": {
+        "operationId": "list_documents_inventory_counts",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Инвентаризация товаров на складе: список",
+        "description": "Объект 1С: Document_ИнвентаризацияТоваровНаСкладе.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_warehouse_33c2nx"
+          },
+          {
+            "$ref": "#/components/parameters/q_operationKind_o5rrci"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_11g5kzr"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/inventory-counts/{id}": {
+      "get": {
+        "operationId": "get_documents_inventory_counts",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Инвентаризация товаров на складе: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -22139,6 +24872,211 @@
         }
       }
     },
+    "/v1/documents/price-settings": {
+      "get": {
+        "operationId": "list_documents_price_settings",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Установка цен номенклатуры: список",
+        "description": "Цены пишутся в регистр «Цены номенклатуры» на дату документа (GET /v1/registers/information/item-prices). Объект 1С: Document_УстановкаЦенНоменклатуры.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_priceType_14i5adg"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_11g5kzr"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/price-settings/{id}": {
+      "get": {
+        "operationId": "get_documents_price_settings",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Установка цен номенклатуры: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
     "/v1/documents/production-service-acts": {
       "get": {
         "operationId": "list_documents_production_service_acts",
@@ -25142,6 +28080,214 @@
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/supplier-returns": {
+      "get": {
+        "operationId": "list_documents_supplier_returns",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Возврат товаров поставщику: список",
+        "description": "Объект 1С: Document_ВозвратТоваровПоставщику.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_iwyjmw"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_iu5a2u"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_1n88hx9"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_4iuume"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_warehouse_33c2nx"
+          },
+          {
+            "$ref": "#/components/parameters/q_operationKind_o5rrci"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_11g5kzr"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/documents/supplier-returns/{id}": {
+      "get": {
+        "operationId": "get_documents_supplier_returns",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Возврат товаров поставщику: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -41117,6 +44263,16 @@
           "type": "string"
         }
       },
+      "q_fixedAsset_b90ef0": {
+        "name": "fixedAsset",
+        "in": "query",
+        "required": false,
+        "description": "Основное средство (в шапке или строках): id. Синонимы (принимаются с предупреждением): основноесредство, fixedAssetRef, ос",
+        "schema": {
+          "type": "string",
+          "description": "GUID"
+        }
+      },
       "q_folders_1xalldt": {
         "name": "folders",
         "in": "query",
@@ -41360,6 +44516,16 @@
           "description": "GUID"
         }
       },
+      "q_intangibleAsset_k0ogxu": {
+        "name": "intangibleAsset",
+        "in": "query",
+        "required": false,
+        "description": "Нематериальный актив (в шапке или строках): id. Синонимы (принимаются с предупреждением): нематериальныйактив, intangibleAssetRef, нма",
+        "schema": {
+          "type": "string",
+          "description": "GUID"
+        }
+      },
       "q_isService_11ppi02": {
         "name": "isService",
         "in": "query",
@@ -41367,6 +44533,16 @@
         "description": "Услуга (true) или товар (false). Синонимы (принимаются с предупреждением): service, услуга, Услуга",
         "schema": {
           "type": "boolean"
+        }
+      },
+      "q_item_11g5kzr": {
+        "name": "item",
+        "in": "query",
+        "required": false,
+        "description": "Номенклатура в строках «Товары»: id. Синонимы (принимаются с предупреждением): nomenclature, номенклатура, товар",
+        "schema": {
+          "type": "string",
+          "description": "GUID"
         }
       },
       "q_item_pgxdjp": {
@@ -41853,6 +45029,16 @@
           "description": "GUID"
         }
       },
+      "q_targetWarehouse_10mwwqf": {
+        "name": "targetWarehouse",
+        "in": "query",
+        "required": false,
+        "description": "Склад-получатель: id. Синонимы (принимаются с предупреждением): складполучатель, СкладПолучатель_Key",
+        "schema": {
+          "type": "string",
+          "description": "GUID"
+        }
+      },
       "q_to_111bt6n": {
         "name": "to",
         "in": "query",
@@ -41957,6 +45143,16 @@
         "in": "query",
         "required": false,
         "description": "Склад: id. Синонимы (принимаются с предупреждением): склад, warehouseRef, Склад_Key",
+        "schema": {
+          "type": "string",
+          "description": "GUID"
+        }
+      },
+      "q_warehouse_5qaz73": {
+        "name": "warehouse",
+        "in": "query",
+        "required": false,
+        "description": "Склад-отправитель: id. Синонимы (принимаются с предупреждением): складотправитель, СкладОтправитель_Key",
         "schema": {
           "type": "string",
           "description": "GUID"

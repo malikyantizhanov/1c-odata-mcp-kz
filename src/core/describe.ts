@@ -15,7 +15,8 @@ import {
   type GroupName,
   type ResourceDef,
 } from "./registry/index.js";
-import { requireResource } from "./engine.js";
+import { KZ_FLOW_BY_SET } from "../tools/kz-flow.js";
+import { requireResource, rowFilterTarget } from "./engine.js";
 import { workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
 
 /**
@@ -144,6 +145,31 @@ function workflowSchema(r: ResourceDef): Record<string, unknown> {
   };
 }
 
+/**
+ * Типовая схема проводок документа из справочника KZ (`KZ_FLOW`, PLAN2 PR 6) — подсказка, а не расчёт: проводки
+ * делает 1С при проведении.
+ */
+function postingHints(r: ResourceDef, entitySet: string | undefined): Record<string, unknown> {
+  if (r.kind !== "document") return {};
+  const flow = [entitySet, ...r.onecNames]
+    .map((n) => (n ? KZ_FLOW_BY_SET.get(n) : undefined))
+    .find((d) => !!d);
+  if (!flow) return {};
+  return {
+    postingHints: {
+      title: flow.title,
+      block: flow.block,
+      postings: flow.postings,
+      ...(flow.noPostings ? { noPostings: true } : {}),
+      ...(flow.expect ? { expectAccounts: flow.expect } : {}),
+      ...(flow.hints?.length ? { hints: flow.hints } : {}),
+      ...(flow.enums ? { enums: flow.enums } : {}),
+      legal: flow.legal,
+      note: "Типовая схема (справочник KZ): проводки делает 1С при проведении, API их не считает. Фактические — GET /{id}/entries.",
+    },
+  };
+}
+
 interface SchemaField {
   name: string;
   onecName: string;
@@ -167,6 +193,7 @@ export async function describeResource(name: string, conn?: Connection) {
   const em: EntityMeta | undefined =
     entitySet && conn ? (await conn.getMetadata()).entities.get(entitySet) : undefined;
   const props = new Set((em?.properties ?? []).map((p) => p.name));
+  const entities = em && conn ? (await conn.getMetadata()).entities : undefined;
   const writableResource = r.methods.some((m) => m === "create" || m === "patch" || m === "replace");
   const filterFields = new Set<string>(
     r.filters
@@ -213,16 +240,23 @@ export async function describeResource(name: string, conn?: Connection) {
           calculatedBy1c: !!r.calculatedTables?.includes(c.name),
         }))
       : (r.tables ?? []).map((t) => ({ name: t, calculatedBy1c: !!r.calculatedTables?.includes(t) })),
-    filters: r.filters.map((f) => ({
-      name: f.name,
-      type: f.type,
-      aliases: f.aliases,
-      ...(f.values ? { allowedValues: f.values } : {}),
-      ...(f.default ? { default: f.default } : {}),
-      ...(f.onec ? { onecName: (props.size ? firstPresent(f.onec, props) : undefined) ?? f.onec[0] } : {}),
-      applicable: !f.onec?.length || !props.size || !!firstPresent(f.onec, props),
-      description: f.description,
-    })),
+    filters: r.filters.map((f) => {
+      const header = props.size ? firstPresent(f.onec, props) : undefined;
+      // Фильтр по строкам табличной части (PLAN2 PR 6): часть и колонка — по $metadata этой базы.
+      const row =
+        f.rows && !header && entities && entitySet ? rowFilterTarget(entities, entitySet, em, f) : undefined;
+      return {
+        name: f.name,
+        type: f.type,
+        aliases: f.aliases,
+        ...(f.values ? { allowedValues: f.values } : {}),
+        ...(f.default ? { default: f.default } : {}),
+        ...(f.onec ? { onecName: header ?? row?.column ?? f.onec[0] } : {}),
+        ...(f.rows && !header ? { table: row?.table ?? f.rows[0] } : {}),
+        applicable: !f.onec?.length || !props.size || !!header || !!row,
+        description: f.description,
+      };
+    }),
     sorts: r.sorts.map((s) => s.name),
     ...(r.defaultSort ? { defaultSort: r.defaultSort } : {}),
     actions: r.actions.map((a) => {
@@ -244,6 +278,7 @@ export async function describeResource(name: string, conn?: Connection) {
       };
     }),
     ...(r.printForms ? { printForms: r.printForms } : {}),
+    ...postingHints(r, entitySet),
     ...(r.tools ? { mcpTools: r.tools } : {}),
     ...(r.oftenUnpublished
       ? {

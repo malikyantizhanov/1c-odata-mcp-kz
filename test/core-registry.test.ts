@@ -205,20 +205,68 @@ describe("реестр ресурсов /v1", () => {
     }
   });
 
-  it("DECISIONS #9: вторая волна видна как planned / published:false", async () => {
+  it("DECISIONS #9: вторая волна (уровень B) видна как planned / published:false", async () => {
     for (const name of [
-      "fixed-asset-acceptance",
-      "goods-transfers",
-      "inventory-counts",
-      "intangible-assets",
+      "processing-services-sales",
+      "routine-operations",
+      "activity-kinds",
+      "virtual-warehouse-docs",
       "stock",
-      "securities",
+      "salary-returns",
     ])
       expect(availability(getResource(name)!, new Set(getResource(name)!.onecNames)), name).toBe("planned");
     const docs = await groupIndex("documents");
-    const planned = docs.resources.find((r) => r.name === "goods-transfers")!;
+    const planned = docs.resources.find((r) => r.name === "processing-services-sales")!;
     expect(planned).toMatchObject({ wave: 2, status: "planned", published: false });
     expect(apiIndex().groups.find((g) => g.name === "documents")).toMatchObject({ path: "/v1/documents" });
+  });
+
+  it("PLAN2 PR 6 (DECISIONS2 #7): уровень A — первая волна, только чтение, фильтры и табличные части", () => {
+    const docs = [
+      "goods-transfers",
+      "goods-surplus",
+      "inventory-counts",
+      "supplier-returns",
+      "additional-costs",
+      "fixed-asset-acceptance",
+      "fixed-asset-disposal",
+      "intangible-receipts",
+      "intangible-acceptance",
+      "price-settings",
+    ];
+    const catalogs = [
+      "intangible-assets",
+      "countries",
+      "customs-numbers",
+      "packages",
+      "item-gsvs",
+      "securities",
+    ];
+    for (const name of [...docs, ...catalogs]) {
+      const r = getResource(name)!;
+      expect(r.wave, name).toBe(1);
+      expect(r.methods, name).toEqual(["list", "get"]);
+      expect(r.actions, name).toEqual([]);
+      expect(availability(r, new Set(r.onecNames)), name).toBe("published");
+      expect(availability(r, new Set()), name).toBe("not_published");
+    }
+    for (const name of docs) expect(getResource(name)!.group, name).toBe("documents");
+    for (const name of catalogs) expect(getResource(name)!.group, name).toBe("catalogs");
+    const filters = (name: string) => getResource(name)!.filters.map((f) => f.name);
+    expect(filters("goods-transfers")).toEqual(
+      expect.arrayContaining(["warehouse", "targetWarehouse", "item"]),
+    );
+    expect(filters("inventory-counts")).toEqual(
+      expect.arrayContaining(["warehouse", "operationKind", "item"]),
+    );
+    expect(filters("fixed-asset-disposal")).toContain("fixedAsset");
+    expect(filters("intangible-acceptance")).toContain("intangibleAsset");
+    expect(filters("price-settings")).toEqual(expect.arrayContaining(["priceType", "item"]));
+    const item = getResource("goods-transfers")!.filters.find((f) => f.name === "item")!;
+    expect(item).toMatchObject({ rows: ["Товары"], onec: ["Номенклатура_Key"], ref: "items" });
+    expect(getResource("fixed-asset-acceptance")!.tables).toEqual(["ОС"]);
+    expect(resolveResource("Document_ПеремещениеТоваров")?.resource.name).toBe("goods-transfers");
+    expect(resolveResource("Catalog_НомераГТД")?.resource.name).toBe("customs-numbers");
   });
 
   it("DECISIONS #11: корректировка долга — чтение и предпросмотр создания, вместо — manual-entries", () => {

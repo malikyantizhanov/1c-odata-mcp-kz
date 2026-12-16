@@ -89,6 +89,11 @@ export interface FilterSpec {
   argValues?: Readonly<Record<string, string>>;
   /** Обязательный параметр отчёта: без него — 422 до вызова 1С. */
   required?: boolean;
+  /**
+   * Фильтр по колонке табличной части (PLAN2 PR 6): кандидаты частей, `onec` — колонки строки. Документы отбираются
+   * по строкам части (набор `<Объект>_<Часть>`); есть такой реквизит в шапке — отбор по шапке.
+   */
+  rows?: readonly string[];
   description: string;
 }
 

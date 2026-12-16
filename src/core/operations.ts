@@ -36,6 +36,8 @@ import { cardPostingHints } from "./describe.js";
 import {
   attachmentLocation,
   FILE_CONTENT,
+  FILE_CONTENT_TYPE,
+  FILE_CONTENT_TYPE_VALUE,
   MAX_ATTACHMENT_BYTES,
   parseAttachmentBody,
   prepareAttachment,
@@ -1322,8 +1324,9 @@ function attachmentResult(op: Operation, check: Record<string, unknown>): WriteR
 
 /**
  * Запись вложения: байты — из журнала (sha256 сверяется с планом), POST элемента справочника файлов с назначенным
- * Ref_Key (потерянный ответ досверяет клиент OData по нему же; содержимое при сверке не сравнивается — его
- * представление в 1С проверяет перечитывание ниже).
+ * Ref_Key (потерянный ответ досверяет клиент OData по нему же; содержимое и его тип при сверке не сравниваются —
+ * представление содержимого в 1С проверяет перечитывание ниже). Содержимое — base64 с полем типа «…_Type» (без него 1С — 400);
+ * тип добавляется здесь, а не в плане: так его получат и предпросмотры, сохранённые в журнале до исправления.
  */
 async function executeAttachment(ctx: OperationsContext, op: Operation): Promise<WriteResult> {
   const plan = op.plan;
@@ -1340,10 +1343,11 @@ async function executeAttachment(ctx: OperationsContext, op: Operation): Promise
   const command = {
     ...(plan.payload ?? {}),
     Ref_Key: op.plannedId!,
+    [FILE_CONTENT_TYPE]: FILE_CONTENT_TYPE_VALUE,
     [FILE_CONTENT]: blob.toString("base64"),
   };
   await ctx.conn.client.create(plan.entitySet, command, undefined, (c) =>
-    Object.fromEntries(Object.entries(c).filter(([k]) => k !== FILE_CONTENT)),
+    Object.fromEntries(Object.entries(c).filter(([k]) => k !== FILE_CONTENT && k !== FILE_CONTENT_TYPE)),
   );
   return attachmentResult(op, await readBackCheck({ conn: ctx.conn }, a, op.plannedId!));
 }

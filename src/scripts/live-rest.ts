@@ -32,7 +32,8 @@
  *  - документы с номером 16 читаются до и после прогона: версия (ETag) должна совпасть;
  *  - журнал записи MCP и журнал операций REST — во временном каталоге (рабочие не трогаются).
  * Сценарии — список SCENARIOS (по разделу на PR плана; следующие PR дописывают свои). Код возврата 1 — если хоть
- * одна проверка не прошла или что-то не удалось убрать.
+ * одна проверка не прошла или что-то не удалось убрать. «Пропущено (нет данных на базе)» (нет образца, например
+ * проведённого перемещения) — отдельный статус и счёт в итоге, код возврата он не портит.
  *
  * Ограничение бокса разработчика: DNS отдаёт 1cfresh.kz из 198.18/15, и safe-fetch HTTP-режима это блокирует — стенд
  * запускается на сборке с локальной правкой (в коде репозитория защита не меняется).
@@ -316,6 +317,55 @@ export function rowFromTemplate(row: Json): Json {
   );
 }
 
+/**
+ * Окружение процесса коннектора стенда — как у Docker-образа HTTP-режима: журнал операций на диске (временный
+ * каталог), REST и confirm токеном бэкенда. MCP_LOG_STDERR=1 — как в Dockerfile: stdin процесса — ignore (не TTY), и
+ * без неё логгер пишет в <tmpdir>/1c-odata-mcp/server.log, а стенд не видит строк старта (живой прогон 16.12.2026).
+ */
+export function connectorEnv(o: {
+  root: string;
+  port: number;
+  bearer: string;
+  confirmToken: string;
+  path?: string | undefined;
+}): NodeJS.ProcessEnv {
+  return {
+    PATH: o.path,
+    HOME: o.root,
+    NODE_ENV: "production",
+    PORT: String(o.port),
+    LOG_LEVEL: "info",
+    MCP_LOG_STDERR: "1",
+    MCP_HTTP_TOKEN: o.bearer,
+    ODATA_REST_ENABLED: "true",
+    ODATA_REST_CONFIRM_TOKEN: o.confirmToken,
+    ODATA_REST_OPERATIONS_STORE: "file",
+    ODATA_REST_OPERATIONS_DIR: join(o.root, "rest-operations"),
+    ODATA_WRITE_JOURNAL_DIR: join(o.root, "write-journal"),
+    ODATA_CACHE_DIR: join(o.root, "cache"),
+    READ_ONLY: "false",
+    ODATA_HTTP_WRITE_TOOLS: STAND_WRITE_TOOLS.join(","),
+  };
+}
+
+/**
+ * Строки лога старта `rest operations restored` (pino JSON) → сколько операций загружено при каждом старте. Стенд
+ * проверяет, что после перезапуска журнал на диске действительно прочитан (loaded ≥ 1), а не просто строка есть.
+ */
+export function restoredFromLogs(logs: readonly string[]): number[] {
+  const out: number[] = [];
+  for (const l of logs) {
+    if (!l.includes("rest operations restored")) continue;
+    try {
+      const row = JSON.parse(l) as Json;
+      if (row.msg === "rest operations restored") out.push(Number(row.loaded ?? 0));
+    } catch {
+      // не JSON (вывод не pino) — не считаем
+    }
+  }
+  return out;
+}
+
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 ? process.argv[i + 1] : undefined;
@@ -348,9 +398,17 @@ class Connector {
     const http = join(dirname(fileURLToPath(import.meta.url)), "..", "http.js");
     const child = spawn(process.execPath, [http], { env: this.env, stdio: ["ignore", "pipe", "pipe"] });
     this.child = child;
-    const collect = (chunk: Buffer) => this.logs.push(...chunk.toString("utf8").split("\n").filter(Boolean));
-    child.stdout?.on("data", collect);
-    child.stderr?.on("data", collect);
+    // Строки целиком: кусок трубы может оборвать JSON-строку pino (и букву UTF-8) посередине.
+    const collector = () => {
+      let tail = "";
+      return (chunk: string) => {
+        const parts = (tail + chunk).split("\n");
+        tail = parts.pop() ?? "";
+        this.logs.push(...parts.filter(Boolean));
+      };
+    };
+    child.stdout?.setEncoding("utf8").on("data", collector());
+    child.stderr?.setEncoding("utf8").on("data", collector());
     for (let i = 0; i < 100; i++) {
       if (child.exitCode !== null)
         throw new Error(`коннектор не стартовал: ${this.logs.slice(-5).join(" | ")}`);
@@ -405,7 +463,66 @@ export interface Stand {
   /** Запомнить созданный объект — в конце он будет непроведён и помечен на удаление. */
   track(path: string): void;
   check(name: string, ok: boolean, detail?: string): void;
+  /**
+   * Проверку нечем выполнить: на базе нет данных для образца (не ошибка коннектора). Отдельный статус — не «✓» и не
+   * «✗»: выводится и считается отдельно, код возврата не портит.
+   */
+  skip(name: string, reason: string): void;
   logs(): string[];
+}
+
+/** Строка итога стенда: проверка прошла, не прошла или пропущена — на базе нет данных. */
+export type CheckRow = [name: string, status: "ok" | "fail" | "skip", detail: string];
+
+export const SKIPPED_NO_DATA = "пропущено (нет данных на базе)";
+
+/**
+ * Итог прогона: строки проверок и код возврата. «Пропущено (нет данных на базе)» — отдельный счёт, в «прошли» не
+ * входит и код возврата не делает 1; 1 — хоть одна проверка не прошла или что-то не удалось убрать.
+ */
+export function standSummary(
+  rows: readonly CheckRow[],
+  cleaned: number,
+  made: number,
+): { lines: string[]; code: 0 | 1 } {
+  const mark = { ok: "✓", fail: "✗", skip: "○" } as const;
+  const lines = rows.map(([name, status, detail]) =>
+    `${mark[status]} ${name.padEnd(60)} ${status === "skip" ? `${SKIPPED_NO_DATA}: ${detail}` : detail}`.trimEnd(),
+  );
+  const count = (s: CheckRow[1]) => rows.filter(([, status]) => status === s).length;
+  const [ok, failed, skipped] = [count("ok"), count("fail"), count("skip")];
+  lines.push(
+    "",
+    `Итог: ${ok} из ${ok + failed} прошли; ${SKIPPED_NO_DATA}: ${skipped}; помечено на удаление ${cleaned} из ${made}.`,
+  );
+  return { lines, code: failed === 0 && cleaned === made ? 0 : 1 };
+}
+
+/** Ответ 200 needs_input сценария → вопросы текстом (чего не хватило): строки или {field, text}. */
+export function needsInputQuestions(body: Json): string[] {
+  const asked = Array.isArray(body.questions) ? (body.questions as unknown[]) : [];
+  return asked
+    .map((q) =>
+      typeof q === "string"
+        ? q
+        : [(q as Json | null)?.field, (q as Json | null)?.text]
+            .filter((s) => typeof s === "string" && s)
+            .join(": "),
+    )
+    .filter(Boolean);
+}
+
+/**
+ * services-receipt (PR 4): на что из needs_input стенд умеет ответить сам. Статья затрат — субконто счёта затрат
+ * (7210 на Aru: write.purchase.create_services_receipt без costArticle спрашивает её, договор только отмечает
+ * заметкой) — ответ costArticle; остальное стенд не угадывает, а печатает.
+ */
+export function servicesReceiptMissing(questions: readonly string[]): {
+  costArticle: boolean;
+  other: string[];
+} {
+  const article = (q: string) => /стать\S* затрат/i.test(q);
+  return { costArticle: questions.some(article), other: questions.filter((q) => !article(q)) };
 }
 
 interface Scenario {
@@ -554,8 +671,13 @@ export const SCENARIOS: Scenario[] = [
         replay.body.replayed === true && found.length === 1 && found[0]?.id === plannedId,
         `replayed=${String(replay.body.replayed)}, документов с комментарием: ${found.length}`,
       );
-      const restoredLog = t.logs().some((l) => l.includes("rest operations restored"));
-      t.check("лог старта: rest operations restored", restoredLog);
+      // Строка старта на каждый запуск; после перезапуска журнал на диске не пуст — loaded ≥ 1.
+      const restoredLog = restoredFromLogs(t.logs());
+      t.check(
+        "лог старта: rest operations restored (после перезапуска loaded ≥ 1)",
+        restoredLog.length >= 3 && restoredLog.slice(1).every((n) => n >= 1),
+        `стартов в логе: ${restoredLog.length}, loaded: ${restoredLog.join(", ") || "—"}`,
+      );
       const unknown = await t.rest("GET", "/v1/operations", { query: { status: "outcome_unknown" } });
       t.check("GET /v1/operations?status=outcome_unknown → 200", unknown.status === 200, `${unknown.status}`);
     },
@@ -787,15 +909,31 @@ export const SCENARIOS: Scenario[] = [
         name: string,
         body: Json,
         target: string,
-        expect: { print?: string } = {},
+        expect: {
+          print?: string;
+          /** Ответ на 200 needs_input (DECISIONS2 #5): новое тело или undefined — ответить нечем. */
+          answer?: (questions: string[]) => Promise<Json | undefined>;
+        } = {},
       ): Promise<string | undefined> => {
         const path = `/v1/workflows/${name}`;
-        const p = await t.preview("POST", path, body);
+        let p = await t.preview("POST", path, body);
+        if (p.status === 200 && p.body.status === "needs_input" && expect.answer) {
+          const asked = needsInputQuestions(p.body);
+          line(`  ${name}: needs_input — не хватило данных: ${asked.join(" | ") || "вопросов нет"}`);
+          t.check(
+            `${name}: needs_input — операции нет, вопросы перечислены`,
+            typeof p.body.operationId !== "string" && asked.length > 0,
+            asked.join(" | "),
+          );
+          const next = await expect.answer(asked);
+          if (next) p = await t.preview("POST", path, next);
+        }
         const op = String(p.body.operationId ?? "");
+        const asked = p.body.status === "needs_input" ? needsInputQuestions(p.body).join(" | ") : "";
         t.check(
           `POST ${path} → 202, операция вида tool`,
           p.status === 202 && p.body.kind === "tool" && !!op,
-          `${p.status} ${String(p.body.kind ?? p.body.status ?? p.body.code ?? "")} ${String(p.body.detail ?? "")}`,
+          `${p.status} ${String(p.body.kind ?? p.body.status ?? p.body.code ?? "")} ${String(p.body.detail ?? asked)}`,
         );
         if (p.status !== 202) return undefined;
         const done = await t.confirm(op);
@@ -873,24 +1011,47 @@ export const SCENARIOS: Scenario[] = [
       );
 
       // 3. Поступление услуг от контрагента ZZ-TEST с комментарием ZZ-TEST; услуга — номенклатура ZZ-TEST из PR 3.
+      // У 7210 на Aru есть субконто «Статьи затрат»: без costArticle инструмент отвечает needs_input (живой прогон
+      // 16.12.2026) — стенд печатает, чего не хватило, и отвечает статьёй затрат базы: сначала «ZZ-TEST …», иначе
+      // первой статьёй (справочник только читается, ссылка — в документе ZZ-TEST). Договор поступлению без
+      // проведения не нужен (инструмент лишь предупреждает), стенд его не передаёт и не создаёт.
       if (typeof shared.service !== "string")
         t.check(
           "services-receipt: услуга ZZ-TEST из PR 3",
           false,
           "номенклатуры PR 3 нет — поступление пропущено",
         );
-      else
-        await flow(
-          "services-receipt",
-          {
-            counterpartyRef: counterparty,
-            comment: `${t.tag} PR4 поступление услуг`,
-            expenseAccount: "7210",
-            settlementAccount: "3310",
-            lines: [{ nomenclatureRef: shared.service, content: `${t.tag} PR4 услуга`, price: 500 }],
+      else {
+        const receipt: Json = {
+          counterpartyRef: counterparty,
+          comment: `${t.tag} PR4 поступление услуг`,
+          expenseAccount: "7210",
+          settlementAccount: "3310",
+          lines: [{ nomenclatureRef: shared.service, content: `${t.tag} PR4 услуга`, price: 500 }],
+        };
+        await flow("services-receipt", receipt, "/v1/documents/purchases", {
+          answer: async (asked) => {
+            const missing = servicesReceiptMissing(asked);
+            if (missing.other.length)
+              line(`  services-receipt: на это стенд не отвечает: ${missing.other.join(" | ")}`);
+            if (!missing.costArticle || missing.other.length) return undefined;
+            const pick = async (query: Record<string, string>) =>
+              (
+                (await t.rest("GET", "/v1/catalogs/cost-items", { query: { limit: "1", ...query } })).body
+                  .data as Json[] | undefined
+              )?.[0];
+            const article = (await pick({ q: ZZ })) ?? (await pick({}));
+            if (!article) {
+              line("  services-receipt: статей затрат на базе нет — ответить нечем");
+              return undefined;
+            }
+            line(
+              `  services-receipt: ответ — costArticle «${String(article.name ?? "")}» (${String(article.id)}), статья только читается`,
+            );
+            return { ...receipt, costArticle: String(article.id) };
           },
-          "/v1/documents/purchases",
-        );
+        });
+      }
     },
   },
   {
@@ -1216,10 +1377,13 @@ export const SCENARIOS: Scenario[] = [
         const from = refId(attrs.СкладОтправитель_Key);
         const to = refId(attrs.СкладПолучатель_Key);
         if (!row || !from || !to)
-          t.check(
+          // Нет образца на базе (на Aru проведённых перемещений нет) — это данные, а не ошибка коннектора: запись
+          // перемещения покрыта юнит-тестами (test/rest-wave2-write.test.ts), здесь — отдельный статус.
+          t.skip(
             "goods-transfers: образец — проведённое перемещение со строкой",
-            false,
-            "не найден — пропущено",
+            sample
+              ? `у перемещения ${String(sample.number ?? sample.id)} нет строки Товары или складов`
+              : "проведённых перемещений на базе нет",
           );
         else
           await docFlow(
@@ -1237,7 +1401,7 @@ export const SCENARIOS: Scenario[] = [
       // ── 2. Инвентаризация (проводок нет): склад — первый склад базы, без строк.
       if (await published("/v1/documents/inventory-counts")) {
         const warehouse = await first("/v1/catalogs/warehouses");
-        if (!warehouse) t.check("inventory-counts: склад базы", false, "складов нет — пропущено");
+        if (!warehouse) t.skip("inventory-counts: склад базы", "складов на базе нет");
         else
           await docFlow(
             "inventory-counts",
@@ -1471,7 +1635,7 @@ export const SCENARIOS: Scenario[] = [
       t.check(
         "confirm после перезапуска → 201, Location файла",
         done.status === 201 && done.headers.get("location") === location,
-        `${statusOf(done)} ${done.headers.get("location") ?? ""}`,
+        `${statusOf(done)} ${done.headers.get("location") ?? String(done.body.detail ?? "")}`,
       );
       t.check(
         "содержимое, перечитанное из 1С, совпало (contentCheck.verified)",
@@ -1530,22 +1694,7 @@ async function main(): Promise<number> {
   const confirmToken = randomBytes(24).toString("hex");
   const port = await freePort();
   const connector = new Connector(
-    {
-      PATH: process.env.PATH,
-      HOME: root,
-      NODE_ENV: "production",
-      PORT: String(port),
-      LOG_LEVEL: "info",
-      MCP_HTTP_TOKEN: bearer,
-      ODATA_REST_ENABLED: "true",
-      ODATA_REST_CONFIRM_TOKEN: confirmToken,
-      ODATA_REST_OPERATIONS_STORE: "file",
-      ODATA_REST_OPERATIONS_DIR: join(root, "rest-operations"),
-      ODATA_WRITE_JOURNAL_DIR: join(root, "write-journal"),
-      ODATA_CACHE_DIR: join(root, "cache"),
-      READ_ONLY: "false",
-      ODATA_HTTP_WRITE_TOOLS: STAND_WRITE_TOOLS.join(","),
-    },
+    connectorEnv({ root, port, bearer, confirmToken, path: process.env.PATH }),
     port,
   );
   const connection = Buffer.from(
@@ -1560,7 +1709,7 @@ async function main(): Promise<number> {
   ).toString("base64url");
   let organization = arg("organization");
   const tag = `${ZZ} live-rest ${new Date().toISOString().slice(0, 16)} (удалить)`;
-  const rows: Array<[string, boolean, string]> = [];
+  const rows: CheckRow[] = [];
   const made: string[] = [];
   /** Операции «только предпросмотр» (ЭДВС PR 5): confirm стенд не отправит. */
   const previewOnly = new Set<string>();
@@ -1666,7 +1815,11 @@ async function main(): Promise<number> {
     },
     restart: () => connector.restart(),
     track: (path) => void made.push(path),
-    check: (name, ok, detail = "") => void rows.push([name, ok, detail]),
+    check: (name, ok, detail = "") => void rows.push([name, ok ? "ok" : "fail", detail]),
+    skip: (name, reason) => {
+      rows.push([name, "skip", reason]);
+      line(`  ${name}: ${SKIPPED_NO_DATA} — ${reason}`);
+    },
     logs: () => connector.logs,
   };
 
@@ -1805,13 +1958,9 @@ async function main(): Promise<number> {
   }
 
   line();
-  for (const [name, ok, detail] of rows) line(`${ok ? "✓" : "✗"} ${name.padEnd(60)} ${detail}`);
-  const failed = rows.filter(([, ok]) => !ok).length;
-  line();
-  line(
-    `Итог: ${rows.length - failed} из ${rows.length} прошли; помечено на удаление ${cleaned} из ${made.length}.`,
-  );
-  return failed === 0 && cleaned === made.length ? 0 : 1;
+  const summary = standSummary(rows, cleaned, made.length);
+  for (const l of summary.lines) line(l);
+  return summary.code;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

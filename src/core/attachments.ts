@@ -241,6 +241,14 @@ export const filesCatalogOf = (entitySet: string) =>
 /** Поле содержимого файла (ХранилищеЗначения «ФайлХранилище» в OData). */
 export const FILE_CONTENT = "ФайлХранилище_Base64Data";
 
+/**
+ * Поле типа содержимого: без него 1С отвечает 400 «Для свойства 'ФайлХранилище_Base64Data' составного или бинарного
+ * типа не найдено поле с указанием типа!» (живой прогон на Aru, 16.12.2026). С application/octet-stream 1С хранит
+ * байты как есть и отдаёт их тем же base64 (sha256 совпал).
+ */
+export const FILE_CONTENT_TYPE = "ФайлХранилище_Type";
+export const FILE_CONTENT_TYPE_VALUE = "application/octet-stream";
+
 /** Подготовленное вложение в плане операции: всё, кроме байтов (они — отдельным зашифрованным файлом журнала). */
 export interface AttachmentPlan {
   name: string;

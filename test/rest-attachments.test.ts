@@ -345,6 +345,7 @@ describe.each(["memory", "file"] as const)("PLAN2 PR 9: POST …/attachments (х
     expect(posts[0]!.body).toMatchObject({
       Ref_Key: p.plannedId,
       ВладелецФайла_Key: DOC,
+      ФайлХранилище_Type: "application/octet-stream",
       ФайлХранилище_Base64Data: b64(PDF),
     });
     // Документ-владелец не менялся.
@@ -367,6 +368,28 @@ describe.each(["memory", "file"] as const)("PLAN2 PR 9: POST …/attachments (х
     expect(filePosts(s.f)).toHaveLength(1);
     const op = await s.call("GET", `/v1/operations/${p.operationId}`);
     expect(body(op)).toMatchObject({ status: "applied", result: { id: p.plannedId, location } });
+  });
+
+  it("живой прогон Aru: без ФайлХранилище_Type 1С — 400; коннектор шлёт тип, читает тот же base64 — verified", async () => {
+    const s = setup({ kind });
+    // Подставная 1С отвечает как Aru: двоичное поле без «…_Type» не принимает.
+    await expect(
+      s.f.conn.client.create(FILES, { Description: "ZZ-TEST", ФайлХранилище_Base64Data: b64(PDF) }),
+    ).rejects.toThrow(/ФайлХранилище_Base64Data.*не найдено поле с указанием типа/);
+    const p = body(await s.attach(pdfBody()));
+    // Тип — не в плане и не в предпросмотре: его ставит запись (годится и для предпросмотров до исправления).
+    expect(p.payload).not.toHaveProperty("ФайлХранилище_Type");
+    const done = await s.confirm(p.operationId);
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    const posted = filePosts(s.f).at(-1)!.body;
+    expect(posted.ФайлХранилище_Type).toBe("application/octet-stream");
+    expect(posted.ФайлХранилище_Base64Data).toBe(b64(PDF));
+    // 1С хранит тип рядом и отдаёт base64 тех же байт — перечитывание подтверждает содержимое.
+    expect(s.store[FILES]!.find((r) => r.Ref_Key === p.plannedId)).toMatchObject({
+      ФайлХранилище_Type: "application/octet-stream",
+    });
+    expect(body(done).data.contentCheck).toEqual({ verified: true, sha256Match: true, size: PDF.length });
+    expect(body(done).instruction).toBeUndefined();
   });
 
   it("тот же файл повторно (без ключа, 10 мин) — та же операция; Idempotency-Key с другим файлом — 422", async () => {

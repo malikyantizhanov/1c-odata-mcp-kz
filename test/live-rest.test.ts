@@ -1,8 +1,20 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { getResource, resourcePath } from "../src/core/registry/index.js";
+import { logTarget } from "../src/logger.js";
 import {
   ARU_PATH,
   attachmentOf,
+  connectorEnv,
+  needsInputQuestions,
+  restoredFromLogs,
+  servicesReceiptMissing,
+  SKIPPED_NO_DATA,
+  standSummary,
   guardAttachmentBody,
   isAttachmentPath,
   zzTestPdf,
@@ -233,5 +245,107 @@ describe("стенд live-rest: защиты", () => {
     expect(SCENARIOS.map((s) => s.pr)).toEqual(
       expect.arrayContaining(["PR 1", "PR 2", "PR 3", "PR 4", "PR 5", "PR 6", "PR 7"]),
     );
+  });
+});
+
+/** Процесс без TTY (stdin=ignore, как у стенда): строка лога «rest operations restored» — в stderr или в файл. */
+function logInChild(
+  env: NodeJS.ProcessEnv,
+): Promise<{ stderr: string; file: string | undefined; code: number | null }> {
+  const tmp = mkdtempSync(join(tmpdir(), "live-rest-log-"));
+  const logger = pathToFileURL(join(import.meta.dirname, "..", "src", "logger.ts")).href;
+  const code = `const { logger } = await import(${JSON.stringify(logger)}); logger.info({ loaded: 1, recovered: 0 }, "rest operations restored");`;
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+      env: { ...env, TMPDIR: tmp },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (s: string) => (stderr += s));
+    child.on("error", reject);
+    child.on("close", (exit) => {
+      const path = join(tmp, "1c-odata-mcp", "server.log");
+      const file = existsSync(path) ? readFileSync(path, "utf8") : undefined;
+      rmSync(tmp, { recursive: true, force: true });
+      resolve({ stderr, file, code: exit });
+    });
+  });
+}
+
+describe("стенд live-rest: исправления по живому прогону на Aru (16.12.2026)", () => {
+  const env = connectorEnv({ root: "/tmp/x", port: 8080, bearer: "b".repeat(48), confirmToken: "c" });
+
+  it("лог старта: коннектор стенда пишет в stderr (MCP_LOG_STDERR=1, как в Docker), не в файл", async () => {
+    // Причина провала: stdin процесса — ignore (не TTY), логгер считал, что он под stdio-клиентом, и писал в файл.
+    expect(env.MCP_LOG_STDERR).toBe("1");
+    expect(logTarget(env, false)).toBe("stderr");
+    expect(logTarget({}, false)).toBe("file");
+    expect(logTarget({}, true)).toBe("stderr");
+    expect(readFileSync(join(import.meta.dirname, "..", "Dockerfile"), "utf8")).toMatch(/MCP_LOG_STDERR=1/);
+    // Настоящий процесс с stdin=ignore: со средой стенда строка видна в трубе, без MCP_LOG_STDERR — только в файле.
+    const fixed = await logInChild(env);
+    expect(fixed.code).toBe(0);
+    expect(restoredFromLogs(fixed.stderr.split("\n"))).toEqual([1]);
+    const before = await logInChild({ ...env, MCP_LOG_STDERR: undefined });
+    expect(before.stderr).not.toContain("rest operations restored");
+    expect(before.file).toContain("rest operations restored");
+  });
+
+  it("лог старта: loaded по каждому запуску; не JSON и чужие строки не считаются", () => {
+    const logs = [
+      '{"level":30,"dir":"/d","loaded":0,"recovered":0,"msg":"rest operations restored"}',
+      '{"level":30,"msg":"1c-odata-mcp запущен (общий HTTP-режим)"}',
+      '{"level":30,"dir":"/d","loaded":1,"msg":"rest operations restored"}',
+      "rest operations restored (не pino)",
+      '{"level":40,"msg":"rest operations restored?"}',
+      '{"level":30,"dir":"/d","loaded":2,"msg":"rest operations restored"}',
+    ];
+    expect(restoredFromLogs(logs)).toEqual([0, 1, 2]);
+    expect(restoredFromLogs([])).toEqual([]);
+  });
+
+  it("services-receipt: needs_input — вопросы печатаются; статья затрат — ответ стенда, прочее — нет", () => {
+    const body = {
+      status: "needs_input",
+      questions: [
+        "Услуги, строка 1: укажите статью затрат для счёта 7210 (БУ), субконто 2. Затем согласуйте заполненную строку.",
+      ],
+    };
+    const asked = needsInputQuestions(body);
+    expect(asked).toEqual([expect.stringMatching(/статью затрат/)]);
+    expect(servicesReceiptMissing(asked)).toEqual({ costArticle: true, other: [] });
+    expect(
+      needsInputQuestions({ questions: [{ field: "contractRef", text: "Договор не найден" }, 5, ""] }),
+    ).toEqual(["contractRef: Договор не найден"]);
+    expect(servicesReceiptMissing(["contractRef: Договор не найден"])).toEqual({
+      costArticle: false,
+      other: ["contractRef: Договор не найден"],
+    });
+    expect(needsInputQuestions({})).toEqual([]);
+  });
+
+  it("нет данных на базе — отдельный статус: не «✓», считается отдельно, код возврата 0", () => {
+    const rows = [
+      ["capabilities", "ok", "file"],
+      [
+        "goods-transfers: образец — проведённое перемещение со строкой",
+        "skip",
+        "проведённых перемещений на базе нет",
+      ],
+    ] as const;
+    const ok = standSummary(
+      rows.map((r) => [...r]),
+      2,
+      2,
+    );
+    expect(ok.code).toBe(0);
+    expect(ok.lines[1]).toMatch(/^○ goods-transfers/);
+    expect(ok.lines[1]).toContain(`${SKIPPED_NO_DATA}: проведённых перемещений на базе нет`);
+    expect(ok.lines[1]).not.toMatch(/^✓/);
+    expect(ok.lines.at(-1)).toBe(`Итог: 1 из 1 прошли; ${SKIPPED_NO_DATA}: 1; помечено на удаление 2 из 2.`);
+    const failed = standSummary([["confirm → 201", "fail", "422 onec_rejected"]], 0, 0);
+    expect(failed.code).toBe(1);
+    expect(failed.lines[0]).toMatch(/^✗ confirm → 201/);
+    expect(standSummary([], 1, 2).code).toBe(1);
   });
 });

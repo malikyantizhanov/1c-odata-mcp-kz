@@ -10,6 +10,7 @@ import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { locateRef } from "../odata/locate-ref.js";
 import { ownerFilter, sameOwner } from "../odata/owner.js";
 import { publicationHelp } from "../odata/publication.js";
+import { assertReferenceValues } from "../odata/ref-values.js";
 import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import { COUNTERPARTY_KINDS, counterpartyRefsByKind, type CounterpartyKind } from "../odata/refilters.js";
 import { TABLES_FROM } from "../odata/vocab.js";
@@ -1425,6 +1426,8 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
       orgNote = `Организация: ${org.organization!.name} (${org.source === "header" ? "X-Organization" : "единственная в базе"}).`;
     }
     const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false });
+    // Текст в реквизите-ссылке (ДоговорКонтрагента_Key: "б/н") — 422 с вариантами, в 1С не уходит.
+    await assertReferenceValues(ctx.conn, t.entitySet, payloadOf(mapped));
     checkCalculated(t, mapped.tables);
     const rules = additionalCostsRule({
       r: t.r,
@@ -1544,6 +1547,7 @@ export async function prepareUpdate(
     if (posted && policy !== "repost")
       throw postedConflict(t, guid, opts.mode === "replace" ? "PUT" : "PATCH");
     const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: true });
+    await assertReferenceValues(ctx.conn, t.entitySet, payloadOf(mapped), current);
     if (opts.mode === "replace" && t.props.size) {
       const given = new Set([...Object.keys(mapped.fields), ...Object.keys(mapped.tables)]);
       const collections = collectionProps(t.em);
@@ -1885,6 +1889,7 @@ export async function prepareLines(
       ? await toOnec(ctx.conn, t.r, t.entitySet, { tables: { [table]: rows } }, { editing: false })
       : { tables: {} as Record<string, Row[]>, warnings: [] };
     const patchRows = (mapped.tables[table] ?? []) as Row[];
+    await assertReferenceValues(ctx.conn, t.entitySet, { [table]: patchRows }, current);
     if (columns.size) {
       const allowed = [...columns].filter((c) => !c.endsWith("_Type") && !serviceColumn(c));
       for (const row of patchRows)

@@ -1,5 +1,6 @@
 import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { sameRef } from "../odata/guid.js";
+import { assertReferenceValues } from "../odata/ref-values.js";
 import { checkingPreview, stageExecution, wrapExecution } from "../odata/write-operation-context.js";
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
@@ -949,6 +950,8 @@ export async function createOrPreview(
   const contract = options.verifiedContract
     ? { payload, notes: [], contractAutoSelected: undefined }
     : await withDefaultContract(conn, entitySet, payload);
+  // Текст в реквизите-ссылке (Контрагент_Key: "ИП …") в 1С не уходит — 422 с подсказкой до журнала и POST.
+  await assertReferenceValues(conn, entitySet, contract.payload);
   payload = await withOperationMarker(conn, entitySet, contract.payload);
   if (!confirm && conn.client.previewCommand) payload = await conn.client.previewCommand(entitySet, payload);
   const allNotes = [...(notes ?? []), ...contract.notes];
@@ -1045,6 +1048,7 @@ export async function patchOrPreview(
   snapshot?: ODataEntity,
 ) {
   const guid = ref.replace(/[{}']/g, "");
+  await assertReferenceValues(conn, entitySet, fields, snapshot);
   const extra = notes?.length ? { notes } : {};
   if (!confirm) {
     // «Было» для changes: одно чтение документа; не читается — предпросмотр без changes.
@@ -1098,6 +1102,7 @@ export async function patchLinesOrPreview(
 ) {
   const guid = ref.replace(/[{}']/g, "");
   // Журнал сравнит снимок, включая версию и содержимое строк, до отправки PATCH.
+  await assertReferenceValues(conn, entitySet, fields, snapshot);
   const metadata = await conn.getMetadata();
   fields = patchValues(fields);
   if (!confirm && conn.client.previewCommand) fields = await conn.client.previewCommand(entitySet, fields);

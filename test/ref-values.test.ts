@@ -1,0 +1,221 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- разбор JSON-ответов REST в проверках */
+import { describe, expect, it, vi } from "vitest";
+import { MemoryOperationStore } from "../src/core/operation-store.js";
+import { dispatch, type RestRequest, type RestResponse } from "../src/rest/router.js";
+import {
+  baseStore,
+  BUYER,
+  CONTRACT,
+  fake1C,
+  id,
+  KZT,
+  ORG,
+  SERVICE,
+  SERVICE_NAME,
+  UNIT,
+  type Row,
+  type Store,
+} from "./support/fake-1c.js";
+
+/**
+ * Название вместо guid в реквизите-ссылке (Контрагент_Key: "ИП …"): раньше уходило в 1С как есть. Теперь ищется в
+ * справочнике (с предупреждением autocorrected), а то, что не нашлось, останавливает страховка до POST/PATCH —
+ * в MCP (create_document, update_entity) и в REST (POST, PATCH, /lines). Текст договора в REST — 422 с договорами.
+ */
+
+const SALES = "Document_РеализацияТоваровУслуг";
+const INVOICE = "Document_СчетНаОплатуПокупателю";
+const DRAFT = id(701);
+const BACKEND = { configured: true, authorized: true };
+
+const typed = (name: string) => ({
+  name,
+  ...(name.endsWith("_Key") ? { type: "Edm.Guid" } : name === "Date" ? { type: "Edm.DateTime" } : {}),
+});
+const rowsOf = (set: string, table: string) => ({
+  name: table,
+  type: `Collection(StandardODATA.${set}_${table}_RowType)`,
+});
+const ROW = ["LineNumber", "Номенклатура_Key", "Содержание", "Количество", "Цена", "Сумма", "СуммаНДС"];
+const HEADER = [
+  "Ref_Key",
+  "Number",
+  "Date",
+  "Posted",
+  "DeletionMark",
+  "Организация_Key",
+  "Контрагент_Key",
+  "ДоговорКонтрагента_Key",
+  "ВалютаДокумента_Key",
+  "СуммаВключаетНДС",
+  "СуммаДокумента",
+  "Комментарий",
+];
+
+function makeStore(): Store {
+  const store = baseStore();
+  store.Catalog_Контрагенты!.push({
+    Ref_Key: id(20),
+    Description: "ТОО TRADESPACE Плюс",
+    НаименованиеПолное: "",
+    ИдентификационныйКодЛичности: "240440007328",
+    DeletionMark: false,
+  });
+  store[SALES] = [
+    {
+      Ref_Key: DRAFT,
+      Number: "1",
+      Date: "2026-12-01T10:00:00",
+      Posted: false,
+      DeletionMark: false,
+      Организация_Key: ORG,
+      Контрагент_Key: BUYER,
+      ДоговорКонтрагента_Key: CONTRACT,
+      ВалютаДокумента_Key: KZT,
+      СуммаВключаетНДС: true,
+      СуммаДокумента: 100,
+      Комментарий: "ZZ-TEST",
+      Услуги: [
+        { LineNumber: "1", Номенклатура_Key: SERVICE, Содержание: "x", Количество: 1, Цена: 100, Сумма: 100 },
+      ],
+    },
+  ];
+  return store;
+}
+
+function setup() {
+  const store = makeStore();
+  const f = fake1C({
+    store,
+    honorSelect: true,
+    entities: {
+      [SALES]: { entitySet: SALES, properties: [...HEADER.map(typed), rowsOf(SALES, "Услуги")] },
+      [`${SALES}_Услуги`]: { entitySet: `${SALES}_Услуги`, properties: ROW.map(typed) },
+      [INVOICE]: { entitySet: INVOICE, properties: [...HEADER.map(typed), rowsOf(INVOICE, "Услуги")] },
+      [`${INVOICE}_Услуги`]: { entitySet: `${INVOICE}_Услуги`, properties: ROW.map(typed) },
+      Catalog_Номенклатура: {
+        properties: Object.keys(store.Catalog_Номенклатура![0]!).map(typed),
+      },
+    },
+  });
+  f.conn.behavior.legacyEditConfirm = false;
+  const operations = new MemoryOperationStore({ now: () => Date.parse("2026-12-16T10:00:00Z") });
+  const call = (method: string, path: string, req: Partial<RestRequest> = {}): Promise<RestResponse> =>
+    dispatch({ conn: f.conn, channel: "http", confirm: BACKEND, operations }, { method, path, ...req });
+  return { f, store, call, operations };
+}
+
+const body = (res: RestResponse) => res.body as Record<string, any>;
+const sc = (r: { structuredContent?: unknown }) => r.structuredContent as Record<string, any>;
+
+describe("MCP: название в реквизите-ссылке", () => {
+  it("create_document: Контрагент_Key и Номенклатура_Key по названию → guid в payload, autocorrected в warnings", async () => {
+    const { f } = setup();
+    const r = await f.call("write.document.create_document", {
+      entitySet: INVOICE,
+      date: "2026-12-16",
+      fields: { Контрагент_Key: "TRADESPACE ТОО", ДоговорКонтрагента_Key: "Без договора" },
+      tables: { Услуги: [{ Номенклатура_Key: SERVICE_NAME, Количество: 1, Цена: 100, Сумма: 100 }] },
+      confirm: false,
+    });
+    expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+    const payload = sc(r).payload as Row;
+    expect(payload).toMatchObject({ Контрагент_Key: BUYER, ДоговорКонтрагента_Key: CONTRACT });
+    expect((payload.Услуги as Row[])[0]).toMatchObject({ Номенклатура_Key: SERVICE });
+    const codes = (sc(r).warnings as Array<{ code: string; param: string }>).map(
+      (w) => `${w.code}:${w.param}`,
+    );
+    expect(codes).toEqual(
+      expect.arrayContaining(["autocorrected:Контрагент_Key", "autocorrected:Услуги.Номенклатура_Key"]),
+    );
+    expect(f.posts).toEqual([]);
+  });
+
+  it("create_document: неоднозначное название — ambiguous_reference с кандидатами, в 1С ничего не ушло", async () => {
+    const { f } = setup();
+    const r = await f.call("write.document.create_document", {
+      entitySet: INVOICE,
+      date: "2026-12-16",
+      fields: { Контрагент_Key: "TRADESPACE" },
+      confirm: false,
+    });
+    expect(r.isError).toBe(true);
+    expect(sc(r).error).toMatchObject({
+      code: "ambiguous_reference",
+      details: { candidates: expect.arrayContaining([{ id: BUYER, name: 'ТОО "TRADESPACE"' }]) },
+    });
+    expect(f.posts).toEqual([]);
+  });
+
+  it("update_entity (без поиска по названию): текст в Edm.Guid — 422 до PATCH", async () => {
+    const { f } = setup();
+    const r = await f.call("write.entity.update_entity", {
+      entitySet: "Catalog_Номенклатура",
+      ref: SERVICE,
+      fields: { БазоваяЕдиницаИзмерения_Key: "шт" },
+      confirm: false,
+    });
+    expect(r.isError).toBe(true);
+    expect(sc(r).error).toMatchObject({ code: "invalid_value", param: "БазоваяЕдиницаИзмерения_Key" });
+    const ok = await f.call("write.entity.update_entity", {
+      entitySet: "Catalog_Номенклатура",
+      ref: SERVICE,
+      fields: { БазоваяЕдиницаИзмерения_Key: UNIT },
+      confirm: false,
+    });
+    expect(ok.isError, JSON.stringify(ok.content)).toBeFalsy();
+    expect(f.patches).toEqual([]);
+  });
+});
+
+describe("REST: название в реквизите-ссылке", () => {
+  it("POST: Контрагент_Key по названию → guid в payload предпросмотра и warnings", async () => {
+    const { f, call } = setup();
+    const res = await call("POST", "/v1/documents/sales", {
+      body: { Контрагент_Key: 'ТОО "TRADESPACE"', contract: CONTRACT, comment: "ZZ-TEST" },
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    expect(body(res).payload).toMatchObject({ Контрагент_Key: BUYER, ДоговорКонтрагента_Key: CONTRACT });
+    expect(body(res).card.warnings.map((w: any) => w.code)).toContain("autocorrected");
+    expect(f.posts).toEqual([]);
+  });
+
+  it("POST: текст в ДоговорКонтрагента_Key — 422 со списком договоров контрагента, операции нет", async () => {
+    const { f, call, operations } = setup();
+    const add = vi.spyOn(operations, "add");
+    const res = await call("POST", "/v1/documents/sales", {
+      body: { counterparty: BUYER, ДоговорКонтрагента_Key: "б/н", comment: "ZZ-TEST" },
+    });
+    expect(res.status).toBe(422);
+    expect(body(res)).toMatchObject({
+      code: "ref_not_found",
+      field: "ДоговорКонтрагента_Key",
+      candidates: [{ id: CONTRACT, name: "Договор б/н", number: "б/н", kind: "СПокупателем" }],
+    });
+    expect(f.posts).toEqual([]);
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it("POST: неоднозначное название — 422 ambiguous_reference с candidates", async () => {
+    const { call } = setup();
+    const res = await call("POST", "/v1/documents/sales", { body: { Контрагент_Key: "TRADESPACE" } });
+    expect(res.status).toBe(422);
+    expect(body(res).code).toBe("ambiguous_reference");
+    expect(body(res).candidates.map((c: any) => c.id)).toEqual(expect.arrayContaining([BUYER, id(20)]));
+  });
+
+  it("PATCH и /lines: Номенклатура_Key по названию → guid; неизвестное — 422 до PATCH", async () => {
+    const { f, call } = setup();
+    const line = await call("POST", `/v1/documents/sales/${DRAFT}/lines/Услуги`, {
+      body: { Номенклатура_Key: "Разработка сайта", Количество: 1, Цена: 50, Сумма: 50, СуммаНДС: 0 },
+    });
+    expect(line.status, JSON.stringify(line.body)).toBe(202);
+    expect((body(line).payload.Услуги as Row[])[1]).toMatchObject({ Номенклатура_Key: id(11) });
+    const bad = await call("PATCH", `/v1/documents/sales/${DRAFT}`, {
+      body: { Контрагент_Key: "Несуществующий контрагент Омега" },
+    });
+    expect(bad.status).toBe(422);
+    expect(body(bad).code).toBe("ref_not_found");
+    expect(f.patches).toEqual([]);
+  });
+});

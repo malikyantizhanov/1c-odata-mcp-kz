@@ -1,11 +1,14 @@
 import type { Connection } from "../context.js";
-import { InputError } from "../errors.js";
+import { InputError, ProblemError } from "../errors.js";
 import { catalogFields } from "../odata/catalog-fields.js";
 import { enumValue } from "../odata/enums.js";
+import { fuzzyCandidates, soleStrong } from "../odata/fuzzy.js";
+import { guidValue } from "../odata/guid.js";
 import { fetchAll } from "../odata/pagination.js";
 import { and, cmp, contains, odataGuid } from "../odata/query.js";
 import { HEADER_FROM, ROW_FROM, TABLES_FROM } from "../odata/vocab.js";
 import type { ODataEntity } from "../types/odata.js";
+import { ACCOUNT_CODE } from "./kz-flow.js";
 import { COMMON_TARGETS } from "./preview-view.js";
 import { noteCallWarning } from "./call-log.js";
 
@@ -13,15 +16,15 @@ import { noteCallWarning } from "./call-log.js";
  * Запись в тех же понятных полях, что и читаемый вид (odata/vocab.ts): {"counterparty": "ИП Алексеев",
  * "contract": {"name": "Договор №2"}, "services": [{"nomenclature": "Стирка", "quantity": 1, "price": 170050}]}.
  * Имена — в реквизиты 1С; ссылка — guid, {guid}, {name} или просто название (БИН у контрагента) — находится в
- * справочнике сам; КНП — код или {code}. Реквизиты 1С (Контрагент_Key, …) принимаются как раньше.
+ * справочнике сам; КНП — код или {code}. Реквизиты 1С (Контрагент_Key, …) принимаются как раньше; название вместо
+ * guid в реквизите-ссылке (Edm.Guid) тоже ищется — с предупреждением autocorrected. Не найдено или несколько —
+ * 422 ref_not_found / ambiguous_reference с details.candidates.
  */
 
 export type Loose =
   string | number | boolean | null | { guid?: string; name?: string; code?: string; type?: string };
 type Scalar = string | number | boolean | null;
 
-const GUID_RE = /^\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?$/i;
-const norm = (s: string) => s.replace(/[{}']/g, "").toLowerCase();
 const key = (s: string) =>
   s
     .toLowerCase()
@@ -40,49 +43,118 @@ function targetOf(em: EntityMeta, base: string, given?: string): string | undefi
   return em.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base];
 }
 
-/** Ссылка по названию (или БИН у контрагента) в справочнике; одна — guid, ни одной/несколько — понятная ошибка. */
+/** Найденная ссылка: guid, название в справочнике и точно ли совпало (точное название, БИН). */
+interface FoundRef {
+  ref: string;
+  name: string;
+  exact: boolean;
+}
+
+/**
+ * Ссылка по названию (или БИН у контрагента) в справочнике: точное название или единственное вхождение, иначе
+ * единственное сильное по похожему написанию (fuzzy). Несколько — 422 ambiguous_reference, ни одного —
+ * 422 ref_not_found; кандидаты — в details.candidates (их же видит REST).
+ */
 async function findRef(
   conn: Connection,
   set: string,
   text: string,
   where: string,
+  param: string,
   owner?: string,
-): Promise<string> {
+): Promise<FoundRef> {
   const f = await catalogFields(conn, set);
   const name = f.name || "Description";
-  const bin = /^\d{12}$/.test(text.trim()) && f.inn ? f.inn : "";
+  const q = text.trim();
+  const bin = /^\d{12}$/.test(q) && f.inn ? f.inn : "";
   const meta = (await conn.getMetadata()).entities.get(set);
-  const hasOwner = owner && meta?.properties.some((p) => p.name === "Owner_Key");
+  const has = (p: string) => !!meta?.properties.some((x) => x.name === p);
+  const ownerCond = owner && has("Owner_Key") ? cmp("Owner_Key", "eq", odataGuid(owner)) : undefined;
   const { rows } = await fetchAll(
     conn.client,
     set,
     {
-      filter: and(
-        bin ? cmp(bin, "eq", `'${text.trim()}'`) : contains(name, text.trim()),
-        hasOwner ? cmp("Owner_Key", "eq", odataGuid(owner!)) : undefined,
-      ),
-      select: [
-        "Ref_Key",
-        name,
-        ...(meta?.properties.some((p) => p.name === "DeletionMark") ? ["DeletionMark"] : []),
-      ],
+      filter: and(bin ? cmp(bin, "eq", `'${q}'`) : contains(name, q), ownerCond),
+      select: ["Ref_Key", name, ...(has("DeletionMark") ? ["DeletionMark"] : [])],
     },
     20,
     20,
   );
   const live = (rows as ODataEntity[]).filter((r) => r["DeletionMark"] !== true);
-  const exact = live.filter((r) => key(String(r[name] ?? "")) === key(text));
+  const exact = live.filter((r) => key(String(r[name] ?? "")) === key(q));
   const pick = exact.length === 1 ? exact : live.length === 1 ? live : exact.length ? exact : live;
-  if (pick.length === 1) return String(pick[0]!["Ref_Key"]);
-  if (!pick.length)
-    throw new InputError(`${where}: «${text}» не найден в ${set}. Передайте guid или точное название.`);
-  throw new InputError(
-    `${where}: под «${text}» подходит несколько: ${pick
-      .slice(0, 8)
-      .map((r) => `${String(r[name])} (${String(r["Ref_Key"])})`)
-      .join("; ")}. Передайте guid.`,
-  );
+  const option = (r: ODataEntity) => ({ id: String(r["Ref_Key"]), name: String(r[name] ?? "") });
+  if (pick.length === 1)
+    return {
+      ref: String(pick[0]!["Ref_Key"]),
+      name: option(pick[0]!).name,
+      exact: !!bin || exact.length === 1,
+    };
+  if (pick.length)
+    throw new ProblemError({
+      code: "ambiguous_reference",
+      what: `${where}: под «${q}» подходит несколько: ${pick
+        .slice(0, 8)
+        .map((r) => `${String(r[name])} (${String(r["Ref_Key"])})`)
+        .join("; ")}.`,
+      hint: "Передайте guid нужного или точное название (уточните у пользователя).",
+      param,
+      allowedValues: pick.slice(0, 10).map((r) => option(r).name),
+      details: { candidates: pick.slice(0, 10).map(option) },
+      status: 422,
+    });
+  // Вхождения нет — похожее написание (ё/е, кавычки, латиница ↔ кириллица, опечатки).
+  const similar = bin
+    ? []
+    : await fuzzyCandidates(conn, set, q, {
+        nameFields: [name, f.fullName].filter(Boolean),
+        select: ["Ref_Key", name, f.fullName].filter(Boolean),
+        filter:
+          and(ownerCond, has("DeletionMark") ? cmp("DeletionMark", "eq", "false") : undefined) || undefined,
+        limit: 10,
+      }).catch((e: unknown) => {
+        if (e instanceof InputError) throw e;
+        return [];
+      });
+  // То же название с точностью до ОПФ, регистра, кавычек и азбуки — оно и есть; иначе единственное сильное.
+  const same = similar.filter((h) => h.score >= 0.98);
+  const sure = same.length === 1 ? same[0] : same.length ? undefined : soleStrong(similar);
+  if (sure)
+    return {
+      ref: String(sure.row["Ref_Key"]),
+      name: String(sure.row[name] ?? ""),
+      exact: sure.score >= 0.98,
+    };
+  throw new ProblemError({
+    code: "ref_not_found",
+    what:
+      `${where}: «${q}» не найден в ${set}.` +
+      (similar.length
+        ? ` Похожие: ${similar.map((h) => `${String(h.row[name])} (${String(h.row["Ref_Key"])}, score ${h.score})`).join("; ")}.`
+        : ""),
+    hint: "Передайте guid или точное название (уточните у пользователя); список — read.catalog.list_catalog.",
+    useTool: "read.catalog.list_catalog",
+    param,
+    details: {
+      candidates: similar.map((h) => ({
+        id: String(h.row["Ref_Key"]),
+        name: String(h.row[name] ?? ""),
+        score: h.score,
+      })),
+    },
+    status: 422,
+  });
 }
+
+/** Реквизит-ссылка 1С (Контрагент_Key: Edm.Guid). */
+const isRefKey = (em: EntityMeta, name: string) =>
+  name.endsWith("_Key") && em.properties.some((p) => p.name === name && p.type === "Edm.Guid");
+
+/** В реквизите-ссылке не guid, а название ({name}, {code} или текст) — его ищем в справочнике. */
+const namedValue = (value: Loose): boolean =>
+  typeof value === "string"
+    ? !!value.trim() && guidValue(value) === undefined
+    : !!value && typeof value === "object";
 
 /**
  * Синонимы полей записи, которых нет в словаре читаемого вида (vocab.ts): на проде агент писал content, vatRate,
@@ -173,10 +245,26 @@ async function field(
   label = where,
 ): Promise<void> {
   const props = new Set(em.properties.map((p) => p.name));
-  const base = props.size ? fieldName(name, dict, synonyms, props, label) : (dict[name] ?? name);
+  let base = props.size ? fieldName(name, dict, synonyms, props, label) : (dict[name] ?? name);
+  const param = label === "fields" ? name : `${label}.${name}`;
   if (base === "КодНазначенияПлатежа") {
     out[base] = value && typeof value === "object" ? String(value.code ?? "") : (value as Scalar);
     return;
+  }
+  // Название в реквизите-ссылке 1С (Контрагент_Key: "ИП Алексеев", Склад_Key: {name}) — ищем, как в понятном поле.
+  // Код счёта (СчетЗатратБУ_Key: "7210") подставит resolveAccountCodes, текст договора — withDefaultContract (MCP).
+  let byKey = false;
+  if (isRefKey(em, base) && base !== "Ref_Key" && namedValue(value)) {
+    const bare = base.slice(0, -4);
+    const text = typeof value === "string" ? value.trim() : "";
+    const target = targetOf(em, bare, typeof value === "object" ? value?.type : undefined);
+    const keep =
+      (!!text && bare === "ДоговорКонтрагента") ||
+      (!!text && !!target?.startsWith("ChartOfAccounts_") && ACCOUNT_CODE.test(text));
+    if (!keep) {
+      base = bare;
+      byKey = true;
+    }
   }
   const refField = props.has(`${base}_Key`) ? `${base}_Key` : props.has(`${base}_Type`) ? base : undefined;
   // Строковый вариант составного поля передаётся буквально, в том числе "" и текст в формате GUID.
@@ -184,6 +272,8 @@ async function field(
     if (value && typeof value === "object")
       throw new InputError(`${where}: ${name} — не ссылка, передайте значение, а не объект.`);
     out[base] = value as Scalar;
+    // договор ищется среди договоров этого контрагента
+    if (base === "Контрагент_Key" && guidValue(value)) ctx.counterparty = guidValue(value);
     return;
   }
   if (value === null || value === "") {
@@ -194,7 +284,8 @@ async function field(
   const text = obj ? (obj.guid ?? obj.name ?? obj.code ?? "") : String(value);
   const target = targetOf(em, base, obj?.type);
   let guid: string;
-  if (GUID_RE.test(text)) guid = norm(text);
+  const given = guidValue(text);
+  if (given) guid = given;
   else {
     if (refField === base && (!target || obj?.type)) {
       // составное поле со значением перечисления («Налог» в «Виде платежа»): guid у перечисления нет — пишем
@@ -206,16 +297,33 @@ async function field(
         return;
       }
     }
-    if (!target) throw new InputError(`${where}: для ${name} не известен справочник — передайте guid.`);
-    guid = norm(
-      await findRef(
-        conn,
-        target,
-        text,
-        `${where}, ${name}`,
-        base === "ДоговорКонтрагента" ? ctx.counterparty : undefined,
-      ),
+    if (!target)
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `${where}: для ${name} не известен справочник — передайте guid.`,
+        hint: "Тип ссылки поля — read.schema.describe_entity.",
+        useTool: "read.schema.describe_entity",
+        param,
+        status: 422,
+      });
+    const found = await findRef(
+      conn,
+      target,
+      text,
+      `${where}, ${name}`,
+      param,
+      base === "ДоговорКонтрагента" ? ctx.counterparty : undefined,
     );
+    guid = guidValue(found.ref) ?? found.ref;
+    // Подстановка видна в warnings (MCP и REST): название в реквизите-ссылке или не точное совпадение.
+    if (byKey || !found.exact)
+      noteCallWarning({
+        code: "autocorrected",
+        param,
+        from: text,
+        to: guid,
+        detail: `${where}, ${name}: «${text}» — найдено «${found.name}» (${guid})${found.exact ? "" : ", не точное совпадение — проверьте"}.`,
+      });
   }
   out[refField] = guid;
   if (refField === base && target) out[`${base}_Type`] = `StandardODATA.${target}`; // составное поле
@@ -233,10 +341,10 @@ export async function fromReadable(
   const meta = await conn.getMetadata();
   const ctx: { counterparty?: string } = {};
   const header: Record<string, Scalar> = {};
-  // контрагент — первым: договор ищется среди договоров этого контрагента
-  const order = Object.entries(fields).sort(
-    ([a], [b]) => Number(HEADER_FROM[b] === "Контрагент") - Number(HEADER_FROM[a] === "Контрагент"),
-  );
+  // контрагент — первым (и реквизитом 1С): договор ищется среди договоров этого контрагента
+  const counterpartyFirst = (n: string) =>
+    Number((HEADER_FROM[n] ?? n.replace(/_Key$/, "")) === "Контрагент");
+  const order = Object.entries(fields).sort(([a], [b]) => counterpartyFirst(b) - counterpartyFirst(a));
   for (const [name, value] of order)
     await field(
       conn,

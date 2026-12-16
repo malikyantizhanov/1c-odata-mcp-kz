@@ -3,7 +3,7 @@ name: Publish to npm
 # Публикация при пуше тега vX.Y.Z через npm Trusted Publishing (OIDC):
 # токен не нужен — аутентификация по доверию между GitHub Actions и npm.
 # Один раз настройте доверие: npmjs.com → пакет 1c-odata-mcp → Settings →
-# Trusted Publishing → добавьте GitHub Actions (repo evilbruce666/1c-odata-mcp,
+# Trusted Publishing → добавьте GitHub Actions (repo malikyantizhanov/1c-odata-mcp-kz,
 # workflow publish.yml). Provenance формируется автоматически.
 on:
   push:

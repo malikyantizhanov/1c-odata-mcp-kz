@@ -17,6 +17,8 @@ import { logger } from "./logger.js";
 import { serverVersion } from "./version.js";
 import { PROBLEM_TYPE_BASE } from "./core/problem-details.js";
 import { handleRest, restOptionsFrom, type RestOptions } from "./rest/http.js";
+import { openOperationStore, restOperationsConfigFrom, type OperationStore } from "./core/operation-store.js";
+import { setDefaultOperationStore } from "./core/operations.js";
 
 /**
  * Общий HTTP-режим: один коннектор на много пользователей. Учётка базы приходит с каждым запросом в заголовке
@@ -79,6 +81,8 @@ export interface HttpServerOptions {
   writeTools?: ReadonlySet<string>;
   /** REST /v1 (ODATA_REST_ENABLED): по умолчанию выключен — /v1 отдаёт 404, как любой неизвестный путь. */
   rest?: RestOptions;
+  /** Журнал операций записи REST (по умолчанию — общий для процесса). */
+  operations?: OperationStore;
 }
 
 /** HTTP-сервер коннектора (без listen): /healthz, POST /mcp и — если включён — REST /v1. */
@@ -111,7 +115,12 @@ export function buildHttpServer(opts: HttpServerOptions): Server & { inflight: (
     if (rest) {
       inflight += 1;
       res.on("close", () => (inflight -= 1));
-      void handleRest(req, res, { pool: opts.pool, rest: opts.rest!, writeTools: writes });
+      void handleRest(req, res, {
+        pool: opts.pool,
+        rest: opts.rest!,
+        writeTools: writes,
+        operations: opts.operations,
+      });
       return;
     }
     // без сессий: потока сервер → клиент (GET) и закрытия сессии (DELETE) нет
@@ -166,6 +175,48 @@ export function buildHttpServer(opts: HttpServerOptions): Server & { inflight: (
   return server;
 }
 
+/**
+ * Журнал операций REST при старте (PLAN2 PR 1, DECISIONS2 #9, #10): по умолчанию — каталог на томе
+ * (`/data/rest-operations`); недоступен — при ODATA_REST_CONFIRM_TOKEN (или явном `file`) старт с ошибкой, иначе
+ * предупреждение и память. Строка `rest operations restored` — сколько загружено, сколько `executing` стало
+ * `outcome_unknown`, сколько нечитаемых; операции с неизвестным исходом — отдельной строкой (id и plannedId, без тел).
+ * Хранилище становится общим для процесса: предпросмотр через шлюз onec.request подтверждается по HTTP.
+ */
+export async function startRestOperations(
+  env: Record<string, string | undefined>,
+  writeJournalDir: string,
+  confirmConfigured: boolean,
+): Promise<OperationStore> {
+  const cfg = restOperationsConfigFrom(env, writeJournalDir);
+  const { store, report, warning } = await openOperationStore(cfg, { confirmConfigured });
+  setDefaultOperationStore(store);
+  if (warning) logger.warn({ store: store.kind }, warning);
+  if (report) {
+    logger.info(
+      {
+        dir: report.dir,
+        loaded: report.loaded,
+        recovered: report.recovered,
+        unreadable: report.unreadable.length,
+        outcomeUnknown: report.outcomeUnknown.length,
+        ...store.info(),
+      },
+      "rest operations restored",
+    );
+    if (report.unreadable.length)
+      logger.warn(
+        { operationIds: report.unreadable.slice(0, 50) },
+        "rest operations unreadable: confirm blocked, files kept",
+      );
+    if (report.outcomeUnknown.length)
+      logger.warn(
+        { operations: report.outcomeUnknown.slice(0, 50) },
+        "rest operations outcome unknown: reconcile via GET /v1/operations?status=outcome_unknown",
+      );
+  } else if (!warning) logger.info({ ...store.info() }, "rest operations in memory");
+  return store;
+}
+
 async function main(): Promise<void> {
   const token = process.env.MCP_HTTP_TOKEN?.trim();
   if (!token || token.length < 24) throw new Error("задайте MCP_HTTP_TOKEN (не короче 24 символов)");
@@ -173,7 +224,10 @@ async function main(): Promise<void> {
   const pool = new ConnectionPool(behavior);
   const writeTools = writeToolsFrom(process.env);
   const rest = restOptionsFrom(process.env, token);
-  const server = buildHttpServer({ token, pool, writeTools, rest });
+  const operations = rest.enabled
+    ? await startRestOperations(process.env, behavior.writeJournalDir, !!rest.confirmToken)
+    : undefined;
+  const server = buildHttpServer({ token, pool, writeTools, rest, ...(operations ? { operations } : {}) });
   const port = Number(process.env.PORT ?? 8080);
   server.listen(port, "0.0.0.0", () =>
     logger.info(

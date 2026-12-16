@@ -29,7 +29,10 @@ docker run -d --name onec-connector -e MCP_HTTP_TOKEN=<случайная стр
 | `MCP_LOG_STDERR` | `1` | Логи в stderr (`docker logs`), а не в файл, как под stdio-клиентом |
 | `ODATA_REST_ENABLED` | `false` | `true` — поднять REST `/v1` (чтение; запись — предпросмотр + confirm бэкендом) в этом же процессе за тем же ключом `MCP_HTTP_TOKEN`; выключен — `/v1` отдаёт 404. Подробно — [REST.md](REST.md) |
 | `ODATA_REST_CONFIRM_TOKEN` | — | Токен бэкенда для `POST /v1/operations/{id}/confirm` (заголовок `X-Confirm-Token`, ≥ 24 символов, не равен `MCP_HTTP_TOKEN`); не задан — confirm через REST `403`, запись — MCP-инструментами |
-| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | Срок жизни предпросмотра записи REST (1–1440 мин). Операции хранятся в памяти процесса: перезапуск их стирает |
+| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | Срок жизни предпросмотра записи REST (1–1440 мин) |
+| `ODATA_REST_OPERATIONS_STORE` | `file` | Журнал операций записи REST: `file` — файл на операцию в каталоге ниже (предпросмотр и результат переживают перезапуск, повторный confirm не пишет второй раз); `memory` — в памяти процесса (откат) |
+| `ODATA_REST_OPERATIONS_DIR` | `/data/rest-operations` | Каталог журнала (по умолчанию — `rest-operations` рядом с `ODATA_WRITE_JOURNAL_DIR`), права 0700, файлы 0600, данные операции зашифрованы (ключ `.snapshot-key` в каталоге). Каталог недоступен на запись: при заданном `ODATA_REST_CONFIRM_TOKEN` или явном `file` коннектор не стартует, иначе — предупреждение и память |
+| `ODATA_REST_OPERATIONS_RETAIN_HOURS` | `168` | Сколько хранить завершённую операцию (1–8760 ч, 7 дней). Операции с неопределённым исходом (`outcome_unknown` и т.п.) хранятся год, нечитаемые записи не удаляются |
 | `ODATA_MAX_RESPONSE_CHARS` | `200000` | Потолок данных одного ответа списка REST (символов JSON): остаток — продолжением `nextCursor` |
 
 Остальные `ODATA_*` (таймаут, размер страницы, лимиты строк) — как в `.env.example`. Переменные баз

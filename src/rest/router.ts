@@ -18,13 +18,14 @@ import { apiIndex, describeResource, groupIndex, resolveName } from "../core/des
 import {
   cancelOperation,
   confirmOperation,
+  defaultOperationStore,
   getOperation,
   listOperations,
   previewWrite,
   type OperationsContext,
-  type OperationStore,
   type WriteRequest,
 } from "../core/operations.js";
+import type { OperationStore } from "../core/operation-store.js";
 import { problemDetails } from "../core/problem-details.js";
 import { callToolData, runReport, type ToolCaller } from "../core/reports.js";
 import { parseParams, type RawQuery } from "../core/query.js";
@@ -560,6 +561,8 @@ async function reportResponse(
     asOf: res.asOf,
     warnings: [...warnings, ...res.warnings],
     source: res.source,
+    // Журнал операций записи REST: где хранится и сколько живёт (PLAN2 PR 1).
+    ...(r.name === "capabilities" ? { operations: (ctx.operations ?? defaultOperationStore()).info() } : {}),
     traceId: ctx.traceId,
     data: res.data,
   });
@@ -893,7 +896,7 @@ async function operations(
   const isGet = method === "GET" || method === "HEAD";
   if (id === undefined) {
     if (!isGet) throw notAllowed(["GET"], "Операции создаются записью в ресурс (POST/PUT/PATCH/DELETE).");
-    return withTrace(listOperations(opsCtx(ctx), queryOf(req)), ctx);
+    return withTrace(await listOperations(opsCtx(ctx), queryOf(req)), ctx);
   }
   if (action === "confirm") {
     if (method !== "POST") throw notAllowed(["POST"], "Подтверждение — POST …/confirm без тела.");
@@ -931,13 +934,13 @@ async function operations(
   if (action === "cancel") {
     if (method !== "POST") throw notAllowed(["POST"], "Отмена — POST …/cancel.");
     noParams(req);
-    return withTrace(cancelOperation(opsCtx(ctx), id), ctx);
+    return withTrace(await cancelOperation(opsCtx(ctx), id), ctx);
   }
   if (action !== undefined)
     throw notFound(`У операции нет действия «${action}».`, { allowedValues: ["confirm", "cancel"] });
   if (!isGet) throw notAllowed(["GET"], "Операция читается GET; подтверждение — POST …/confirm.");
   noParams(req);
-  return withTrace(getOperation(opsCtx(ctx), id), ctx);
+  return withTrace(await getOperation(opsCtx(ctx), id), ctx);
 }
 
 /** Ответ модуля операций → ответ REST (traceId в теле, как у списков). */

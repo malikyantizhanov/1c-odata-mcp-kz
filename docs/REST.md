@@ -10,6 +10,10 @@ REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-ш
 (`src/core/operations.ts`). Этап 5 — вне репозитория (rag-buh, контракт — раздел 7). Этап 6 — ресурсы второй волны
 зарегистрированы в индексе как `planned` / `published:false` (с этапа 2), реализация — по запросам.
 
+**Волна 2** (план `PLAN2.md`, решения `DECISIONS2.md`; ветка `feat/rest-api-v1-wave2`): PR 1 — журнал операций REST
+на диске, якоря кодов ошибок (раздел 9), стенд живых проверок `src/scripts/live-rest.ts`, метаданные пакета →
+`malikyantizhanov/1c-odata-mcp-kz` (раздел 5, «Волна 2»). PR 10 и PR 11 плана не делаются (DECISIONS2 #12).
+
 ---
 
 ## 1. Контракт (целевой, §3–§8 плана + DECISIONS)
@@ -87,7 +91,10 @@ onec-calc в rag-buh (DECISIONS #1), коннектор его не вызыва
 | `ODATA_TOOL_LOG_ARGS` | `sanitized` | 0 | Аргументы в журнале: `sanitized` — значения без секретов, обрезанные; `keys` — только имена; `off` — ничего (хеш пишется всегда) |
 | `ODATA_REST_ENABLED` | `false` | 3 | `true`/`1`/`yes`/`on` — поднять `/v1/*` в HTTP-режиме (`src/http.ts`, только там, где уже работает `/mcp`, за тем же `MCP_HTTP_TOKEN`). Выключен — `/v1` отдаёт 404, как любой неизвестный путь. В stdio-режиме REST по HTTP нет — только шлюз `onec.request` |
 | `ODATA_REST_CONFIRM_TOKEN` | — | 3 (правило), 4 (операции) | Токен бэкенда для `POST /v1/operations/{id}/confirm` в заголовке `X-Confirm-Token` (сравнение в постоянное время, не логируется). Не короче 24 символов и не равен `MCP_HTTP_TOKEN` — иначе коннектор не стартует. Не задан — confirm `403 confirm_disabled`; через шлюз `onec.request` — `403` всегда |
-| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | 4 | Срок жизни предпросмотра записи REST (1–1440 мин; иное значение — 30). Истёк — confirm `410 operation_expired`. Результат подтверждённой операции хранится 24 ч (повторный confirm отдаёт его же). Хранилище — в памяти процесса (раздел 5, этап 4) |
+| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | 4 | Срок жизни предпросмотра записи REST (1–1440 мин; иное значение — 30). Истёк — confirm `410 operation_expired` |
+| `ODATA_REST_OPERATIONS_STORE` | `file` (HTTP) | В2 PR 1 | Журнал операций записи REST: `file` — на диске (переживает перезапуск), `memory` — в памяти процесса (откат). Иное значение — ошибка старта. В stdio — всегда память (confirm там невозможен) |
+| `ODATA_REST_OPERATIONS_DIR` | `<родитель ODATA_WRITE_JOURNAL_DIR>/rest-operations` (Docker: `/data/rest-operations`) | В2 PR 1 | Каталог журнала (0700, файлы 0600). Недоступен на запись: при `ODATA_REST_CONFIRM_TOKEN` или явном `file` — коннектор не стартует; иначе — предупреждение в лог и память (DECISIONS2 #9) |
+| `ODATA_REST_OPERATIONS_RETAIN_HOURS` | `168` | В2 PR 1 | Сколько хранится завершённая операция (1–8760 ч; иное — ошибка старта). Повторный confirm в этот срок отдаёт сохранённый ответ. Неопределённый исход — год, нечитаемые записи — не удаляются (DECISIONS2 #2) |
 | `ODATA_HTTP_WRITE_TOOLS` | — (пусто) | (было) / 4 | Белый список пишущих MCP-инструментов командного режима; с этапа 4 действует и на REST-запись: операция разрешена, если в списке есть хоть один равнозначный ей инструмент (таблица в разделе 5, этап 4). Пусто — запись через REST невозможна (`write_not_allowed`), предпросмотр показывает причину |
 | `ODATA_MAX_RESPONSE_CHARS` | `200000` | 3 | Потолок данных одного ответа списка REST (символов JSON): страница режется по размеру, остаток — `page.nextCursor`, предупреждение `response_truncated` |
 
@@ -420,11 +427,10 @@ confirm по подключению запроса confirm): `READ_ONLY=true` и
 подключения она не видна (`404 operation_not_found`). Журнал: строка `rest operation` (operationId, ресурс, вид,
 статус, попытка, код ошибки, база, traceId) — без тела записи и заголовков.
 
-**Хранилище — в памяти процесса** (`OperationStore`): предпросмотр живёт `ODATA_REST_PREVIEW_TTL_MINUTES`
-(30 мин), завершённая операция — 24 ч, не больше 5 000 операций (сначала уходят самые старые завершённые).
-**Ограничение: один процесс.** Перезапуск коннектора или второй экземпляр операций не видят — confirm отдаёт
-`404 operation_not_found`, нужен новый предпросмотр; объект, созданный до перезапуска, ищется по `plannedId`
-(`GET /v1/{group}/{resource}/{plannedId}`). Для нескольких экземпляров нужен общий журнал (см. раздел 8).
+**Хранилище на этапе 4 — в памяти процесса** (`OperationStore`): предпросмотр живёт `ODATA_REST_PREVIEW_TTL_MINUTES`
+(30 мин), завершённая операция — 24 ч, не больше 5 000 операций. Перезапуск коннектора операции стирал (`404
+operation_not_found`). **С волны 2 (PR 1) — журнал на диске**, см. раздел 5 «Волна 2, PR 1»: предпросмотр, идущая и
+завершённая операция переживают перезапуск.
 
 **Правила предметной области в записи:**
 - Документ создаётся непроведённым (`posted` во входе — `422 read_only_field`); проведение — отдельная операция и
@@ -474,6 +480,95 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
   `PROBLEM_TYPE_BASE` в `src/core/problem-details.ts` (единственное место; в OpenAPI URL не встречается).
 - Тесты (`rest-write.test.ts`): подставная 1С, отвергающая строки без `LineNumber` (500, как Aru), — POST, PATCH
   (перенумерация + предупреждение) и PUT проходят; `plannedId` — v1; `type` — URL этого репозитория.
+
+### Волна 2, PR 1 — журнал операций на диске, якоря кодов ошибок, стенд живых проверок
+
+**Хранилище операций** (`src/core/operation-store.ts`): интерфейс `OperationStore` и две реализации —
+`MemoryOperationStore` (stdio, тесты, откат) и `FileOperationStore` (HTTP-режим по умолчанию). `operations.ts` работает
+только через интерфейс: переходы состояния — `store.update(id, fn)` под замком с перечитыванием файла; идущий confirm
+этого процесса — `store.running` (параллельный confirm ждёт ту же запись); замок выполнения — `store.acquire(id)`.
+Хранилище создаётся при старте HTTP-режима (`startRestOperations` в `src/http.ts`, только при `ODATA_REST_ENABLED`)
+и становится общим для процесса — предпросмотр через шлюз `onec.request` подтверждается по HTTP.
+
+**Формат на диске** (`ODATA_REST_OPERATIONS_DIR`, в Docker `/data/rest-operations`; каталог 0700, файлы 0600):
+- `op_<uuid>.json` — открытые поля для индекса и уборки `{v:1, id, connKey, database, channel, status, kind, resource,
+  objectId, createdAt, updatedAt, expiresAt, confirmedAt, attempts, fingerprint, idemKeyHash, plannedId}` и `sealed` —
+  AES-256-GCM (`WriteSnapshots` журнала MCP, ключ `.snapshot-key` в каталоге) от `{method, path, plan, tools, preview,
+  result, problem, reconciled}`. AAD — все открытые поля: файл нельзя переставить, а статус — подменить (подмена =
+  «повреждена»). Payload, тела, комментарии, адрес базы и учётка на диске открытым текстом не лежат (тест ищет значение
+  комментария, ключ идемпотентности, адрес базы).
+- `idem-<sha256(connKey + Idempotency-Key)>` — индекс ключа (создаётся `wx`: два процесса с одним ключом получают одну
+  операцию); сам ключ не хранится.
+- запись атомарная: tmp (`wx`, 0600) → `fsync` → rename → `fsync` каталога; переход — под `<id>.update.lock`;
+  confirm — под `<id>.lock` (`{pid, host, run, at}`).
+- индекс открытых полей — в памяти, строится при старте; расшифровка — при `GET`/confirm/списке (страница).
+
+**Что после перезапуска:**
+
+| Было до перезапуска | После |
+|---|---|
+| `preview` | подтверждается как обычно до `expiresAt` (права и версия объекта проверяются заново при confirm); истёк — `410` |
+| `executing` (процесс упал посреди записи) | при загрузке → `outcome_unknown` (если замок брошен); повторный confirm сначала досверяет (`reconcile`: создание — по `plannedId`, правка — по версии и полям), второй записи нет |
+| `outcome_unknown` / `incomplete` | как раньше: инструкция в ответе, повтор confirm безопасен |
+| завершённые | повторный confirm — `replayed: true` с сохранённым ответом |
+| файл не читается / не расшифровывается / неизвестная версия | confirm и cancel — `409 operation_conflict` с `damaged: true` и `plannedId`; `GET` — `outcome_unknown`, `damaged: true`, `instruction`; файл не удаляется никогда |
+
+**Два процесса на одном томе** (перекрытие при перезапуске): confirm берёт `<id>.lock` (`open wx`) и под ним
+перечитывает файл; замок занят живым исполнителем — `409 operation_conflict` «операция выполняется, проверьте `GET
+/v1/operations/{id}`». Брошенный замок (старше 15 мин; или на этом хосте его процесса уже нет — pid мёртв либо тот же
+pid после перезапуска контейнера) перехватывается: операция досверяется как «исход неизвестен».
+
+**Сроки** (DECISIONS2 #2): предпросмотр — `ODATA_REST_PREVIEW_TTL_MINUTES` по `expiresAt`; завершённые (`applied`,
+`already_applied`, `failed`, `cancelled`, `expired`) — `ODATA_REST_OPERATIONS_RETAIN_HOURS` (7 дней); неопределённые
+(`executing`, `outcome_unknown`, `incomplete`, `applied_with_conflict`) — год; потолок 5 000 — только для завершённых.
+Уборка — при старте, раз в час (таймер `unref`) и при добавлении; заодно — брошенные `.tmp` старше суток. Те же сроки —
+у хранилища в памяти.
+
+**Наблюдаемость** (DECISIONS2 #10): при старте — строка `rest operations restored` (`dir`, `loaded`, `recovered` —
+сколько `executing` стало `outcome_unknown`, `unreadable`, `outcomeUnknown`, `store`, `retainHours`,
+`previewTtlMinutes`); при наличии — `warn` со списком нечитаемых id и `warn` «rest operations outcome unknown» с
+`operationId`/`plannedId`/ресурсом/базой (без тел). Каждый переход в `outcome_unknown` — строка `warn` «rest operation
+outcome unknown». `GET /v1/operations?status=outcome_unknown` — что сверить (в строке списка — `plannedId`, у
+повреждённых — `damaged: true`). `GET /v1/system/capabilities` — поле `operations: {store, retainHours,
+previewTtlMinutes}`.
+
+**Старт** (DECISIONS2 #9): каталог создаётся и проверяется записью пробного файла. Недоступен — при
+`ODATA_REST_CONFIRM_TOKEN` или `ODATA_REST_OPERATIONS_STORE=file` коннектор не стартует (ошибка с путём и причиной),
+иначе — `warn` и хранилище в памяти. Откат — `ODATA_REST_OPERATIONS_STORE=memory` или revert PR: старый код каталог не
+читает, защита от дубля создания по `plannedId` остаётся.
+
+**Якоря кодов ошибок** — раздел 9: у каждого кода `PROBLEM_CODES` (`src/core/problem-details.ts`) строка с
+`<a id="код">`, статусом, смыслом и что делать. В `TITLES` добавлен недостающий `document_not_supported`.
+
+**Метаданные пакета** (DECISIONS2 #1): `package.json` (`repository`, `homepage`, `bugs`, `author`) и `manifest.json`
+(`author`, `repository`, `homepage`, `documentation`, `support`) → `malikyantizhanov/1c-odata-mcp-kz`; имя пакета
+`1c-odata-mcp` прежнее. Ссылки «этого проекта» в README, CONTRIBUTING, CODE_OF_CONDUCT и комментарии `publish.yml` —
+тоже. `evilbruce666` намеренно остаётся: `LICENSE` (copyright MIT нельзя убирать), строка 3 README (атрибуция
+апстрима), ссылки релизов в `CHANGELOG.md` (релизные записи не трогаем) и историческая заметка этапа 4 выше.
+
+**Стенд живых проверок** `src/scripts/live-rest.ts`, `npm run test:live:rest -- --db <имя> --yes [--organization
+<id|БИН>] [--counterparty <id>] [--keep]` — настоящий процесс коннектора (`dist/http.js`, HTTP-режим, REST и confirm
+включены, токены случайные, журнал записи и операций — во временном каталоге), запросы — как у бэкенда; «перезапуск»
+— перезапуск процесса. Защиты в коде (юнит-тест `test/live-rest.test.ts`): адрес базы обязан содержать
+`/a/ea20/267624`, иначе выход без запросов; создаются только объекты с `ZZ-TEST` в комментарии/наименовании; перед
+правкой, действием и пометкой объект перечитывается — без `ZZ-TEST` или с номером, оканчивающимся на `16`, — отказ; в
+конце всё созданное непроводится и помечается на удаление; документы № 16 (реализации и счета) читаются до и после —
+ETag должен совпасть. Сценарии — список `SCENARIOS` по PR плана (следующие PR дописывают свои). Сценарий PR 1:
+`capabilities` → `POST /v1/documents/sales` (ZZ-TEST) → перезапуск → `GET` операции (`preview`) → confirm `201` →
+перезапуск → повтор confirm `replayed: true` и ровно один документ с этим комментарием → строка лога `rest operations
+restored` → `GET /v1/operations?status=outcome_unknown`. Контрагент — `--counterparty`, иначе первый с `ZZ-TEST` в
+наименовании, иначе создаётся `ZZ-TEST … контрагент` (тоже помечается). Живой прогон делает оркестратор (нужны доступ к
+1С и локальная правка safe-fetch на боксе — раздел 2 плана волны 2).
+
+**Тесты:** `rest-write.test.ts` — все 27 сценариев записи на обеих реализациях (`describe.each`);
+`rest-operations-store.test.ts` — перезапуск между предпросмотром и confirm и после confirm (`replayed`, одна запись),
+`executing` при загрузке → `outcome_unknown` (замок прежнего запуска брошен; в 1С есть — досверка без POST, нет — один
+POST с той же ссылкой), истёкший предпросмотр после перезапуска (`410`), отмена переживает перезапуск, параллельный
+confirm из двух экземпляров (одна запись), живой и брошенный (> 15 мин) замок, повреждённый файл / чужой ключ /
+неизвестная версия / подменённый статус (confirm заблокирован, файл цел через два года), `Idempotency-Key` между
+экземплярами, нет открытых бизнес-данных на диске, права 0700/0600, сроки и потолок (обе реализации), разбор переменных,
+недоступный каталог (с токеном — ошибка, без — память), строка лога старта, `capabilities.operations`;
+`docs-anchors.test.ts` — якоря и метаданные пакета; `live-rest.test.ts` — защиты стенда.
 
 ## 6. Отклонения от плана
 
@@ -558,10 +653,9 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
     по реестру (`424`/`404`), а инструменты, которые он вызывает, префлайт проходят.
 29. **Ajv в тесте OpenAPI** — транзитивная зависимость MCP SDK (в `node_modules` есть); в `devDependencies` не
     добавлен: без сети `package-lock.json` не обновить.
-30. **Операции REST — в памяти процесса, а не в зашифрованном журнале записи на диске** (план §9: «operationId =
-    previewId» поверх `write-journal.ts`). Так задано на этап 4: хранилище в памяти с TTL. Цена — один процесс
-    (раздел 5, этап 4). Защита от дубля создания при этом не теряется: `Ref_Key` назначается в предпросмотре
-    (`plannedId`, UUID v1 — `uuidV1()`, как у ссылок 1С и Ref_Key MCP) и уходит в POST — тот же механизм, что у журнала MCP, но без записи на диск.
+30. ~~Операции REST — в памяти процесса, а не в зашифрованном журнале записи на диске~~ — закрыто в волне 2, PR 1:
+    журнал операций на диске (`FileOperationStore`, свой каталог `rest-operations` и формат; сам журнал MCP
+    `write-journal.ts` не менялся, переиспользовано шифрование `WriteSnapshots`). Память — только stdio и откат.
 31. **Права REST-записи — по белому списку инструментов `ODATA_HTTP_WRITE_TOOLS`**, а не по новому
     `ODATA_HTTP_WRITE_RESOURCES` (план §8): одна настройка для MCP и REST, «проверки записи существующих
     MCP-инструментов соблюдаются и в REST». Соответствие операций инструментам — таблица в разделе 5. POST справочника
@@ -592,6 +686,39 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
     confirm той же операции не повторяет проведение — нужен новый предпросмотр после исправления в 1С.
 41. **OpenAPI вырос до ~1,2 МБ** (операции записи на каждом ресурсе с общими `$ref`-ответами); действия
     `post`/`unpost`/`restore` описаны на группу (`/v1/{group}/{resource}/{id}/actions/{action}`), как подресурсы.
+
+**Волна 2 (PLAN2 / DECISIONS2):**
+
+42. **AAD записи журнала — все открытые поля**, а не только `id + connKey + kind` (PLAN2 PR 1): так нельзя руками
+    подменить и статус («applied» → «preview» дал бы повторную запись). Подмена любого открытого поля = «повреждена»
+    (confirm заблокирован). Каждый переход перешифровывает запись (3–4 раза на операцию).
+43. **Открытое поле `objectId`** (GUID изменяемого объекта у PATCH/PUT/DELETE/действий) — сверх перечня плана: без него
+    повреждённую операцию правки нечем сверить (у неё нет `plannedId`). Это ссылка, не бизнес-строка.
+44. **Список `GET /v1/operations` в файловом хранилище — по индексу своего процесса** (загружен при старте + свои
+    записи); `GET /{id}`, confirm и cancel всегда перечитывают файл. Дедупликация без `Idempotency-Key` — тоже по
+    индексу своего процесса (как в плане). Для одного контейнера этого достаточно.
+45. **Файл, который не разбирается как JSON** (нет `connKey`), виден по id любому подключению как `outcome_unknown`,
+    `damaged: true` (confirm и cancel — `409`), в список не попадает; его id — в строке лога старта. id операции
+    случаен и известен только получившему предпросмотр.
+46. **Брошенный замок — не только по сроку 15 мин:** если процесс-владелец на этом же хосте мёртв (или это прежний запуск
+    с тем же pid — перезапуск контейнера), замок перехватывается сразу. Иначе после падения коннектора confirm 15 минут
+    отвечал бы `409`.
+47. **Неверные `ODATA_REST_OPERATIONS_STORE` / `ODATA_REST_OPERATIONS_RETAIN_HOURS` — ошибка старта**;
+    `ODATA_REST_PREVIEW_TTL_MINUTES` по-прежнему мягкая (иное значение — 30), как на этапе 4. Журнал на диске
+    открывается только при `ODATA_REST_ENABLED=true`; в stdio — всегда память (`ODATA_REST_OPERATIONS_STORE` не
+    читается).
+48. **`operations` в `GET /v1/system/capabilities` — поле конверта**, рядом с `data` (там ответ MCP-инструмента
+    `read.system.capabilities`, его контракт не меняем). В OpenAPI ответ системных ресурсов описан общим конвертом —
+    `docs/openapi.json` не изменился.
+49. **Сроки хранения памяти тоже новые**: завершённые — 7 дней (было 24 ч), неопределённые — год (раньше их вытеснял
+    потолок), потолок 5 000 — только для завершённых.
+50. **Стенд `live-rest` поднимает настоящий процесс `dist/http.js`** (перезапуск = перезапуск процесса), а не вызывает
+    маршрутизатор в памяти: так проверяются загрузка журнала, строка лога старта и заголовки бэкенда. Документ № 16
+    ищется среди реализаций и счетов (`number=16`); защита по номеру консервативна — отказ для любого номера,
+    оканчивающегося на «16».
+51. **`evilbruce666` остаётся в LICENSE, в атрибуции апстрима (README, строка 3), в ссылках релизов CHANGELOG и в
+    исторической заметке этапа 4** — copyright MIT и релизные записи менять нельзя; метаданные пакета и ссылки «этого
+    проекта» переведены (DECISIONS2 #1).
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
@@ -663,9 +790,11 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
    второй записи не будет) или опросить `GET /v1/operations/{id}`; `410`/`412` — новый предпросмотр; `409
    document_posted` на PATCH — предложить `?postedPolicy=repost` (одна карточка) или шаги `restSteps`.
 7. *Отмена:* `POST /v1/operations/{id}/cancel` (пользователь отказался) — операция `cancelled`, confirm по ней — `409`.
-8. *Ограничения:* операции живут в памяти одного процесса коннектора (30 мин предпросмотр, 24 ч результат); после
-   перезапуска — `404 operation_not_found` → новый предпросмотр (созданный объект ищется `GET …/{plannedId}`).
-   Агент confirm вызвать не может: через `onec.request` — всегда `403 forbidden_scope`.
+8. *Хранение (волна 2, PR 1):* операции — в журнале на томе коннектора (`/data/rest-operations`): предпросмотр 30 мин,
+   результат 7 дней, неопределённый исход — год; перезапуск коннектора их не стирает (confirm прежнего предпросмотра
+   работает, повтор — `replayed`). `409 operation_conflict` с `damaged: true` — запись журнала не читается: сверить
+   объект по `plannedId`, новый предпросмотр. После сбоя — `GET /v1/operations?status=outcome_unknown`. Агент confirm
+   вызвать не может: через `onec.request` — всегда `403 forbidden_scope`.
 9. *Коды ошибок записи* (поле `code` в problem+json и в `structuredContent.error` шлюза): `document_posted`,
    `deletion_marked`, `folder_not_empty`, `version_mismatch`, `precondition_required`, `missing_fields`,
    `unknown_field`, `read_only_field`, `calculated_by_1c`, `offset_requires_consent`, `organization_required`,
@@ -692,10 +821,78 @@ confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 м�
   `/lines/{table}[/{n}]`; прикрепление файлов `POST …/attachments`; запись проводок `PUT
   /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам); `X-Batch-Key` (пакеты
   quick_invoice/quick_sale); `409 preview_stale` при смене источника/договора; общий журнал операций для нескольких
-  экземпляров коннектора (сейчас — память одного процесса, отклонение 30); таблица токенов со scope / `X-Consent-Token`
-  (план §8, риск R5); живой прогон на Aru Market (документы ZZ-TEST, не трогать № 16): потеря ответа, repost, ETag —
-  вне репозитория, нужен доступ к 1С.
+  экземпляров коннектора за пределами одного тома (Redis/БД — вне объёма: в проде один контейнер; на одном томе —
+  файловые замки, волна 2 PR 1); таблица токенов со scope / `X-Consent-Token` (план §8, риск R5).
+- Волна 2 (PLAN2, DECISIONS2): PR 2 — построчная правка `/lines`; PR 3 — операция через MCP-инструмент и
+  `quick-invoice`; PR 4 — `quick-sale`, `reconciliation`, `services-receipt`; PR 5 — `import-receipt`
+  (+ `copy-import-item`) и `kitting-edvs`; PR 6–8 — ресурсы второй волны (чтение уровня A, запись уровня A, остальное —
+  чтение); PR 9 — вложения `POST …/attachments`. PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
+  `npm run test:live:rest` на Aru Market после всех этапов — оркестратор (нужен доступ к 1С); неопубликованные на Aru
+  объекты не публикуются самостоятельно (DECISIONS2 #8б) — только юнит-тесты.
 - Этап 5 (вне репозитория): rag-buh — карточка согласования по операции REST и confirm своим токеном (раздел 7),
   A/B REST ↔ MCP.
 - Этап 6: ресурсы второй волны уже видны в индексе как `planned` / `published:false`; реализация (чтение, затем запись)
   — по запросам бухгалтеров (DECISIONS #9).
+
+## 9. Коды ошибок
+
+Поле `type` в `application/problem+json` — ссылка на строку этой таблицы:
+`https://github.com/malikyantizhanov/1c-odata-mcp-kz/blob/main/docs/REST.md#<code>` (`PROBLEM_TYPE_BASE` в
+`src/core/problem-details.ts`). Те же коды — в `structuredContent.error.code` MCP-инструментов и шлюза
+`onec.request`. Тест `test/docs-anchors.test.ts`: у каждого кода из `PROBLEM_CODES` есть якорь, лишних якорей нет.
+`retryable: true` — только у 429/502/503/504 на чтении.
+
+| Код | Статус | Что значит | Что делать |
+|---|---|---|---|
+| <a id="malformed_request"></a>`malformed_request` | 400 | Запрос не разобран: путь вне `/v1`, тело не JSON или не объект, неверная кодировка, заголовок `X-OneC-Connection`, тело у DELETE/действия/confirm, `Idempotency-Key` не ASCII | Исправить запрос по `detail` |
+| <a id="unknown_filter"></a>`unknown_filter` | 422 | Неизвестный или неприменимый к ресурсу параметр (тихого пропуска нет) | Параметры — `allowedValues`, `GET /v1/schema/{r}` |
+| <a id="unknown_field"></a>`unknown_field` | 422 | Неизвестное поле в теле записи или в `fields` | Ближайшее имя — `suggestion`; поля — `GET /v1/schema/{r}` |
+| <a id="unknown_sort"></a>`unknown_sort` | 422 | Сортировка не из белого списка | `allowedValues` |
+| <a id="invalid_value"></a>`invalid_value` | 422 | Значение не того типа или вне диапазона (дата, число, GUID, `limit`, `status`) | Исправить значение `field` |
+| <a id="conflicting_params"></a>`conflicting_params` | 422 | Синоним и канонический параметр с разными значениями | Оставить один |
+| <a id="resource_unknown"></a>`resource_unknown` | 404 | Нет такой группы или ресурса (на записи нечёткое имя не исправляется) | `suggestion`, `GET /v1/resolve?name=` |
+| <a id="resource_planned"></a>`resource_planned` | 501 | Ресурс второй волны ещё не реализован | MCP-инструмент из `useTool` или позже |
+| <a id="object_not_found"></a>`object_not_found` | 404 | Объекта с таким id нет (или он в другом ресурсе — подсказка) | Проверить id, `suggestion` |
+| <a id="method_not_allowed"></a>`method_not_allowed` | 405 | Метод не поддерживается ресурсом (отчёты, регистры, классификаторы — только чтение) | `allow`, `useEndpoint` |
+| <a id="document_posted"></a>`document_posted` | 409 | Правка или пометка проведённого документа | `?postedPolicy=repost` (одна операция, три шага) или шаги `restSteps` |
+| <a id="deletion_marked"></a>`deletion_marked` | 409 | Объект помечен на удаление — проводить/править нельзя | Снять пометку: `actions/restore` |
+| <a id="folder_not_empty"></a>`folder_not_empty` | 409 | Пометка папки с живыми элементами | Сначала элементы |
+| <a id="version_mismatch"></a>`version_mismatch` | 412 | Объект изменился после предпросмотра (`If-Match`/`basisVersion`) | Новый `GET` и новый предпросмотр |
+| <a id="precondition_required"></a>`precondition_required` | 428 | `PUT` без `If-Match` | Передать ETag из `GET /{id}` |
+| <a id="missing_fields"></a>`missing_fields` | 422 | Не хватает обязательных полей (`missing`) | Дополнить тело |
+| <a id="read_only_field"></a>`read_only_field` | 422 | Поле только для чтения (`posted`, `deleted`, `id`, `version`) | Проведение — `actions/post`, пометка — `DELETE` |
+| <a id="calculated_by_1c"></a>`calculated_by_1c` | 422 | Суммы расчётной части зарплаты пишет только 1С | Расчёт — onec-calc «Рассчитать» в rag-buh |
+| <a id="organization_required"></a>`organization_required` | 422 | В базе несколько организаций, а `X-Organization` нет | Заголовок `X-Organization` из `candidates` |
+| <a id="ambiguous_reference"></a>`ambiguous_reference` | 422 | Название ссылки подходит к нескольким объектам | Передать id из `candidates` |
+| <a id="ref_not_found"></a>`ref_not_found` | 422 | Ссылка (id, БИН, название) не найдена | Проверить значение, найти через список ресурса |
+| <a id="not_published"></a>`not_published` | 424 | Объект 1С не опубликован в составе OData этой базы | Добавить объект в состав OData (по просьбе владельца) |
+| <a id="database_read_only"></a>`database_read_only` | 403 | `READ_ONLY=true` или `writable:false` у подключения | Включает администратор коннектора / бэкенд |
+| <a id="write_disabled"></a>`write_disabled` | 403 | Запись этим путём отключена (корректировка долга — только предпросмотр, DECISIONS #11) | `manual-entries` с согласием |
+| <a id="cursor_mismatch"></a>`cursor_mismatch` | 422 | Курсор от запроса с другими параметрами | Те же параметры, что у первой страницы |
+| <a id="external_action"></a>`external_action` | 501 | Действие выполняется вне коннектора (`calculate` — onec-calc) | Вызвать onec-calc в rag-buh, затем `GET` |
+| <a id="not_implemented"></a>`not_implemented` | 501 | Запись этим путём через REST пока не выполняется | MCP-инструмент из `useTool` |
+| <a id="onec_rejected"></a>`onec_rejected` | 422 | 1С детерминированно отклонила запрос (реквизиты, XDTO, права на объект) | Исправить данные по `onec.message`; повтор без изменений не поможет |
+| <a id="onec_unavailable"></a>`onec_unavailable` | 503 | 1С недоступна (сеть, публикация) | Повторить позже (`Retry-After`) |
+| <a id="onec_timeout"></a>`onec_timeout` | 504 | 1С не ответила вовремя | Чтение — повторить; запись — смотреть статус операции |
+| <a id="onec_bad_response"></a>`onec_bad_response` | 502 | Ответ 1С не разобран | Повторить; при повторении — в issue |
+| <a id="too_many_requests"></a>`too_many_requests` | 429 | Лимит запросов 1С или коннектора | Повторить позже |
+| <a id="internal_error"></a>`internal_error` | 500 | Сбой коннектора | `traceId` — в лог контейнера |
+| <a id="unauthorized"></a>`unauthorized` | 401 | Нет или неверный `Authorization: Bearer <MCP_HTTP_TOKEN>` | Ключ `/mcp` |
+| <a id="forbidden_scope"></a>`forbidden_scope` | 403 | Недостаточно прав: confirm через шлюз агента (всегда) или неверный `X-Confirm-Token` | Подтверждает только бэкенд по нажатию пользователя |
+| <a id="confirm_disabled"></a>`confirm_disabled` | 403 | `ODATA_REST_CONFIRM_TOKEN` не задан — confirm через REST выключен | Запись — MCP-инструментами `write.*` |
+| <a id="action_unknown"></a>`action_unknown` | 404 | У ресурса нет такого действия | `allowedValues` |
+| <a id="invalid_input"></a>`invalid_input` | 422 | Неверные аргументы MCP-инструмента | Исправить по тексту ошибки |
+| <a id="aggregate_overflow"></a>`aggregate_overflow` | 422 | Слишком много строк для точного итога | Сузить период или отбор |
+| <a id="onec_error"></a>`onec_error` | 502 | Ошибка 1С (5xx) | Повторить чтение; запись — статус операции |
+| <a id="onec_forbidden"></a>`onec_forbidden` | 403 | 1С отказала в доступе (логин, права пользователя OData) | Проверить учётку подключения |
+| <a id="operation_not_found"></a>`operation_not_found` | 404 | Операции нет: неверный id, другое подключение, истёк срок хранения (журнал в памяти — ещё и перезапуск) | Новый предпросмотр; созданное ищите по `plannedId` |
+| <a id="operation_conflict"></a>`operation_conflict` | 409 | Операция в другом состоянии (отменена, выполнена, исход не подтверждён), выполняется другим экземпляром коннектора или её запись в журнале повреждена (`damaged: true`) | По `detail`: `GET /v1/operations/{id}`; повреждена — сверить объект по `plannedId`, новый предпросмотр |
+| <a id="operation_expired"></a>`operation_expired` | 410 | Срок предпросмотра истёк | Новый предпросмотр |
+| <a id="idempotency_key_reused"></a>`idempotency_key_reused` | 422 | Тот же `Idempotency-Key` с другим запросом | Новый ключ; прежняя операция — `operationId` |
+| <a id="write_not_allowed"></a>`write_not_allowed` | 403 | Нет равнозначного инструмента в `ODATA_HTTP_WRITE_TOOLS` | Включает администратор коннектора |
+| <a id="unsupported_profile"></a>`unsupported_profile` | 422 | Конфигурация не подтверждена как «Бухгалтерия для Казахстана» — запись не выполняется | `GET /v1/system/capabilities` |
+| <a id="offset_requires_consent"></a>`offset_requires_consent` | 422 | Тело похоже на зачёт аванса 3510/1210 без `offsetAdvance: true` | Явное решение бухгалтера; автозачёта нет |
+| <a id="payload_too_large"></a>`payload_too_large` | 413 | Тело больше 1 МБ | Разбить запись |
+| <a id="outcome_unknown"></a>`outcome_unknown` | 200 / ошибка MCP | Исход записи неизвестен (1С не ответила) | Не создавать заново: повторить confirm (досверка без дубля), список — `GET /v1/operations?status=outcome_unknown` |
+| <a id="post_not_applied"></a>`post_not_applied` | 409 | 1С приняла проведение (отмену), но `Posted` не изменился | Исправить документ в 1С, новый предпросмотр действия |
+| <a id="document_not_supported"></a>`document_not_supported` | 422 | MCP: вид документа не поддерживается профилем Казахстана | `read.system.capabilities` — доступные документы |

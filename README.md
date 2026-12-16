@@ -588,7 +588,7 @@ src/
   ОСВ по счёту (`get_account_turnover`), проводки документа (`get_document_postings`) и
   хронология документа для аудита (`get_document_history`, PR #31).
 
-Нашли ошибку или не хватает документа — [issue](https://github.com/evilbruce666/1c-odata-mcp/issues)
+Нашли ошибку или не хватает документа — [issue](https://github.com/malikyantizhanov/1c-odata-mcp-kz/issues)
 и PR приветствуются. Особенно ценны находки на реальных базах: конфигурации 1С
 различаются, и то, что работает на одной, на другой отвечает 500-й.
 
@@ -596,6 +596,6 @@ src/
 
 ## Лицензия
 
-[MIT](LICENSE). Проект открытый — пользуйтесь, форкайте, присылайте issue и PR: <https://github.com/evilbruce666/1c-odata-mcp>.
+[MIT](LICENSE). Проект открытый — пользуйтесь, форкайте, присылайте issue и PR: <https://github.com/malikyantizhanov/1c-odata-mcp-kz>.
 
-> ⭐ Если коннектор оказался полезен — **поставьте звезду на GitHub** и расскажите в [Discussions](https://github.com/evilbruce666/1c-odata-mcp/discussions), какие вопросы задаёте своей 1С. Это лучшая мотивация развивать проект.
+> ⭐ Если коннектор оказался полезен — **поставьте звезду на GitHub** и расскажите в [Discussions](https://github.com/malikyantizhanov/1c-odata-mcp-kz/discussions), какие вопросы задаёте своей 1С. Это лучшая мотивация развивать проект.

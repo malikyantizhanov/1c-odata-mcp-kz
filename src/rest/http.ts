@@ -1,6 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConnectionConfig } from "../config/env.js";
+import type { OperationStore } from "../core/operation-store.js";
 import { ProblemError } from "../errors.js";
 import { parseConnectionHeader, type ConnectionPool } from "../http/pool.js";
 import { logger } from "../logger.js";
@@ -136,7 +137,13 @@ function readBody(req: IncomingMessage, method: string): Promise<unknown> {
 export async function handleRest(
   req: IncomingMessage,
   res: ServerResponse,
-  opts: { pool: ConnectionPool; rest: RestOptions; writeTools?: ReadonlySet<string> | undefined },
+  opts: {
+    pool: ConnectionPool;
+    rest: RestOptions;
+    writeTools?: ReadonlySet<string> | undefined;
+    /** Журнал операций записи (по умолчанию — общий для процесса, его же видит шлюз onec.request). */
+    operations?: OperationStore | undefined;
+  },
 ): Promise<void> {
   const started = Date.now();
   const traceId = randomUUID();
@@ -181,6 +188,7 @@ export async function handleRest(
           authorized: !!confirmToken && secretEquals(header(req, "x-confirm-token"), confirmToken),
         },
         writeTools: opts.writeTools,
+        ...(opts.operations ? { operations: opts.operations } : {}),
         traceId,
       },
       {

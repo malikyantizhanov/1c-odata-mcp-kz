@@ -7,8 +7,8 @@
 Нужен **Node.js ≥ 20**.
 
 ```bash
-git clone https://github.com/evilbruce666/1c-odata-mcp.git
-cd 1c-odata-mcp
+git clone https://github.com/malikyantizhanov/1c-odata-mcp-kz.git
+cd 1c-odata-mcp-kz
 npm install
 npm run build        # сборка TypeScript → dist
 npm test             # юнит-тесты (без живой базы)

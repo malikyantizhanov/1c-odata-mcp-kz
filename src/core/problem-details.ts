@@ -67,7 +67,14 @@ const TITLES: Readonly<Record<string, string>> = {
   payload_too_large: "Слишком большое тело запроса",
   outcome_unknown: "Исход записи неизвестен",
   post_not_applied: "Проведение не применилось",
+  document_not_supported: "Вид документа не поддерживается",
 };
+
+/**
+ * Все коды problem+json. У каждого — якорь `<a id="код">` в разделе «Коды ошибок» docs/REST.md: туда ведёт `type`
+ * (тест test/docs-anchors.test.ts — новый код без описания не пройдёт).
+ */
+export const PROBLEM_CODES: readonly string[] = Object.keys(TITLES);
 
 /** Основа поля `type` problem+json — документация этого репозитория (не апстрима). Единственное место. */
 export const PROBLEM_TYPE_BASE =

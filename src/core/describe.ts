@@ -15,7 +15,7 @@ import {
   type GroupName,
   type ResourceDef,
 } from "./registry/index.js";
-import { KZ_FLOW_BY_SET } from "../tools/kz-flow.js";
+import { KZ_FLOW_BY_SET, type KzFlowDoc } from "../tools/kz-flow.js";
 import { requireResource, rowFilterTarget } from "./engine.js";
 import { workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
 
@@ -149,11 +149,31 @@ function workflowSchema(r: ResourceDef): Record<string, unknown> {
  * Типовая схема проводок документа из справочника KZ (`KZ_FLOW`, PLAN2 PR 6) — подсказка, а не расчёт: проводки
  * делает 1С при проведении.
  */
+export function kzFlowOf(r: ResourceDef, entitySet: string | undefined): KzFlowDoc | undefined {
+  if (r.kind !== "document") return undefined;
+  return [entitySet, ...r.onecNames].map((n) => (n ? KZ_FLOW_BY_SET.get(n) : undefined)).find((d) => !!d);
+}
+
+const POSTING_NOTE =
+  "Типовая схема (справочник KZ): проводки делает 1С при проведении, API их не считает. Фактические — GET /{id}/entries.";
+
+/** Ожидаемые проводки в карточке предпросмотра записи документа (PLAN2 PR 7) — подсказка, а не расчёт. */
+export function cardPostingHints(
+  r: ResourceDef,
+  entitySet: string | undefined,
+): Record<string, unknown> | undefined {
+  const flow = kzFlowOf(r, entitySet);
+  if (!flow) return undefined;
+  return {
+    postings: flow.postings,
+    ...(flow.noPostings ? { noPostings: true } : {}),
+    ...(flow.expect ? { expectAccounts: flow.expect } : {}),
+    note: POSTING_NOTE,
+  };
+}
+
 function postingHints(r: ResourceDef, entitySet: string | undefined): Record<string, unknown> {
-  if (r.kind !== "document") return {};
-  const flow = [entitySet, ...r.onecNames]
-    .map((n) => (n ? KZ_FLOW_BY_SET.get(n) : undefined))
-    .find((d) => !!d);
+  const flow = kzFlowOf(r, entitySet);
   if (!flow) return {};
   return {
     postingHints: {
@@ -165,7 +185,7 @@ function postingHints(r: ResourceDef, entitySet: string | undefined): Record<str
       ...(flow.hints?.length ? { hints: flow.hints } : {}),
       ...(flow.enums ? { enums: flow.enums } : {}),
       legal: flow.legal,
-      note: "Типовая схема (справочник KZ): проводки делает 1С при проведении, API их не считает. Фактические — GET /{id}/entries.",
+      note: POSTING_NOTE,
     },
   };
 }
@@ -279,6 +299,10 @@ export async function describeResource(name: string, conn?: Connection) {
     }),
     ...(r.printForms ? { printForms: r.printForms } : {}),
     ...postingHints(r, entitySet),
+    ...(r.writeNotes?.length ? { writeNotes: r.writeNotes } : {}),
+    ...(r.uniqueName
+      ? { createNote: "Создание с проверкой дубля по наименованию и коду: найден — 422 invalid_input." }
+      : {}),
     ...(r.tools ? { mcpTools: r.tools } : {}),
     ...(r.oftenUnpublished
       ? {

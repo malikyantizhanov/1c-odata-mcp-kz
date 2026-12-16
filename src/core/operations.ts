@@ -32,6 +32,7 @@ import {
   type OperationStore,
 } from "./operation-store.js";
 import { requestOrganization } from "./organization.js";
+import { cardPostingHints } from "./describe.js";
 import { problemDetails } from "./problem-details.js";
 import { getResource, resourcePath } from "./registry/index.js";
 import type { ResourceDef } from "./registry/types.js";
@@ -339,6 +340,10 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   const now = store.now();
   const id = `op_${randomUUID()}`;
   const repost = plan.steps.length === 3;
+  // Создание, правка и проведение (PLAN2 PR 7): правила ресурса «что API не считает» и ожидаемые проводки из KZ_FLOW —
+  // подсказка, а не расчёт. Пометка, снятие пометки и отмена проведения их не меняют.
+  const shapes = plan.kind !== "delete" && (plan.kind !== "action" || plan.action === "post");
+  const hints = shapes ? cardPostingHints(r, plan.entitySet) : undefined;
   const op: Operation = {
     id,
     connKey,
@@ -381,9 +386,10 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
               ? `${r.title}: ${plan.steps.find((s) => s.op === "patch")?.title ?? "изменить строки"}`
               : `${r.title}: ${VERB[plan.kind].toLowerCase()}${r.kind === "document" && plan.kind === "create" ? " (черновик, без проведения)" : ""}`,
         steps: plan.steps.map((s, i) => ({ n: i + 1, ...s })),
-        notes: plan.notes,
+        notes: shapes && r.writeNotes ? [...plan.notes, ...r.writeNotes] : plan.notes,
         warnings: plan.warnings,
         ...(repost ? { repost: true, temporarilyUnposted: true } : {}),
+        ...(hints ? { postingHints: hints } : {}),
       },
       ...(changes ? { changes } : {}),
       payload: plan.payload ?? {},

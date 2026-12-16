@@ -175,9 +175,12 @@ function writeOps(r: ResourceDef): { collection: Json; item: Json } {
   const collection: Json = {};
   const item: Json = {};
   const id = pathParam("id", ID_DESCRIPTION);
-  const note = r.createPreviewOnly
-    ? " Подтверждение создания отключено (DECISIONS #11): только предпросмотр, confirm — 403 write_disabled."
-    : "";
+  const note =
+    (r.createPreviewOnly
+      ? " Подтверждение создания отключено (DECISIONS #11): только предпросмотр, confirm — 403 write_disabled."
+      : "") +
+    (r.uniqueName ? " Дубль по наименованию или коду — 422 invalid_input." : "") +
+    (r.writeNotes?.length ? ` ${r.writeNotes.join(" ")}` : "");
   if (r.methods.includes("create"))
     collection.post = {
       operationId: opId("create", r.group, r.name),

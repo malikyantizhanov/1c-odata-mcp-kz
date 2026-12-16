@@ -221,7 +221,7 @@ describe("реестр ресурсов /v1", () => {
     expect(apiIndex().groups.find((g) => g.name === "documents")).toMatchObject({ path: "/v1/documents" });
   });
 
-  it("PLAN2 PR 6 (DECISIONS2 #7): уровень A — первая волна, только чтение, фильтры и табличные части", () => {
+  it("PLAN2 PR 6–7 (DECISIONS2 #7): уровень A — первая волна, чтение и запись, фильтры и табличные части", () => {
     const docs = [
       "goods-transfers",
       "goods-surplus",
@@ -245,11 +245,40 @@ describe("реестр ресурсов /v1", () => {
     for (const name of [...docs, ...catalogs]) {
       const r = getResource(name)!;
       expect(r.wave, name).toBe(1);
-      expect(r.methods, name).toEqual(["list", "get"]);
-      expect(r.actions, name).toEqual([]);
       expect(availability(r, new Set(r.onecNames)), name).toBe("published");
       expect(availability(r, new Set()), name).toBe("not_published");
     }
+    // Запись (PLAN2 PR 7): документы — как первая волна (черновик, PUT/PATCH, пометка, post/unpost/restore),
+    // справочники — без PUT; правила «что API не считает» — у каждого документа.
+    for (const name of docs) {
+      const r = getResource(name)!;
+      expect(r.methods, name).toEqual(["list", "get", "create", "replace", "patch", "delete"]);
+      expect(
+        r.actions.map((a) => a.name),
+        name,
+      ).toEqual(["post", "unpost", "copy", "restore"]);
+      expect(r.writeNotes?.length, name).toBeGreaterThan(0);
+    }
+    for (const name of catalogs) {
+      const r = getResource(name)!;
+      expect(r.methods, name).toEqual(["list", "get", "create", "patch", "delete"]);
+      expect(
+        r.actions.map((a) => a.name),
+        name,
+      ).toContain("restore");
+    }
+    expect(getResource("securities")).toMatchObject({
+      uniqueName: true,
+      tools: ["write.catalog.create_security"],
+    });
+    // Зарплатные и налоговые документы второй волны записи не получили (DECISIONS2 #7, #13).
+    for (const name of [
+      "salary-deposits",
+      "single-payment-calculations",
+      "nonresident-vat",
+      "tax-reporting-entries",
+    ])
+      expect(getResource(name)!.methods, name).toEqual(["list", "get"]);
     for (const name of docs) expect(getResource(name)!.group, name).toBe("documents");
     for (const name of catalogs) expect(getResource(name)!.group, name).toBe("catalogs");
     const filters = (name: string) => getResource(name)!.filters.map((f) => f.name);

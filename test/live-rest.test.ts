@@ -15,9 +15,11 @@ import {
   LEVEL_A_READS,
   levelAVerdict,
   ownerIdOf,
+  postRefusedByData,
   previousMonth,
   rowFromTemplate,
   SCENARIOS,
+  STAND_WRITE_TOOLS,
   workflowGuard,
 } from "../src/scripts/live-rest.js";
 
@@ -157,13 +159,13 @@ describe("стенд live-rest: защиты", () => {
     expect(kzLocalNow(new Date("2026-12-16T20:30:00Z"))).toBe("2026-12-17T01:30:00");
   });
 
-  it("PR 6: уровень A — только чтение; 200 или 424 not_published, всё прочее (501) — ошибка", () => {
+  it("PR 6: уровень A читается; 200 или 424 not_published, всё прочее (501) — ошибка", () => {
     expect(LEVEL_A_READS).toHaveLength(16);
     for (const path of LEVEL_A_READS) {
       const r = getResource(path.split("/").pop()!)!;
       expect(resourcePath(r), path).toBe(path);
       expect(r.wave, path).toBe(1);
-      expect(r.methods, path).toEqual(["list", "get"]);
+      expect(r.methods, path).toEqual(expect.arrayContaining(["list", "get"]));
     }
     expect(levelAVerdict(200, undefined)).toBe("published");
     expect(levelAVerdict(424, "not_published")).toBe("not_published");
@@ -172,9 +174,23 @@ describe("стенд live-rest: защиты", () => {
     expect(levelAVerdict(500, undefined)).toBeUndefined();
   });
 
+  it("PR 7: белый список стенда — ценные бумаги и правка справочника есть, ЭДВС нет; отказ 1С по данным", () => {
+    expect(STAND_WRITE_TOOLS).toEqual(
+      expect.arrayContaining(["write.catalog.create_security", "write.entity.update_entity"]),
+    );
+    expect(STAND_WRITE_TOOLS).not.toContain("write.warehouse.create_kitting_edvs");
+    // Создание ценной бумаги стенда — через «ZZ-TEST» в наименовании, как любого объекта.
+    expect(isCreatePath("POST", "/v1/catalogs/securities")).toBe(true);
+    expect(guardCreateBody({ name: "ZZ-TEST live-rest PR7 ценная бумага" })).toBeUndefined();
+    expect(postRefusedByData(422, "onec_rejected")).toBe(true);
+    expect(postRefusedByData(409, "post_not_applied")).toBe(true);
+    expect(postRefusedByData(409, "document_posted")).toBe(false);
+    expect(postRefusedByData(502, "onec_error")).toBe(false);
+  });
+
   it("сценарии размечены по PR плана; импорт модуля ничего не запускает", () => {
     expect(SCENARIOS.map((s) => s.pr)).toEqual(
-      expect.arrayContaining(["PR 1", "PR 2", "PR 3", "PR 4", "PR 5", "PR 6"]),
+      expect.arrayContaining(["PR 1", "PR 2", "PR 3", "PR 4", "PR 5", "PR 6", "PR 7"]),
     );
   });
 });

@@ -19,6 +19,10 @@
  *    предпросмотр;
  *  - PR 6: ресурсы уровня A второй волны — только чтение (200 или 424 not_published; неопубликованное не публикуется,
  *    DECISIONS2 #8б);
+ *  - PR 7: запись уровня A — только документы с «ZZ-TEST» в комментарии и ценная бумага «ZZ-TEST …» (DECISIONS2 #11):
+ *    перемещение и инвентаризация проводятся и распроводятся, цены — только услуги ZZ-TEST из PR 3, доп. расходы и
+ *    принятие ОС (только для ОС «ZZ-TEST» базы) — черновики; строка перемещения — копия строки проведённого
+ *    перемещения базы (сам образец только читается);
  *  - в конце всё созданное непроводится и помечается на удаление (физически не удаляется);
  *  - документы с номером 16 читаются до и после прогона: версия (ETag) должна совпасть;
  *  - журнал записи MCP и журнал операций REST — во временном каталоге (рабочие не трогаются).
@@ -153,6 +157,35 @@ export function levelAVerdict(status: number, code: unknown): "published" | "not
   if (status === 200) return "published";
   if (status === 424 && code === "not_published") return "not_published";
   return undefined;
+}
+
+/**
+ * Белый список пишущих инструментов процесса стенда (ODATA_HTTP_WRITE_TOOLS). PR 7: ценные бумаги — по
+ * write.catalog.create_security, правка справочника — write.entity.update_entity. create_kitting_edvs в нём нет
+ * (ЭДВС — только предпросмотр, PR 5).
+ */
+export const STAND_WRITE_TOOLS: readonly string[] = [
+  "write.document.create_document",
+  "write.document.update_document",
+  "write.document.post_document",
+  "write.entity.mark_for_deletion",
+  "write.entity.update_entity",
+  "write.counterparty.create_counterparty",
+  "write.catalog.create_security",
+  "write.sales.quick_invoice",
+  "write.sales.quick_sale",
+  "write.counterparty.quick_reconciliation",
+  "write.purchase.create_services_receipt",
+  "write.purchase.create_import_receipt",
+  "write.catalog.copy_import_item",
+];
+
+/**
+ * Отказ 1С провести документ ZZ-TEST по данным базы (нет остатков на складе, не заполнены счета у образца) — это
+ * данные тестовой базы, а не путь API (PR 7): confirm ответил problem+json onec_rejected или post_not_applied.
+ */
+export function postRefusedByData(status: number, code: unknown): boolean {
+  return (status === 422 && code === "onec_rejected") || (status === 409 && code === "post_not_applied");
 }
 
 /** Номер документа № 16 (в т.ч. с префиксом и нулями: «0000-000016») — не трогаем никогда. */
@@ -987,6 +1020,246 @@ export const SCENARIOS: Scenario[] = [
       t.check("уровень A на базе (опубликован — да, иначе not_published)", true, table.join(", "));
     },
   },
+  {
+    pr: "PR 7",
+    name: "запись уровня A: черновики ZZ-TEST → confirm → post → 409 → repost → unpost; ценная бумага; доп. расходы без распределения",
+    async run(t, { counterparty, shared }) {
+      // Только объекты ZZ-TEST (DECISIONS2 #11): документы склада и ОС можно проводить, затем отменить проведение;
+      // всё созданное уборка помечает на удаление. Неопубликованное на Aru — только юнит-тесты (DECISIONS2 #8б).
+      const statusOf = (r: Reply) =>
+        `${r.status} ${String(r.body.outcome ?? r.body.status ?? r.body.code ?? "")} ${String(r.body.detail ?? "")}`.trim();
+      const published = async (path: string): Promise<boolean> => {
+        const list = await t.rest("GET", path, { query: { limit: "1" } });
+        const verdict = levelAVerdict(list.status, list.body.code);
+        if (verdict !== "published")
+          t.check(
+            `${path}: не опубликован — запись только юнит-тестами (DECISIONS2 #8б)`,
+            verdict === "not_published",
+            statusOf(list),
+          );
+        return verdict === "published";
+      };
+      const first = async (path: string, query: Record<string, string> = {}): Promise<Json | undefined> => {
+        const list = await t.rest("GET", path, { query: { limit: "30", ...query } });
+        return ((list.body.data as Json[] | undefined) ?? []).find((d) => !isDocument16(d.number));
+      };
+
+      /**
+       * Документ уровня A: предпросмотр (карточка — правила и ожидаемые проводки) → confirm 201 непроведённым →
+       * повтор confirm без дубля → [провести → PATCH проведённого 409 → repost → отменить проведение].
+       */
+      const docFlow = async (resource: string, body: Json, opts: { post: boolean }) => {
+        const path = `/v1/documents/${resource}`;
+        const p = await t.preview("POST", path, body);
+        const card = (p.body.card ?? {}) as Json;
+        t.check(
+          `${resource}: POST → 202, карточка — «что API не считает» и ожидаемые проводки KZ_FLOW`,
+          p.status === 202 &&
+            typeof (card.postingHints as Json | undefined)?.postings === "string" &&
+            ((card.notes as string[] | undefined) ?? []).some((n) => n.includes("непроведённым")),
+          statusOf(p),
+        );
+        if (p.status !== 202) return undefined;
+        const done = await t.confirm(String(p.body.operationId));
+        const id = String(done.body.id ?? "");
+        if (done.status === 201) t.track(`${path}/${id}`);
+        t.check(
+          `${resource}: confirm → 201, черновик не проведён`,
+          done.status === 201 && done.body.posted === false && id === p.body.plannedId,
+          statusOf(done),
+        );
+        if (done.status !== 201) return undefined;
+        const replay = await t.confirm(String(p.body.operationId));
+        t.check(`${resource}: повторный confirm → replayed`, replay.body.replayed === true);
+        if (!opts.post) return id;
+
+        const obj = `${path}/${id}`;
+        const post = await t.preview("POST", `${obj}/actions/post`);
+        const posted = post.status === 202 ? await t.confirm(String(post.body.operationId)) : post;
+        if (postRefusedByData(posted.status, posted.body.code)) {
+          t.check(
+            `${resource}: проведение — 1С отказала по данным базы (путь API проверен, repost пропущен)`,
+            true,
+            statusOf(posted),
+          );
+          return id;
+        }
+        t.check(
+          `${resource}: провести (отдельное согласие) → posted`,
+          posted.status === 200 && posted.body.posted === true,
+          statusOf(posted),
+        );
+        if (posted.body.posted !== true) return id;
+        const edit = { comment: `${String(body.comment)} (правка)` };
+        const rejected = await t.preview("PATCH", obj, edit);
+        t.check(
+          `${resource}: PATCH проведённого → 409 document_posted`,
+          rejected.status === 409 && rejected.body.code === "document_posted",
+          statusOf(rejected),
+        );
+        const repost = await t.preview("PATCH", obj, edit, { postedPolicy: "repost" });
+        const reposted = repost.status === 202 ? await t.confirm(String(repost.body.operationId)) : repost;
+        t.check(
+          `${resource}: ?postedPolicy=repost → три шага, снова проведён`,
+          ((repost.body.card as Json | undefined)?.steps as unknown[] | undefined)?.length === 3 &&
+            reposted.body.posted === true,
+          statusOf(reposted),
+        );
+        const unpost = await t.preview("POST", `${obj}/actions/unpost`);
+        const unposted = unpost.status === 202 ? await t.confirm(String(unpost.body.operationId)) : unpost;
+        t.check(
+          `${resource}: отменить проведение → не проведён`,
+          unposted.status === 200 && unposted.body.posted === false,
+          statusOf(unposted),
+        );
+        return id;
+      };
+
+      const comment = (what: string) => `${t.tag} PR7 ${what}`;
+
+      // ── 1. Перемещение товаров: строка — из проведённого перемещения базы (только чтение), количество 1. Склада
+      // два — проводим; один — только черновик (смена счёта на одном складе требует счетов образца).
+      if (await published("/v1/documents/goods-transfers")) {
+        const sample = await first("/v1/documents/goods-transfers", { posted: "true" });
+        const rows = sample
+          ? await t.rest("GET", `/v1/documents/goods-transfers/${String(sample.id)}/lines/Товары`, {
+              query: { limit: "1" },
+            })
+          : undefined;
+        const row = (rows?.body.data as Json[] | undefined)?.[0];
+        const header = sample
+          ? ((await t.rest("GET", `/v1/documents/goods-transfers/${String(sample.id)}`)).body.data as Json)
+          : undefined;
+        const attrs = (header?.attributes ?? {}) as Json;
+        const from = refId(attrs.СкладОтправитель_Key);
+        const to = refId(attrs.СкладПолучатель_Key);
+        if (!row || !from || !to)
+          t.check(
+            "goods-transfers: образец — проведённое перемещение со строкой",
+            false,
+            "не найден — пропущено",
+          );
+        else
+          await docFlow(
+            "goods-transfers",
+            {
+              comment: comment("перемещение"),
+              СкладОтправитель_Key: from,
+              СкладПолучатель_Key: to,
+              tables: { Товары: [{ ...rowFromTemplate(row), Количество: 1 }] },
+            },
+            { post: from !== to },
+          );
+      }
+
+      // ── 2. Инвентаризация (проводок нет): склад — первый склад базы, без строк.
+      if (await published("/v1/documents/inventory-counts")) {
+        const warehouse = await first("/v1/catalogs/warehouses");
+        if (!warehouse) t.check("inventory-counts: склад базы", false, "складов нет — пропущено");
+        else
+          await docFlow(
+            "inventory-counts",
+            { comment: comment("инвентаризация"), Склад_Key: String(warehouse.id) },
+            { post: true },
+          );
+      }
+
+      // ── 3. Установка цен: цена 1 ₸ услуги ZZ-TEST из PR 3 (цены чужой номенклатуры не трогаем).
+      if (await published("/v1/documents/price-settings")) {
+        const priceType = await first("/v1/catalogs/price-types");
+        const tenge = await first("/v1/catalogs/currencies", { code: "398" });
+        if (typeof shared.service !== "string" || !priceType || !tenge)
+          t.check(
+            "price-settings: услуга ZZ-TEST (PR 3), тип цен, тенге",
+            false,
+            `услуга ${String(shared.service ?? "нет")}, тип цен ${priceType ? "есть" : "нет"}, тенге ${tenge ? "есть" : "нет"} — пропущено`,
+          );
+        else
+          await docFlow(
+            "price-settings",
+            {
+              comment: comment("цены"),
+              ТипЦен_Key: String(priceType.id),
+              tables: {
+                Товары: [{ Номенклатура_Key: shared.service, Цена: 1, Валюта_Key: String(tenge.id) }],
+              },
+            },
+            { post: true },
+          );
+      }
+
+      // ── 4. Доп. расходы (DECISIONS2 #8а): без суммы — 422; с суммой — черновик без распределения (не проводим).
+      if (await published("/v1/documents/additional-costs")) {
+        const base = { comment: comment("доп. расходы"), counterparty };
+        const missing = await t.preview("POST", "/v1/documents/additional-costs", base);
+        t.check(
+          "additional-costs: без суммы → 422 missing_fields (сумму задаёт клиент)",
+          missing.status === 422 && missing.body.code === "missing_fields",
+          statusOf(missing),
+        );
+        const p = await t.preview("POST", "/v1/documents/additional-costs", { ...base, amount: 1 });
+        const notes = ((p.body.card as Json | undefined)?.notes as string[] | undefined) ?? [];
+        t.check(
+          "additional-costs: amount 1 → 202, заметка «без распределения»",
+          p.status === 202 &&
+            notes.some((n) => n.includes("DECISIONS2 #8а") || n.includes("не распределяет")),
+          statusOf(p),
+        );
+        if (p.status === 202) {
+          const done = await t.confirm(String(p.body.operationId));
+          if (done.status === 201) t.track(`/v1/documents/additional-costs/${String(done.body.id)}`);
+          t.check(
+            "additional-costs: confirm → 201, черновик без распределения",
+            done.status === 201,
+            statusOf(done),
+          );
+        }
+      }
+
+      // ── 5. Принятие к учёту ОС — только если на базе есть ОС «ZZ-TEST» (план PR 7, вопрос 11): черновик без
+      // проведения (проведение требует вложений на 2930 у этого ОС).
+      if (await published("/v1/documents/fixed-asset-acceptance")) {
+        const os = await first("/v1/catalogs/fixed-assets", { q: ZZ });
+        if (!os || !marked(os.name))
+          t.check("fixed-asset-acceptance: ОС ZZ-TEST на базе нет — только юнит-тесты", true);
+        else
+          await docFlow(
+            "fixed-asset-acceptance",
+            { comment: comment("принятие ОС"), tables: { ОС: [{ ОсновноеСредство_Key: String(os.id) }] } },
+            { post: false },
+          );
+      }
+
+      // ── 6. Ценная бумага ZZ-TEST: создание (write.catalog.create_security), дубль → 422, правка, пометка — уборкой.
+      if (await published("/v1/catalogs/securities")) {
+        const name = `${t.tag} PR7 ценная бумага`;
+        const p = await t.preview("POST", "/v1/catalogs/securities", { name });
+        const done = p.status === 202 ? await t.confirm(String(p.body.operationId)) : p;
+        const id = String(done.body.id ?? "");
+        if (done.status === 201) t.track(`/v1/catalogs/securities/${id}`);
+        t.check(
+          "securities: POST (ZZ-TEST) → 202 → confirm 201",
+          p.status === 202 &&
+            (p.body.equivalentTools as string[] | undefined)?.[0] === "write.catalog.create_security" &&
+            done.status === 201,
+          statusOf(done),
+        );
+        if (done.status === 201) {
+          const dup = await t.preview("POST", "/v1/catalogs/securities", { name });
+          t.check(
+            "securities: то же наименование ещё раз → 422 invalid_input (дубль не создаём)",
+            dup.status === 422 && dup.body.code === "invalid_input" && String(dup.body.detail).includes(id),
+            statusOf(dup),
+          );
+          const edit = await t.preview("PATCH", `/v1/catalogs/securities/${id}`, {
+            name: `${name} (правка)`,
+          });
+          const edited = edit.status === 202 ? await t.confirm(String(edit.body.operationId)) : edit;
+          t.check("securities: PATCH наименования → confirm 200", edited.status === 200, statusOf(edited));
+        }
+      }
+    },
+  },
 ];
 
 async function main(): Promise<number> {
@@ -1033,19 +1306,7 @@ async function main(): Promise<number> {
       ODATA_WRITE_JOURNAL_DIR: join(root, "write-journal"),
       ODATA_CACHE_DIR: join(root, "cache"),
       READ_ONLY: "false",
-      ODATA_HTTP_WRITE_TOOLS: [
-        "write.document.create_document",
-        "write.document.update_document",
-        "write.document.post_document",
-        "write.entity.mark_for_deletion",
-        "write.counterparty.create_counterparty",
-        "write.sales.quick_invoice",
-        "write.sales.quick_sale",
-        "write.counterparty.quick_reconciliation",
-        "write.purchase.create_services_receipt",
-        "write.purchase.create_import_receipt",
-        "write.catalog.copy_import_item",
-      ].join(","),
+      ODATA_HTTP_WRITE_TOOLS: STAND_WRITE_TOOLS.join(","),
     },
     port,
   );

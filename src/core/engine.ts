@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Connection } from "../context.js";
-import { ProblemError } from "../errors.js";
+import { InputError, ProblemError } from "../errors.js";
 import { DOC_FIELDS } from "../config/mapping.js";
+import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { ODataError } from "../odata/errors.js";
 import { documentAmounts } from "../odata/document-totals.js";
 import { EMPTY_GUID, guidValue, sameRef } from "../odata/guid.js";
@@ -40,6 +41,7 @@ import {
   resourcePath,
 } from "./registry/index.js";
 import type { ActionSpec, FilterSpec, Method, ResourceDef } from "./registry/types.js";
+import { additionalCostsRule, additionalCostsTouched, rowsMakeTotal } from "./write-rules.js";
 
 /**
  * Ядро REST `/v1` (план §9): list / get / create / replace / patch / markDeleted / actions поверх существующего
@@ -1386,8 +1388,17 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     }
     const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false });
     checkCalculated(t, mapped.tables);
+    const rules = additionalCostsRule({
+      r: t.r,
+      props: t.props,
+      create: true,
+      header: mapped.fields,
+      rows: (mapped.tables.Товары as Row[] | undefined) ?? [],
+    });
+    const similar = t.r.uniqueName ? await checkUniqueName(ctx, t, mapped.fields) : [];
     const lines = numberLines(mapped.tables);
     const notes = [
+      ...rules,
       ...(orgNote ? [orgNote] : []),
       ...(t.r.kind === "document"
         ? ["Документ создаётся непроведённым; проведение — отдельное действие post."]
@@ -1407,11 +1418,58 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
       steps: [{ op: "create" as const, method: "POST", path: t.path, title: `Создать: ${t.r.title}` }],
       writable: writableDb(ctx),
       ...(t.r.createPreviewOnly ? { previewOnly: true } : {}),
-      warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
+      warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines, ...similar],
       notes,
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+/**
+ * Дубль по наименованию и коду при создании (ресурс с `uniqueName`, PLAN2 PR 7) — та же проверка, что у профильного
+ * MCP-инструмента (write.catalog.create_security): найден — 422 invalid_input с Ref_Key существующего, похожие —
+ * предупреждение similar_names.
+ */
+async function checkUniqueName(ctx: CoreContext, t: Target, fields: Row): Promise<CallWarning[]> {
+  const name = typeof fields.Description === "string" ? fields.Description.trim() : "";
+  if (!name)
+    throw new ProblemError({
+      code: "missing_fields",
+      what: `${t.r.title}: нужно наименование (name) — по нему проверяется дубль.`,
+      param: "name",
+      allowedValues: ["Description"],
+      details: { missing: ["Description"] },
+      status: 422,
+    });
+  const code = typeof fields.Code === "string" && fields.Code.trim() ? fields.Code.trim() : undefined;
+  try {
+    const similar = await checkNewCatalogName(ctx.conn, t.entitySet, [name], {
+      fullName: t.props.has("НаименованиеПолное"),
+      code,
+      select: ["Code", "DeletionMark"],
+    });
+    return similar.length
+      ? [
+          {
+            code: "similar_names",
+            param: "name",
+            detail: `Похожие элементы: ${similar
+              .slice(0, 10)
+              .map((r) => String(r.Description))
+              .join(", ")} — проверьте, что нужен новый.`,
+          },
+        ]
+      : [];
+  } catch (e) {
+    if (!(e instanceof InputError)) throw e;
+    throw new ProblemError({
+      code: "invalid_input",
+      what: e.message,
+      hint: `Используйте существующий элемент (GET ${t.path}/{id}) или другое наименование.`,
+      param: "name",
+      status: 422,
+    });
+  }
 }
 
 export type PostedPolicy = "reject" | "repost";
@@ -1479,6 +1537,20 @@ export async function prepareUpdate(
         status: 422,
       });
     checkCalculated(t, mapped.tables);
+    // Доп. расходы (PLAN2 PR 7): сумма шапки и распределение строк — после правки, с текущим документом.
+    let rules: string[] = [];
+    const given = { ...mapped.fields, ...mapped.tables };
+    if (additionalCostsTouched(t.r, given)) {
+      const whole = await readEntity(ctx, t, guid);
+      const rows = mapped.tables.Товары ?? whole.Товары;
+      rules = additionalCostsRule({
+        r: t.r,
+        props: t.props,
+        create: false,
+        header: { ...whole, ...mapped.fields },
+        rows: Array.isArray(rows) ? (rows as Row[]) : undefined,
+      });
+    }
     const lines = numberLines(mapped.tables);
     const obj = objectPath(t, guid);
     const change: WriteStep = { op: "patch", method: "PATCH", path: obj, title: "Изменить поля" };
@@ -1496,7 +1568,7 @@ export async function prepareUpdate(
       posted,
       writable: writableDb(ctx),
       warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
-      notes: repost ? [REPOST_NOTE] : [],
+      notes: [...rules, ...(repost ? [REPOST_NOTE] : [])],
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
@@ -1891,9 +1963,16 @@ export async function prepareLines(
       }
     }
     const tables = { [table]: next };
+    // Доп. расходы (PLAN2 PR 7): распределение строк после правки должно сходиться с шапкой документа.
+    if (table === "Товары")
+      notes.push(
+        ...additionalCostsRule({ r: t.r, props: t.props, create: false, header: current, rows: next }),
+      );
     const renumbered = numberLines(tables);
     const payload: Row = {};
-    const total = documentTotalAfter(current, table, tables[table]!);
+    // У доп. расходов Сумма строки — база распределения (стоимость товара), а не расход: итог из строк не собирается.
+    const totals = rowsMakeTotal(t.r);
+    const total = totals ? documentTotalAfter(current, table, tables[table]!) : undefined;
     if (total !== undefined && !sameValue(current.СуммаДокумента, total)) {
       payload.СуммаДокумента = total;
       changes.push({
@@ -1906,6 +1985,7 @@ export async function prepareLines(
         `СуммаДокумента = ${total}: сумма сумм строк, присланных клиентом${current.СуммаВключаетНДС === false ? " плюс их НДС (НДС не включён в сумму)" : ""}. Ставку и НДС коннектор не считает.`,
       );
     } else if (
+      totals &&
       DETAIL_TABLES.includes(table) &&
       Object.hasOwn(current, "СуммаДокумента") &&
       total === undefined

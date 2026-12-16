@@ -8,7 +8,7 @@ import { baseStore, fake1C, id, ORG, type Row, type Store } from "./support/fake
  * Вторая волна, чтение уровня A (PLAN2 PR 6, DECISIONS2 #7): склад, ОС/НМА, возврат поставщику, доп. расходы, цены и
  * справочники к ним читаются как первая волна — 200 или 424 not_published (публикацию коннектор не делает,
  * DECISIONS2 #8б), но не 501. Фильтры по строкам табличных частей (item, fixedAsset, intangibleAsset), подресурсы,
- * подсказки проводок из KZ_FLOW в /v1/schema; запись — 405 (запись уровня A — следующий этап).
+ * подсказки проводок из KZ_FLOW в /v1/schema. Запись уровня A — PLAN2 PR 7 (test/rest-wave2-write.test.ts).
  */
 
 const LEVEL_A = {
@@ -279,21 +279,17 @@ describe("PLAN2 PR 6: уровень A второй волны — чтение"
     expect(body(os).detail).toMatch(/ОС \/ ОсновныеСредства/);
   });
 
-  it("запись — 405 (только чтение до записи уровня A); справочник читается по id", async () => {
+  it("запись уровня B — 405, только чтение (запись уровня A — PLAN2 PR 7); справочник читается по id", async () => {
     const { call, get } = setup();
+    // Уровень A пишется с PR 7 (test/rest-wave2-write.test.ts); зарплатные и налоговые второй волны — нет.
     for (const [method, path] of [
-      ["POST", "/v1/documents/goods-transfers"],
-      ["PATCH", `/v1/documents/goods-transfers/${id(601)}`],
-      ["DELETE", `/v1/documents/goods-transfers/${id(601)}`],
-      ["POST", "/v1/catalogs/securities"],
+      ["POST", "/v1/documents/nonresident-vat"],
+      ["POST", "/v1/payroll/salary-deposits"],
     ] as const) {
-      const res = await call(method, path, {}, method === "DELETE" ? undefined : { comment: "ZZ-TEST" });
+      const res = await call(method, path, {}, { comment: "ZZ-TEST" });
       expect(res.status, `${method} ${path}`).toBe(405);
-      expect(body(res).code).toBe("method_not_allowed");
+      expect(body(res)).toMatchObject({ code: "method_not_allowed", allow: ["GET"] });
     }
-    // Действий у ресурса только для чтения нет (как у первой волны) — 404 со списком (пустым).
-    const post = await call("POST", `/v1/documents/goods-transfers/${id(601)}/actions/post`);
-    expect(body(post)).toMatchObject({ status: 404, code: "action_unknown", allowedValues: [] });
     const countries = await get("/v1/catalogs/countries", { q: "РОС" });
     expect(body(countries).data).toMatchObject([{ id: id(721), name: "РОССИЯ" }]);
     expect(body(await get(`/v1/catalogs/countries/${id(720)}`)).data).toMatchObject({ code: "398" });
@@ -302,7 +298,8 @@ describe("PLAN2 PR 6: уровень A второй волны — чтение"
   it("/v1/schema: табличная часть фильтра по строкам и подсказки проводок из KZ_FLOW", async () => {
     const { get } = setup();
     const schema = body(await get("/v1/schema/goods-transfers"));
-    expect(schema).toMatchObject({ wave: 1, status: "published", methods: ["GET"], actions: [] });
+    expect(schema).toMatchObject({ wave: 1, status: "published" });
+    expect(schema.methods).toEqual(expect.arrayContaining(["GET", "POST", "PATCH", "DELETE"]));
     expect(schema.tables.map((t: any) => t.name)).toEqual(["Товары"]);
     expect(schema.filters.find((x: any) => x.name === "item")).toMatchObject({
       table: "Товары",

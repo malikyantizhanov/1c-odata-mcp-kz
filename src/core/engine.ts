@@ -42,6 +42,7 @@ import {
 } from "./registry/index.js";
 import type { ActionSpec, FilterSpec, Method, ResourceDef } from "./registry/types.js";
 import { additionalCostsRule, additionalCostsTouched, rowsMakeTotal } from "./write-rules.js";
+import type { AttachmentPlan } from "./attachments.js";
 
 /**
  * Ядро REST `/v1` (план §9): list / get / create / replace / patch / markDeleted / actions поверх существующего
@@ -1150,8 +1151,11 @@ export interface ToolCallPlan {
 }
 
 export interface WritePlan {
-  /** tool — сценарий через MCP-инструмент: исполнение и досверка — у инструмента и его журнала (src/core/workflows.ts). */
-  kind: "create" | "replace" | "patch" | "delete" | "action" | "tool";
+  /**
+   * tool — сценарий через MCP-инструмент: исполнение и досверка — у инструмента и его журнала (src/core/workflows.ts);
+   * attachment — файл к объекту (PLAN2 PR 9, src/core/attachments.ts): создание элемента справочника файлов.
+   */
+  kind: "create" | "replace" | "patch" | "delete" | "action" | "tool" | "attachment";
   resource: string;
   path: string;
   entitySet: string;
@@ -1183,6 +1187,8 @@ export interface WritePlan {
   };
   /** Вид tool: вызов MCP-инструмента при confirm. */
   tool?: ToolCallPlan;
+  /** Вид attachment: файл (без байтов — они в журнале операций отдельно), владелец — объект plan.id ресурса. */
+  attachment?: AttachmentPlan;
   warnings: CallWarning[];
   notes: string[];
 }
@@ -1196,15 +1202,22 @@ export interface WriteResult {
   steps: Array<{ op: WriteOp; status: "done" | "failed" | "skipped"; error?: string }>;
   instruction?: string;
   data?: Record<string, unknown>;
+  /** Путь результата, если это не `{ресурс}/{id}` (вложение — …/{id}/attachments/{fileId}). */
+  location?: string;
 }
 
 const writableDb = (ctx: CoreContext) => !ctx.conn.behavior.readOnly && ctx.conn.cfg.writable === true;
 const objectPath = (t: Target, id: string) => `${t.path}/${id}`;
 const tagOf = (v: string | undefined) => v?.replace(/^W\//, "").replace(/^"|"$/g, "");
 
-/** Текущее состояние объекта для проверок записи. */
-async function currentState(ctx: CoreContext, t: Target, id: string): Promise<ODataEntity> {
-  const fields = ["Ref_Key", "DataVersion", "Posted", "DeletionMark", "IsFolder"].filter(
+/** Текущее состояние объекта для проверок записи (extra — ещё реквизиты, если они есть у объекта этой базы). */
+export async function currentState(
+  ctx: CoreContext,
+  t: Target,
+  id: string,
+  extra: readonly string[] = [],
+): Promise<ODataEntity> {
+  const fields = ["Ref_Key", "DataVersion", "Posted", "DeletionMark", "IsFolder", ...extra].filter(
     (f) => !t.props.size || t.props.has(f),
   );
   return readEntity(ctx, t, id, t.props.size ? fields : undefined);

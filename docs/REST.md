@@ -10,9 +10,11 @@ REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-ш
 (`src/core/operations.ts`). Этап 5 — вне репозитория (rag-buh, контракт — раздел 7). Этап 6 — ресурсы второй волны
 были в индексе как `planned` / `published:false` (с этапа 2); с волны 2 (PR 6–8) читаются все, уровень A и пишется.
 
-**Волна 2** (план `PLAN2.md`, решения `DECISIONS2.md`; ветка `feat/rest-api-v1-wave2`): PR 1 — журнал операций REST
-на диске, якоря кодов ошибок (раздел 9), стенд живых проверок `src/scripts/live-rest.ts`, метаданные пакета →
-`malikyantizhanov/1c-odata-mcp-kz` (раздел 5, «Волна 2»). PR 10 и PR 11 плана не делаются (DECISIONS2 #12).
+**Волна 2** (план `PLAN2.md`, решения `DECISIONS2.md`; ветка `feat/rest-api-v1-wave2`) — **сделана (PR 1–9)**: журнал
+операций REST на диске, якоря кодов ошибок (раздел 9) и стенд живых проверок `src/scripts/live-rest.ts` (PR 1),
+построчная правка `/lines` (PR 2), сценарии `/v1/workflows/*` через проверенные MCP-инструменты (PR 3–5), вторая волна
+ресурсов — чтение всех 71, запись уровня A (PR 6–8), вложения `POST …/attachments` (PR 9); итог — раздел 5, «Итог
+волны 2». PR 10 и PR 11 плана не делаются (DECISIONS2 #12).
 
 ---
 
@@ -117,6 +119,7 @@ commission-sales-reports, fund-transfers) и любой неопубликова
 | `ODATA_REST_OPERATIONS_STORE` | `file` (HTTP) | В2 PR 1 | Журнал операций записи REST: `file` — на диске (переживает перезапуск), `memory` — в памяти процесса (откат). Иное значение — ошибка старта. В stdio — всегда память (confirm там невозможен) |
 | `ODATA_REST_OPERATIONS_DIR` | `<родитель ODATA_WRITE_JOURNAL_DIR>/rest-operations` (Docker: `/data/rest-operations`) | В2 PR 1 | Каталог журнала (0700, файлы 0600). Недоступен на запись: при `ODATA_REST_CONFIRM_TOKEN` или явном `file` — коннектор не стартует; иначе — предупреждение в лог и память (DECISIONS2 #9) |
 | `ODATA_REST_OPERATIONS_RETAIN_HOURS` | `168` | В2 PR 1 | Сколько хранится завершённая операция (1–8760 ч; иное — ошибка старта). Повторный confirm в этот срок отдаёт сохранённый ответ. Неопределённый исход — год, нечитаемые записи — не удаляются (DECISIONS2 #2) |
+| `ODATA_REST_MAX_UPLOAD_BYTES` | `10000000` | В2 PR 9 | Потолок файла вложения `POST …/{id}/attachments`, байт (1–10 000 000: 10 МБ — DECISIONS2 #3, можно только уменьшить; иное — ошибка старта). Тело этого маршрута — до потолка в base64 + 64 КБ, остальных — 1 МБ. Больше — `413 payload_too_large` |
 | `ODATA_HTTP_WRITE_TOOLS` | — (пусто) | (было) / 4 | Белый список пишущих MCP-инструментов командного режима; с этапа 4 действует и на REST-запись: операция разрешена, если в списке есть хоть один равнозначный ей инструмент (таблица в разделе 5, этап 4). Пусто — запись через REST невозможна (`write_not_allowed`), предпросмотр показывает причину |
 | `ODATA_MAX_RESPONSE_CHARS` | `200000` | 3 | Потолок данных одного ответа списка REST (символов JSON): страница режется по размеру, остаток — `page.nextCursor`, предупреждение `response_truncated` |
 
@@ -291,7 +294,7 @@ problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (�
 | `GET /v1/{group}/{resource}/{id}` | объект: шапка, ссылки `tableLinks`, `fields`, `expand`; `ETag: W/"DataVersion"`; план счетов — и по коду (`/accounts/1210`) |
 | `GET …/{id}/lines[/{table}]` | табличные части; строки постранично (`limit` ≤ 500, `cursor`) |
 | `GET …/{id}/entries` · `/movements` · `/history` | проводки, движения, история документа — MCP-инструменты `read.accounting.get_document_postings`, `read.document.get_document_movements`, `read.audit.get_document_history` с EntitySet ресурса |
-| `GET …/{id}/attachments[/{fileId}]` | вложения (`read.files.*`); файл — двоичный ответ |
+| `GET …/{id}/attachments[/{fileId}]` | вложения (`read.files.*`); файл — двоичный ответ (прикрепить — `POST …/attachments`, волна 2 PR 9) |
 | `GET …/{id}/print/{form}` | PDF печатной формы (`invoice`, `invoice-waybill`, `service-act`, `tax-invoice`, `reconciliation`, `power-of-attorney`) |
 | `GET /v1/catalogs/counterparties/{id}/contact-info` | контактная информация (регистр, пусто — `[]`) |
 | `GET /v1/accounting/entries?document=…` / `?account=&from=&to=` | проводки документа (вид — по GUID среди частых документов или `documentType`; `account`/`debitAccount`/`creditAccount` — отбор внутри проводок, явно в `filtered`) / карточка счёта |
@@ -444,6 +447,7 @@ confirm по подключению запроса confirm): `READ_ONLY=true` и
 | PUT / PATCH справочника | профильный `update_*` ресурса или `write.entity.update_entity` |
 | DELETE, `actions/restore` | `write.entity.mark_for_deletion` |
 | `actions/post`, `actions/unpost` | `write.document.post_document` |
+| `POST …/{id}/attachments` (волна 2, PR 9) | `write.entity.update_entity` |
 
 Операция привязана к подключению (хеш имени базы, адреса и логина; пароль в операции не хранится): из другого
 подключения она не видна (`404 operation_not_found`). Журнал: строка `rest operation` (operationId, ресурс, вид,
@@ -470,7 +474,8 @@ operation_not_found`). **С волны 2 (PR 1) — журнал на диске
 **Не выполняется через REST на этом этапе** (`501 not_implemented` с `useTool` — MCP-инструментом): сценарии
 `/v1/workflows/*`, действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`, `link-invoice`,
 `set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`), построчная правка `/lines/{table}[/{n}]`
-(сделана в волне 2, PR 2), прикрепление файлов `POST …/attachments`, запись проводок `PUT /manual-entries/{id}/entries` (раздел 8).
+(сделана в волне 2, PR 2), прикрепление файлов `POST …/attachments` (сделано в волне 2, PR 9), запись проводок `PUT
+/manual-entries/{id}/entries` (раздел 8).
 
 **HTTP** (`src/rest/http.ts`): тело читается до места в пуле подключений, до 1 МБ (`413 payload_too_large`), не JSON —
 `400`; в лог не пишутся ни тело, ни `If-Match`/`Idempotency-Key`/`X-Confirm-Token`. **Шлюз** `onec.request`:
@@ -1088,6 +1093,118 @@ lines` — `405` «Только чтение: расчёт 1С», в 1С нич�
 чтения с причиной, регистры — `list`), `core-engine`, `rest-router` (уровень B — `424`, а не `501`), `live-rest`
 (`LEVEL_B_READS` — 55, вместе с уровнем A — 71).
 
+### Волна 2, PR 9 — вложения `POST …/attachments`
+
+Вместо `501` у `POST /v1/{group}/{resource}/{id}/attachments` — предпросмотр (`202`, `operationId`) прикрепления файла
+к объекту; записывает, как всё остальное, только confirm с `X-Confirm-Token` бэкенда, через шлюз `onec.request` —
+только предпросмотр (confirm `403`). Решение владельца — DECISIONS2 #3 (в коннекторе, с предпросмотром и
+подтверждением; типы pdf, jpg, png, xls/xlsx, doc/docx, xml, zip, txt; 10 МБ). Образца `attach_files` из rag-buh нет,
+пробы на Aru из бокса нет (нет доступа к 1С) — устройство по метаданным БСП «ПрисоединенныеФайлы» и тому, что уже есть в
+репозитории (`read.files.*`, расширение `extensions/1c-print-attachments`); живую проверку делает стенд (ниже).
+
+| Запрос | Ответ |
+|---|---|
+| `POST …/{id}/attachments` с телом `{"name": "Счёт 12.pdf", "contentBase64": "…", "description": "…"}` | `202` операция вида `attachment` |
+| confirm | `201`, `Location: …/{id}/attachments/{fileId}` (`fileId` = `plannedId`), `data.attachment`, `data.contentCheck` |
+| `GET …/{id}/attachments/{fileId}` | те же байты (двоичный ответ, как раньше) |
+| `PUT`/`DELETE …/attachments/{fileId}`, `PATCH …/attachments` | `405` — удаления и замены файла через REST нет (PLAN2 §5) |
+
+**Проверки тела — до обращения к 1С** (`src/core/attachments.ts`, `parseAttachmentBody`): поля только `name`,
+`contentBase64`, `description` (иное — `422 unknown_field`); `name` — имя с расширением до 150 символов без пути и
+`\ / : * ? " < > |` (`422 invalid_value`); расширение не из списка — **`415 unsupported_media_type`** (новый код, якорь
+в разделе 9, `allowedValues` — список); **тип по сигнатуре** содержимого: `%PDF-`, PNG, JPEG (`FF D8 FF`), ZIP (`PK`) —
+zip, а xlsx/docx ещё и с частями `xl/` / `word/`, OLE (`D0 CF 11 E0…`) — xls/doc, XML — текст, начинающийся с `<`, txt
+— текст без двоичных байтов; содержимое не того типа, что в имени (PDF как `.png`, exe как `.txt`) — тоже `415`; не
+base64 или пустой файл — `422 invalid_value`, нет `contentBase64` — `422 missing_fields`; больше потолка
+(`ODATA_REST_MAX_UPLOAD_BYTES`, 10 000 000 байт) — **`413 payload_too_large`** (по длине base64, до декодирования).
+HTTP: только у этого маршрута тело до потолка в base64 + 64 КБ (`isAttachmentUpload` в `src/rest/http.ts`), у
+остальных — по-прежнему 1 МБ. Параметры запроса — `422 unknown_filter`.
+
+**Владелец и справочник файлов** (`prepareAttachment`): ресурс — с правкой (`PATCH` в реестре: документы и
+справочники первой волны и уровня A); у остальных (только чтение, корректировка долга) — `405` с причиной. Объект
+читается: нет — `404 object_not_found`, помечен на удаление — `409 deletion_marked`, проведён — можно (документ не
+меняется и не перепроводится, пометка в карточке). Справочник файлов — `Catalog_<Объект>ПрисоединенныеФайлы` (как у
+`read.files.list_attachments`): не опубликован — `424 not_published` с подсказкой «добавить в Состав OData»
+(публикацию коннектор не делает, DECISIONS2 #8б); в `$metadata` нет `ВладелецФайла_Key` или
+`ФайлХранилище_Base64Data` (содержимое хранится не в справочнике) — тоже `424`.
+
+**Элемент справочника** (реквизиты БСП; чего нет в `$metadata` этой базы — не отправляется): `Ref_Key` = `plannedId`
+(UUID v1, назначен в предпросмотре), `Description` — имя без расширения, `ВладелецФайла_Key` (и `ВладелецФайла_Type`,
+если поле составное), `Расширение`, `Размер`, `ДатаСоздания` (время Казахстана), `ДатаМодификацииУниверсальная` (UTC),
+`ТипХраненияФайла = ВИнформационнойБазе`, `Описание` — `description`; содержимое — `ФайлХранилище_Base64Data` (байты
+файла в base64, как их отдаёт `read.files.get_attachment`).
+
+**Предпросмотр:** `card.title` («Реализация товаров и услуг: прикрепить файл «Счёт 12.pdf»»), `card.attachment` —
+`name`, `size`, `sha256`, `contentType`, `extension`, `owner {id, path, resource}`, `filesCatalog`; `plannedId`,
+`location` будущего файла; `changes` — «Новый файл … (N байт)»; `payload` — реквизиты элемента **без содержимого**;
+`card.notes` — тип проверен по содержимому, размер и sha256, документ не меняется, удаления через REST нет. Права — как
+у справочника без своего инструмента создания: `equivalentTools: ["write.entity.update_entity"]` (белый список
+`ODATA_HTTP_WRITE_TOOLS`, `READ_ONLY`, `writable` — `writeBlocked` в предпросмотре и `403` на confirm). Тот же файл
+(имя, sha256, описание, объект) в течение 10 минут — прежняя операция; `Idempotency-Key` с другим файлом — `422`.
+
+**Байты в журнале операций** (PR 1): в операции и её файле — только sha256; содержимое — отдельным файлом
+`op_<id>.blob` рядом с `op_<id>.json` (0600, AES-256-GCM тем же ключом `.snapshot-key`, метка — id операции; в памяти —
+своя карта у `MemoryOperationStore`). Живёт, пока операцию можно выполнить (`preview`, `executing`, `outcome_unknown`):
+после результата (`applied`, `failed`) и отмены удаляется сразу, истёкший предпросмотр и осиротевший файл — уборкой
+(при старте и раз в час); файл операции другого процесса на том же томе не трогается. Поэтому предпросмотр переживает
+перезапуск (confirm после перезапуска пишет тот же файл).
+
+**Confirm** (`executeAttachment` в `operations.ts`): байты из журнала сверяются с sha256 предпросмотра (нет или не те —
+`409 operation_conflict`, операция `failed`, в 1С ничего, нужен новый предпросмотр) → POST элемента с назначенным
+Ref_Key (сверка клиента OData после потерянного ответа — по нему же, без сравнения содержимого) → **перечитывание**
+`ФайлХранилище_Base64Data` из 1С и сравнение sha256 (`attachmentBytes`: сырые байты или упакованные deflate):
+`data.contentCheck = {verified, sha256Match, size, decoded?}`; не совпало или не читается — всё равно `201` (файл
+записан), но с `instruction` «откройте файл в 1С; повторно не отправляем». Потерянный ответ — `outcome_unknown`
+(байты сохраняются); повтор confirm сначала читает файл по `plannedId`: есть — `201` (`reconciled`) без второго POST,
+нет — отправка с той же ссылкой. Повтор завершённой — `replayed: true`.
+
+**Описание:** `GET /v1/schema/{ресурс}` с правкой — `attachments: {list, upload: {method, path, body, types, maxBytes,
+note}}`; OpenAPI — `POST /v1/{group}/{resource}/{id}/attachments` на группу (перечень ресурсов с правкой), тело
+`AttachmentBody`, ответы `202`, `413` (`PayloadTooLarge`), `415` (`UnsupportedMediaType`) и ошибки записи; у
+`Operation.kind` — `attachment` (`docs/openapi.json`, путей по-прежнему 380 — метод добавлен к пути списка вложений).
+Описание `onec.request` упоминает вложения.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 9»): реализация ZZ-TEST (черновик) → файл `.exe` — `415`, PDF под
+именем `.png` — `415`, файл 10 000 001 байт — `413` (в 1С ничего) → PDF `ZZ-TEST PR9.pdf` (маленький настоящий PDF с
+меткой стенда в тексте) — `202` (вид, имя, размер, sha256, `plannedId`); справочник файлов реализаций не опубликован
+(`424`) — отметка «только юнит-тесты» → **перезапуск** → confirm `201`, `Location` файла, `contentCheck.verified` →
+`GET` файла — те же байты (sha256) → повтор confirm — `replayed`, файл один. Уборка: файл помечается на удаление
+**MCP-инструментом** `write.entity.mark_for_deletion` того же процесса (`/mcp`, предпросмотр → confirm с `operationId`),
+перед пометкой — владелец ZZ-TEST (перечитывается, не № 16) и «ZZ-TEST» в имени файла; документ — как всё созданное
+(непроведён, пометка). Защиты: прикрепляет только файл с «ZZ-TEST» в имени к объекту ZZ-TEST (`guardAttachmentBody`,
+`guardedObjectPath` — владелец и для `…/attachments`). Именно стенд — проба формата хранилища 1С (план, шаг 0): байты,
+отданные `GET` после записи, должны совпасть.
+
+**Тесты** (подставная 1С): `rest-attachments.test.ts` — разрешённые типы, сигнатуры (pdf, png, jpg, zip/xlsx/docx,
+xls/doc, xml с BOM, текст, exe), `415` (расширение, без расширения, PDF как `.png`, docx без `word/`, exe как `.txt`),
+`413` до декодирования, `422` (не base64, пустой, путь в имени, лишнее поле, нет содержимого), base64 с переносами,
+`ODATA_REST_MAX_UPLOAD_BYTES`; на обеих реализациях хранилища: предпросмотр (карточка, payload без содержимого, в 1С
+ничего, байты в журнале) → confirm `201` (POST с назначенным Ref_Key и содержимым, документ не менялся, байты удалены) →
+`GET` файла — те же байты, список вложений → повтор `replayed` без второго POST; дедупликация и `Idempotency-Key`;
+отмена удаляет байты; потерянный ответ (не записан — повтор пишет один раз; записан — досверка без POST); 1С хранит
+упакованно — `verified` с `decoded: inflated`, пустое содержимое — `201` с инструкцией; байты пропали — `409`, в 1С
+ничего; проведённый владелец — можно, помеченный — `409`, нет — `404`, не GUID — `422`; справочник не опубликован / без
+`ФайлХранилище` — `424`; реквизиты по `$metadata`; ошибки тела до 1С (ни одного GET); `405` (корректировка долга, PUT /
+DELETE файла, PATCH списка); шлюз — confirm `403`; белый список и read-only база; схема и OpenAPI; журнал на диске —
+перезапуск между предпросмотром и confirm, нет открытых байтов и описания в файлах, `.blob` удалён после результата и
+уборкой после истечения, чужой ключ не расшифровывает. `rest-http.test.ts` — тело вложения больше 1 МБ принимается,
+сверх потолка — `413`, байты не в логе, `ODATA_REST_MAX_UPLOAD_BYTES` в `restOptionsFrom`. `live-rest.test.ts` —
+защиты PR 9, PDF стенда.
+
+### Итог волны 2 (PLAN2 PR 1–9)
+
+| PR | Что сделано | Где |
+|---|---|---|
+| 1 | Журнал операций REST на диске (`/data/rest-operations`, шифрование, замки, сроки 7 дней / год), якоря кодов ошибок, стенд `npm run test:live:rest` | `operation-store.ts`, раздел 9, `live-rest.ts` |
+| 2 | Построчная правка `POST`/`PATCH`/`DELETE`/`PUT …/lines/{table}[/{n}]`; суммы строки присылает клиент (DECISIONS2 #4) | `prepareLines` |
+| 3–5 | Сценарии `quick-invoice`, `quick-sale`, `reconciliation`, `services-receipt`, `import-receipt` (+ `copy-import-item`), `kitting-edvs` — вызов проверенных MCP-инструментов; `needs_input` без операции (#5), `batchKey` — `422` (#6) | `workflows.ts`, `tool-caller.ts` |
+| 6–8 | Все 71 ресурс второй волны читаются (`200`/`424`, `planned` нет); уровень A пишется (черновик → провести, доп. расходы без распределения — #7, #8а); уровень B, налоговые и зарплатные — только чтение (#7, #13) | `resources.ts`, `write-rules.ts` |
+| 9 | Вложения `POST …/attachments`: тип по сигнатуре, 10 МБ, предпросмотр → confirm (#3) | `attachments.ts` |
+
+Не делались по решению владельца: PR 10–11 (действия-инструменты `copy`/`create-based-on`/…, проводки ручной операции
+— DECISIONS2 #12), публикация объектов в OData (#8б — неопубликованное покрыто юнит-тестами), доработка rag-buh. Живой
+прогон всех сценариев стенда на Aru Market — оркестратор после этапов (из бокса доступа к 1С нет).
+
 ## 6. Отклонения от плана
 
 1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
@@ -1404,6 +1521,31 @@ lines` — `405` «Только чтение: расчёт 1С», в 1С нич�
 103. **Сортировка записей регистра — по `Period`**, как у регистров первой волны: ключа записи (`Recorder` +
     `LineNumber`) в `$orderby` нет (составное поле `Recorder` в сортировке 1С ненадёжно), продолжение — по `$skip` в том
     же порядке.
+104. **Шаг 0 плана PR 9 (проба на Aru и образец `attach_files`) не выполнен** — образца нет (DECISIONS2 #3), доступа к
+    1С из бокса нет. Формат принят такой, какой читает `read.files.get_attachment`: в `ФайлХранилище_Base64Data` —
+    байты файла в base64. Если 1С хранит иначе (сериализованное `ХранилищеЗначения`), запись пройдёт, но confirm
+    покажет `contentCheck.verified: false` и инструкцию (тихой порчи нет), а стенд PR 9 провалит проверку «те же байты»
+    — тогда формат дорабатывается по факту прогона (риск плана «оценка растёт до L»).
+105. **Новый код `415 unsupported_media_type`** (плана «415 (тип не разрешён)» — без кода): тип не из списка и
+    содержимое не того типа, что в имени. Якорь — в разделе 9. `413` — существующий `payload_too_large` (у файла — с
+    `maxBytes`).
+106. **Тома на диске — без `424` при записи** (план: «такая база получит `424`»): через OData файл всегда пишется в
+    информационную базу (`ТипХраненияФайла = ВИнформационнойБазе`, так БСП допускает смешанное хранение), настройку
+    тома (константы базы) коннектор не читает. `424` — только если справочник файлов не опубликован или в нём нет
+    `ФайлХранилище_Base64Data`. Чтение файла из тома — как раньше: ошибка `read.files.get_attachment` с причиной.
+107. **Право на вложение — `write.entity.update_entity`**: своего MCP-инструмента записи файлов в репозитории нет
+    (`attach_files` — в rag-buh), файл — элемент справочника без профильного инструмента создания (правило этапа 4,
+    отклонение 31). Ресурсы — только с правкой (`PATCH`), как у построчной правки (PR 2): у только-чтения и
+    корректировки долга — `405`.
+108. **Реквизиты элемента — по БСП, без `$metadata` Aru**: `Автор`, `ИндексКартинки`, `СтатусИзвлеченияТекста`,
+    `ТекстХранилище` не заполняются (автор — пользователь OData неизвестен; пиктограмму и текст для поиска 1С строит
+    сама при открытии/индексации). Чего нет в `$metadata` справочника этой базы — не отправляется; без
+    `ВладелецФайла_Key` / `ФайлХранилище_Base64Data` — `424`.
+109. **Пометка файла стендом — MCP-инструментом** `write.entity.mark_for_deletion`, а не REST: удаление вложений через
+    REST план не делает (§5), `DELETE …/attachments/{fileId}` — `405`. Через REST файл только создаётся и читается.
+110. **Предпросмотр вложения через шлюз `onec.request`** принимает тот же файл (тело MCP-сообщения — JSON с base64; в
+    HTTP-режиме `/mcp` своего лимита тела нет, в stdio — тоже); потолок — тот же `ODATA_REST_MAX_UPLOAD_BYTES` (неверное
+    значение в stdio — 10 МБ без ошибки). Confirm через шлюз — `403`, как у всех операций.
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
@@ -1511,6 +1653,12 @@ lines` — `405` «Только чтение: расчёт 1С», в 1С нич�
    и 17 регистров (записи; остатки и обороты не считаются — для остатков отчёты `/v1/reports/*`). Запись — `405
    method_not_allowed`, причина — в `detail` (и `readOnlyNote` схемы): показать пользователю, не повторять; ЭДВС
    комплектации — `useEndpoint` `/v1/workflows/kitting-edvs`.
+   *Вложения (PR 9):* `POST /v1/{group}/{resource}/{id}/attachments` с телом `{"name": "Счёт 12.pdf",
+   "contentBase64": "<base64>", "description": "…"}` (pdf, jpg, png, xls/xlsx, doc/docx, xml, zip, txt; до 10 МБ;
+   `Content-Type: application/json`). Карточка — `card.attachment` (имя, размер, sha256, тип, владелец); confirm — `201`,
+   `Location` файла, `data.contentCheck.verified` (false — показать `instruction`, проверить файл в 1С, не повторять).
+   `415` — другой тип файла (или расширение не совпадает с содержимым), `413` — файл больше потолка, `424` — справочник
+   файлов объекта не опубликован. Удалить файл через REST нельзя. В `ODATA_HTTP_WRITE_TOOLS` — `write.entity.update_entity`.
 7. *Отмена:* `POST /v1/operations/{id}/cancel` (пользователь отказался) — операция `cancelled`, confirm по ней — `409`.
 8. *Хранение (волна 2, PR 1):* операции — в журнале на томе коннектора (`/data/rest-operations`): предпросмотр 30 мин,
    результат 7 дней, неопределённый исход — год; перезапуск коннектора их не стирает (confirm прежнего предпросмотра
@@ -1522,8 +1670,8 @@ lines` — `405` «Только чтение: расчёт 1С», в 1С нич�
    `unknown_field`, `read_only_field`, `calculated_by_1c`, `offset_requires_consent`, `organization_required`,
    `ambiguous_reference`, `ref_not_found`, `write_disabled`, `write_not_allowed`, `database_read_only`,
    `unsupported_profile`, `idempotency_key_reused`, `operation_not_found`, `operation_conflict`, `operation_expired`,
-   `post_not_applied`, `confirm_disabled`, `forbidden_scope`, `payload_too_large`, `external_action` (calculate —
-   onec-calc), `not_implemented` (с `useTool` — чем это сделать сейчас).
+   `post_not_applied`, `confirm_disabled`, `forbidden_scope`, `payload_too_large`, `unsupported_media_type` (вложение),
+   `external_action` (calculate — onec-calc), `not_implemented` (с `useTool` — чем это сделать сейчас).
 
 ## 8. Что осталось
 
@@ -1541,28 +1689,33 @@ lines` — `405` «Только чтение: расчёт 1С», в 1С нич�
 - Этап 4 (хвост): все сценарии `/v1/workflows/*` подключены (волна 2, PR 3–5) и действие `copy-import-item` (PR 5);
   остальные действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`, `link-invoice`, `set-basis`,
   `create-import`, `link-import-receipt`) — `501` с `useTool` (PR 10 не делается, DECISIONS2 #12); прикрепление файлов
-  `POST …/attachments`; запись проводок `PUT
-  /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам). Не делаются:
+  `POST …/attachments` — сделано (волна 2, PR 9; удаления и замены файла через REST нет — PLAN2 §5); запись проводок
+  `PUT /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам) — PR 11 не делается
+  (DECISIONS2 #12), проводки — MCP `write.accounting.set_operation_entries`. Не делаются:
   `X-Batch-Key`/`batchKey` (DECISIONS2 #6 — в REST `422`), `409 preview_stale` (смена данных сценария —
   `412 version_mismatch`); общий журнал операций для нескольких
   экземпляров коннектора за пределами одного тома (Redis/БД — вне объёма: в проде один контейнер; на одном томе —
   файловые замки, волна 2 PR 1); таблица токенов со scope / `X-Consent-Token` (план §8, риск R5).
-- Волна 2 (PLAN2, DECISIONS2): PR 1 (журнал на диске), PR 2 (построчная правка `/lines`), PR 3 (операция через
-  MCP-инструмент, сценарий `quick-invoice`), PR 4 (`quick-sale`, `reconciliation`, `services-receipt`) и PR 5
-  (`import-receipt` + `copy-import-item`, `kitting-edvs`) и PR 6 (чтение уровня A: 10 документов и 6 справочников,
-  фильтры по строкам частей, `postingHints`) и PR 7 (запись уровня A: 10 документов — черновик → провести, 6
-  справочников; доп. расходы без распределения) и PR 8 (уровень B только для чтения: 55 ресурсов — справочники,
-  документы, ЭДВС, 17 регистров, зарплатные; `planned` в индексе нет) сделаны; осталось PR 9 — вложения `POST
-  …/attachments`. Опубликованность второй волны на Aru — таблицы из последних строк стенда PR 6 и PR 8 (прогон —
-  оркестратор); записи регистров через `_RecordType` на Aru не проверены (отклонение 98). PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
-  `npm run test:live:rest` на Aru Market после всех этапов — оркестратор (нужен доступ к 1С); неопубликованные на Aru
-  объекты не публикуются самостоятельно (DECISIONS2 #8б) — только юнит-тесты.
+- Волна 2 (PLAN2, DECISIONS2): **все PR 1–9 сделаны** (итог — раздел 5, «Итог волны 2»); PR 10–11 не делаются
+  (DECISIONS2 #12). Что осталось по волне 2 — только проверки на живой базе, их делает оркестратор (`npm run
+  test:live:rest -- --db <Aru> --yes`, нужен доступ к 1С и локальная правка safe-fetch сборки стенда — PLAN2 §2):
+  - сценарии стенда PR 1–9 зелёные, всё ZZ-TEST непроведено и помечено (в т.ч. файл PR 9), № 16 не тронут;
+  - вложения (PR 9): формат `ФайлХранилище` на Aru — проверка «те же байты» и `contentCheck.verified` (отклонение 104;
+    не совпадёт — доработка формата); опубликован ли справочник файлов реализаций;
+  - опубликованность второй волны на Aru — таблицы из последних строк стенда PR 6 и PR 8; записи регистров через
+    `_RecordType` (отклонение 98), имена реквизитов и частей уровня A (отклонение 87);
+  - неопубликованные на Aru объекты не публикуются самостоятельно (DECISIONS2 #8б) — они проверены только юнит-тестами;
+    публикация — по отдельной команде владельца.
+  После прогона — merge PR волны 2 в main только после «да» владельца (DECISIONS §общие правила).
 - Этап 5 (вне репозитория): rag-buh — карточка согласования по операции REST и confirm своим токеном (раздел 7),
   A/B REST ↔ MCP.
 - Этап 6: вторая волна читается вся (уровень A — PR 6, уровень B — PR 8), уровень A и пишется (PR 7); запись уровня B
   не делается (DECISIONS2 #7, #13; расчёты 1С — DECISIONS #1). Режимы регистров `balance`/`turnover` — по запросу.
   Живая запись уровня A на Aru — стенд «PR 7» (оркестратор); неопубликованные на Aru ресурсы второй волны проверены
   только юнит-тестами.
+- По запросу (вне волны 2): действия-инструменты PR 10 и проводки PR 11 (DECISIONS2 #12), `DELETE`/замена вложений,
+  `move`/`create-folder`, режимы регистров, MIME-типы xls/doc/zip при чтении вложения (сейчас
+  `application/octet-stream`, как у `read.files.get_attachment`).
 
 ## 9. Коды ошибок
 
@@ -1622,7 +1775,8 @@ lines` — `405` «Только чтение: расчёт 1С», в 1С нич�
 | <a id="write_not_allowed"></a>`write_not_allowed` | 403 | Нет равнозначного инструмента в `ODATA_HTTP_WRITE_TOOLS` | Включает администратор коннектора |
 | <a id="unsupported_profile"></a>`unsupported_profile` | 422 | Конфигурация не подтверждена как «Бухгалтерия для Казахстана» — запись не выполняется | `GET /v1/system/capabilities` |
 | <a id="offset_requires_consent"></a>`offset_requires_consent` | 422 | Тело похоже на зачёт аванса 3510/1210 без `offsetAdvance: true` | Явное решение бухгалтера; автозачёта нет |
-| <a id="payload_too_large"></a>`payload_too_large` | 413 | Тело больше 1 МБ | Разбить запись |
+| <a id="payload_too_large"></a>`payload_too_large` | 413 | Тело больше 1 МБ; у вложения (`POST …/attachments`) — файл больше потолка (10 МБ, `ODATA_REST_MAX_UPLOAD_BYTES`) | Разбить запись; файл — уменьшить |
+| <a id="unsupported_media_type"></a>`unsupported_media_type` | 415 | Вложение: расширение не из разрешённых (pdf, jpg, png, xls/xlsx, doc/docx, xml, zip, txt) или содержимое (сигнатура) не того типа, что в имени | Прислать файл разрешённого типа с верным расширением |
 | <a id="outcome_unknown"></a>`outcome_unknown` | 200 / ошибка MCP | Исход записи неизвестен (1С не ответила) | Не создавать заново: повторить confirm (досверка без дубля), список — `GET /v1/operations?status=outcome_unknown` |
 | <a id="post_not_applied"></a>`post_not_applied` | 409 | 1С приняла проведение (отмену), но `Posted` не изменился | Исправить документ в 1С, новый предпросмотр действия |
 | <a id="document_not_supported"></a>`document_not_supported` | 422 | MCP: вид документа не поддерживается профилем Казахстана | `read.system.capabilities` — доступные документы |

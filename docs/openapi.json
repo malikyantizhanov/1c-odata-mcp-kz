@@ -810,6 +810,124 @@
             "$ref": "#/components/responses/Timeout"
           }
         }
+      },
+      "post": {
+        "operationId": "attach_catalogs_resource",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Прикрепить файл (предпросмотр)",
+        "description": "Файл — новый элемент справочника «<Объект>ПрисоединенныеФайлы» (владелец — этот объект), содержимое — в информационной базе. Типы — pdf, jpg, jpeg, png, xls, xlsx, doc, docx, xml, zip, txt: проверяются по расширению и по сигнатуре содержимого (иначе 415 unsupported_media_type); не больше 10000000 байт (ODATA_REST_MAX_UPLOAD_BYTES; больше — 413). Ответ — операция вида attachment: имя, размер, sha256, тип, владелец, plannedId файла; записывает POST /v1/operations/{operationId}/confirm с токеном бэкенда — 201, Location …/attachments/{fileId}, data.contentCheck (содержимое перечитано из 1С). Справочник файлов не опубликован — 424. Удаления и замены файла через REST нет.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "counterparties",
+                "contracts",
+                "bank-accounts",
+                "contact-persons",
+                "items",
+                "item-groups",
+                "warehouses",
+                "cash-desks",
+                "cost-items",
+                "income-items",
+                "cash-flow-items",
+                "deferred-expenses",
+                "fixed-assets",
+                "departments",
+                "price-types",
+                "individuals",
+                "securities",
+                "countries",
+                "customs-numbers",
+                "packages",
+                "item-gsvs",
+                "intangible-assets"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
       }
     },
     "/v1/catalogs/{resource}/{id}/attachments/{fileId}": {
@@ -14801,6 +14919,138 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "post": {
+        "operationId": "attach_documents_resource",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Прикрепить файл (предпросмотр)",
+        "description": "Файл — новый элемент справочника «<Объект>ПрисоединенныеФайлы» (владелец — этот объект), содержимое — в информационной базе. Типы — pdf, jpg, jpeg, png, xls, xlsx, doc, docx, xml, zip, txt: проверяются по расширению и по сигнатуре содержимого (иначе 415 unsupported_media_type); не больше 10000000 байт (ODATA_REST_MAX_UPLOAD_BYTES; больше — 413). Ответ — операция вида attachment: имя, размер, sha256, тип, владелец, plannedId файла; записывает POST /v1/operations/{operationId}/confirm с токеном бэкенда — 201, Location …/attachments/{fileId}, data.contentCheck (содержимое перечитано из 1С). Справочник файлов не опубликован — 424. Удаления и замены файла через REST нет.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sales",
+                "purchases",
+                "customer-invoices",
+                "supplier-invoices",
+                "customer-returns",
+                "payment-orders-outgoing",
+                "payment-orders-incoming",
+                "bank-receipts",
+                "bank-payments",
+                "cash-receipts",
+                "cash-payments",
+                "manual-entries",
+                "month-closing",
+                "reconciliation-acts",
+                "expense-reports",
+                "powers-of-attorney",
+                "write-offs",
+                "kitting",
+                "production-service-acts",
+                "import-declarations",
+                "customs-declarations",
+                "asset-receipt-tax-calculations",
+                "other-taxable-income",
+                "other-vat-purchase-operations",
+                "vat-invoices-received",
+                "vat-invoices-issued",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -37438,6 +37688,103 @@
             "$ref": "#/components/responses/Timeout"
           }
         }
+      },
+      "post": {
+        "operationId": "attach_e_docs_resource",
+        "tags": [
+          "e-docs"
+        ],
+        "summary": "Прикрепить файл (предпросмотр)",
+        "description": "Файл — новый элемент справочника «<Объект>ПрисоединенныеФайлы» (владелец — этот объект), содержимое — в информационной базе. Типы — pdf, jpg, jpeg, png, xls, xlsx, doc, docx, xml, zip, txt: проверяются по расширению и по сигнатуре содержимого (иначе 415 unsupported_media_type); не больше 10000000 байт (ODATA_REST_MAX_UPLOAD_BYTES; больше — 413). Ответ — операция вида attachment: имя, размер, sha256, тип, владелец, plannedId файла; записывает POST /v1/operations/{operationId}/confirm с токеном бэкенда — 201, Location …/attachments/{fileId}, data.contentCheck (содержимое перечитано из 1С). Справочник файлов не опубликован — 424. Удаления и замены файла через REST нет.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "e-invoices"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
       }
     },
     "/v1/e-docs/{resource}/{id}/attachments/{fileId}": {
@@ -40515,6 +40862,113 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "post": {
+        "operationId": "attach_payroll_resource",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Прикрепить файл (предпросмотр)",
+        "description": "Файл — новый элемент справочника «<Объект>ПрисоединенныеФайлы» (владелец — этот объект), содержимое — в информационной базе. Типы — pdf, jpg, jpeg, png, xls, xlsx, doc, docx, xml, zip, txt: проверяются по расширению и по сигнатуре содержимого (иначе 415 unsupported_media_type); не больше 10000000 байт (ODATA_REST_MAX_UPLOAD_BYTES; больше — 413). Ответ — операция вида attachment: имя, размер, sha256, тип, владелец, plannedId файла; записывает POST /v1/operations/{operationId}/confirm с токеном бэкенда — 201, Location …/attachments/{fileId}, data.contentCheck (содержимое перечитано из 1С). Справочник файлов не опубликован — 424. Удаления и замены файла через REST нет.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "transfers",
+                "dismissals",
+                "business-trips",
+                "accruals",
+                "deductions",
+                "social-tax-calculations",
+                "payroll-postings",
+                "payout-statements",
+                "pension-transfers",
+                "social-transfers",
+                "single-payment-transfers"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -58782,6 +59236,26 @@
           }
         }
       },
+      "PayloadTooLarge": {
+        "description": "Тело или файл больше потолка (payload_too_large)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "Тип файла не из разрешённых или содержимое не того типа, что в имени (unsupported_media_type)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "BadGateway": {
         "description": "1С вернула ошибку или мусор (onec_error, onec_bad_response)",
         "content": {
@@ -59300,6 +59774,32 @@
         "description": "Строка табличной части: колонки 1С (Номенклатура_Key, Количество, Цена, Сумма, СуммаНДС…) или английские синонимы (nomenclature, quantity, price, amount, vat…). Номер строки задаёт путь (LineNumber в теле — только совпадающий). Неизвестная колонка — 422 unknown_field.",
         "additionalProperties": true
       },
+      "AttachmentBody": {
+        "type": "object",
+        "required": [
+          "name",
+          "contentBase64"
+        ],
+        "additionalProperties": false,
+        "description": "Файл вложения. Лишнее поле — 422 unknown_field; имя, base64, пустой файл — 422 invalid_value; больше потолка — 413; тип не разрешён — 415.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 150,
+            "description": "Имя файла с расширением (без пути): «Счёт 12.pdf» — Description = «Счёт 12», Расширение = pdf"
+          },
+          "contentBase64": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "description": "Содержимое файла в base64"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Описание файла (реквизит «Описание»)"
+          }
+        }
+      },
       "Operation": {
         "type": "object",
         "required": [
@@ -59344,9 +59844,10 @@
               "patch",
               "delete",
               "action",
-              "tool"
+              "tool",
+              "attachment"
             ],
-            "description": "tool — сценарий через MCP-инструмент (/v1/workflows/*)"
+            "description": "tool — сценарий через MCP-инструмент (/v1/workflows/*); attachment — файл к объекту (…/{id}/attachments)"
           },
           "id": {
             "type": "string"

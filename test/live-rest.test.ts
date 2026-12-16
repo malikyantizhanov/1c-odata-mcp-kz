@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { getResource, resourcePath } from "../src/core/registry/index.js";
 import {
   ARU_PATH,
+  attachmentOf,
+  guardAttachmentBody,
+  isAttachmentPath,
+  zzTestPdf,
   guardBase,
   guardCreateBody,
   guardedObjectPath,
@@ -63,6 +67,27 @@ describe("стенд live-rest: защиты", () => {
     expect(guardedObjectPath(`${doc}/lines/Услуги`)).toBe(doc);
     expect(guardedObjectPath(`${doc}/actions/post`)).toBe(doc);
     expect(guardedObjectPath(doc)).toBe(doc);
+    expect(guardedObjectPath(`${doc}/attachments`)).toBe(doc);
+  });
+
+  it("PR 9: вложение — файл «ZZ-TEST» к объекту ZZ-TEST; пометка файла — по пути …/attachments/{fileId}", () => {
+    const doc = "/v1/documents/sales/00000000-0000-4000-8000-000000000701";
+    const fileId = "11111111-2222-1333-8444-555555555555";
+    expect(isAttachmentPath("POST", `${doc}/attachments`)).toBe(true);
+    expect(isAttachmentPath("GET", `${doc}/attachments`)).toBe(false);
+    expect(isCreatePath("POST", `${doc}/attachments`)).toBe(false);
+    expect(guardAttachmentBody({ name: "ZZ-TEST PR9.pdf" })).toBeUndefined();
+    expect(guardAttachmentBody({ name: "Счёт клиента.pdf" })).toMatch(/ZZ-TEST/);
+    expect(attachmentOf(`${doc}/attachments/${fileId}`)).toEqual({ owner: doc, fileId });
+    expect(attachmentOf(doc)).toBeUndefined();
+    const pdf = zzTestPdf("ZZ-TEST live-rest 2026-12-16T10:00 (удалить)");
+    expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+    expect(pdf.toString("latin1")).toContain("ZZ-TEST live-rest");
+    expect(pdf.toString("latin1").trimEnd().endsWith("%%EOF")).toBe(true);
+    expect(SCENARIOS.map((s) => s.pr)).toContain("PR 9");
+    expect(STAND_WRITE_TOOLS).toEqual(
+      expect.arrayContaining(["write.entity.update_entity", "write.entity.mark_for_deletion"]),
+    );
   });
 
   it("PR 2: образец реализации (только чтение) → тело создания без номера, даты, проведения и ссылки документа", () => {

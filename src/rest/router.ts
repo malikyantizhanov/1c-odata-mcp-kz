@@ -22,6 +22,7 @@ import {
   defaultOperationStore,
   getOperation,
   listOperations,
+  previewAttachment,
   previewTool,
   previewWrite,
   type OperationsContext,
@@ -52,10 +53,10 @@ import { buildOpenApi } from "./openapi.js";
  * GET: индекс, группы, схема, resolve, OpenAPI, списки и объекты ресурсов первой волны, подресурсы, отчёты, система,
  * операции. Запись (этап 4): POST коллекции, PUT/PATCH/DELETE объекта, строки …/lines/{table}[/{n}] (волна 2, PR 2)
  * и actions post/unpost/restore, сценарии /v1/workflows/* и действие items/actions/copy-import-item через
- * MCP-инструмент (волна 2, PR 3–5) — только предпросмотр (202, operationId, src/core/operations.ts); записывает
- * POST /v1/operations/{id}/confirm — только с токеном бэкенда (DECISIONS #3), через шлюз — никогда. Ресурсы «только
- * чтение» — 405 с Allow и подсказкой; записи, которые REST пока не выполняет (вложения, прочие действия-инструменты:
- * copy, move, create-folder…), — 501 с useTool.
+ * MCP-инструмент (волна 2, PR 3–5), вложения POST …/{id}/attachments (волна 2, PR 9) — только предпросмотр (202,
+ * operationId, src/core/operations.ts); записывает POST /v1/operations/{id}/confirm — только с токеном бэкенда
+ * (DECISIONS #3), через шлюз — никогда. Ресурсы «только чтение» — 405 с Allow и подсказкой; записи, которые REST пока
+ * не выполняет (прочие действия-инструменты: copy, move, create-folder…), — 501 с useTool.
  */
 
 export interface RestContext {
@@ -78,6 +79,8 @@ export interface RestContext {
   writeTools?: ReadonlySet<string> | undefined;
   /** Хранилище операций (по умолчанию — общее для процесса). */
   operations?: OperationStore | undefined;
+  /** Потолок файла вложения (ODATA_REST_MAX_UPLOAD_BYTES; по умолчанию 10 МБ). */
+  maxUploadBytes?: number | undefined;
   traceId?: string | undefined;
 }
 
@@ -176,6 +179,7 @@ const opsCtx = (ctx: RestContext): OperationsContext => ({
   writeTools: ctx.writeTools,
   store: ctx.operations,
   callWriteTool: ctx.callWriteTool,
+  maxUploadBytes: ctx.maxUploadBytes,
   traceId: ctx.traceId,
 });
 
@@ -561,9 +565,7 @@ async function entityRoute(
     });
   if (!isGet) {
     if (kind === "lines") return linesWrite(ctx, req, method, r, id, more, warnings);
-    // Прикрепление файлов через REST — в списке «осталось» (docs/REST.md).
-    if (kind === "attachments")
-      throw writeLater(r, method, "прикрепление файлов через REST пока не выполняется");
+    if (kind === "attachments") return attachmentWrite(ctx, req, method, r, id, more, warnings);
     throw notAllowed(["GET"], `${resourcePath(r)}/{id}/${kind} — только чтение.`);
   }
   return subresource(ctx, req, r, id, kind!, more, warnings);
@@ -611,6 +613,50 @@ function linesWrite(
   // Строки — правка объекта: у ресурса без PATCH (корректировка долга, DECISIONS #11; только чтение) — 405.
   if (!r.methods.includes("patch")) throw methodNotAllowed(r, "patch");
   return writePreview(ctx, req, r, { kind: "patch", id, lines: { table, op, lineNumber } }, warnings);
+}
+
+/**
+ * Вложение (PLAN2 PR 9, DECISIONS2 #3): POST …/{id}/attachments с телом {name, contentBase64, description?} —
+ * предпросмотр создания файла (202, operationId); записывает только confirm токеном бэкенда. Ресурсы — те, у кого
+ * есть правка (PATCH), как у построчной правки; у остальных (только чтение, корректировка долга) — 405. Удаления и
+ * замены файла через REST нет (PLAN2 §5): файл — только GET, пометка на удаление — в 1С.
+ */
+async function attachmentWrite(
+  ctx: RestContext,
+  req: RestRequest,
+  method: string,
+  r: ResourceDef,
+  id: string,
+  more: string[],
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  if (more.length || method !== "POST")
+    throw notAllowed(
+      more.length ? ["GET"] : ["GET", "POST"],
+      more.length
+        ? `${method} …/attachments/${more.join("/")}: файл только читается (GET); удаление и замена вложений через REST не делаются — пометка на удаление в 1С.`
+        : `${method} …/attachments: прикрепить файл — POST; список — GET.`,
+    );
+  if (!r.methods.includes("patch"))
+    throw new ProblemError({
+      code: "method_not_allowed",
+      what: `${resourcePath(r)}/{id}/attachments — только чтение: у ресурса нет правки, файлы через REST к нему не прикрепляются.`,
+      ...(r.readOnlyNote || r.useInstead ? { hint: r.readOnlyNote ?? `Используйте ${r.useInstead}.` } : {}),
+      allowedValues: ["GET"],
+      details: { allow: ["GET"] },
+      status: 405,
+    });
+  noParams(req);
+  const res = await previewAttachment(opsCtx(ctx), {
+    resource: r.name,
+    id,
+    body: req.body,
+    idempotencyKey: req.headers?.idempotencyKey,
+    method: "POST",
+    path: req.path,
+    warnings,
+  });
+  return withTrace(res, ctx);
 }
 
 async function list(

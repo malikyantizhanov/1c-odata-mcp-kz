@@ -8,6 +8,7 @@ import {
   type ResourceDef,
 } from "../core/registry/index.js";
 import { workflowBodySchema, workflowOf, type WorkflowDef } from "../core/workflows.js";
+import { ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES } from "../core/attachments.js";
 
 /**
  * OpenAPI 3.1 из реестра (план §10, DECISIONS #8): контракт /v1 генерируется, а не пишется руками. Файл
@@ -135,6 +136,10 @@ const RESPONSES: Record<string, Json> = {
   MethodNotAllowed: problem("Метод не поддерживается (method_not_allowed, заголовок Allow)"),
   Unprocessable: problem("Неизвестный фильтр, неверное значение (unknown_filter, invalid_value, …)"),
   NotPublished: problem("Объект не опубликован в OData этой базы (not_published)"),
+  PayloadTooLarge: problem("Тело или файл больше потолка (payload_too_large)"),
+  UnsupportedMediaType: problem(
+    "Тип файла не из разрешённых или содержимое не того типа, что в имени (unsupported_media_type)",
+  ),
   BadGateway: problem("1С вернула ошибку или мусор (onec_error, onec_bad_response)"),
   Unavailable: problem("1С недоступна (onec_unavailable)"),
   Timeout: problem("1С не ответила вовремя (onec_timeout)"),
@@ -596,6 +601,41 @@ function subresourcePaths(group: GroupName): Record<string, Json> {
   );
   op("history", "/history", "История документа (что доказуемо по OData)", [], envelope);
   op("attachments", "/attachments", "Присоединённые файлы", [], envelope);
+  // Вложение (PLAN2 PR 9): предпросмотр создания файла; ресурсы с правкой (PATCH), как у построчной правки.
+  const attachable = resources
+    .filter((r) => subresourcesOf(r).includes("attachments") && r.methods.includes("patch"))
+    .map((r) => r.name);
+  const attachmentsPath = `/v1/${group}/{resource}/{id}/attachments`;
+  if (attachable.length && out[attachmentsPath])
+    out[attachmentsPath] = {
+      ...out[attachmentsPath],
+      post: {
+        operationId: opId("attach", group, "resource"),
+        tags: [group],
+        summary: "Прикрепить файл (предпросмотр)",
+        description:
+          `Файл — новый элемент справочника «<Объект>ПрисоединенныеФайлы» (владелец — этот объект), содержимое — в информационной базе. ` +
+          `Типы — ${ATTACHMENT_EXTENSIONS.join(", ")}: проверяются по расширению и по сигнатуре содержимого (иначе 415 unsupported_media_type); ` +
+          `не больше ${MAX_ATTACHMENT_BYTES} байт (ODATA_REST_MAX_UPLOAD_BYTES; больше — 413). Ответ — операция вида attachment: имя, размер, sha256, ` +
+          "тип, владелец, plannedId файла; записывает POST /v1/operations/{operationId}/confirm с токеном бэкенда — 201, Location …/attachments/{fileId}, " +
+          "data.contentCheck (содержимое перечитано из 1С). Справочник файлов не опубликован — 424. Удаления и замены файла через REST нет.",
+        parameters: [
+          ...WRITE_HEADERS,
+          pathParam("resource", "Ресурс группы", { type: "string", enum: attachable }),
+          pathParam("id", ID_DESCRIPTION),
+        ],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: ref("AttachmentBody") } },
+        },
+        responses: {
+          "202": resp("OperationAccepted"),
+          ...WRITE_ERRORS,
+          "413": resp("PayloadTooLarge"),
+          "415": resp("UnsupportedMediaType"),
+        },
+      },
+    };
   op(
     "attachments",
     "/attachments/{fileId}",
@@ -873,6 +913,23 @@ const SCHEMAS: Json = {
       "Строка табличной части: колонки 1С (Номенклатура_Key, Количество, Цена, Сумма, СуммаНДС…) или английские синонимы (nomenclature, quantity, price, amount, vat…). Номер строки задаёт путь (LineNumber в теле — только совпадающий). Неизвестная колонка — 422 unknown_field.",
     additionalProperties: true,
   },
+  AttachmentBody: {
+    type: "object",
+    required: ["name", "contentBase64"],
+    additionalProperties: false,
+    description:
+      "Файл вложения. Лишнее поле — 422 unknown_field; имя, base64, пустой файл — 422 invalid_value; больше потолка — 413; тип не разрешён — 415.",
+    properties: {
+      name: {
+        type: "string",
+        maxLength: 150,
+        description:
+          "Имя файла с расширением (без пути): «Счёт 12.pdf» — Description = «Счёт 12», Расширение = pdf",
+      },
+      contentBase64: { type: "string", contentEncoding: "base64", description: "Содержимое файла в base64" },
+      description: { type: "string", maxLength: 1000, description: "Описание файла (реквизит «Описание»)" },
+    },
+  },
   Operation: {
     type: "object",
     required: ["operationId", "status"],
@@ -899,8 +956,9 @@ const SCHEMAS: Json = {
       resource: { type: "string" },
       kind: {
         type: "string",
-        enum: ["create", "replace", "patch", "delete", "action", "tool"],
-        description: "tool — сценарий через MCP-инструмент (/v1/workflows/*)",
+        enum: ["create", "replace", "patch", "delete", "action", "tool", "attachment"],
+        description:
+          "tool — сценарий через MCP-инструмент (/v1/workflows/*); attachment — файл к объекту (…/{id}/attachments)",
       },
       id: { type: "string" },
       lines: {

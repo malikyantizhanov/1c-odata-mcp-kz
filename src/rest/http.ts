@@ -1,6 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConnectionConfig } from "../config/env.js";
+import { MAX_ATTACHMENT_BYTES, maxUploadBytesFrom, uploadBodyLimit } from "../core/attachments.js";
 import type { OperationStore } from "../core/operation-store.js";
 import { ProblemError } from "../errors.js";
 import { parseConnectionHeader, type ConnectionPool } from "../http/pool.js";
@@ -23,6 +24,8 @@ export interface RestOptions {
   enabled: boolean;
   /** ODATA_REST_CONFIRM_TOKEN: без него confirm через REST — 403 (переходный режим). */
   confirmToken?: string | undefined;
+  /** ODATA_REST_MAX_UPLOAD_BYTES: потолок файла вложения (по умолчанию и не больше 10 МБ — DECISIONS2 #3). */
+  maxUploadBytes?: number | undefined;
 }
 
 /** Сравнение секретов в постоянное время (длина сравнивается отдельно — её утечка безопасна). */
@@ -32,7 +35,10 @@ export function secretEquals(given: string | undefined, expected: string): boole
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-/** ODATA_REST_ENABLED / ODATA_REST_CONFIRM_TOKEN из окружения; токен подтверждения — не короче 24 и не равен ключу /mcp. */
+/**
+ * ODATA_REST_ENABLED / ODATA_REST_CONFIRM_TOKEN / ODATA_REST_MAX_UPLOAD_BYTES из окружения; токен подтверждения — не
+ * короче 24 и не равен ключу /mcp; потолок файла — 1…10 000 000 байт (иначе ошибка старта).
+ */
 export function restOptionsFrom(env: Record<string, string | undefined>, mcpToken: string): RestOptions {
   const enabled = /^(1|true|yes|on)$/i.test(env.ODATA_REST_ENABLED?.trim() ?? "");
   const confirmToken = env.ODATA_REST_CONFIRM_TOKEN?.trim() || undefined;
@@ -42,7 +48,11 @@ export function restOptionsFrom(env: Record<string, string | undefined>, mcpToke
     throw new Error(
       "ODATA_REST_CONFIRM_TOKEN совпадает с MCP_HTTP_TOKEN: токен подтверждения должен быть отдельным",
     );
-  return { enabled, ...(confirmToken ? { confirmToken } : {}) };
+  return {
+    enabled,
+    ...(confirmToken ? { confirmToken } : {}),
+    ...(env.ODATA_REST_MAX_UPLOAD_BYTES?.trim() ? { maxUploadBytes: maxUploadBytesFrom(env, true) } : {}),
+  };
 }
 
 function queryObject(params: URLSearchParams): Record<string, unknown> {
@@ -80,11 +90,15 @@ function send(res: ServerResponse, out: RestResponse, head: boolean): void {
 /** Потолок тела запроса записи (JSON документа с табличными частями). */
 export const MAX_BODY_BYTES = 1024 * 1024;
 
+/** POST …/{id}/attachments — единственный маршрут с большим телом (файл в base64, PLAN2 PR 9). */
+export const isAttachmentUpload = (method: string, path: string) =>
+  method === "POST" && /^\/v1\/.+\/attachments\/?$/.test(path);
+
 /**
- * Тело POST/PUT/PATCH/DELETE: JSON (пусто — undefined). Больше MAX_BODY_BYTES — 413, не JSON — 400. Тело в лог не
- * пишется. У GET/HEAD тело не читается.
+ * Тело POST/PUT/PATCH/DELETE: JSON (пусто — undefined). Больше limit (MAX_BODY_BYTES; у вложения — файл в base64) —
+ * 413, не JSON — 400. Тело в лог не пишется. У GET/HEAD тело не читается.
  */
-function readBody(req: IncomingMessage, method: string): Promise<unknown> {
+function readBody(req: IncomingMessage, method: string, limit = MAX_BODY_BYTES): Promise<unknown> {
   if (method === "GET" || method === "HEAD") {
     req.resume();
     return Promise.resolve(undefined);
@@ -96,12 +110,15 @@ function readBody(req: IncomingMessage, method: string): Promise<unknown> {
     req.on("data", (chunk: Buffer) => {
       if (failed) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > limit) {
         failed = true;
         reject(
           new ProblemError({
             code: "payload_too_large",
-            what: `Тело запроса больше ${MAX_BODY_BYTES / 1024 / 1024} МБ.`,
+            what:
+              limit === MAX_BODY_BYTES
+                ? `Тело запроса больше ${MAX_BODY_BYTES / 1024 / 1024} МБ.`
+                : `Тело запроса больше ${limit} байт: файл вложения больше потолка.`,
             status: 413,
           }),
         );
@@ -150,7 +167,12 @@ export async function handleRest(
   const url = new URL(req.url ?? "/", "http://rest.invalid");
   const method = (req.method ?? "GET").toUpperCase();
   // Тело читается до места в пуле: медленный клиент не держит подключение к 1С.
-  const body = readBody(req, method);
+  const maxUploadBytes = opts.rest.maxUploadBytes ?? MAX_ATTACHMENT_BYTES;
+  const body = readBody(
+    req,
+    method,
+    isAttachmentUpload(method, url.pathname) ? uploadBodyLimit(maxUploadBytes) : MAX_BODY_BYTES,
+  );
   body.catch(() => undefined); // ошибку тела отдаёт await ниже; ранний отказ (заголовок) не должен ронять процесс
   let cfg: ConnectionConfig | undefined;
   let release: (() => void) | undefined;
@@ -190,6 +212,7 @@ export async function handleRest(
         },
         writeTools: opts.writeTools,
         ...(opts.operations ? { operations: opts.operations } : {}),
+        maxUploadBytes,
         traceId,
       },
       {

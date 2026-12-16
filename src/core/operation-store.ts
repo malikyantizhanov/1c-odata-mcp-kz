@@ -20,7 +20,9 @@ import type { ProblemDetails } from "./problem-details.js";
  * channel, status, kind, resource, objectId, createdAt, updatedAt, expiresAt, confirmedAt, attempts, fingerprint,
  * idemKeyHash, plannedId`) и `sealed` — AES-256-GCM (`WriteSnapshots`, ключ `.snapshot-key` в каталоге) от плана,
  * карточки, результата и ошибки. AAD — все открытые поля: файл нельзя ни переставить, ни подменить статус. Учётных
- * данных 1С, тел запросов и payload в открытом виде на диске нет; Idempotency-Key — только хешем.
+ * данных 1С, тел запросов и payload в открытом виде на диске нет; Idempotency-Key — только хешем. Байты файла
+ * вложения (PLAN2 PR 9) — отдельно, `<id>.blob` (тот же ключ, метка — id): живут, пока операцию можно выполнить, и
+ * удаляются после результата, отмены или истечения предпросмотра.
  *
  * Запись атомарна (tmp → fsync → rename → fsync каталога). Переходы состояния — под коротким замком
  * `<id>.update.lock` с перечитыванием файла; выполнение confirm — под замком `<id>.lock` (pid, хост, время): второй
@@ -128,6 +130,14 @@ export interface OperationStore {
   save(op: Operation): Promise<void>;
   /** Замок выполнения confirm; занят живым исполнителем — undefined. */
   acquire(id: string): Promise<ExecutionLock | undefined>;
+  /**
+   * Содержимое файла операции-вложения (PLAN2 PR 9): отдельно от операции, на диске — зашифрованным `<id>.blob`.
+   * Нужно, пока операцию можно выполнить (preview, executing, outcome_unknown); после — удаляется (dropBlob и уборка).
+   */
+  putBlob(id: string, data: Buffer): Promise<void>;
+  /** Содержимое файла; нет или не расшифровывается — undefined. */
+  getBlob(id: string): Promise<Buffer | undefined>;
+  dropBlob(id: string): Promise<void>;
 }
 
 const MINUTE = 60_000;
@@ -154,6 +164,13 @@ const UNCERTAIN: ReadonlySet<OperationStatus> = new Set([
   "incomplete",
   "applied_with_conflict",
 ]);
+
+/** Статусы, в которых содержимое файла вложения ещё может уйти в 1С (confirm или повтор после неизвестного исхода). */
+const BLOB_NEEDED: ReadonlySet<OperationStatus> = new Set(["preview", "executing", "outcome_unknown"]);
+
+/** Нужен ли ещё файл вложения: операции нет, повреждена, истекла или завершена — нет. */
+const blobNeeded = (o: Retained | undefined, now: number) =>
+  !!o && !o.damaged && BLOB_NEEDED.has(o.status) && !(o.status === "preview" && now > o.expiresAt);
 
 /** Предпросмотр с истёкшим сроком — expired (время перехода — сам срок). */
 export function expireIfDue<T extends Pick<Operation, "status" | "expiresAt" | "updatedAt">>(
@@ -206,6 +223,7 @@ export class MemoryOperationStore implements OperationStore {
   private readonly ops = new Map<string, Operation>();
   private readonly keys = new Map<string, string>();
   private readonly held = new Set<string>();
+  private readonly blobs = new Map<string, Buffer>();
 
   constructor(opts: Partial<StoreOptions> = {}) {
     this.opts = withDefaults(opts);
@@ -230,6 +248,7 @@ export class MemoryOperationStore implements OperationStore {
       if (op.idemKeyHash) this.keys.delete(op.idemKeyHash);
       this.ops.delete(op.id);
     }
+    for (const id of this.blobs.keys()) if (!blobNeeded(this.ops.get(id), now)) this.blobs.delete(id);
   }
 
   async add(op: Operation): Promise<Operation> {
@@ -289,6 +308,18 @@ export class MemoryOperationStore implements OperationStore {
     if (this.held.has(id)) return undefined;
     this.held.add(id);
     return { takenOver: false, release: async () => void this.held.delete(id) };
+  }
+
+  async putBlob(id: string, data: Buffer): Promise<void> {
+    this.blobs.set(id, Buffer.from(data));
+  }
+
+  async getBlob(id: string): Promise<Buffer | undefined> {
+    return this.blobs.get(id);
+  }
+
+  async dropBlob(id: string): Promise<void> {
+    this.blobs.delete(id);
   }
 }
 
@@ -427,6 +458,8 @@ function parseOpen(raw: unknown): OpenRecord | undefined {
 }
 
 const sealLabel = (open: OpenRecord) => "rest-operation\n" + JSON.stringify(open);
+const blobLabel = (id: string) => "rest-operation-blob\n" + id;
+const BLOB = /^(op_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.blob$/;
 
 function entryOf(open: OpenRecord, damaged?: string): IndexEntry {
   return {
@@ -935,6 +968,30 @@ export class FileOperationStore implements OperationStore {
     await this.withUpdateLock(op.id, () => this.write(op));
   }
 
+  /** Байты файла — `<id>.blob` (0600): AES-256-GCM тем же ключом журнала, метка — id операции. */
+  async putBlob(id: string, data: Buffer): Promise<void> {
+    await this.init();
+    if (!OPERATION_ID.test(id)) throw new Error(`неверный id операции ${id}`);
+    const sealed = await this.snapshots.seal(blobLabel(id), { data: data.toString("base64") });
+    await this.writeAtomic(`${id}.blob`, sealed);
+  }
+
+  async getBlob(id: string): Promise<Buffer | undefined> {
+    await this.init();
+    if (!OPERATION_ID.test(id)) return undefined;
+    try {
+      const sealed = await readFile(this.path(`${id}.blob`), "utf8");
+      const part = await this.snapshots.read<{ data?: unknown }>(blobLabel(id), sealed);
+      return typeof part.data === "string" ? Buffer.from(part.data, "base64") : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async dropBlob(id: string): Promise<void> {
+    if (OPERATION_ID.test(id)) await rm(this.path(`${id}.blob`), { force: true });
+  }
+
   /**
    * Уборка: просроченные и сверх потолка завершённые — файл, ключ идемпотентности, замки. full — ещё и брошенные
    * временные файлы (раз в час и при старте). Нечитаемые записи не трогаются.
@@ -946,9 +1003,24 @@ export class FileOperationStore implements OperationStore {
       await rm(this.path(`${e.id}.json`), { force: true });
       if (e.idemKeyHash) await rm(this.path(`idem-${e.idemKeyHash}`), { force: true });
       await rm(this.path(`${e.id}.lock`), { force: true });
+      await rm(this.path(`${e.id}.blob`), { force: true });
     }
     if (!full) return;
     for (const name of await readdir(this.dir).catch(() => [] as string[])) {
+      // Файл вложения: операция завершена, отменена, истекла, повреждена или её нет — байты больше не нужны.
+      const blobOf = BLOB.exec(name)?.[1];
+      if (blobOf) {
+        const entry = this.index.get(blobOf);
+        // Операции нет в индексе этого процесса, но файл есть — её завёл другой процесс на том же томе: не трогаем.
+        const foreign =
+          !entry &&
+          (await stat(this.path(`${blobOf}.json`)).then(
+            () => true,
+            () => false,
+          ));
+        if (!foreign && !blobNeeded(entry, now)) await rm(this.path(name), { force: true });
+        continue;
+      }
       if (!name.endsWith(".tmp") && !name.endsWith(".abandoned")) continue;
       const age = await stat(this.path(name)).then(
         (s) => Date.now() - s.mtimeMs,

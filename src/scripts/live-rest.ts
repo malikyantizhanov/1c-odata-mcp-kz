@@ -25,6 +25,9 @@
  *    перемещения базы (сам образец только читается);
  *  - PR 8: ресурсы уровня B второй волны — только чтение (200 или 424 not_published) и проверка, что запись — 405
  *    (до 1С не доходит, предпросмотра нет);
+ *  - PR 9: вложение — только файл с «ZZ-TEST» в имени и только к объекту ZZ-TEST (владелец перечитывается); файл в
+ *    конце помечается на удаление MCP-инструментом write.entity.mark_for_deletion (удаления вложений через REST нет),
+ *    перед пометкой — снова владелец ZZ-TEST и «ZZ-TEST» в имени файла;
  *  - в конце всё созданное непроводится и помечается на удаление (физически не удаляется);
  *  - документы с номером 16 читаются до и после прогона: версия (ETag) должна совпасть;
  *  - журнал записи MCP и журнал операций REST — во временном каталоге (рабочие не трогаются).
@@ -35,7 +38,7 @@
  * запускается на сборке с локальной правкой (в коде репозитория защита не меняется).
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -240,9 +243,51 @@ export function guardObject(data: Json | undefined): string | undefined {
     : `в объекте нет «${ZZ}» (комментарий/наименование) — не трогаем`;
 }
 
-/** Объект, который защищают перед записью: путь без действия и подпути строк (…/actions/post, …/lines/Услуги/2). */
+/**
+ * Объект, который защищают перед записью: путь без действия, подпути строк и вложений (…/actions/post,
+ * …/lines/Услуги/2, …/attachments) — владелец.
+ */
 export function guardedObjectPath(path: string): string {
-  return path.replace(/\/(actions|lines)(\/.*)?$/, "");
+  return path.replace(/\/(actions|lines|attachments)(\/.*)?$/, "");
+}
+
+/** Вложение (PR 9): POST …/{id}/attachments. */
+export const isAttachmentPath = (method: string, path: string) =>
+  method === "POST" && /^\/v1\/.+\/[^/]+\/attachments$/.test(path);
+
+/** Файл вложения стенда: «ZZ-TEST» в имени файла обязателен (владелец — объект ZZ-TEST, его проверяет guardPath). */
+export function guardAttachmentBody(body: Json): string | undefined {
+  return marked(body.name) ? undefined : `прикрепляем только файлы с «${ZZ}» в имени`;
+}
+
+/** Файл, созданный стендом: путь …/{id}/attachments/{fileId} → владелец и id файла. */
+export function attachmentOf(path: string): { owner: string; fileId: string } | undefined {
+  const m = /^(\/v1\/.+\/[^/]+)\/attachments\/([0-9a-f-]{36})$/i.exec(path);
+  return m ? { owner: m[1]!, fileId: m[2]! } : undefined;
+}
+
+/** Маленький настоящий PDF с меткой стенда (PR 9): «ZZ-TEST» и в тексте страницы. */
+export function zzTestPdf(tag: string): Buffer {
+  const text = `${ZZ} ${tag.replace(/[^\x20-\x7e]/g, "?").replace(/[()\\]/g, " ")}`;
+  const stream = `BT /F1 12 Tf 40 780 Td (${text}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((o, i) => {
+    offsets.push(pdf.length);
+    pdf += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const o of offsets) pdf += `${String(o).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, "latin1");
 }
 
 /** Шапка образца (GET …/{id} → data) → тело создания: ссылки — id, реквизиты 1С — attributes без служебных и связей. */
@@ -354,6 +399,8 @@ export interface Stand {
   preview(method: string, path: string, body?: Json, query?: Record<string, string>): Promise<Reply>;
   /** Подтверждение бэкендом (X-Confirm-Token). */
   confirm(operationId: string): Promise<Reply>;
+  /** Двоичный ответ (файл вложения, PDF). */
+  download(path: string): Promise<{ status: number; contentType: string; bytes: Buffer }>;
   restart(): Promise<void>;
   /** Запомнить созданный объект — в конце он будет непроведён и помечен на удаление. */
   track(path: string): void;
@@ -1346,6 +1393,111 @@ export const SCENARIOS: Scenario[] = [
       t.check("уровень B на базе (опубликован — да, иначе not_published)", true, table.join(", "));
     },
   },
+  {
+    pr: "PR 9",
+    name: "вложение: PDF ZZ-TEST к реализации ZZ-TEST — 415/413, предпросмотр → перезапуск → confirm 201 → те же байты → повтор без дубля",
+    async run(t, { counterparty }) {
+      // Владелец — новая реализация ZZ-TEST (черновик); файл — «ZZ-TEST …pdf». В конце уборка помечает на удаление и
+      // файл (MCP write.entity.mark_for_deletion — удаления вложений через REST нет), и документ.
+      const created = await t.preview("POST", "/v1/documents/sales", {
+        counterparty,
+        comment: `${t.tag} PR9 вложение`,
+      });
+      const doc = created.status === 202 ? await t.confirm(String(created.body.operationId)) : created;
+      const owner = `/v1/documents/sales/${String(doc.body.id ?? "")}`;
+      if (doc.status === 201) t.track(owner);
+      t.check("реализация ZZ-TEST — владелец вложения → 201", doc.status === 201, `${doc.status}`);
+      if (doc.status !== 201) return;
+      const path = `${owner}/attachments`;
+      const statusOf = (r: Reply) => `${r.status} ${String(r.body.code ?? r.body.status ?? "")}`;
+
+      // Тип и размер проверяются до 1С (в 1С ничего не уходит).
+      const pdf = zzTestPdf(t.tag);
+      const exe = await t.preview("POST", path, {
+        name: `${ZZ} PR9.exe`,
+        contentBase64: pdf.toString("base64"),
+      });
+      t.check("файл .exe → 415 unsupported_media_type", exe.status === 415, statusOf(exe));
+      const disguised = await t.preview("POST", path, {
+        name: `${ZZ} PR9.png`,
+        contentBase64: pdf.toString("base64"),
+      });
+      t.check(
+        "PDF под именем .png → 415 (тип по содержимому)",
+        disguised.status === 415,
+        statusOf(disguised),
+      );
+      const huge = Buffer.concat([pdf, Buffer.alloc(10_000_001 - pdf.length, 0x20)]);
+      const big = await t.preview("POST", path, {
+        name: `${ZZ} PR9 big.pdf`,
+        contentBase64: huge.toString("base64"),
+      });
+      t.check("файл больше 10 МБ → 413 payload_too_large", big.status === 413, statusOf(big));
+
+      const name = `${ZZ} PR9.pdf`;
+      const sha256 = createHash("sha256").update(pdf).digest("hex");
+      const p = await t.preview("POST", path, {
+        name,
+        contentBase64: pdf.toString("base64"),
+        description: `${t.tag} PR9`,
+      });
+      if (p.status === 424) {
+        // Справочник файлов реализаций не опубликован на базе: не публикуем (DECISIONS2 #8б) — только юнит-тесты.
+        t.check("справочник файлов реализаций не опубликован — только юнит-тесты", true, statusOf(p));
+        return;
+      }
+      const card = (p.body.card ?? {}) as Json;
+      const att = (card.attachment ?? {}) as Json;
+      const op = String(p.body.operationId ?? "");
+      const plannedId = String(p.body.plannedId ?? "");
+      t.check(
+        "POST …/attachments → 202: вид attachment, имя, размер, sha256, plannedId",
+        p.status === 202 &&
+          p.body.kind === "attachment" &&
+          att.name === name &&
+          att.size === pdf.length &&
+          att.sha256 === sha256 &&
+          !!plannedId,
+        statusOf(p),
+      );
+      if (p.status !== 202) return;
+
+      // Байты лежат в журнале на диске отдельно — переживают перезапуск.
+      await t.restart();
+      const done = await t.confirm(op);
+      const location = `${path}/${plannedId}`;
+      if (done.status === 201) t.track(location);
+      const check = ((done.body.data as Json | undefined)?.contentCheck ?? {}) as Json;
+      t.check(
+        "confirm после перезапуска → 201, Location файла",
+        done.status === 201 && done.headers.get("location") === location,
+        `${statusOf(done)} ${done.headers.get("location") ?? ""}`,
+      );
+      t.check(
+        "содержимое, перечитанное из 1С, совпало (contentCheck.verified)",
+        check.verified === true,
+        JSON.stringify(check),
+      );
+      if (done.status !== 201) return;
+      const file = await t.download(location);
+      const same = createHash("sha256").update(file.bytes).digest("hex") === sha256;
+      t.check(
+        "GET …/attachments/{fileId} — те же байты (PDF)",
+        file.status === 200 && same,
+        `${file.status} ${file.contentType} ${file.bytes.length} байт`,
+      );
+      const again = await t.confirm(op);
+      const list = await t.rest("GET", path);
+      const files = (((list.body.data as Json | undefined)?.files ?? []) as Json[]).filter(
+        (f) => f.ref === plannedId || f.name === name.replace(/\.pdf$/, ""),
+      );
+      t.check(
+        "повторный confirm — replayed, файл один",
+        again.body.replayed === true && files.length === 1,
+        `replayed=${String(again.body.replayed)}, файлов: ${files.length}`,
+      );
+    },
+  },
 ];
 
 async function main(): Promise<number> {
@@ -1478,7 +1630,8 @@ async function main(): Promise<number> {
             : undefined
         : isCreate
           ? guardCreateBody(body ?? {})
-          : await guardPath(path);
+          : ((isAttachmentPath(method, path) ? guardAttachmentBody(body ?? {}) : undefined) ??
+            (await guardPath(path)));
       if (refusal) throw new Error(`защита стенда: ${refusal}`);
       let res = await rest(method, path, { ...(body ? { body } : {}), ...(query ? { query } : {}) });
       if (res.status === 422 && res.body.code === "organization_required" && !organization) {
@@ -1500,10 +1653,65 @@ async function main(): Promise<number> {
         headers: { "X-Confirm-Token": confirmToken },
       });
     },
+    async download(path) {
+      const res = await fetch(new URL(path, `http://127.0.0.1:${port}`), {
+        headers: { Authorization: `Bearer ${bearer}`, "X-OneC-Connection": connection },
+        signal: AbortSignal.timeout(180_000),
+      });
+      return {
+        status: res.status,
+        contentType: res.headers.get("content-type") ?? "",
+        bytes: Buffer.from(await res.arrayBuffer()),
+      };
+    },
     restart: () => connector.restart(),
     track: (path) => void made.push(path),
     check: (name, ok, detail = "") => void rows.push([name, ok, detail]),
     logs: () => connector.logs,
+  };
+
+  /** MCP-инструмент того же процесса (/mcp, общий HTTP-режим без сессий): JSON-RPC tools/call. */
+  let rpc = 0;
+  const mcp = async (name: string, args: Json): Promise<Json> => {
+    const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        "X-OneC-Connection": connection,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: ++rpc,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+      signal: AbortSignal.timeout(180_000),
+    });
+    const reply = (await res.json()) as { result?: Json; error?: { message?: string } };
+    if (!reply.result) throw new Error(`${name}: ${reply.error?.message ?? res.status}`);
+    return reply.result;
+  };
+
+  /**
+   * Пометка файла вложения (PR 9): удаления вложений через REST нет (PLAN2 §5) — MCP write.entity.mark_for_deletion с
+   * предпросмотром и confirm. Защиты: владелец — объект ZZ-TEST (guardPath), в имени файла — «ZZ-TEST».
+   */
+  const markAttachment = async (owner: string, fileId: string): Promise<boolean> => {
+    const refusal = await guardPath(owner);
+    if (refusal) throw new Error(`защита стенда: ${refusal}`);
+    const list = await rest("GET", `${owner}/attachments`);
+    const data = (list.body.data ?? {}) as Json;
+    const file = ((data.files ?? []) as Json[]).find((f) => f.ref === fileId);
+    if (!file) return list.status === 200; // в списке нет — уже помечен
+    if (!marked(file.name)) throw new Error(`защита стенда: в имени файла ${fileId} нет «${ZZ}»`);
+    const args = { entitySet: String(data.filesCatalog), ref: fileId, mark: true };
+    const preview = await mcp("write.entity.mark_for_deletion", args);
+    const operationId = (preview.structuredContent as Json | undefined)?.operationId;
+    if (preview.isError || typeof operationId !== "string") return false;
+    const done = await mcp("write.entity.mark_for_deletion", { ...args, confirm: true, operationId });
+    return !done.isError;
   };
 
   /** Документы № 16 (реализации и счета): ETag до и после прогона должен совпасть. */
@@ -1558,6 +1766,12 @@ async function main(): Promise<number> {
     made.sort((a, b) => Number(b.includes("/documents/")) - Number(a.includes("/documents/")));
     for (const path of made) {
       try {
+        const file = attachmentOf(path);
+        if (file) {
+          if (await markAttachment(file.owner, file.fileId)) cleaned++;
+          else line(`  не удалось пометить файл ${path}`);
+          continue;
+        }
         const got = await rest("GET", path);
         const data = got.body.data as Json | undefined;
         if (data?.posted === true) {

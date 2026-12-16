@@ -33,6 +33,15 @@ import {
 } from "./operation-store.js";
 import { requestOrganization } from "./organization.js";
 import { cardPostingHints } from "./describe.js";
+import {
+  attachmentLocation,
+  FILE_CONTENT,
+  MAX_ATTACHMENT_BYTES,
+  parseAttachmentBody,
+  prepareAttachment,
+  readBackCheck,
+  sha256Hex,
+} from "./attachments.js";
 import { problemDetails } from "./problem-details.js";
 import { getResource, resourcePath } from "./registry/index.js";
 import type { ResourceDef } from "./registry/types.js";
@@ -104,7 +113,20 @@ export interface OperationsContext {
    * REST_TOOL_WRITES). Нужен сценариям /v1/workflows/* — предпросмотру и confirm.
    */
   callWriteTool?: ToolCaller | undefined;
+  /** Потолок файла вложения (ODATA_REST_MAX_UPLOAD_BYTES; по умолчанию 10 МБ — DECISIONS2 #3). */
+  maxUploadBytes?: number | undefined;
   traceId?: string | undefined;
+}
+
+/** POST /v1/{group}/{resource}/{id}/attachments (PLAN2 PR 9): тело {name, contentBase64, description?}. */
+export interface AttachmentRequest {
+  resource: string;
+  id: string;
+  body: unknown;
+  idempotencyKey?: string | undefined;
+  method: string;
+  path: string;
+  warnings?: CallWarning[] | undefined;
 }
 
 /** Сценарий /v1/workflows/{name} (PLAN2 PR 3) или действие-инструмент (PR 5): тело — аргументы MCP-инструмента. */
@@ -184,6 +206,10 @@ export function writeToolsFor(plan: Pick<WritePlan, "kind" | "action" | "tool">,
     case "tool":
       // Сценарий — ровно его инструмент: ODATA_HTTP_WRITE_TOOLS должен содержать именно его.
       return plan.tool ? [plan.tool.name] : [...own];
+    case "attachment":
+      // Файл — новый элемент справочника «…ПрисоединенныеФайлы»: своего инструмента у него нет (как у справочника
+      // без профильного create) — общий инструмент записи справочников.
+      return ["write.entity.update_entity"];
   }
 }
 
@@ -213,6 +239,7 @@ const VERB: Record<WriteKind, string> = {
   delete: "Пометить на удаление",
   action: "Действие",
   tool: "Сценарий",
+  attachment: "Прикрепить файл",
 };
 
 const entityPath = (plan: WritePlan) => `${plan.entitySet}(guid'${plan.id}')?$format=json`;
@@ -235,6 +262,18 @@ async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Recor
         path: s.path,
         text: `${s.op === "patch" ? "Изменить" : "Создать"}: ${s.title}`,
       }));
+    case "attachment": {
+      const a = plan.attachment!;
+      return [
+        {
+          field: "attachments",
+          added: a.name,
+          size: a.size,
+          sha256: a.sha256,
+          text: `Новый файл «${a.name}» (${a.size} байт) в ${a.filesCatalog}`,
+        },
+      ];
+    }
     case "action":
       return plan.action === "restore"
         ? [{ field: "DeletionMark", from: true, to: false }]
@@ -614,6 +653,119 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
   };
 }
 
+/**
+ * Предпросмотр вложения (PLAN2 PR 9, DECISIONS2 #3): тело проверяется до 1С (тип по расширению и сигнатуре, потолок),
+ * затем владелец и справочник его файлов; операция вида attachment в статусе preview (202) с карточкой «имя, размер,
+ * sha256, тип, владелец, plannedId файла». Байты — в журнале отдельно (store.putBlob, на диске зашифрованы), в
+ * операции и ответах — только sha256. Тот же файл (Idempotency-Key или отпечаток за 10 минут) — прежняя операция.
+ */
+export async function previewAttachment(ctx: OperationsContext, req: AttachmentRequest): Promise<OpResponse> {
+  const store = storeOf(ctx);
+  const connKey = connKeyOf(ctx.conn);
+  checkIdempotencyKey(req.idempotencyKey);
+  const file = parseAttachmentBody(req.body, ctx.maxUploadBytes ?? MAX_ATTACHMENT_BYTES);
+  const fingerprint = fingerprintWriteInput("rest:attachment", {
+    connKey,
+    resource: req.resource,
+    id: req.id,
+    name: file.name,
+    sha256: file.sha256,
+    description: file.description ?? null,
+  });
+  const idemKeyHash = req.idempotencyKey ? idempotencyKeyHash(connKey, req.idempotencyKey) : undefined;
+  const previous = idemKeyHash
+    ? await store.byKey(connKey, idemKeyHash)
+    : await store.recentPreview(connKey, fingerprint);
+  if (previous) return replayPreview(previous, fingerprint, store);
+  await requireKazakhstan(ctx.conn);
+  const plan = await prepareAttachment(
+    { conn: ctx.conn, organizationHeader: ctx.organizationHeader },
+    req.resource,
+    req.id,
+    file,
+  );
+  if (req.warnings?.length) plan.warnings = [...req.warnings, ...plan.warnings];
+  const a = plan.attachment!;
+  const r = getResource(plan.resource)!;
+  // Ref_Key файла назначается заранее: confirm после потерянного ответа досверяет по нему, второго файла не будет.
+  const plannedId = uuidV1();
+  plan.payload = { Ref_Key: plannedId, ...(plan.payload ?? {}) };
+  const tools = writeToolsFor(plan, r);
+  const block = writeBlock(ctx, tools);
+  const now = store.now();
+  const id = `op_${randomUUID()}`;
+  const location = attachmentLocation(a, plannedId);
+  const op: Operation = {
+    id,
+    connKey,
+    database: ctx.conn.cfg.name,
+    channel: ctx.channel,
+    status: "preview",
+    createdAt: now,
+    updatedAt: now,
+    expiresAt: now + store.opts.previewTtlMs,
+    method: req.method,
+    path: req.path,
+    fingerprint,
+    ...(idemKeyHash ? { idemKeyHash } : {}),
+    plan,
+    plannedId,
+    tools,
+    attempts: 0,
+    preview: {
+      method: req.method,
+      path: req.path,
+      resource: r.name,
+      kind: plan.kind,
+      id: plan.id,
+      plannedId,
+      location,
+      card: {
+        title: `${r.title}: прикрепить файл «${a.name}»`,
+        steps: plan.steps.map((s, i) => ({ n: i + 1, ...s })),
+        attachment: {
+          name: a.name,
+          size: a.size,
+          sha256: a.sha256,
+          contentType: a.contentType,
+          extension: a.extension,
+          owner: { id: plan.id, path: a.ownerPath, resource: r.name },
+          filesCatalog: a.filesCatalog,
+        },
+        notes: plan.notes,
+        warnings: plan.warnings,
+      },
+      changes: await changesOf(ctx.conn, plan),
+      // Содержимое (ФайлХранилище_Base64Data) в предпросмотр и журнал операции не попадает — только sha256.
+      payload: plan.payload,
+      writable: !block,
+      ...(block ? { writeBlocked: block } : {}),
+      equivalentTools: tools,
+    },
+  };
+  const stored = await store.add(op);
+  if (stored.id !== op.id) return replayPreview(stored, fingerprint, store);
+  await store.putBlob(id, file.bytes);
+  logger.info(
+    {
+      operationId: id,
+      resource: r.name,
+      kind: plan.kind,
+      status: op.status,
+      size: a.size,
+      base: op.database,
+      channel: ctx.channel,
+      traceId: ctx.traceId,
+    },
+    "rest operation",
+  );
+  return {
+    status: 202,
+    headers: { "Content-Type": JSON_TYPE, Location: `/v1/operations/${id}` },
+    body: view(op, store),
+  };
+}
+
 function prepare(core: CoreContext, req: WriteRequest): Promise<WritePlan> {
   if (req.lines)
     return prepareLines(core, req.resource, req.id!, req.lines, req.body, {
@@ -635,9 +787,10 @@ function prepare(core: CoreContext, req: WriteRequest): Promise<WritePlan> {
     case "action":
       return prepareAction(core, req.resource, req.id!, req.action!, { ifMatch: req.ifMatch });
     case "tool":
+    case "attachment":
       throw new ProblemError({
         code: "internal_error",
-        what: "Сценарий готовится previewTool.",
+        what: `Операция вида ${req.kind} готовится своим предпросмотром (previewTool / previewAttachment).`,
         status: 500,
       });
   }
@@ -688,7 +841,12 @@ function resultBody(op: Operation): Record<string, unknown> {
   const res = getResource(r.resource);
   return {
     outcome: r.outcome,
-    ...(r.id ? { id: r.id, ...(res ? { location: `${resourcePath(res)}/${r.id}` } : {}) } : {}),
+    ...(r.id
+      ? {
+          id: r.id,
+          ...(r.location || res ? { location: r.location ?? `${resourcePath(res!)}/${r.id}` } : {}),
+        }
+      : {}),
     ...(r.posted !== undefined ? { posted: r.posted } : {}),
     ...(r.deleted !== undefined ? { deleted: r.deleted } : {}),
     steps: r.steps,
@@ -849,6 +1007,7 @@ export async function cancelOperation(ctx: OperationsContext, id: string): Promi
       details: { operationStatus: op.status },
       status: 409,
     });
+  if (op.plan.kind === "attachment") await store.dropBlob(op.id).catch(() => undefined);
   logger.info(
     { operationId: op.id, status: op.status, base: op.database, traceId: ctx.traceId },
     "rest operation",
@@ -973,6 +1132,9 @@ async function confirmClaimed(
     await execute(ctx, current, retry);
     current.updatedAt = store.now();
     await store.save(current);
+    // Файл вложения после результата не нужен (результат остаётся); исход неизвестен — нужен для повтора.
+    if (current.plan.kind === "attachment" && current.status !== "outcome_unknown")
+      await store.dropBlob(current.id).catch(() => undefined);
     return confirmResponse(current, false);
   } finally {
     await lock.release();
@@ -999,8 +1161,12 @@ function postNotApplied(plan: WritePlan, e: unknown): ProblemError | undefined {
   });
 }
 
+/** Байтов файла вложения в журнале нет (или не те): в 1С ничего не отправлено — операция failed, нужен новый предпросмотр. */
+class AttachmentContentMissing extends ProblemError {}
+
 /** Исход записи не известен: запрос мог дойти до 1С (обрыв, недоступность, таймаут, непроверенная запись). */
 function unknownOutcome(e: unknown): boolean {
+  if (e instanceof AttachmentContentMissing) return false;
   if (e instanceof UncertainWrite) return true;
   if (e instanceof WriteReview) return e.report.outcome !== "applied_with_conflict";
   if (e instanceof ProblemError)
@@ -1120,6 +1286,68 @@ async function executeTool(ctx: OperationsContext, op: Operation, retry: boolean
   }
 }
 
+/** Результат вложения: 201, Location файла, что записано и совпало ли прочитанное из 1С содержимое. */
+function attachmentResult(op: Operation, check: Record<string, unknown>): WriteResult {
+  const a = op.plan.attachment!;
+  const fileId = op.plannedId!;
+  const location = attachmentLocation(a, fileId);
+  return {
+    outcome: "applied",
+    resource: op.plan.resource,
+    id: fileId,
+    location,
+    steps: [{ op: "create", status: "done" }],
+    data: {
+      attachment: {
+        id: fileId,
+        name: a.name,
+        size: a.size,
+        sha256: a.sha256,
+        contentType: a.contentType,
+        filesCatalog: a.filesCatalog,
+        owner: { id: op.plan.id, path: a.ownerPath },
+        path: location,
+      },
+      contentCheck: check,
+    },
+    ...(check.verified === false
+      ? {
+          instruction:
+            `Файл записан в 1С (${a.filesCatalog}, ${fileId}), но прочитанное содержимое не подтверждено (${String(check.reason ?? "sha256 не совпал")}). ` +
+            `Откройте файл в 1С или GET ${location}; повторно не отправляем.`,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Запись вложения: байты — из журнала (sha256 сверяется с планом), POST элемента справочника файлов с назначенным
+ * Ref_Key (потерянный ответ досверяет клиент OData по нему же; содержимое при сверке не сравнивается — его
+ * представление в 1С проверяет перечитывание ниже).
+ */
+async function executeAttachment(ctx: OperationsContext, op: Operation): Promise<WriteResult> {
+  const plan = op.plan;
+  const a = plan.attachment!;
+  const blob = await storeOf(ctx).getBlob(op.id);
+  if (!blob || sha256Hex(blob) !== a.sha256)
+    throw new AttachmentContentMissing({
+      code: "operation_conflict",
+      what: `Содержимое файла «${a.name}» в журнале операций ${blob ? "не совпадает с предпросмотром" : "недоступно"} — в 1С ничего не отправлено.`,
+      hint: "Сделайте новый предпросмотр с тем же файлом.",
+      details: { resend: false },
+      status: 409,
+    });
+  const command = {
+    ...(plan.payload ?? {}),
+    Ref_Key: op.plannedId!,
+    [FILE_CONTENT]: blob.toString("base64"),
+  };
+  await ctx.conn.client.create(plan.entitySet, command, undefined, (c) =>
+    Object.fromEntries(Object.entries(c).filter(([k]) => k !== FILE_CONTENT)),
+  );
+  return attachmentResult(op, await readBackCheck({ conn: ctx.conn }, a, op.plannedId!));
+}
+
 async function execute(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
   const core: CoreContext = { conn: ctx.conn, organizationHeader: ctx.organizationHeader };
   if (op.plan.kind === "tool") await executeTool(ctx, op, retry);
@@ -1127,7 +1355,9 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
     try {
       const reconciled = retry ? await reconcile(ctx.conn, op) : undefined;
       if (reconciled) op.reconciled = true;
-      const result = reconciled ?? (await executePlan(core, op.plan));
+      const result =
+        reconciled ??
+        (op.plan.kind === "attachment" ? await executeAttachment(ctx, op) : await executePlan(core, op.plan));
       op.result = result;
       op.problem = undefined;
       op.status = result.outcome;
@@ -1187,6 +1417,13 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
 async function reconcile(conn: Connection, op: Operation): Promise<WriteResult | undefined> {
   const { plan } = op;
   const r = getResource(plan.resource)!;
+  // Вложение: файл по назначенному Ref_Key есть — записан прежней попыткой, повторно не отправляем.
+  if (plan.kind === "attachment") {
+    const found = await conn.client.readAssigned(plan.entitySet, op.plannedId!);
+    return found
+      ? attachmentResult(op, await readBackCheck({ conn }, plan.attachment!, op.plannedId!))
+      : undefined;
+  }
   if (plan.kind === "create") {
     const found = await conn.client.readAssigned(plan.entitySet, op.plannedId!);
     if (!found) return undefined;
@@ -1305,8 +1542,11 @@ function confirmResponse(op: Operation, replayed: boolean): OpResponse {
       },
     };
   const result = op.result ? resultBody(op) : {};
-  // Сценарий создаёт документ (и при нужде договор, номенклатуру): 201 и Location документа, как у создания.
-  const created = (op.plan.kind === "create" || op.plan.kind === "tool") && op.status === "applied";
+  // Сценарий создаёт документ (и при нужде договор, номенклатуру): 201 и Location документа, как у создания;
+  // вложение — 201 и Location файла (…/{id}/attachments/{fileId}).
+  const created =
+    (op.plan.kind === "create" || op.plan.kind === "tool" || op.plan.kind === "attachment") &&
+    op.status === "applied";
   return {
     status: created ? 201 : 200,
     headers: {

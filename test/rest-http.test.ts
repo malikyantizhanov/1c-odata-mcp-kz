@@ -71,7 +71,7 @@ const url = "http://rest.invalid";
 const pool = new ConnectionPool(behavior);
 const calls: Array<{ url: string; auth: string | null }> = [];
 
-function serverWith(rest?: { enabled: boolean; confirmToken?: string }) {
+function serverWith(rest?: { enabled: boolean; confirmToken?: string; maxUploadBytes?: number }) {
   const server = buildHttpServer({ token: TOKEN, pool, ...(rest ? { rest } : {}) });
   server.keepAliveTimeout = 0;
   return new Agent({
@@ -88,7 +88,8 @@ function serverWith(rest?: { enabled: boolean; confirmToken?: string }) {
 const enabled = serverWith({ enabled: true, confirmToken: CONFIRM });
 const noConfirm = serverWith({ enabled: true });
 const disabled = serverWith();
-afterAll(() => Promise.all([enabled, noConfirm, disabled].map((d) => d.destroy())));
+const smallUpload = serverWith({ enabled: true, confirmToken: CONFIRM, maxUploadBytes: 1_000 });
+afterAll(() => Promise.all([enabled, noConfirm, disabled, smallUpload].map((d) => d.destroy())));
 afterEach(() => vi.unstubAllGlobals());
 
 let dispatcher = enabled;
@@ -231,6 +232,31 @@ describe("REST /v1: тело записи по HTTP", () => {
     expect(logged).not.toContain("secret-key-1");
     info.mockRestore();
   });
+
+  it("вложение (PLAN2 PR 9): у POST …/attachments тело больше 1 МБ принимается, сверх потолка файла — 413", async () => {
+    const info = vi.spyOn(logger, "info");
+    const pdf = Buffer.concat([Buffer.from("%PDF-1.4\nZZ-TEST-FILE\n"), Buffer.alloc(1_500_000, 0x20)]);
+    const attach = (size: number) =>
+      fetch(`${url}/v1/documents/sales/${ROW.Ref_Key}/attachments`, {
+        method: "POST",
+        headers: { ...CONN, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "ZZ-TEST.pdf",
+          contentBase64: pdf.subarray(0, size).toString("base64"),
+        }),
+      });
+    const big = await attach(pdf.length);
+    // Тело (2 МБ base64) прочитано целиком: дальше — проверки записи (база только для чтения, нет справочника файлов).
+    expect(big.status).not.toBe(413);
+    expect((await big.json()).code).not.toBe("payload_too_large");
+    dispatcher = smallUpload;
+    const over = await attach(5_000);
+    expect(over.status).toBe(413);
+    expect(await over.json()).toMatchObject({ code: "payload_too_large" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(JSON.stringify(info.mock.calls)).not.toContain(pdf.subarray(0, 300).toString("base64"));
+    info.mockRestore();
+  });
 });
 
 describe("настройки REST", () => {
@@ -243,6 +269,13 @@ describe("настройки REST", () => {
     });
     expect(() => restOptionsFrom({ ODATA_REST_CONFIRM_TOKEN: "short" }, TOKEN)).toThrow(/24/);
     expect(() => restOptionsFrom({ ODATA_REST_CONFIRM_TOKEN: TOKEN }, TOKEN)).toThrow(/MCP_HTTP_TOKEN/);
+    expect(restOptionsFrom({ ODATA_REST_MAX_UPLOAD_BYTES: "5000000" }, TOKEN)).toEqual({
+      enabled: false,
+      maxUploadBytes: 5_000_000,
+    });
+    expect(() => restOptionsFrom({ ODATA_REST_MAX_UPLOAD_BYTES: "10000001" }, TOKEN)).toThrow(
+      /ODATA_REST_MAX_UPLOAD_BYTES/,
+    );
   });
 
   it("сравнение токенов — в постоянное время и только полное совпадение", () => {

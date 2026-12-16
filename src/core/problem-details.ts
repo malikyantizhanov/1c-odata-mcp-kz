@@ -65,6 +65,7 @@ const TITLES: Readonly<Record<string, string>> = {
   unsupported_profile: "Конфигурация не поддерживается",
   offset_requires_consent: "Нужно явное решение о зачёте аванса",
   payload_too_large: "Слишком большое тело запроса",
+  unsupported_media_type: "Тип файла не разрешён",
   outcome_unknown: "Исход записи неизвестен",
   post_not_applied: "Проведение не применилось",
   document_not_supported: "Вид документа не поддерживается",

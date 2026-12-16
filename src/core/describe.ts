@@ -11,6 +11,7 @@ import {
   resolveResource,
   resourcePath,
   resourcesOf,
+  subresourcesOf,
   type Availability,
   type GroupName,
   type ResourceDef,
@@ -18,12 +19,35 @@ import {
 import { KZ_FLOW_BY_SET, type KzFlowDoc } from "../tools/kz-flow.js";
 import { recordsEntitySet, requireResource, rowFilterTarget } from "./engine.js";
 import { workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
+import { ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES } from "./attachments.js";
 
 /**
  * Самоописание API из реестра (план §10): индекс групп `GET /v1`, ресурсы группы `GET /v1/{group}` (с published для
  * этой базы, wave; вторая волна — planned / published:false, DECISIONS #9), `GET /v1/schema/{resource}` (поля для
  * этой базы из $metadata) и `GET /v1/resolve?name=…`.
  */
+
+/** Вложения ресурса с правкой (PLAN2 PR 9): как прикрепить файл — путь, тело, типы, потолок. */
+function attachmentsSchema(r: ResourceDef) {
+  if (!subresourcesOf(r).includes("attachments") || !r.methods.includes("patch")) return {};
+  return {
+    attachments: {
+      list: `${resourcePath(r)}/{id}/attachments`,
+      upload: {
+        method: "POST",
+        path: `${resourcePath(r)}/{id}/attachments`,
+        body: {
+          name: "имя файла с расширением",
+          contentBase64: "содержимое в base64",
+          description: "необязательно",
+        },
+        types: [...ATTACHMENT_EXTENSIONS],
+        maxBytes: MAX_ATTACHMENT_BYTES,
+        note: "Предпросмотр (202) → confirm токеном бэкенда (201, Location …/attachments/{fileId}). Тип проверяется по содержимому. Удаления файла через REST нет.",
+      },
+    },
+  };
+}
 
 const HTTP = {
   list: "GET",
@@ -304,6 +328,7 @@ export async function describeResource(name: string, conn?: Connection) {
     ...postingHints(r, entitySet),
     ...(r.writeNotes?.length ? { writeNotes: r.writeNotes } : {}),
     ...(r.readOnlyNote ? { readOnlyNote: r.readOnlyNote } : {}),
+    ...attachmentsSchema(r),
     ...(r.uniqueName
       ? { createNote: "Создание с проверкой дубля по наименованию и коду: найден — 422 invalid_input." }
       : {}),

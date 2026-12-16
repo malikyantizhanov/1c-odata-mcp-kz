@@ -449,9 +449,12 @@ function suite(kind: "memory" | "file"): void {
 
     it("ещё не подключённые сценарии — 501 с useTool; GET — 405", async () => {
       const { call } = setup();
-      const sale = await call("POST", "/v1/workflows/quick-sale", { body: {} });
-      expect(sale.status).toBe(501);
-      expect(body(sale)).toMatchObject({ code: "not_implemented", useTool: "write.sales.quick_sale" });
+      const later = await call("POST", "/v1/workflows/import-receipt", { body: {} });
+      expect(later.status).toBe(501);
+      expect(body(later)).toMatchObject({
+        code: "not_implemented",
+        useTool: "write.purchase.create_import_receipt",
+      });
       const get = await call("GET", PATH);
       expect(get.status).toBe(405);
     });
@@ -487,7 +490,15 @@ function suite(kind: "memory" | "file"): void {
 
 describe("REST /v1/workflows: безопасность и самоописание", () => {
   it("пишущий вызывающий: только REST_TOOL_WRITES; прочие инструменты (запись и чтение) — отказ до вызова", async () => {
-    expect([...REST_TOOL_WRITES].sort()).toEqual([QUICK, "write.operation.status"].sort());
+    expect([...REST_TOOL_WRITES].sort()).toEqual(
+      [
+        QUICK,
+        "write.sales.quick_sale",
+        "write.counterparty.quick_reconciliation",
+        "write.purchase.create_services_receipt",
+        "write.operation.status",
+      ].sort(),
+    );
     const f = fake1C({ printOnCreate: false });
     const call = toolWriteCaller(f.conn);
     for (const name of [
@@ -541,7 +552,7 @@ describe("REST /v1/workflows: безопасность и самоописани
     const op = doc.paths[PATH].post;
     expect(Object.keys(op.responses)).toEqual(expect.arrayContaining(["200", "202", "403", "412", "422"]));
     expect(op.requestBody.content["application/json"].schema.properties.batchKey).toBeUndefined();
-    expect(doc.paths["/v1/workflows/quick-sale"]).toBeUndefined();
+    expect(doc.paths["/v1/workflows/import-receipt"]).toBeUndefined();
     expect(doc.components.schemas.Operation.properties.kind.enum).toContain("tool");
   });
 });

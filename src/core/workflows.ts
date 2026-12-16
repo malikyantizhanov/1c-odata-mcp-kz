@@ -4,12 +4,15 @@ import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import type { CallWarning } from "../tools/call-log.js";
 import { QUICK_INVOICE_TOOL, quickInvoiceInput } from "../tools/quick-invoice.js";
+import { QUICK_RECONCILIATION_TOOL, quickReconciliationInput } from "../tools/quick-reconciliation.js";
+import { QUICK_SALE_TOOL, quickSaleInput } from "../tools/quick-sale.js";
+import { SERVICES_RECEIPT_TOOL, servicesReceiptInput } from "../tools/services-receipt.js";
 import type { ToolCallPlan, WriteResult, WriteStep } from "./engine.js";
 import { getResource, resourcePath } from "./registry/index.js";
 import { toolProblem } from "./reports.js";
 
 /**
- * Сценарии `/v1/workflows/*` (PLAN2 PR 3): REST не переписывает проверенные MCP-инструменты, а вызывает их. Предпросмотр
+ * Сценарии `/v1/workflows/*` (PLAN2 PR 3–4): REST не переписывает проверенные MCP-инструменты, а вызывает их. Предпросмотр
  * инструмента (confirm=false) становится операцией REST вида `tool`; confirm токеном бэкенда вызывает тот же инструмент
  * с теми же аргументами, `confirm: true` и его operationId — сверку карточки и payload, групповую запись, квитанцию и
  * повтор без дубля делает журнал инструмента. Здесь — описание сценариев и разбор ответа инструмента в одном месте:
@@ -34,12 +37,31 @@ export interface WorkflowDef {
   organizationArg?: string;
   /** Поля, которыми управляет сервер или которые вне объёма REST: 422 unknown_field с причиной. */
   forbidden: Readonly<Record<string, string>>;
+  /**
+   * Организацию задаёт не тело и не X-Organization, а данные 1С (основание): причина — в пометки карточки, коннектор
+   * организацию не разрешает и инструменту не передаёт. undefined — организация как обычно (DECISIONS #7).
+   */
+  organizationFrom?: (args: Record<string, unknown>) => string | undefined;
   /** Шаг групповой записи инструмента (contract, nomenclature:0, invoice) → ресурс REST. */
   stepResource: (step: string) => string | undefined;
-  /** Ключ документа-результата в ответе инструмента ({ref, number, date, total, posted}). */
-  resultKey: string;
-  /** Печатные формы результата (GET …/{id}/print/{form}); PDF в ответ не встраивается. */
+  /**
+   * Имя единственного шага у инструмента без групповой записи (общая обёртка server.ts: один документ, ссылка —
+   * в записи журнала самой операции).
+   */
+  singleStep?: string;
+  /** Заголовок шага, если инструмент описывает создаваемое не списком (willCreate — строка или имя набора). */
+  createTitle?: string;
+  /**
+   * Ключ документа-результата в ответе инструмента ({ref, number, date, total, posted}); не задан — те же поля
+   * в корне ответа (общая обёртка server.ts).
+   */
+  resultKey?: string;
+  /** Печатные формы результата (GET …/{id}/print/{form}); PDF в ответ не встраивается. Пусто — печати нет. */
   printForms: readonly string[];
+  /** Формы для конкретного документа (по составу); не задано — все printForms. */
+  printFor?: (doc: Record<string, unknown>) => readonly string[];
+  /** Что инструмент считает возможным дублем (possibleDuplicates) — для предупреждения карточки. */
+  duplicateRule: string;
   /** Пометки карточки (всегда). */
   notes: readonly string[];
 }
@@ -77,7 +99,86 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
             : undefined,
     resultKey: "invoice",
     printForms: ["invoice"],
+    duplicateRule: "счёт того же покупателя на ту же дату и сумму",
     notes: [VAT_NOTE, "Счёт создаётся без проведения (счёт на оплату проводок не делает)."],
+  },
+  {
+    // PLAN2 PR 4. С basis — «на основании» счёта (как в 1С), без — buyer + lines, как quick-invoice. Счёт-основание
+    // инструмент только читает: не проводит и не меняет.
+    resource: "quick-sale",
+    tool: QUICK_SALE_TOOL,
+    title: "Реализация товаров и услуг",
+    target: "sales",
+    input: quickSaleInput,
+    organizationArg: "organization",
+    organizationFrom: (args) =>
+      typeof args.basis === "string" && args.basis.trim()
+        ? "Организация — из счёта-основания (как «на основании» в 1С): поле organization и X-Organization не применяются."
+        : undefined,
+    forbidden: SERVER_FIELDS,
+    stepResource: (step) =>
+      step === "contract"
+        ? "contracts"
+        : step.startsWith("nomenclature")
+          ? "items"
+          : step === "sale"
+            ? "sales"
+            : undefined,
+    resultKey: "sale",
+    printForms: ["service-act", "invoice-waybill"],
+    // Р-1 — услуги, З-2 — товары (как print_sale): «ПродажаКомиссия» — обе формы.
+    printFor: (doc) =>
+      doc.operationKind === "Услуги"
+        ? ["service-act"]
+        : doc.operationKind === "Товары"
+          ? ["invoice-waybill"]
+          : ["service-act", "invoice-waybill"],
+    duplicateRule:
+      "реализация на основании того же счёта или того же покупателя за тот же день на ту же сумму",
+    notes: [
+      VAT_NOTE,
+      "Реализация создаётся без проведения; провести — POST /v1/documents/sales/{id}/actions/post (отдельное согласие).",
+    ],
+  },
+  {
+    // PLAN2 PR 4. Сальдо, строки и обороты — из регистра бухгалтерии 1С (как «Заполнить» акта): коннектор ничего
+    // не начисляет и не пересчитывает.
+    resource: "reconciliation",
+    tool: QUICK_RECONCILIATION_TOOL,
+    title: "Акт сверки взаиморасчётов",
+    target: "reconciliation-acts",
+    input: quickReconciliationInput,
+    organizationArg: "organization",
+    forbidden: SERVER_FIELDS,
+    stepResource: (step) => (step === "act" ? "reconciliation-acts" : undefined),
+    createTitle: "Акт сверки (без проведения)",
+    resultKey: "act",
+    printForms: ["reconciliation"],
+    duplicateRule: "акт с тем же контрагентом и концом периода",
+    notes: [
+      "Сальдо, строки и обороты взяты из регистра бухгалтерии 1С на момент предпросмотра (как «Заполнить» в форме акта); коннектор ничего не начисляет.",
+      "Акт создаётся без проведения (проведение акта сверки не меняет учёт).",
+    ],
+  },
+  {
+    // PLAN2 PR 4. Общая обёртка server.ts: один документ, журнал операции — у обёртки. Суммы, ставку и НДС строк
+    // присылает клиент (инструмент их не пересчитывает).
+    resource: "services-receipt",
+    tool: SERVICES_RECEIPT_TOOL,
+    title: "Поступление услуг",
+    target: "purchases",
+    input: servicesReceiptInput,
+    organizationArg: "organization",
+    forbidden: SERVER_FIELDS,
+    stepResource: (step) => (step === "receipt" ? "purchases" : undefined),
+    singleStep: "receipt",
+    createTitle: "Поступление товаров и услуг, вид операции «Услуги» (без проведения)",
+    printForms: [],
+    duplicateRule: "документ с теми же реквизитами",
+    notes: [
+      "Суммы, ставки и НДС строк — как переданы в теле (amount, vatRateRef, vatAmount): коннектор их не считает.",
+      "Поступление создаётся без проведения; провести — POST /v1/documents/purchases/{id}/actions/post (отдельное согласие).",
+    ],
   },
 ];
 
@@ -232,12 +333,19 @@ export interface ToolStep {
 }
 
 /**
- * Шаги группы из журнала инструмента: имя шага и назначенная ссылка (Ref_Key задаётся в предпросмотре). Журнал не
+ * Шаги группы из журнала инструмента: имя шага и назначенная ссылка (Ref_Key задаётся в предпросмотре). Инструмент
+ * без групповой записи (общая обёртка server.ts) — один шаг `def.singleStep` со ссылкой самой операции. Журнал не
  * читается (запись в базу закрыта — группа не готовится) — пусто.
  */
-export async function plannedSteps(conn: Connection, operationId: string): Promise<ToolStep[]> {
+export async function plannedSteps(
+  conn: Connection,
+  def: WorkflowDef,
+  operationId: string,
+): Promise<ToolStep[]> {
   try {
     const group = await conn.client.operationEntry(operationId);
+    if (def.singleStep && !group?.operationSteps?.length)
+      return group ? [{ name: def.singleStep, ...(group.refKey ? { plannedId: group.refKey } : {}) }] : [];
     const out: ToolStep[] = [];
     for (const s of group?.operationSteps ?? []) {
       const child = s.operationId ? await conn.client.operationEntry(s.operationId) : undefined;
@@ -263,7 +371,12 @@ export interface ToolCard {
 
 /** Карточка предпросмотра: шаги «договор / номенклатура / документ», сводка, возможные дубли, пометки. */
 export function toolCard(def: WorkflowDef, sc: Record<string, unknown>, planned: ToolStep[]): ToolCard {
-  const titles = strings(sc.willCreate);
+  // Список шагов инструмента; не список (строка, имя набора) — один шаг с заголовком сценария.
+  const titles = Array.isArray(sc.willCreate)
+    ? strings(sc.willCreate)
+    : sc.willCreate
+      ? [def.createTitle ?? String(sc.willCreate)]
+      : [];
   const named = planned.length === titles.length ? planned : titles.map(() => ({}) as ToolStep);
   const steps: Array<WriteStep & { plannedId?: string }> = titles.map((title, i) => {
     const step = named[i]!;
@@ -284,7 +397,7 @@ export function toolCard(def: WorkflowDef, sc: Record<string, unknown>, planned:
       ? [
           {
             code: "possible_duplicate",
-            detail: `У покупателя уже есть документ на ту же дату и сумму (${duplicates.length}) — покажите possibleDuplicates пользователю до подтверждения: «использовать существующий» или «создать ещё».`,
+            detail: `Похожий документ уже есть (${duplicates.length}: ${def.duplicateRule}) — покажите possibleDuplicates пользователю до подтверждения: «использовать существующий» или «создать ещё».`,
           },
         ]
       : []),
@@ -312,7 +425,7 @@ export type ToolOutcome =
   | { status: "outcome_unknown"; problem: ProblemError };
 
 /** Карточка, связанные записи или проверки изменились после предпросмотра — 412, в 1С ничего не ушло. */
-function staleProblem(def: WorkflowDef, text: string): ProblemError {
+export function staleProblem(def: WorkflowDef, text: string): ProblemError {
   return new ProblemError({
     code: "version_mismatch",
     what:
@@ -324,7 +437,7 @@ function staleProblem(def: WorkflowDef, text: string): ProblemError {
   });
 }
 
-const textOf = (result: CallToolResult) =>
+export const textOf = (result: CallToolResult) =>
   result.content
     .filter((c) => c.type === "text")
     .map((c) => (c as { text: string }).text)
@@ -332,6 +445,26 @@ const textOf = (result: CallToolResult) =>
     .trim();
 
 const UNCERTAIN = new Set(["outcome_unknown", "creation_conflict", "applied_with_conflict"]);
+
+/** Отказ инструмента «нужен новый предпросмотр» (карточка, снимок или проверки не совпали с согласованными). */
+const STALE_TEXT = /нов(?:ый|ого|ым)\s+предпросмотр/i;
+
+/**
+ * Отказ confirm, похожий на «карточка изменилась», без флага needsNewCard (его ставят только quick_invoice и
+ * quick_sale): акт сверки и общая обёртка server.ts отвечают просто текстом ошибки. Это 412, только если журнал
+ * инструмента подтвердит, что ничего не отправлено (write.operation.status → prepared) — проверяет вызывающий.
+ */
+export function staleCandidate(result: CallToolResult): boolean {
+  const sc = (result.structuredContent ?? {}) as Record<string, unknown>;
+  return (
+    result.isError === true &&
+    sc.needsNewCard !== true &&
+    !UNCERTAIN.has(String(sc.outcome)) &&
+    sc.incomplete !== true &&
+    sc.unknown !== true &&
+    STALE_TEXT.test(textOf(result))
+  );
+}
 
 /** Исход неизвестен (или объект не совпал с согласованной командой): повтор confirm досверит, второй записи нет. */
 export function uncertainProblem(what: string, details: Record<string, unknown> = {}): ProblemError {
@@ -380,7 +513,15 @@ export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallTo
       };
     return { status: "failed", problem: toolProblem(result) };
   }
-  const doc = isObject(sc[def.resultKey]) ? (sc[def.resultKey] as Record<string, unknown>) : {};
+  const doc = def.resultKey
+    ? isObject(sc[def.resultKey])
+      ? (sc[def.resultKey] as Record<string, unknown>)
+      : {}
+    : Object.fromEntries(
+        ["ref", "number", "date", "total", "posted"]
+          .filter((k) => sc[k] !== undefined)
+          .map((k) => [k, sc[k]]),
+      );
   const id = typeof doc.ref === "string" ? doc.ref : undefined;
   if (!id)
     return {
@@ -414,11 +555,14 @@ export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallTo
         status: "done" as const,
       })),
       data: {
-        [def.resultKey]: doc,
+        [def.resultKey ?? "document"]: doc,
         ids,
         ...(created.length ? { createdObjects: created } : {}),
         ...(Array.isArray(sc.possibleDuplicates) ? { possibleDuplicates: sc.possibleDuplicates } : {}),
-        print: def.printForms.map((form) => ({ form, path: `${resourcePath(target)}/${id}/print/${form}` })),
+        print: (def.printFor ? def.printFor(doc) : def.printForms).map((form) => ({
+          form,
+          path: `${resourcePath(target)}/${id}/print/${form}`,
+        })),
         ...(strings(sc.notes).length ? { notes: strings(sc.notes) } : {}),
         ...(sc.replayed === true ? { toolReplayed: true } : {}),
       },

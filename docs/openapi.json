@@ -39220,6 +39220,640 @@
           }
         }
       }
+    },
+    "/v1/workflows/quick-sale": {
+      "post": {
+        "operationId": "workflow_quick_sale",
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Реализация за один вызов (предпросмотр через write.sales.quick_sale)",
+        "description": "Тело — аргументы write.sales.quick_sale (имена — как у инструмента); организация — из X-Organization, если в теле её нет. Не принимаются (422 unknown_field): confirm, operationId, database, outputDir, batchKey — batchKey (пакеты) через REST запрещён. Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input без операции. Записывает только POST /v1/operations/{operationId}/confirm с токеном бэкенда: 201, Location документа, ids шагов, ссылки на печать; данные в 1С изменились после предпросмотра — 412 version_mismatch.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "basis": {
+                    "description": "Счёт на оплату покупателю — основание: Ref_Key или номер («3», «00000000003»). С основанием покупатель, договор и строки берутся из счёта (buyer/lines не нужны).",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "basisDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                    "description": "Дата счёта-основания — сужает поиск по номеру (YYYY-MM-DD)"
+                  },
+                  "basisYear": {
+                    "description": "Год счёта-основания — сужает поиск по номеру",
+                    "type": "integer",
+                    "minimum": 2000,
+                    "maximum": 2100
+                  },
+                  "date": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                    "description": "Дата реализации; по умолчанию — сейчас (Алматы) (YYYY-MM-DD)"
+                  },
+                  "periodStart": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                    "description": "Начало отчётного периода услуг (реквизит «ДатаНачалаОтчетногоПериода»; в Р-1 — колонка 3 «Дата выполнения работ (оказания услуг)»: «начало - конец») (YYYY-MM-DD)"
+                  },
+                  "periodEnd": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                    "description": "Конец отчётного периода услуг (реквизит «ДатаОкончанияОтчетногоПериода») (YYYY-MM-DD)"
+                  },
+                  "organization": {
+                    "description": "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).",
+                    "type": "string"
+                  },
+                  "buyer": {
+                    "description": "Без основания: покупатель — БИН/ИИН, Ref_Key или наименование (как в quick_invoice)",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "buyerName": {
+                    "description": "Наименование покупателя — для сверки с найденным по БИН",
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "lines": {
+                    "description": "Без основания: позиции (как в quick_invoice)",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "description": "Наименование услуги/товара (как в справочнике или новое)",
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "ref": {
+                          "description": "Ref_Key номенклатуры — вместо name",
+                          "type": "string"
+                        },
+                        "quantity": {
+                          "default": 1,
+                          "description": "Количество (по умолчанию 1)",
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "price": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "Цена за единицу, тенге"
+                        },
+                        "kind": {
+                          "default": "service",
+                          "description": "service — услуга (по умолчанию), goods — товар",
+                          "type": "string",
+                          "enum": [
+                            "service",
+                            "goods"
+                          ]
+                        },
+                        "content": {
+                          "description": "Содержание строки услуги (печатается в счёте). По умолчанию — name.",
+                          "type": "string",
+                          "maxLength": 1000
+                        },
+                        "vatRate": {
+                          "description": "Ставка НДС строки. По умолчанию — по статусу организации.",
+                          "type": "string",
+                          "enum": [
+                            "без НДС",
+                            "0%",
+                            "5%",
+                            "10%",
+                            "12%",
+                            "16%"
+                          ]
+                        },
+                        "createNew": {
+                          "default": false,
+                          "description": "true — завести новую номенклатуру, даже если есть похожие (после показа вариантов).",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "price"
+                      ]
+                    }
+                  },
+                  "contract": {
+                    "description": "Без основания: договор — Ref_Key, номер или наименование",
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "bankAccount": {
+                    "description": "Без основания: банковский счёт организации",
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "sumIncludesVat": {
+                    "default": true,
+                    "description": "Без основания: цена включает НДС (для плательщика НДС)",
+                    "type": "boolean"
+                  },
+                  "warehouse": {
+                    "description": "Склад для товаров: Ref_Key или наименование. По умолчанию — из основания, единственный склад или склад образца.",
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "print": {
+                    "default": "auto",
+                    "description": "PDF после создания: auto — Р-1 для услуг и/или З-2 для товаров; none — без PDF.",
+                    "type": "string",
+                    "enum": [
+                      "auto",
+                      "act",
+                      "waybill",
+                      "none"
+                    ]
+                  }
+                },
+                "description": "Аргументы write.sales.quick_sale (имена — как у инструмента). Не принимаются: confirm, operationId, database, outputDir, batchKey."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Не хватает данных: варианты и вопросы, операции нет",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NeedsInput"
+                }
+              }
+            }
+          },
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/workflows/reconciliation": {
+      "post": {
+        "operationId": "workflow_reconciliation",
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Акт сверки за один вызов (предпросмотр через write.counterparty.quick_reconciliation)",
+        "description": "Тело — аргументы write.counterparty.quick_reconciliation (имена — как у инструмента); организация — из X-Organization, если в теле её нет. Не принимаются (422 unknown_field): confirm, operationId, database, outputDir, batchKey — batchKey (пакеты) через REST запрещён. Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input без операции. Записывает только POST /v1/operations/{operationId}/confirm с токеном бэкенда: 201, Location документа, ids шагов, ссылки на печать; данные в 1С изменились после предпросмотра — 412 version_mismatch.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "organization": {
+                    "description": "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).",
+                    "type": "string"
+                  },
+                  "counterparty": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300,
+                    "description": "Контрагент: Ref_Key, БИН/ИИН (12 цифр) или наименование."
+                  },
+                  "contract": {
+                    "description": "Договор: Ref_Key, номер или наименование. Не задан — сверка по всем договорам контрагента.",
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  "from": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                    "description": "Начало периода (без него — с начала учёта, сальдо на начало 0) (YYYY-MM-DD)"
+                  },
+                  "to": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                    "description": "Конец периода (по умолчанию — сегодня, Алматы) (YYYY-MM-DD)"
+                  }
+                },
+                "required": [
+                  "counterparty"
+                ],
+                "description": "Аргументы write.counterparty.quick_reconciliation (имена — как у инструмента). Не принимаются: confirm, operationId, database, outputDir, batchKey."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Не хватает данных: варианты и вопросы, операции нет",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NeedsInput"
+                }
+              }
+            }
+          },
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/workflows/services-receipt": {
+      "post": {
+        "operationId": "workflow_services_receipt",
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Поступление услуг (предпросмотр через write.purchase.create_services_receipt)",
+        "description": "Тело — аргументы write.purchase.create_services_receipt (имена — как у инструмента); организация — из X-Organization, если в теле её нет. Не принимаются (422 unknown_field): confirm, operationId, database, outputDir, batchKey — batchKey (пакеты) через REST запрещён. Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input без операции. Записывает только POST /v1/operations/{operationId}/confirm с токеном бэкенда: 201, Location документа, ids шагов, ссылки на печать; данные в 1С изменились после предпросмотра — 412 version_mismatch.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "organization": {
+                    "description": "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).",
+                    "type": "string"
+                  },
+                  "counterpartyRef": {
+                    "type": "string",
+                    "description": "Ref_Key контрагента-поставщика"
+                  },
+                  "contractRef": {
+                    "description": "Ref_Key договора (вид «СПоставщиком»)",
+                    "type": "string"
+                  },
+                  "date": {
+                    "description": "Дата документа YYYY-MM-DD (по умолчанию сегодня)",
+                    "type": "string"
+                  },
+                  "comment": {
+                    "description": "Комментарий (напр. расчёт ставки овернайт)",
+                    "type": "string"
+                  },
+                  "incomingNumber": {
+                    "description": "Номер входящего документа поставщика (акт/накладная). Не номер ЭСФ: номер ЭСФ пишут во входящий номер счёта-фактуры полученного (Document_СчетФактураПолученный)",
+                    "type": "string"
+                  },
+                  "incomingDate": {
+                    "description": "Дата входящего документа YYYY-MM-DD",
+                    "type": "string"
+                  },
+                  "currencyRef": {
+                    "description": "Ref_Key валюты документа (ВалютаДокумента_Key)",
+                    "type": "string"
+                  },
+                  "exchangeRate": {
+                    "description": "Курс взаиморасчётов (КурсВзаиморасчетов)",
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "rateMultiplicity": {
+                    "description": "Кратность (КратностьВзаиморасчетов)",
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "settlementAccount": {
+                    "description": "Счёт расчётов с контрагентом: код ('3310') или Ref_Key",
+                    "type": "string"
+                  },
+                  "advanceAccount": {
+                    "description": "Счёт расчётов по авансам: код ('1610') или Ref_Key",
+                    "type": "string"
+                  },
+                  "sumIncludesVat": {
+                    "description": "Сумма включает НДС",
+                    "type": "boolean"
+                  },
+                  "fields": {
+                    "default": {},
+                    "description": "Другие реквизиты шапки по $metadata (как в create_document)",
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    }
+                  },
+                  "sampleRef": {
+                    "description": "Ref_Key проведённого поступления того же вида — взять недостающие настройки учёта",
+                    "type": "string"
+                  },
+                  "expenseAccount": {
+                    "description": "Счёт затрат БУ: код Типового плана ('7210', '7110', '8110') или Ref_Key. Субконто зависят от счёта",
+                    "type": "string"
+                  },
+                  "taxExpenseAccount": {
+                    "description": "Счёт затрат НУ: код Налогового плана ('7210Н') или Ref_Key",
+                    "type": "string"
+                  },
+                  "costArticle": {
+                    "description": "Статья затрат: название (точное или часть) или Ref_Key из read.catalog.list_catalog (Catalog_СтатьиЗатрат)",
+                    "type": "string"
+                  },
+                  "department": {
+                    "description": "Подразделение: название или Ref_Key (Catalog_ПодразделенияОрганизаций)",
+                    "type": "string"
+                  },
+                  "subcontoCounterparty": {
+                    "description": "Контрагент для субконто «Контрагенты» (название, код или Ref_Key); по умолчанию — контрагент документа. Подставляется в любой слот СубконтоЗатратБУn/НУn, где вид субконто счёта «Контрагенты»",
+                    "type": "string"
+                  },
+                  "nomenclatureGroup": {
+                    "description": "Номенклатурная группа: название или Ref_Key — только если у счёта есть такое субконто",
+                    "type": "string"
+                  },
+                  "lines": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "nomenclatureRef": {
+                          "type": "string",
+                          "description": "Ref_Key номенклатуры (услуги)"
+                        },
+                        "content": {
+                          "description": "Содержание услуги (печатается в документе)",
+                          "type": "string"
+                        },
+                        "sampleAccounting": {
+                          "description": "Согласованные реквизиты учёта строки образца: счета БУ/НУ, субконто и их типы, вид учёта НУ и настройки НДС",
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string",
+                            "pattern": "^(?:Счет|Субконто|ВидУчетаНУ|НДСВид|АкцизВид|СпособОтраженияРасходов|СтатьяЗатрат)[А-Яа-яЁёA-Za-z0-9_]*$"
+                          },
+                          "additionalProperties": {
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
+                          }
+                        },
+                        "costSample": {
+                          "description": "Проведённое поступление и номер строки Услуги, из которой взять счета и аналитику этой услуги",
+                          "type": "object",
+                          "properties": {
+                            "ref": {
+                              "type": "string"
+                            },
+                            "lineNumber": {
+                              "type": "integer",
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "ref",
+                            "lineNumber"
+                          ]
+                        },
+                        "quantity": {
+                          "default": 1,
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "price": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "Цена за единицу"
+                        },
+                        "amount": {
+                          "description": "Сумма строки; по умолчанию количество × цена",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "vatRateRef": {
+                          "description": "Ref_Key ставки НДС (Catalog_СтавкиНДС); без неё СтавкаНДС не задаётся",
+                          "type": "string"
+                        },
+                        "vatAmount": {
+                          "description": "Сумма НДС строки (1С её не пересчитывает)",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "expenseAccount": {
+                          "description": "Счёт затрат БУ: код Типового плана ('7210', '7110', '8110') или Ref_Key. Субконто зависят от счёта",
+                          "type": "string"
+                        },
+                        "taxExpenseAccount": {
+                          "description": "Счёт затрат НУ: код Налогового плана ('7210Н') или Ref_Key",
+                          "type": "string"
+                        },
+                        "costArticle": {
+                          "description": "Статья затрат: название (точное или часть) или Ref_Key из read.catalog.list_catalog (Catalog_СтатьиЗатрат)",
+                          "type": "string"
+                        },
+                        "department": {
+                          "description": "Подразделение: название или Ref_Key (Catalog_ПодразделенияОрганизаций)",
+                          "type": "string"
+                        },
+                        "subcontoCounterparty": {
+                          "description": "Контрагент для субконто «Контрагенты» (название, код или Ref_Key); по умолчанию — контрагент документа. Подставляется в любой слот СубконтоЗатратБУn/НУn, где вид субконто счёта «Контрагенты»",
+                          "type": "string"
+                        },
+                        "nomenclatureGroup": {
+                          "description": "Номенклатурная группа: название или Ref_Key — только если у счёта есть такое субконто",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "nomenclatureRef",
+                        "price"
+                      ]
+                    },
+                    "description": "Строки «Услуги»; аналитика строки перекрывает аналитику документа"
+                  }
+                },
+                "required": [
+                  "counterpartyRef",
+                  "lines"
+                ],
+                "description": "Аргументы write.purchase.create_services_receipt (имена — как у инструмента). Не принимаются: confirm, operationId, database, outputDir, batchKey."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Не хватает данных: варианты и вопросы, операции нет",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NeedsInput"
+                }
+              }
+            }
+          },
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
     }
   },
   "components": {

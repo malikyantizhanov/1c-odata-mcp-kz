@@ -649,8 +649,8 @@ document_posted` → `?postedPolicy=repost` → confirm (три шага, сно
 Сценарии REST **не переписывают** проверенные MCP-инструменты, а вызывают их. `POST /v1/workflows/quick-invoice` вместо
 `501`: тело — аргументы `write.sales.quick_invoice` (имена — как у инструмента: `buyer`, `lines[]` с `name`/`ref`,
 `quantity`, `price`, `kind`, `content`, `vatRate`, `createNew`; `contract`, `date`, `paymentCode`, `bankAccount`,
-`currency`, `rate`, `sumIncludesVat`, `buyerName`, `organization`). Остальные сценарии (`quick-sale`, `reconciliation`,
-`services-receipt`, `import-receipt`, `kitting-edvs`) — пока `501` с `useTool` (PR 4–5).
+`currency`, `rate`, `sumIncludesVat`, `buyerName`, `organization`). `quick-sale`, `reconciliation`, `services-receipt`
+подключены в PR 4 (ниже); `import-receipt`, `kitting-edvs` — пока `501` с `useTool` (PR 5).
 
 | Ответ инструмента на предпросмотр (`confirm=false`, в 1С ничего не пишется) | Ответ REST |
 |---|---|
@@ -726,6 +726,89 @@ HTTP-режиме — на каждый запрос с подключением
 `501`; перезапуск на журнале на диске; в файле операции нет открытых аргументов. Безопасность: пишущий вызывающий
 отказывает всему вне `REST_TOOL_WRITES` (запись и чтение), отчёт без вызывающего чтения — `500`, пишущий не вызван;
 схема и OpenAPI. `live-rest.test.ts` — защиты сценария (строки, счёт, договор).
+
+### Волна 2, PR 4 — сценарии `quick-sale`, `reconciliation`, `services-receipt`
+
+Тот же механизм PR 3 без нового кода исполнения: по описанию в `WORKFLOWS` (`src/core/workflows.ts`) и инструменту в
+`REST_TOOL_WRITES`. Сами MCP-инструменты не менялись (DECISIONS2 #4: `quick_sale` не трогаем); у
+`create_services_receipt` входная схема только вынесена в экспортируемую константу `servicesReceiptInput`.
+
+| Сценарий | Инструмент | Тело (имена — как у инструмента) | Документ-результат | Печать (`data.print`) |
+|---|---|---|---|---|
+| `POST /v1/workflows/quick-sale` | `write.sales.quick_sale` | `basis` (счёт — Ref_Key или номер; `basisDate`, `basisYear`) **или** `buyer` + `lines` (как quick-invoice); `date`, `periodStart`/`periodEnd`, `contract`, `bankAccount`, `warehouse`, `sumIncludesVat`, `print`, `organization` | `sales` (`data.sale`: номер, дата, сумма, вид операции, `posted: false`) | по виду операции: «Услуги» — `service-act`, «Товары» — `invoice-waybill`, «ПродажаКомиссия» — обе |
+| `POST /v1/workflows/reconciliation` | `write.counterparty.quick_reconciliation` | `counterparty` (Ref_Key, БИН/ИИН, наименование), `contract`, `from`, `to`, `organization` | `reconciliation-acts` (`data.act`) | `reconciliation` |
+| `POST /v1/workflows/services-receipt` | `write.purchase.create_services_receipt` | `counterpartyRef`, `contractRef`, `date`, `comment`, `lines[]` (`nomenclatureRef`, `price`, `amount`, `vatRateRef`, `vatAmount`, аналитика), `expenseAccount`, `costArticle`, `department`, `settlementAccount`, `advanceAccount`, `sampleRef`, `fields`, `organization` | `purchases` (`data.document`) | нет (`[]`) |
+
+У всех — `confirm`, `operationId`, `database`, `outputDir`, `batchKey` и поля вне схемы инструмента — `422
+unknown_field` (как PR 3). Ни один сценарий документ не проводит: создаётся черновик, проведение — отдельной операцией
+`POST …/{id}/actions/post` с отдельным согласием (в карточке — пометка). **Риск плана «quick_sale проводит
+счёт-основание?» проверен:** нет — инструмент счёт только читает (тест: ни PATCH, ни Post по счёту, `Posted` счёта не
+меняется).
+
+**quick-sale.** Карточка: «Реализация товаров и услуг: создать (без проведения)», шаги договор / номенклатура (только в
+режиме `buyer + lines`, когда их нет) / реализация с `plannedId`, `card.summary` — сводка инструмента (основание,
+покупатель, договор, валюта и курс, строки, итоги, образец счетов учёта), `card.possibleDuplicates` (на основании того же
+счёта или тот же покупатель, день и сумма), пометки — «НДС строки рассчитан по ставке так же, как в форме 1С — проверьте»
+(DECISIONS2 #4) и «создаётся без проведения». С `basis` организацию берёт инструмент из счёта (как «на основании» в 1С):
+коннектор её не разрешает и не передаёт, `X-Organization` не применяется — пометка в `card.notes`, `card.organization`
+нет. Без `basis` — организация как у quick-invoice (поле → `X-Organization` → единственная). «Карточка изменилась»
+(договор, покупатель, дубли — `needsNewCard` инструмента) — `412`.
+
+**reconciliation.** Шаг один — «Акт сверки (без проведения)». `card.summary` — организация, контрагент (и
+`counterpartyMatch`, если найден по похожему имени), договор, период, `opening`, `rows` (дата, документ, дебет, кредит),
+`turnovers`, `closing`, `debt`; всё это инструмент читает из регистра бухгалтерии 1С (как «Заполнить» в форме акта) —
+коннектор ничего не начисляет, пометка в карточке. Несколько подходящих контрагентов/договоров — `200 needs_input`.
+Дубль — акт с тем же контрагентом и концом периода.
+
+**services-receipt.** Инструмент — общая обёртка согласия `server.ts` (не групповая запись): один шаг `receipt`,
+`plannedId` — назначенный журналом обёртки Ref_Key поступления. `card.summary` — `payload` документа (шапка, строки
+«Услуги» с субконто затрат и `_Type`), `view`, `notes` инструмента (итоговые субконто, незаполненные слоты, счёт
+расчётов). Пометка: суммы, ставки и НДС строк — как переданы в теле, коннектор их не считает. Нет статьи затрат в
+образце (`sampleRef`/`costSample`) — инструмент отвечает `ready: false` с `questions` → `200 needs_input`. Результат —
+`data.document` (`ref`, `number`, `date`, `total`, `posted`), `ids: [{step: "receipt", resource: "purchases", …}]`.
+
+**«Карточка изменилась» у инструментов без `needsNewCard`.** Флаг ставят только `quick_invoice` и `quick_sale`; акт
+сверки и общая обёртка отвечают на confirm просто текстом ошибки («… Выполните новый предпросмотр»). REST такой отказ
+считает `412 version_mismatch` (операция `failed`, `writeAttempted: false`), только если журнал инструмента подтверждает,
+что ничего не отправлено: `write.operation.status` → `prepared`. Иначе — обычный разбор ответа (ошибка инструмента,
+`outcome_unknown`). Так покрыты: изменились движения регистра (акт), изменился план счетов/субконто (поступление),
+снимок учёта образца потерян.
+
+**`pendingAccounting` поступления услуг** (снимок согласованных счетов и субконто образца, память процесса, 30 мин)
+есть только при `sampleRef`/`costSample`: после перезапуска коннектора confirm такой операции получает от инструмента
+«Снимок операции недоступен. Получите новый предпросмотр» → `412` (журнал — `prepared`), в 1С ничего не уходит; нужен
+новый предпросмотр. Без образца снимка нет — confirm после перезапуска работает, повтор — `replayed` (тест на журнале
+на диске). Инструмент не переписывался (план PR 4).
+
+**Описание:** `GET /v1/schema/{quick-sale|reconciliation|services-receipt}` — `tool`, `body`, `forbiddenFields`,
+`result` (ресурс, печатные формы); OpenAPI — три новых пути `POST /v1/workflows/*` (`docs/openapi.json`, 252 пути).
+Описание `onec.request` перечисляет четыре сценария.
+
+**Стенд** (`src/scripts/live-rest.ts`, сценарий «PR 4»; в `ODATA_HTTP_WRITE_TOOLS` стенда добавлены три инструмента):
+1. `quick-sale` по счёту PR 3 (`basis` — его Ref_Key, `print: "none"`) → `202` → confirm `201` (`Location` реализации,
+   непроведена) → `GET` реализации: `ДокументОснование` — счёт PR 3, счёт не проведён → печать `service-act` по ссылке
+   (PDF) → повтор confirm — `replayed`;
+2. `reconciliation` за прошлый месяц для того же контрагента ZZ-TEST → confirm → `GET` акта (непроведён) → печать
+   `reconciliation` (PDF) → повтор — `replayed`;
+3. `services-receipt` от контрагента ZZ-TEST стенда, комментарий ZZ-TEST, услуга — номенклатура ZZ-TEST из PR 3, счёт
+   затрат 7210, счёт расчётов 3310 → confirm → `GET` (непроведено) → повтор — `replayed`;
+4. уборка — всё созданное помечается на удаление (как у PR 1–3).
+
+Защиты: тело quick-sale с `basis` метки не несёт — основание принимается только Ref_Key, и стенд до предпросмотра
+перечитывает счёт («ZZ-TEST» во всех строках); акт сверки — только для контрагента по Ref_Key, который сам ZZ-TEST;
+при уборке реализация без комментария — «ZZ-TEST» во всех строках услуг (копия строк счёта), акт сверки — его
+контрагент ZZ-TEST (`workflowGuard`, `guardPath`).
+
+**Тесты:** `rest-workflows-more.test.ts` (обе реализации хранилища, подставная 1С + настоящий `toolWriteCaller`) —
+quick-sale: по счёту (организация из основания, `X-Organization` не применяется, `201` + печать `service-act`, счёт не
+тронут, повтор `replayed`), payload совпадает с прямым MCP-вызовом, напрямую (`X-Organization`) и `needs_input`, смена
+договора — `412`, потерянный ответ — `outcome_unknown` → досверка без второй записи, шлюз `403`, `outputDir`/`batchKey`
+`422`; reconciliation: предпросмотр (сальдо, обороты из регистра) → `201` → `replayed`, новое движение регистра — `412`
+после `write.operation.status`, `needs_input`, шлюз и белый список; services-receipt: один шаг с `plannedId` → `201`
+(`Location`, строки = карточке) → `replayed`, смена субконто счёта — `412`, `needs_input` по образцу без статьи, по
+образцу — `201`, снимок потерян — `412`, «новый предпросмотр» при записанном документе — не `412`, шлюз и токен,
+перезапуск на журнале на диске; схема и OpenAPI трёх сценариев. `rest-workflows.test.ts` — `REST_TOOL_WRITES` (пять
+инструментов), `501` — у `import-receipt`. `live-rest.test.ts` — `workflowGuard`, `previousMonth`.
 
 ## 6. Отклонения от плана
 
@@ -920,6 +1003,31 @@ HTTP-режиме — на каждый запрос с подключением
     объекты ZZ-TEST). Счёт без комментария (у инструмента его нет) стенд считает своим, если «ZZ-TEST» во всех строках;
     договор «Договор б/н», который инструмент создаёт контрагенту без договора, в имени метки не несёт — стенд помечает его
     на удаление, только если владелец — контрагент ZZ-TEST (план PR 3 требует убрать созданный договор).
+67. **quick-sale с `basis`: организацию коннектор не разрешает** (отклонение 60 — не для этого режима): инструмент берёт
+    её из счёта, а `organization` в этом режиме игнорирует. Поэтому `X-Organization` не применяется, в
+    многоорганизационной базе нет `422 organization_required`, в карточке — пометка «Организация — из
+    счёта-основания», `card.organization` нет.
+68. **`412` у инструментов без `needsNewCard`** (акт сверки, общая обёртка поступления услуг) — по тексту отказа
+    «… новый предпросмотр» **и** подтверждению журнала инструмента (`write.operation.status` → `prepared`, ничего не
+    отправлено); лишний вызов статуса — только на таком отказе. Флаг `needsNewCard` в инструменты не добавлялся
+    (инструменты не меняем).
+69. **Печать quick-sale — по виду операции созданной реализации**, а не обе формы: «Услуги» — `service-act`, «Товары» —
+    `invoice-waybill`, «ПродажаКомиссия» — обе (как `print_sale`). Поле тела `print` (у инструмента) разрешено: оно влияет
+    только на PDF, который инструмент строит для ответа MCP (в REST не встраивается); `print: "none"` ускоряет confirm.
+70. **У services-receipt печати нет** (`data.print: []`, `result.printForms: []`): у ресурса `purchases` в реестре нет
+    печатных форм, а поступление по плану печатать не нужно.
+71. **Результат services-receipt — `data.document`**: у общей обёртки нет ключа документа в ответе (`ref`, `number`,
+    `date`, `total`, `posted` — в корне), шаг — `receipt`. Шаги карточки reconciliation и services-receipt — один шаг с
+    заголовком сценария («Акт сверки (без проведения)», «Поступление товаров и услуг, вид операции «Услуги» (без
+    проведения)»): `willCreate` инструмента — строка («… + PDF») или имя набора, а не список.
+72. **`data.act.closing` акта сверки — не всегда**: инструмент возвращает его из печати или перечитывая акт
+    (`ОстатокНаКонец` считает 1С); сальдо и обороты предпросмотра — в `card.summary` операции.
+73. **Предупреждение `possible_duplicate` — общий текст** «Похожий документ уже есть (N: правило сценария)» вместо
+    «У покупателя уже есть документ…» PR 3: правило дубля у каждого сценария своё (`duplicateRule`).
+74. **Стенд PR 4 — поступление услуг от контрагента ZZ-TEST стенда**, а не «от поставщика Aru» (DECISIONS2 #11:
+    менять только ZZ-TEST); услуга — номенклатура ZZ-TEST из PR 3 (без неё сценарий пропускается с отметкой). Акт сверки
+    и реализация по счёту меток в теле не несут — стенд принимает основание и контрагента только Ref_Key и перечитывает их
+    до предпросмотра (счёт — «ZZ-TEST» во всех строках, контрагент — в наименовании).
 
 ## 7. Контракт для rag-buh (этап 5, вне репозитория)
 
@@ -1002,6 +1110,12 @@ HTTP-режиме — на каждый запрос с подключением
    форме 1С). Confirm — как у всех операций: `201` + `Location` счёта, `data.ids`, `data.print[].path` (PDF — `GET` по
    ссылке); `412 version_mismatch` — данные изменились, новый предпросмотр; `outcome_unknown` — повторить confirm. В
    `ODATA_HTTP_WRITE_TOOLS` нужен `write.sales.quick_invoice`.
+   *Сценарии (волна 2, PR 4)* — так же: `POST /v1/workflows/quick-sale` (`basis` — счёт, или `buyer` + `lines`; с
+   `basis` организация — из счёта), `/reconciliation` (`counterparty`, `from`, `to`; цифры — из регистра 1С, в
+   `card.summary`), `/services-receipt` (аргументы `create_services_receipt`; суммы и НДС строк присылает клиент). Документ
+   создаётся непроведённым, провести — отдельная операция `…/actions/post`. Поступление по образцу (`sampleRef`) после
+   перезапуска коннектора — `412`, новый предпросмотр. В `ODATA_HTTP_WRITE_TOOLS` — `write.sales.quick_sale`,
+   `write.counterparty.quick_reconciliation`, `write.purchase.create_services_receipt`.
 7. *Отмена:* `POST /v1/operations/{id}/cancel` (пользователь отказался) — операция `cancelled`, confirm по ней — `409`.
 8. *Хранение (волна 2, PR 1):* операции — в журнале на томе коннектора (`/data/rest-operations`): предпросмотр 30 мин,
    результат 7 дней, неопределённый исход — год; перезапуск коннектора их не стирает (confirm прежнего предпросмотра
@@ -1028,8 +1142,8 @@ HTTP-режиме — на каждый запрос с подключением
   `balance` / `turnover` / `slice-last`; живая проверка на Aru Market (`published` всех ресурсов В1, `424` для
   неопубликованных) и теневой режим rag-buh на боевых базах (`writable:false`) — вне репозитория, нужен доступ к 1С;
   замер p95 REST против MCP.
-- Этап 4 (хвост): сценарии `/v1/workflows/*` quick-sale, reconciliation, services-receipt, import-receipt,
-  kitting-edvs (quick-invoice — волна 2, PR 3; механизм тот же); действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`,
+- Этап 4 (хвост): сценарии `/v1/workflows/*` import-receipt, kitting-edvs (quick-invoice — волна 2, PR 3;
+  quick-sale, reconciliation, services-receipt — PR 4; механизм тот же); действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`,
   `link-invoice`, `set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`); прикрепление файлов
   `POST …/attachments`; запись проводок `PUT
   /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам). Не делаются:
@@ -1037,10 +1151,10 @@ HTTP-режиме — на каждый запрос с подключением
   `412 version_mismatch`); общий журнал операций для нескольких
   экземпляров коннектора за пределами одного тома (Redis/БД — вне объёма: в проде один контейнер; на одном томе —
   файловые замки, волна 2 PR 1); таблица токенов со scope / `X-Consent-Token` (план §8, риск R5).
-- Волна 2 (PLAN2, DECISIONS2): PR 1 (журнал на диске), PR 2 (построчная правка `/lines`) и PR 3 (операция через
-  MCP-инструмент, сценарий `quick-invoice`) сделаны; PR 4 — `quick-sale`, `reconciliation`, `services-receipt` (описание в
-  `WORKFLOWS`, `src/core/workflows.ts`, и инструмент в `REST_TOOL_WRITES`); PR 5 — `import-receipt`
-  (+ `copy-import-item`) и `kitting-edvs`; PR 6–8 — ресурсы второй волны (чтение уровня A, запись уровня A, остальное —
+- Волна 2 (PLAN2, DECISIONS2): PR 1 (журнал на диске), PR 2 (построчная правка `/lines`), PR 3 (операция через
+  MCP-инструмент, сценарий `quick-invoice`) и PR 4 (`quick-sale`, `reconciliation`, `services-receipt`) сделаны; PR 5 —
+  `import-receipt` (+ `copy-import-item`) и `kitting-edvs` (описание в `WORKFLOWS`, `src/core/workflows.ts`, инструмент
+  в `REST_TOOL_WRITES`; у `create_kitting_edvs` нет ветки повтора server.ts — повтор отдаёт REST); PR 6–8 — ресурсы второй волны (чтение уровня A, запись уровня A, остальное —
   чтение); PR 9 — вложения `POST …/attachments`. PR 10–11 не делаются (DECISIONS2 #12). Живой прогон стенда
   `npm run test:live:rest` на Aru Market после всех этапов — оркестратор (нужен доступ к 1С); неопубликованные на Aru
   объекты не публикуются самостоятельно (DECISIONS2 #8б) — только юнит-тесты.

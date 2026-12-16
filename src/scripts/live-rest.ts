@@ -9,8 +9,10 @@
  *  - адрес базы обязан содержать /a/ea20/267624 (Aru Market) — иначе выход без единого запроса;
  *  - создаются только объекты с «ZZ-TEST» в комментарии или наименовании (сценарий — в каждой строке);
  *  - перед любой правкой, проведением, отменой проведения или пометкой объект перечитывается: нет «ZZ-TEST» или номер
- *    оканчивается на 16 (документ № 16) — отказ; счёт сценария PR 3 (без комментария) — «ZZ-TEST» во всех строках,
- *    договор «б/н», созданный сценарием, — только у контрагента ZZ-TEST;
+ *    оканчивается на 16 (документ № 16) — отказ; счёт сценария PR 3 и реализация по нему PR 4 (без комментария) —
+ *    «ZZ-TEST» во всех строках, договор «б/н» и акт сверки — только у контрагента ZZ-TEST;
+ *  - сценарий без метки в теле (PR 4): quick-sale — основание только Ref_Key счёта ZZ-TEST, акт сверки — только для
+ *    контрагента ZZ-TEST (оба перечитываются до предпросмотра);
  *  - в конце всё созданное непроводится и помечается на удаление (физически не удаляется);
  *  - документы с номером 16 читаются до и после прогона: версия (ETag) должна совпасть;
  *  - журнал записи MCP и журнал операций REST — во временном каталоге (рабочие не трогаются).
@@ -59,6 +61,25 @@ export function guardCreateBody(body: Json): string | undefined {
   const lines = Array.isArray(body.lines) ? (body.lines as Json[]) : [];
   if (lines.length && lines.every((l) => marked(l?.name) || marked(l?.content))) return undefined;
   return `создаём только объекты с «${ZZ}» в комментарии или наименовании (у сценария — в каждой строке)`;
+}
+
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Сценарий, у которого метка не в теле, а в объекте 1С (PR 4): quick-sale по счёту — сам счёт ZZ-TEST (основание —
+ * только Ref_Key); акт сверки — только для контрагента ZZ-TEST (Ref_Key). Ответ — объект, который стенд перечитает и
+ * проверит до предпросмотра, или отказ; undefined — обычная проверка тела (guardCreateBody).
+ */
+export function workflowGuard(path: string, body: Json): { path: string } | { refusal: string } | undefined {
+  if (path === "/v1/workflows/quick-sale" && body.basis !== undefined)
+    return GUID.test(String(body.basis))
+      ? { path: `/v1/documents/customer-invoices/${String(body.basis)}` }
+      : { refusal: `основание quick-sale — только Ref_Key счёта ${ZZ}` };
+  if (path === "/v1/workflows/reconciliation")
+    return GUID.test(String(body.counterparty ?? ""))
+      ? { path: `/v1/catalogs/counterparties/${String(body.counterparty)}` }
+      : { refusal: `акт сверки — только для контрагента ${ZZ} по Ref_Key` };
+  return undefined;
 }
 
 /** Строки документа (GET …/lines/{table} → data): все с «ZZ-TEST» в содержании — документ создан стендом. */
@@ -220,7 +241,15 @@ export interface Stand {
 interface Scenario {
   pr: string;
   name: string;
-  run(t: Stand, ctx: { counterparty: string }): Promise<void>;
+  /** shared — что сценарий оставляет следующим (счёт и услуга PR 3 → реализация и поступление PR 4). */
+  run(t: Stand, ctx: { counterparty: string; shared: Json }): Promise<void>;
+}
+
+/** Первый и последний день прошлого месяца (YYYY-MM-DD) — период акта сверки PR 4. */
+export function previousMonth(now = new Date()): { from: string; to: string } {
+  const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  const last = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
+  return { from: first.toISOString().slice(0, 10), to: last.toISOString().slice(0, 10) };
 }
 
 /** Сценарии по PR плана волны 2. */
@@ -416,7 +445,7 @@ export const SCENARIOS: Scenario[] = [
   {
     pr: "PR 3",
     name: "сценарий quick-invoice через MCP-инструмент: предпросмотр → confirm → GET и печать, повтор без дубля",
-    async run(t, { counterparty }) {
+    async run(t, { counterparty, shared }) {
       // Покупатель — контрагент ZZ-TEST стенда; услуга — новая номенклатура «ZZ-TEST …» (DECISIONS2 #11). Комментария у
       // инструмента нет: метка — в наименовании и содержании строки (по ней же стенд защищает счёт при уборке).
       const path = "/v1/workflows/quick-invoice";
@@ -466,6 +495,9 @@ export const SCENARIOS: Scenario[] = [
         `${done.status} ${String(done.body.outcome ?? done.body.code ?? "")} ids=${ids.length}`,
       );
       if (done.status !== 201) return;
+      shared.invoice = id;
+      const item = ids.find((x) => x.resource === "items");
+      if (item) shared.service = item.id;
       const inv = await t.rest("GET", `/v1/documents/customer-invoices/${id}`);
       const data = (inv.body.data ?? {}) as Json;
       t.check(
@@ -489,6 +521,121 @@ export const SCENARIOS: Scenario[] = [
         replay.body.replayed === true && replay.body.id === id && found.length === 1,
         `replayed=${String(replay.body.replayed)}, найдено ${found.length}`,
       );
+    },
+  },
+  {
+    pr: "PR 4",
+    name: "сценарии quick-sale (по счёту PR 3), reconciliation (прошлый месяц), services-receipt (ZZ-TEST)",
+    async run(t, { counterparty, shared }) {
+      /** Предпросмотр → confirm → Location и печать по ссылке → повтор confirm без дубля; созданное — в уборку. */
+      const flow = async (
+        name: string,
+        body: Json,
+        target: string,
+        expect: { print?: string } = {},
+      ): Promise<string | undefined> => {
+        const path = `/v1/workflows/${name}`;
+        const p = await t.preview("POST", path, body);
+        const op = String(p.body.operationId ?? "");
+        t.check(
+          `POST ${path} → 202, операция вида tool`,
+          p.status === 202 && p.body.kind === "tool" && !!op,
+          `${p.status} ${String(p.body.kind ?? p.body.status ?? p.body.code ?? "")} ${String(p.body.detail ?? "")}`,
+        );
+        if (p.status !== 202) return undefined;
+        const done = await t.confirm(op);
+        const id = String(done.body.id ?? "");
+        const data = (done.body.data ?? {}) as Json;
+        for (const x of ((data.ids as Json[] | undefined) ?? []).filter(
+          (i) => typeof i.location === "string",
+        ))
+          t.track(String(x.location));
+        t.check(
+          `${name}: confirm → 201, Location ${target}/{id}, не проведён`,
+          done.status === 201 &&
+            done.headers.get("location") === `${target}/${id}` &&
+            id === p.body.plannedId &&
+            done.body.posted === false,
+          `${done.status} ${String(done.body.outcome ?? done.body.code ?? "")} ${String(done.body.detail ?? "")}`,
+        );
+        if (done.status !== 201) return undefined;
+        const doc = await t.rest("GET", `${target}/${id}`);
+        t.check(
+          `${name}: GET документа — непроведён`,
+          doc.status === 200 && (doc.body.data as Json | undefined)?.posted === false,
+          `${doc.status} posted=${String((doc.body.data as Json | undefined)?.posted)}`,
+        );
+        const print = ((data.print as Json[] | undefined) ?? []).find((x) => x.form === expect.print);
+        if (expect.print) {
+          const pdf = print ? await t.rest("GET", String(print.path)) : undefined;
+          t.check(
+            `${name}: печать ${expect.print} по ссылке из результата → PDF`,
+            pdf?.status === 200 && (pdf.headers.get("content-type") ?? "").includes("application/pdf"),
+            `${pdf?.status ?? "нет ссылки"} ${pdf?.headers.get("content-type") ?? ""}`,
+          );
+        }
+        const replay = await t.confirm(op);
+        t.check(
+          `${name}: повторный confirm → replayed`,
+          replay.body.replayed === true && replay.body.id === id,
+          `replayed=${String(replay.body.replayed)}`,
+        );
+        return id;
+      };
+
+      // 1. Реализация «на основании» счёта PR 3 (ZZ-TEST во всех строках — защита стенда перечитывает счёт).
+      if (typeof shared.invoice !== "string")
+        t.check("quick-sale: счёт PR 3", false, "счёта PR 3 нет — реализация пропущена");
+      else {
+        const sale = await flow(
+          "quick-sale",
+          { basis: shared.invoice, print: "none" },
+          "/v1/documents/sales",
+          {
+            print: "service-act",
+          },
+        );
+        if (sale) {
+          const got = await t.rest("GET", `/v1/documents/sales/${sale}`);
+          const attrs = ((got.body.data as Json | undefined)?.attributes ?? {}) as Json;
+          t.check(
+            "quick-sale: ДокументОснование — счёт PR 3; счёт не проведён сценарием",
+            String(attrs.ДокументОснование ?? "") === shared.invoice &&
+              ((await t.rest("GET", `/v1/documents/customer-invoices/${shared.invoice}`)).body.data as Json)
+                ?.posted === false,
+            String(attrs.ДокументОснование ?? ""),
+          );
+        }
+      }
+
+      // 2. Акт сверки за прошлый месяц для того же контрагента ZZ-TEST (цифры — из регистра 1С).
+      const period = previousMonth();
+      await flow(
+        "reconciliation",
+        { counterparty, from: period.from, to: period.to },
+        "/v1/documents/reconciliation-acts",
+        { print: "reconciliation" },
+      );
+
+      // 3. Поступление услуг от контрагента ZZ-TEST с комментарием ZZ-TEST; услуга — номенклатура ZZ-TEST из PR 3.
+      if (typeof shared.service !== "string")
+        t.check(
+          "services-receipt: услуга ZZ-TEST из PR 3",
+          false,
+          "номенклатуры PR 3 нет — поступление пропущено",
+        );
+      else
+        await flow(
+          "services-receipt",
+          {
+            counterpartyRef: counterparty,
+            comment: `${t.tag} PR4 поступление услуг`,
+            expenseAccount: "7210",
+            settlementAccount: "3310",
+            lines: [{ nomenclatureRef: shared.service, content: `${t.tag} PR4 услуга`, price: 500 }],
+          },
+          "/v1/documents/purchases",
+        );
     },
   },
 ];
@@ -544,6 +691,9 @@ async function main(): Promise<number> {
         "write.entity.mark_for_deletion",
         "write.counterparty.create_counterparty",
         "write.sales.quick_invoice",
+        "write.sales.quick_sale",
+        "write.counterparty.quick_reconciliation",
+        "write.purchase.create_services_receipt",
       ].join(","),
     },
     port,
@@ -589,8 +739,9 @@ async function main(): Promise<number> {
   };
 
   /**
-   * Перечитать объект и проверить защиты перед правкой/действием/пометкой. Объекты сценария PR 3 без комментария:
-   * счёт на оплату — «ZZ-TEST» во всех строках услуг; договор «б/н» — его владелец, контрагент ZZ-TEST.
+   * Перечитать объект и проверить защиты перед правкой/действием/пометкой. Объекты сценариев PR 3–4 без комментария:
+   * счёт на оплату и реализация по нему — «ZZ-TEST» во всех строках услуг; договор «б/н» и акт сверки — их
+   * контрагент ZZ-TEST.
    */
   const guardPath = async (path: string): Promise<string | undefined> => {
     const target = guardedObjectPath(path);
@@ -599,11 +750,13 @@ async function main(): Promise<number> {
     const data = got.body.data as Json | undefined;
     const refusal = guardObject(data);
     if (!refusal || isDocument16(data?.number)) return refusal;
-    if (target.startsWith("/v1/documents/customer-invoices/")) {
+    if (/^\/v1\/documents\/(customer-invoices|sales)\//.test(target)) {
       const rows = await rest("GET", `${target}/lines/Услуги`, { query: { limit: "100" } });
       return rows.status === 200 ? guardRows(rows.body.data as Json[] | undefined) : refusal;
     }
-    const owner = target.startsWith("/v1/catalogs/contracts/") ? ownerIdOf(data) : undefined;
+    const owner = /^\/v1\/(catalogs\/contracts|documents\/reconciliation-acts)\//.test(target)
+      ? ownerIdOf(data)
+      : undefined;
     if (owner) {
       const cp = await rest("GET", `/v1/catalogs/counterparties/${owner}`);
       return cp.status === 200 && !guardObject(cp.body.data as Json | undefined) ? undefined : refusal;
@@ -616,7 +769,14 @@ async function main(): Promise<number> {
     rest,
     async preview(method, path, body, query) {
       const isCreate = method === "POST" && !/\/actions\//.test(path) && path.split("/").length <= 4;
-      const refusal = isCreate ? guardCreateBody(body ?? {}) : await guardPath(path);
+      const wf = isCreate ? workflowGuard(path, body ?? {}) : undefined;
+      const refusal = wf
+        ? "refusal" in wf
+          ? wf.refusal
+          : await guardPath(wf.path)
+        : isCreate
+          ? guardCreateBody(body ?? {})
+          : await guardPath(path);
       if (refusal) throw new Error(`защита стенда: ${refusal}`);
       let res = await rest(method, path, { ...(body ? { body } : {}), ...(query ? { query } : {}) });
       if (res.status === 422 && res.body.code === "organization_required" && !organization) {
@@ -673,15 +833,17 @@ async function main(): Promise<number> {
     }
     if (!counterparty)
       stand.check("контрагент ZZ-TEST", false, "не найден и не создан — передайте --counterparty");
-    else
+    else {
+      const shared: Json = {};
       for (const s of SCENARIOS) {
         line(`— ${s.pr}: ${s.name}`);
         try {
-          await s.run(stand, { counterparty });
+          await s.run(stand, { counterparty, shared });
         } catch (e) {
           stand.check(`${s.pr}: ${s.name}`, false, (e as Error).message);
         }
       }
+    }
   } finally {
     // Уборка: документы — отменить проведение и пометить, справочники — пометить. Каждый шаг — с защитами.
     made.sort((a, b) => Number(b.includes("/documents/")) - Number(a.includes("/documents/")));

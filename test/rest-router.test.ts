@@ -375,9 +375,9 @@ describe("REST /v1: методы и границы записи", () => {
     const create = await call("POST", "/v1/documents/sales");
     expect(create.status).toBe(400);
     expect(body(create)).toMatchObject({ code: "malformed_request" });
-    const workflow = await call("POST", "/v1/workflows/quick-sale");
+    const workflow = await call("POST", "/v1/workflows/kitting-edvs");
     expect(workflow.status).toBe(501);
-    expect(body(workflow)).toMatchObject({ code: "not_implemented", useTool: "write.sales.quick_sale" });
+    expect(body(workflow)).toMatchObject({ code: "not_implemented" });
     const readOnly = await call("PATCH", `/v1/catalogs/vat-rates/${id(9)}`);
     expect(readOnly.status).toBe(405);
     const calc = await call("POST", `/v1/payroll/accruals/${id(800)}/actions/calculate`);

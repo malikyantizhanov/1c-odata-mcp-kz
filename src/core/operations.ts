@@ -39,6 +39,9 @@ import { toolProblem, type ToolCaller } from "./reports.js";
 import {
   needsInput,
   plannedSteps,
+  staleCandidate,
+  staleProblem,
+  textOf,
   toolCard,
   toolOutcome,
   uncertainProblem,
@@ -467,7 +470,9 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
   const call = writeCaller(ctx);
   // Организация (DECISIONS #7): поле тела → X-Organization → единственная в базе; несколько — 422 с перечнем.
   let organization: Record<string, unknown> | undefined;
-  if (def.organizationArg) {
+  // Организацию задаёт основание (счёт quick-sale) — коннектор её не разрешает: пометка в карточке.
+  const orgNote = def.organizationFrom?.(args);
+  if (def.organizationArg && !orgNote) {
     const given = args[def.organizationArg];
     const org = await requestOrganization(ctx.conn, {
       explicit: typeof given === "string" ? given : undefined,
@@ -496,7 +501,7 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
       what: `${def.tool} не вернул operationId предпросмотра — подтверждать нечего.`,
       status: 502,
     });
-  const c = toolCard(def, sc, await plannedSteps(ctx.conn, toolOperationId));
+  const c = toolCard(def, sc, await plannedSteps(ctx.conn, def, toolOperationId));
   const tools = [def.tool];
   const block = writeBlock(ctx, tools);
   const plan: WritePlan = {
@@ -507,7 +512,7 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
     steps: c.steps,
     writable: !block,
     warnings: [...(req.warnings ?? []), ...c.warnings],
-    notes: c.notes,
+    notes: orgNote ? [...c.notes, orgNote] : c.notes,
     tool: { name: def.tool, args, operationId: toolOperationId, steps: c.planned },
   };
   const target = getResource(def.target)!;
@@ -1018,6 +1023,16 @@ async function runTool(
       };
   }
   const result = await call(plan.name, { ...plan.args, confirm: true, operationId: plan.operationId });
+  if (staleCandidate(result)) {
+    // Отказ «нужен новый предпросмотр» без needsNewCard: 412, только если журнал инструмента подтверждает, что
+    // ничего не отправлено; иначе — обычный разбор ответа.
+    const status = await call("write.operation.status", { operationId: plan.operationId }).catch(
+      () => undefined,
+    );
+    const state = (status?.structuredContent as Record<string, unknown> | undefined)?.status;
+    if (status && !status.isError && state === "prepared")
+      return { status: "failed", problem: staleProblem(def, textOf(result)) };
+  }
   return toolOutcome(def, plan, result);
 }
 

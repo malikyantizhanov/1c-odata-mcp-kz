@@ -130,11 +130,48 @@ function replaceAccounting(row: Row, fields: Set<string>, agreed: Row): void {
   Object.assign(row, agreed);
 }
 
+export const SERVICES_RECEIPT_TOOL = "write.purchase.create_services_receipt";
+
+/** Входная схема инструмента; она же — схема тела REST-сценария services-receipt (src/core/workflows.ts). */
+export const servicesReceiptInput = {
+  database: databaseField,
+  organization: organizationField,
+  counterpartyRef: z.string().describe("Ref_Key контрагента-поставщика"),
+  contractRef: z.string().optional().describe("Ref_Key договора (вид «СПоставщиком»)"),
+  date: z.string().optional().describe("Дата документа YYYY-MM-DD (по умолчанию сегодня)"),
+  comment: z.string().optional().describe("Комментарий (напр. расчёт ставки овернайт)"),
+  incomingNumber: z
+    .string()
+    .optional()
+    .describe(
+      "Номер входящего документа поставщика (акт/накладная). Не номер ЭСФ: номер ЭСФ пишут во " +
+        "входящий номер счёта-фактуры полученного (Document_СчетФактураПолученный)",
+    ),
+  incomingDate: z.string().optional().describe("Дата входящего документа YYYY-MM-DD"),
+  currencyRef: z.string().optional().describe("Ref_Key валюты документа (ВалютаДокумента_Key)"),
+  exchangeRate: z.number().positive().optional().describe("Курс взаиморасчётов (КурсВзаиморасчетов)"),
+  rateMultiplicity: z.number().int().positive().optional().describe("Кратность (КратностьВзаиморасчетов)"),
+  settlementAccount: z.string().optional().describe("Счёт расчётов с контрагентом: код ('3310') или Ref_Key"),
+  advanceAccount: z.string().optional().describe("Счёт расчётов по авансам: код ('1610') или Ref_Key"),
+  sumIncludesVat: z.boolean().optional().describe("Сумма включает НДС"),
+  fields: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+    .default({})
+    .describe("Другие реквизиты шапки по $metadata (как в create_document)"),
+  sampleRef: z
+    .string()
+    .optional()
+    .describe("Ref_Key проведённого поступления того же вида — взять недостающие настройки учёта"),
+  ...analyticsFields,
+  lines: z.array(line).min(1).describe("Строки «Услуги»; аналитика строки перекрывает аналитику документа"),
+  confirm: confirmField,
+};
+
 export function registerServicesReceiptTool(server: McpServer, ctx: ServerContext): void {
   // Старые клиенты повторяли последний предпросмотр в той же сессии без UUID.
   const lastPreview = new WeakMap<Connection, { request: string; operation: string }>();
   server.registerTool(
-    "write.purchase.create_services_receipt",
+    SERVICES_RECEIPT_TOOL,
     {
       title: "Создать поступление услуг (со статьёй затрат и подразделением)",
       description:
@@ -156,54 +193,11 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         '{"counterpartyRef":"<GUID>","contractRef":"<GUID>","expenseAccount":"7210","costArticle":"Прочие расходы",' +
         '"department":"Администрация","settlementAccount":"3310","lines":[{"nomenclatureRef":"<GUID услуги>",' +
         '"content":"Вознаграждение по займу за сентябрь","price":125000}]}.',
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        counterpartyRef: z.string().describe("Ref_Key контрагента-поставщика"),
-        contractRef: z.string().optional().describe("Ref_Key договора (вид «СПоставщиком»)"),
-        date: z.string().optional().describe("Дата документа YYYY-MM-DD (по умолчанию сегодня)"),
-        comment: z.string().optional().describe("Комментарий (напр. расчёт ставки овернайт)"),
-        incomingNumber: z
-          .string()
-          .optional()
-          .describe(
-            "Номер входящего документа поставщика (акт/накладная). Не номер ЭСФ: номер ЭСФ пишут во " +
-              "входящий номер счёта-фактуры полученного (Document_СчетФактураПолученный)",
-          ),
-        incomingDate: z.string().optional().describe("Дата входящего документа YYYY-MM-DD"),
-        currencyRef: z.string().optional().describe("Ref_Key валюты документа (ВалютаДокумента_Key)"),
-        exchangeRate: z.number().positive().optional().describe("Курс взаиморасчётов (КурсВзаиморасчетов)"),
-        rateMultiplicity: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Кратность (КратностьВзаиморасчетов)"),
-        settlementAccount: z
-          .string()
-          .optional()
-          .describe("Счёт расчётов с контрагентом: код ('3310') или Ref_Key"),
-        advanceAccount: z.string().optional().describe("Счёт расчётов по авансам: код ('1610') или Ref_Key"),
-        sumIncludesVat: z.boolean().optional().describe("Сумма включает НДС"),
-        fields: z
-          .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-          .default({})
-          .describe("Другие реквизиты шапки по $metadata (как в create_document)"),
-        sampleRef: z
-          .string()
-          .optional()
-          .describe("Ref_Key проведённого поступления того же вида — взять недостающие настройки учёта"),
-        ...analyticsFields,
-        lines: z
-          .array(line)
-          .min(1)
-          .describe("Строки «Услуги»; аналитика строки перекрывает аналитику документа"),
-        confirm: confirmField,
-      },
+      inputSchema: servicesReceiptInput,
       outputSchema: createResultSchema,
     },
     (a) =>
-      guard("write.purchase.create_services_receipt", async () => {
+      guard(SERVICES_RECEIPT_TOOL, async () => {
         const conn = ctx.db(a.database);
         ensurePublished(await conn.available(), RECEIPT, "Документ «Поступление товаров и услуг»");
         const meta = await conn.getMetadata();

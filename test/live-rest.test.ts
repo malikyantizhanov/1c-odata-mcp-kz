@@ -9,8 +9,10 @@ import {
   guardRows,
   isDocument16,
   ownerIdOf,
+  previousMonth,
   rowFromTemplate,
   SCENARIOS,
+  workflowGuard,
 } from "../src/scripts/live-rest.js";
 
 /**
@@ -99,7 +101,28 @@ describe("стенд live-rest: защиты", () => {
     expect(ownerIdOf({ name: "Договор б/н" })).toBeUndefined();
   });
 
+  it("PR 4: quick-sale — основание только Ref_Key (счёт перечитывается); акт сверки — только контрагент ZZ-TEST по Ref_Key", () => {
+    const ref = "00000000-0000-4000-8000-000000000701";
+    expect(workflowGuard("/v1/workflows/quick-sale", { basis: ref })).toEqual({
+      path: `/v1/documents/customer-invoices/${ref}`,
+    });
+    expect(workflowGuard("/v1/workflows/quick-sale", { basis: "3" })).toMatchObject({
+      refusal: expect.stringMatching(/Ref_Key/),
+    });
+    // Без основания — обычная проверка тела (ZZ-TEST в каждой строке).
+    expect(workflowGuard("/v1/workflows/quick-sale", { buyer: "x", lines: [] })).toBeUndefined();
+    expect(workflowGuard("/v1/workflows/reconciliation", { counterparty: ref })).toEqual({
+      path: `/v1/catalogs/counterparties/${ref}`,
+    });
+    expect(workflowGuard("/v1/workflows/reconciliation", { counterparty: "240440007327" })).toMatchObject({
+      refusal: expect.stringMatching(/ZZ-TEST/),
+    });
+    expect(workflowGuard("/v1/workflows/services-receipt", { comment: "ZZ-TEST" })).toBeUndefined();
+    expect(previousMonth(new Date("2026-12-16T10:00:00Z"))).toEqual({ from: "2026-11-01", to: "2026-11-30" });
+    expect(previousMonth(new Date("2026-01-05T10:00:00Z"))).toEqual({ from: "2025-12-01", to: "2025-12-31" });
+  });
+
   it("сценарии размечены по PR плана; импорт модуля ничего не запускает", () => {
-    expect(SCENARIOS.map((s) => s.pr)).toEqual(expect.arrayContaining(["PR 1", "PR 2", "PR 3"]));
+    expect(SCENARIOS.map((s) => s.pr)).toEqual(expect.arrayContaining(["PR 1", "PR 2", "PR 3", "PR 4"]));
   });
 });

@@ -1,7 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
-import { InputError } from "../errors.js";
+import { InputError, ProblemError } from "../errors.js";
+import { FUZZY_THRESHOLD, nameSimilarity } from "../odata/resource-names.js";
 import { guard, ok, databaseField } from "./_shared.js";
 import { isKazakhstan, KZ_DOCUMENT_TOOLS, KZ_DOCUMENTS, KZ_WRITE_TOOLS } from "./write-kz.js";
 import { KZ_FLOW, KZ_RATES_2026, KZ_SOURCES, kzGuide } from "./kz-flow.js";
@@ -144,6 +145,27 @@ export async function capabilities(ctx: ServerContext, database?: string) {
   };
 }
 
+/**
+ * Отказ «этот документ инструментом не пишется» в едином формате: текст прежний (kzDocumentReason); если имя — опечатка
+ * доступного документа (похожесть ≥ 0,9), code resource_unknown и suggestion — на записи сами не исправляем (§5 плана).
+ */
+export function kzDocumentProblem(entitySet: unknown): ProblemError {
+  const set = String(entitySet);
+  const near = KZ_DOCUMENTS.map((d) => ({ d, s: nameSimilarity(set, d) }))
+    .filter((x) => x.s >= FUZZY_THRESHOLD)
+    .sort((a, b) => b.s - a.s)[0]?.d;
+  const similar = similarKzDocuments(set);
+  return new ProblemError({
+    code: near ? "resource_unknown" : "document_not_supported",
+    what: kzDocumentReason(set),
+    param: "entitySet",
+    ...(near ? { suggestion: near } : {}),
+    ...(similar.length ? { allowedValues: similar } : {}),
+    useTool: "read.system.capabilities",
+    status: near ? 404 : 422,
+  });
+}
+
 /** Без подтверждённого профиля доступны диагностика и сверка прежней операции. */
 export async function preflightTool(ctx: ServerContext, name: string, args: Record<string, unknown>) {
   if (
@@ -152,7 +174,9 @@ export async function preflightTool(ctx: ServerContext, name: string, args: Reco
     name.startsWith("read.schema.") ||
     name === "read.system.health_check" ||
     name === "read.system.capabilities" ||
-    name === "write.operation.status"
+    name === "write.operation.status" ||
+    // Шлюз REST: маршрутизатор сам отвечает 424/404 по реестру; инструменты, которые он вызывает, проходят префлайт.
+    name.startsWith("onec.")
   )
     return;
   if (
@@ -170,7 +194,7 @@ export async function preflightTool(ctx: ServerContext, name: string, args: Reco
     (KZ_DOCUMENT_TOOLS as readonly string[]).includes(name) &&
     !KZ_DOCUMENTS.includes(String(args.entitySet))
   )
-    throw new InputError(kzDocumentReason(args.entitySet));
+    throw kzDocumentProblem(args.entitySet);
   if (name === "write.entity.update_entity") kzUpdateEntityCheck(args);
 }
 
@@ -184,7 +208,7 @@ export function kzUpdateEntityCheck(args: Record<string, unknown>) {
     );
   if (fields.includes("DeletionMark"))
     throw new InputError("Пометка на удаление — write.entity.mark_for_deletion.");
-  if (set.startsWith("Document_") && !KZ_DOCUMENTS.includes(set)) throw new InputError(kzDocumentReason(set));
+  if (set.startsWith("Document_") && !KZ_DOCUMENTS.includes(set)) throw kzDocumentProblem(set);
   if (!set.startsWith("Document_") && !set.startsWith("Catalog_"))
     throw new InputError(
       "В казахстанской базе update_entity меняет только справочники (Catalog_*) и документы флоу (Document_*).",

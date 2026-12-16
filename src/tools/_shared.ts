@@ -1,12 +1,14 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ODataError, UncertainWrite } from "../odata/errors.js";
-import { NotPublishedError, publicationHelp } from "../odata/publication.js";
+import { NotPublishedError } from "../odata/publication.js";
 import { AggregateOverflowError } from "../odata/aggregate.js";
-import { InputError } from "../errors.js";
+import { InputError, ProblemError, type Problem } from "../errors.js";
 import { logger } from "../logger.js";
 import { WriteReview } from "../odata/write-verification.js";
 import { scopeConnections, withCallScope, writeReport } from "../odata/call-scope.js";
+import { callWarnings, currentTraceId, noteCallError, withToolCall } from "./call-log.js";
+import { problemOf, type ToolError } from "./problem.js";
 
 /** Общее поле выбора базы — добавляется во все инструменты. */
 export const databaseField = z
@@ -69,8 +71,25 @@ export function fail(message: string): CallToolResult {
 /**
  * Оборачивает тело инструмента: ловит ODataError/прочие и превращает
  * в аккуратный isError-результат. Сервер не должен падать из-за одного вызова.
+ * Каждый вызов пишется в журнал вызовов (call-log.ts): самый внешний guard/обёртка — одна строка лога на вызов.
  */
 export async function guard(toolName: string, fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
+  return withToolCall(toolName, undefined, () => guarded(toolName, fn));
+}
+
+/**
+ * Самая внешняя обёртка вызова (registerTool в mcp/server.ts): открывает запись журнала с аргументами вызова,
+ * вложенные guard() того же инструмента пишут в неё код ошибки.
+ */
+export function loggedCall(
+  toolName: string,
+  args: Record<string, unknown> | undefined,
+  fn: () => Promise<CallToolResult>,
+): Promise<CallToolResult> {
+  return withToolCall(toolName, args, fn);
+}
+
+async function guarded(toolName: string, fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
   return withCallScope(async () => {
     try {
       const result = await fn();
@@ -157,7 +176,67 @@ function reviewResult(data: Record<string, unknown>): CallToolResult {
   };
 }
 
+/**
+ * Ошибка в едином формате (этап 1): текст — как раньше (старые клиенты читают его), structuredContent.error —
+ * {code, what, hint, useTool, param, allowedValues, retryable, traceId} (src/tools/problem.ts).
+ */
+export function failWith(text: string, error: ToolError): CallToolResult {
+  // traceId — только в журнале вызовов: ответ одного и того же отказа должен быть одинаковым (шлюз ≡ прямой вызов).
+  const warnings = callWarnings();
+  return {
+    content: [{ type: "text", text }],
+    isError: true,
+    structuredContent: { error, ...(warnings.length ? { warnings } : {}) },
+  };
+}
+
+/**
+ * Предупреждения вызова (автоисправление имени объекта, применённый синоним параметра…) — в ответ: в
+ * structuredContent.warnings ([{code, param, from, to, detail}]) и строкой текста. Модель видит, что запрос
+ * исполнен не буквально, и в следующий раз пишет правильно.
+ */
+export function withCallWarnings(result: CallToolResult): CallToolResult {
+  const warnings = callWarnings();
+  if (!warnings.length || !result) return result;
+  const data = result.structuredContent;
+  if (result.isError) {
+    if (data && typeof data === "object" && data.warnings === undefined)
+      return { ...result, structuredContent: { ...data, warnings } };
+    return result;
+  }
+  const note =
+    "Внимание: " +
+    warnings.map((w) => w.detail ?? `${w.param ?? ""}: ${String(w.from)} → ${String(w.to)}`).join(" ");
+  if (data && typeof data === "object" && data.warnings === undefined) {
+    const structuredContent = { ...data, warnings };
+    const json = JSON.stringify(data);
+    let replaced = false;
+    const content = result.content.map((item) => {
+      if (item.type !== "text" || item.text !== json) return item;
+      replaced = true;
+      return { ...item, text: JSON.stringify(structuredContent) };
+    });
+    return {
+      ...result,
+      structuredContent,
+      content: replaced ? content : [...content, { type: "text", text: note }],
+    };
+  }
+  return { ...result, content: [...result.content, { type: "text", text: note }] };
+}
+
+/** Отказ со структурой Problem без исключения (код, подсказка, инструмент). */
+export function failProblem(problem: Problem | ProblemError): CallToolResult {
+  return failure("", problem instanceof ProblemError ? problem : new ProblemError(problem));
+}
+
 function failure(toolName: string, e: unknown): CallToolResult {
+  const problem = problemOf(e);
+  noteCallError({
+    code: problem.code,
+    kind: problem.kind,
+    message: e instanceof Error ? e.message : String(e),
+  });
   if (e instanceof WriteReview) {
     const [conn] = scopeConnections();
     return reviewResult({
@@ -170,30 +249,24 @@ function failure(toolName: string, e: unknown): CallToolResult {
       note: e.message,
     });
   }
-  if (e instanceof NotPublishedError) {
-    logger.warn({ tool: toolName, missing: e.missing.map((m) => m.label) }, "not published");
-    return fail(publicationHelp(e.missing));
-  }
-  if (e instanceof InputError) {
-    // Неверные аргументы вызова — отдаём текст как есть: это чинится уточнением
-    // запроса, а не разбирательством с сервером.
-    logger.info({ tool: toolName }, e.message);
-    return fail(e.message);
-  }
-  if (e instanceof AggregateOverflowError) {
-    // Громкий, но аккуратный отказ — лучше явная ошибка, чем неполная сумма.
-    logger.warn({ tool: toolName, entitySet: e.entitySet, cap: e.cap }, "aggregate overflow");
-    return fail(e.message);
-  }
   if (e instanceof UncertainWrite)
     return reviewResult({ operationId: e.operationId, outcome: "outcome_unknown", problem: e.message });
-  if (e instanceof ODataError) {
-    logger.warn({ tool: toolName, kind: e.kind }, e.message);
-    return fail(`[${e.kind}] ${e.message}`);
-  }
+  // Неверные аргументы (InputError/ProblemError), «не опубликовано», переполнение агрегата — текст как есть:
+  // это чинится уточнением запроса. ODataError — «[kind] текст». В лог всё пишет журнал вызовов (call-log.ts).
+  if (
+    e instanceof NotPublishedError ||
+    e instanceof InputError ||
+    e instanceof AggregateOverflowError ||
+    e instanceof ODataError
+  )
+    return failWith(
+      e instanceof NotPublishedError || e instanceof ODataError ? problem.what : e.message,
+      problem,
+    );
   const msg = e instanceof Error ? e.message : String(e);
-  logger.error({ tool: toolName }, msg);
-  return fail(`Внутренняя ошибка инструмента ${toolName}: ${msg}`);
+  // Сбой самого сервера: стек — отдельной строкой, исход вызова — в журнале вызовов.
+  logger.error({ tool: toolName, traceId: currentTraceId(), stack: (e as Error)?.stack }, msg);
+  return failWith(`Внутренняя ошибка инструмента ${toolName}: ${msg}`, problem);
 }
 
 /** Помечает усечённый по лимиту результат, чтобы модель это видела. */

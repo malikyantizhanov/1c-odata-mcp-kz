@@ -357,7 +357,8 @@ describe("read.accounting.get_account_turnover", () => {
     const { ctx } = fakeCtx([{ Account_Key: guid(1), Something: 1 }]);
     const r = await callTool(ctx, { account: "60", from: "2025-01-01", to: "2025-01-31" });
     expect(r.isError).toBe(true);
-    expect(r.structuredContent).toBeUndefined();
+    // Этап 1 REST: у ошибки только структурный error, сумм нет.
+    expect(Object.keys(r.structuredContent ?? {})).toEqual(["error"]);
     expect(text(r)).toMatch(/BalanceAndTurnovers.*несовместимой структуры/);
     expect(text(r)).toContain("Account_Key, Something");
   });

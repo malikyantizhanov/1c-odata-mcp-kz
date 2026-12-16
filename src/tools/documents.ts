@@ -13,6 +13,12 @@ import { ensurePublished } from "../odata/publication.js";
 import type { DocumentSummary } from "../types/domain.js";
 import type { ODataEntity } from "../types/odata.js";
 import { searchDocumentsResultSchema, odataEntitySchema } from "../schemas/output.js";
+import { ProblemError } from "../errors.js";
+import { ODataError } from "../odata/errors.js";
+import { locateRef } from "../odata/locate-ref.js";
+import { parseSort } from "../odata/arg-grammar.js";
+import { noteCallWarning } from "./call-log.js";
+import { DOCUMENT_SORTS } from "../core/registry/common.js";
 
 function toSummary(r: ODataEntity, set: string): DocumentSummary {
   return {
@@ -63,6 +69,19 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         query: z.string().max(50).optional().describe("Подстрока номера документа"),
         counterpartyRef: z.string().optional().describe("Ref_Key контрагента для фильтра"),
         postedOnly: z.boolean().default(false).describe("Только проведённые документы"),
+        posted: z
+          .union([z.boolean(), z.enum(["true", "false", "any"])])
+          .optional()
+          .describe(
+            "Проведён: true — только проведённые, false — только непроведённые, any — все (по умолчанию)",
+          ),
+        sort: z
+          .string()
+          .max(100)
+          .optional()
+          .describe(
+            "Сортировка: -date (по умолчанию), date, -number, number, -amount, amount; несколько — через запятую",
+          ),
         minAmount: z.number().optional().describe("Минимальная сумма документа"),
         maxAmount: z.number().optional().describe("Максимальная сумма документа"),
         purposeContains: z
@@ -107,6 +126,8 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
       query,
       counterpartyRef,
       postedOnly,
+      posted,
+      sort,
       minAmount,
       maxAmount,
       purposeContains,
@@ -120,17 +141,30 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         const conn = ctx.db(database);
         ensurePublished(await conn.available(), entitySet);
         const orgKey = organization ? (await resolveOrganization(conn, organization)).ref : undefined;
-        // поля шапки этого вида: отборы и доп. поля — только по существующим (иначе 1С ответит 400/500)
-        const wantsFields = !!(purposeContains || commentContains || operationKind || fields?.length);
-        const props = wantsFields
-          ? new Set(((await conn.getMetadata()).entities.get(entitySet)?.properties ?? []).map((p) => p.name))
-          : new Set<string>();
+        // поля шапки этого вида: отборы, доп. поля и $select — только по существующим (иначе 1С ответит 400/500)
+        const props = new Set(
+          ((await conn.getMetadata()).entities.get(entitySet)?.properties ?? []).map((p) => p.name),
+        );
         const notes: string[] = [];
         const unsupportedFilters: string[] = [];
-        const fieldFilter = (field: string, value: string | undefined, how: "contains" | "eq") => {
+        // Неприменимый отбор не применяется — но это не тихий пропуск: warnings[] и unsupportedFilters (этап 1 REST).
+        const notApplied = (param: string, field: string) => {
+          unsupportedFilters.push(field);
+          noteCallWarning({
+            code: "filter_not_applied",
+            param,
+            detail: `Отбор ${param} не применён: в ${entitySet} нет поля ${field} — в выборке документы без этого отбора.`,
+          });
+        };
+        const fieldFilter = (
+          field: string,
+          value: string | undefined,
+          how: "contains" | "eq",
+          param: string,
+        ) => {
           if (!value?.trim()) return undefined;
           if (!props.has(field)) {
-            unsupportedFilters.push(field);
+            notApplied(param, field);
             notes.push(`В этом виде документа нет поля ${field} — отбор по нему не применён.`);
             return undefined;
           }
@@ -160,7 +194,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             cpNote =
               "Контрагент в этом документе хранится полиморфно — фильтр применён на стороне коннектора.";
           } else {
-            unsupportedFilters.push("Контрагент");
+            notApplied("counterpartyRef", "Контрагент");
             cpNote = "В этом типе документа нет поля контрагента — фильтр по контрагенту проигнорирован.";
           }
         }
@@ -176,6 +210,44 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           query?.trim() ? contains(DOC_FIELDS.number, query.trim()) : undefined,
         );
         const importReceipts = entitySet === "Document_ПоступлениеТоваровУслуг" && operationKind === "Импорт";
+        // posted (true/false/any) точнее postedOnly; оба заданы и спорят — ошибка, а не выбор за агента.
+        const postedFlag =
+          posted === "any" ? undefined : posted === undefined ? undefined : String(posted) === "true";
+        if (postedOnly && postedFlag === false)
+          throw new ProblemError({
+            code: "conflicting_params",
+            what: "postedOnly=true и posted=false противоречат друг другу.",
+            hint: "Оставьте один: posted=true|false|any.",
+            param: "posted",
+            allowedValues: ["true", "false", "any"],
+          });
+        const postedWanted = postedOnly ? true : postedFlag;
+        // Сортировка — whitelist реестра ядра (§4 плана, DOCUMENT_SORTS); тай-брейк по ссылке, страницы стабильны.
+        const sortFields = Object.fromEntries(
+          DOCUMENT_SORTS.filter(
+            (s) => s.name !== "amount" || props.size === 0 || props.has(DOC_FIELDS.amount),
+          ).map((s) => [s.name, { field: s.onec[0]!, aliases: s.aliases }]),
+        );
+        const order = parseSort(sort, sortFields, "-date", DOC_FIELDS.ref);
+        // $select — только шапка, которая нужна ответу и отбору на коннекторе: без него 1С отдаёт документ целиком с
+        // табличными частями (таймауты > 30 с на проде). Метаданных нет — как раньше, без $select.
+        const select = props.has(DOC_FIELDS.ref)
+          ? [
+              ...new Set(
+                [
+                  DOC_FIELDS.ref,
+                  DOC_FIELDS.number,
+                  DOC_FIELDS.date,
+                  DOC_FIELDS.posted,
+                  DOC_FIELDS.deletionMark,
+                  DOC_FIELDS.amount,
+                  ...(cpClientRef ? ["Контрагент"] : []),
+                  ...(operationKind?.trim() ? ["ВидОперации"] : []),
+                  ...extraFields,
+                ].filter((f) => props.has(f)),
+              ),
+            ]
+          : undefined;
         const filter = and(
           importReceipts ? "DeletionMark eq false" : undefined,
           from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
@@ -183,18 +255,18 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           orgKey ? cmp(DOC_FIELDS.organization, "eq", odataGuid(orgKey)) : undefined,
           cpServer,
           numberServer,
-          postedOnly ? cmp(DOC_FIELDS.posted, "eq", "true") : undefined,
+          postedWanted !== undefined ? cmp(DOC_FIELDS.posted, "eq", String(postedWanted)) : undefined,
           typeof minAmount === "number" ? cmp(DOC_FIELDS.amount, "ge", String(minAmount)) : undefined,
           typeof maxAmount === "number" ? cmp(DOC_FIELDS.amount, "le", String(maxAmount)) : undefined,
-          fieldFilter("НазначениеПлатежа", purposeContains, "contains"),
-          fieldFilter("Комментарий", commentContains, "contains"),
+          fieldFilter("НазначениеПлатежа", purposeContains, "contains", "purposeContains"),
+          fieldFilter("Комментарий", commentContains, "contains", "commentContains"),
         );
         // Вид операции — на коннекторе, как в get_payments_breakdown: серверный eq по перечислению в 1С ненадёжен
         let opWanted: string | undefined;
         if (operationKind?.trim()) {
           if (props.has("ВидОперации")) opWanted = operationKind.trim();
           else {
-            unsupportedFilters.push("ВидОперации");
+            notApplied("operationKind", "ВидОперации");
             notes.push("В этом виде документа нет поля ВидОперации — отбор по нему не применён.");
           }
         }
@@ -235,7 +307,8 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           const top = Math.min(conn.behavior.pageSize, scanLimit - consumed + 1);
           const query = buildQuery({
             filter: filter || undefined,
-            orderby: `${DOC_FIELDS.date} desc,${DOC_FIELDS.ref}`,
+            ...(select ? { select } : {}),
+            orderby: order.orderby,
             skip: offset + consumed,
             top,
           });
@@ -285,6 +358,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           ...(hasMore && !Number.isSafeInteger(offset + consumed)
             ? { note: "Достигнут предел смещения поиска. Сузьте период или отбор, чтобы продолжить." }
             : {}),
+          ...(sort ? { sort: order.applied } : {}),
           ...(cpNote ? { counterpartyFilter: cpNote } : {}),
           ...(unsupportedFilters.length ? { unsupportedFilters } : {}),
           ...(notes.length ? { filterNotes: notes } : {}),
@@ -309,6 +383,14 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             "Имя документа, напр. Document_РеализацияТоваровУслуг (префикс Document_ можно опустить)",
           ),
         ref: z.string().describe("Ref_Key документа (GUID)"),
+        fields: z
+          .array(z.string().min(1).max(100))
+          .max(50)
+          .optional()
+          .describe(
+            'Только эти поля шапки или табличные части ($select), напр. ["Number","Date","Posted","Контрагент_Key"] — ' +
+              "быстрее и короче; без fields — документ целиком",
+          ),
         raw: z
           .boolean()
           .optional()
@@ -316,12 +398,50 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
       },
       outputSchema: odataEntitySchema,
     },
-    ({ database, entitySet, ref, raw }) =>
+    ({ database, entitySet, ref, fields, raw }) =>
       guard("read.document.get_document", async () => {
         const conn = ctx.db(database);
         ensurePublished(await conn.available(), entitySet);
-        const path = `${entitySet}(guid'${ref.replace(/[{}']/g, "")}')${buildQuery({})}`;
-        const entity = omitLargeBinary(await conn.client.getEntity(path), entitySet);
+        let select: string[] | undefined;
+        if (fields?.length) {
+          const props = ((await conn.getMetadata()).entities.get(entitySet)?.properties ?? []).map(
+            (p) => p.name,
+          );
+          const unknown = fields.filter((f) => props.length && !props.includes(f));
+          if (unknown.length)
+            throw new ProblemError({
+              code: "unknown_field",
+              what: `В ${entitySet} нет полей: ${unknown.join(", ")}.`,
+              hint: "Имена полей — read.schema.describe_entity.",
+              param: "fields",
+              allowedValues: props.filter((p) => !p.endsWith("_Type")),
+              useTool: "read.schema.describe_entity",
+            });
+          select = [...new Set([DOC_FIELDS.ref, ...fields])];
+        }
+        const guid = ref.replace(/[{}']/g, "");
+        const path = `${entitySet}(guid'${guid}')${buildQuery(select ? { select } : {})}`;
+        const found = await conn.client.getEntity(path).catch(async (e: unknown) => {
+          if (!(e instanceof ODataError) || e.kind !== "not_found") throw e;
+          // 404 по GUID: дешёвая проверка, не лежит ли ссылка в другом объекте (агент угадал вид документа).
+          const other = await locateRef(conn, guid, entitySet);
+          if (!other) throw e;
+          const doc = other.startsWith("Document_");
+          throw new ProblemError({
+            code: "object_not_found",
+            what: `В ${entitySet} нет объекта ${guid}.`,
+            hint:
+              `Этот Ref_Key найден в ${other}` +
+              (doc
+                ? ` — повторите read.document.get_document с entitySet=${other}.`
+                : ` (справочник) — читайте его через read.catalog.list_catalog или профильный инструмент.`),
+            param: "entitySet",
+            suggestion: other,
+            useTool: doc ? "read.document.get_document" : "read.catalog.list_catalog",
+            status: 404,
+          });
+        });
+        const entity = omitLargeBinary(found, entitySet);
         if (raw) return ok(entity);
         // читаемый вид для модели и интеграций; structuredContent — как в 1С (его читают сценарии и формы)
         const readable = await readableDocument(conn, entitySet, entity);

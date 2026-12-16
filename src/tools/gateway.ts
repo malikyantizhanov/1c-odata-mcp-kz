@@ -40,6 +40,19 @@ function sdkHandler(server: McpServer, method: "tools/list" | "tools/call"): Req
   return h;
 }
 
+/** Вызов зарегистрированного инструмента тем же путём, что tools/call (для шлюза REST onec.request). */
+export async function callRegisteredTool(
+  server: McpServer,
+  name: string,
+  args: Record<string, unknown>,
+  extra: unknown,
+): Promise<CallToolResult> {
+  return (await sdkHandler(server, "tools/call")(
+    { method: "tools/call", params: { name, arguments: args } },
+    extra,
+  )) as CallToolResult;
+}
+
 async function listRegistered(server: McpServer, extra: unknown): Promise<Tool[]> {
   const res = (await sdkHandler(server, "tools/list")({ method: "tools/list", params: {} }, extra)) as {
     tools: Tool[];

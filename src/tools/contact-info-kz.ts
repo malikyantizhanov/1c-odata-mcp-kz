@@ -1,5 +1,4 @@
 import type { Connection } from "../context.js";
-import { ODataError } from "../odata/errors.js";
 import { WriteReview, writeRegister } from "../odata/write-verification.js";
 import { contactKindsForCounterparties, type ContactKind } from "../odata/refdata.js";
 
@@ -42,13 +41,9 @@ function keyPath(objectRef: string, kind: ContactKind): string {
   );
 }
 
+/** Запись КИ по ключу. Нет записи — undefined: пустой регистр — норма (на проде 168 ложных «404» в логе). */
 async function currentRow(conn: Connection, objectRef: string, kind: ContactKind) {
-  try {
-    return await conn.client.getEntity(keyPath(objectRef, kind));
-  } catch (e) {
-    if (e instanceof ODataError && e.kind === "not_found") return undefined;
-    throw e;
-  }
+  return conn.client.findEntity(keyPath(objectRef, kind));
 }
 
 async function current(conn: Connection, objectRef: string, kind: ContactKind) {

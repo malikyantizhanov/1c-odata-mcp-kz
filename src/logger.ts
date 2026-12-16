@@ -42,12 +42,23 @@ export const logger = pino(
     base: undefined,
     redact: {
       // Пароли и заголовки авторизации никогда не попадают в логи.
+      // Основная защита аргументов вызовов — src/redact.ts (журнал вызовов); здесь — страховка по известным путям.
       paths: [
         "password",
+        "token",
+        "secret",
+        "authorization",
         "headers.authorization",
         "headers.Authorization",
+        "headers.cookie",
         "*.password",
         "*.authorization",
+        "*.Authorization",
+        "*.token",
+        "*.secret",
+        "*.apiKey",
+        "args.*.password",
+        "args.*.token",
         // общий HTTP-режим: учётка базы приходит в этом заголовке
         "headers['x-onec-connection']",
         "*['x-onec-connection']",

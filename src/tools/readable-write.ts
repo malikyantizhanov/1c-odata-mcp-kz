@@ -7,6 +7,7 @@ import { and, cmp, contains, odataGuid } from "../odata/query.js";
 import { HEADER_FROM, ROW_FROM, TABLES_FROM } from "../odata/vocab.js";
 import type { ODataEntity } from "../types/odata.js";
 import { COMMON_TARGETS } from "./preview-view.js";
+import { noteCallWarning } from "./call-log.js";
 
 /**
  * Запись в тех же понятных полях, что и читаемый вид (odata/vocab.ts): {"counterparty": "ИП Алексеев",
@@ -83,6 +84,80 @@ async function findRef(
   );
 }
 
+/**
+ * Синонимы полей записи, которых нет в словаре читаемого вида (vocab.ts): на проде агент писал content, vatRate,
+ * amount, qty… (48 ошибок «нет поля»). Шапка и строки — разные: amount в строке — Сумма, в шапке — СуммаДокумента.
+ */
+const HEADER_SYNONYMS: Readonly<Record<string, string>> = {
+  amount: "СуммаДокумента",
+  total: "СуммаДокумента",
+  document_amount: "СуммаДокумента",
+  content: "Содержание",
+  description: "Содержание",
+  operation_content: "Содержание",
+  purpose: "НазначениеПлатежа",
+  operation_type: "ВидОперации",
+  vat: "СуммаНДС",
+  responsible: "Ответственный",
+};
+const ROW_SYNONYMS: Readonly<Record<string, string>> = {
+  content: "Содержание",
+  text: "Содержание",
+  amount: "Сумма",
+  total: "Сумма",
+  qty: "Количество",
+  count: "Количество",
+  unit_price: "Цена",
+  item: "Номенклатура",
+  product: "Номенклатура",
+  service: "Номенклатура",
+  goods: "Номенклатура",
+  vat: "СуммаНДС",
+  vat_sum: "СуммаНДС",
+  rate: "СтавкаНДС",
+};
+
+/** camelCase → snake_case: vatRate → vat_rate, unitPrice → unit_price. */
+const snake = (s: string) =>
+  s
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[\s-]+/g, "_")
+    .toLowerCase();
+const fold = (s: string) => s.toLowerCase().replace(/ё/g, "е");
+
+/**
+ * Имя поля записи → имя словаря/реквизита 1С. Словарь читаемого вида (vocab) — как есть, без предупреждения;
+ * camelCase, синонимы и регистр/«ё» реквизита — с предупреждением autocorrected. Не узнали — имя как есть (отказ
+ * «нет поля» с подсказкой даст normalizeFields).
+ */
+function fieldName(
+  name: string,
+  dict: Readonly<Record<string, string>>,
+  synonyms: Readonly<Record<string, string>>,
+  props: ReadonlySet<string>,
+  where: string,
+): string {
+  if (dict[name] || props.has(name) || props.has(`${name}_Key`) || props.has(`${name}_Type`))
+    return dict[name] ?? name;
+  const s = snake(name);
+  const has = (f: string) => props.has(f) || props.has(`${f}_Key`) || props.has(`${f}_Type`);
+  // Словарь читаемого вида — канонические имена; синоним — только если такой реквизит у объекта есть.
+  let to = dict[s] ?? (synonyms[s] && has(synonyms[s]) ? synonyms[s] : undefined);
+  if (!to) {
+    const key = fold(name.replace(/_Key$/, ""));
+    to = [...props].map((p) => p.replace(/_Key$/, "")).find((p) => fold(p) === key);
+  }
+  if (!to || to === name) return name;
+  noteCallWarning({
+    code: "autocorrected",
+    param: `${where}.${name}`,
+    from: name,
+    to,
+    detail: `Поле «${name}» (${where}) принято как «${to}».`,
+  });
+  return to;
+}
+
 /** Одно поле: понятное имя → реквизит 1С, значение-ссылка → guid (с _Type у составного поля). */
 async function field(
   conn: Connection,
@@ -94,9 +169,11 @@ async function field(
   dict: Readonly<Record<string, string>>,
   ctx: { counterparty?: string },
   input: Record<string, Loose>,
+  synonyms: Readonly<Record<string, string>> = {},
+  label = where,
 ): Promise<void> {
-  const base = dict[name] ?? name;
   const props = new Set(em.properties.map((p) => p.name));
+  const base = props.size ? fieldName(name, dict, synonyms, props, label) : (dict[name] ?? name);
   if (base === "КодНазначенияПлатежа") {
     out[base] = value && typeof value === "object" ? String(value.code ?? "") : (value as Scalar);
     return;
@@ -161,7 +238,19 @@ export async function fromReadable(
     ([a], [b]) => Number(HEADER_FROM[b] === "Контрагент") - Number(HEADER_FROM[a] === "Контрагент"),
   );
   for (const [name, value] of order)
-    await field(conn, em, name, value, em.entitySet, header, HEADER_FROM, ctx, fields);
+    await field(
+      conn,
+      em,
+      name,
+      value,
+      em.entitySet,
+      header,
+      HEADER_FROM,
+      ctx,
+      fields,
+      HEADER_SYNONYMS,
+      "fields",
+    );
   const outTables: Record<string, Array<Record<string, Scalar>>> = {};
   for (const [tname, rows] of Object.entries(tables)) {
     const ru = TABLES_FROM[tname] ?? tname;
@@ -185,7 +274,7 @@ export async function fromReadable(
           r.LineNumber = value as string | number;
           continue;
         }
-        await field(conn, rm, name, value, `${ru}, строка ${i + 1}`, r, ROW_FROM, ctx, row);
+        await field(conn, rm, name, value, `${ru}, строка ${i + 1}`, r, ROW_FROM, ctx, row, ROW_SYNONYMS, ru);
       }
       outTables[ru].push(r);
     }

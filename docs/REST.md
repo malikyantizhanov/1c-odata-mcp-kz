@@ -1,0 +1,701 @@
+# REST API `/v1` над 1c-odata-mcp-kz — контракт и журнал внедрения
+
+Рабочий документ ветки `feat/rest-api-v1`. Источники: план `PLAN.md` (§2–§16), решения владельца `DECISIONS.md`
+(обязательны и важнее плана), инвентаризация прода `inventory.md`. Здесь — что реально сделано в коде, переменные
+окружения, отклонения от плана и контракт для rag-buh.
+
+Статус: **этапы 0–4** — наблюдаемость, исправления текущего MCP, общее ядро и реестр ресурсов (`src/core`),
+REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-шлюз `onec.request` / `onec.schema`; запись
+через REST — предпросмотр (`202`, `operationId`) и `POST /v1/operations/{id}/confirm` только токеном бэкенда
+(`src/core/operations.ts`). Этап 5 — вне репозитория (rag-buh, контракт — раздел 7). Этап 6 — ресурсы второй волны
+зарегистрированы в индексе как `planned` / `published:false` (с этапа 2), реализация — по запросам.
+
+---
+
+## 1. Контракт (целевой, §3–§8 плана + DECISIONS)
+
+- Только внутренняя сеть, тот же процесс и та же аутентификация, что `/mcp` в HTTP-режиме (`src/http.ts`,
+  `MCP_HTTP_TOKEN`). Включается переменной `ODATA_REST_ENABLED=true` (этап 3). Нового публичного доступа нет.
+- Версия в пути (`/v1`), OpenAPI 3.1 из registry, ломающие изменения — только в `/v2` (DECISIONS #8).
+- Ответ: общие поля на английском (`id, number, date, organization, counterparty, contract, amount, currency, vat,
+  posted, deleted`), остальное — реквизиты 1С в `attributes` (DECISIONS #5). На входе — английские имена и
+  русские/1С-синонимы; что применено — в `appliedFilters` и `warnings`.
+- Ошибки — `application/problem+json` с `code` (см. §5 плана). В MCP тот же формат лежит в
+  `structuredContent.error` (этап 1, см. ниже).
+- Пустой список — `200` и `[]`. Неизвестный фильтр — `422 unknown_filter`. Правка проведённого — `409 document_posted`,
+  если не `postedPolicy=repost` (одна операция, одно согласие, предпросмотр показывает 3 шага — DECISIONS #6).
+- DELETE — только пометка на удаление. Физического удаления нет.
+- Запись (этап 4): любой мутирующий запрос даёт предпросмотр (`202`, `operationId`), в 1С ничего не пишет.
+  `POST /v1/operations/{id}/confirm` (без тела) — только с токеном бэкенда `ODATA_REST_CONFIRM_TOKEN` (заголовок
+  `X-Confirm-Token`, сравнение в постоянное время, токен не логируется). Токен не задан — confirm через REST отдаёт
+  `403 confirm_disabled`, запись идёт через MCP-инструменты. Агент (MCP-шлюз `onec.request`) подтвердить запись не
+  может никогда (DECISIONS #3). Права записи — как у MCP-инструментов: `READ_ONLY`, `writable` базы, белый список
+  `ODATA_HTTP_WRITE_TOOLS` в командном режиме.
+- Организация: заголовок `X-Organization`; нет заголовка и одна организация в базе — она; несколько — `422` с перечнем
+  (DECISIONS #7).
+- Предметные правила (неизменны): налоги и зарплату считает только 1С (onec-calc «Рассчитать»); дебиторка — долг 1210,
+  авансы 3510, автозачёта нет; корректировка долга в `/v1` — чтение и предпросмотр (DECISIONS #11).
+
+## 2. Дерево эндпоинтов (целевое, §2 плана)
+
+```
+/v1                                   индекс групп
+/v1/resolve?name=…                    имя (рус/1С/алиас) → канонический путь
+/v1/schema/{resource}                 поля, фильтры, сортировки, примеры
+/v1/system/  health | capabilities | databases | organizations | publication | kz-guide
+/v1/operations/{operationId}          статус записи; /confirm (только токен бэкенда), /cancel
+/v1/catalogs/{resource}               справочники
+/v1/documents/{resource}              документы
+/v1/registers/{accumulation|information}/{resource}   только чтение
+/v1/accounting/{accounts|tax-accounts|entries}
+/v1/reports/{report}                  только GET
+/v1/e-docs/{e-invoices|service-acts|snt|vat-offset-notices}   DECISIONS #4
+/v1/payroll/{resource}
+/v1/workflows/{workflow}
+```
+
+Полный перечень ресурсов — реестр `src/core/registry/resources.ts` (источник правды; в рантайме — `GET /v1/{group}`
+и `apiIndex()`/`groupIndex()` ядра). Первая волна:
+
+| Группа | Ресурсы В1 |
+|---|---|
+| catalogs | counterparties, contracts, bank-accounts, contact-persons, items, item-groups, units, warehouses, cash-desks, cost-items, income-items, cash-flow-items, deferred-expenses, fixed-assets, departments, price-types, vat-rates, banks, currencies, organizations, users, individuals, taxes, vat-receipt-kinds¹, budget-payment-kinds¹, subconto-kinds |
+| documents | sales, purchases, customer-invoices, supplier-invoices, customer-returns, payment-orders-outgoing, payment-orders-incoming, bank-receipts, bank-payments, cash-receipts, cash-payments, manual-entries, month-closing, reconciliation-acts, debt-adjustments², opening-balances, expense-reports, powers-of-attorney, write-offs, kitting, material-requisitions, production-service-acts, import-declarations, customs-declarations, retail-sales-reports, settlement-documents, asset-receipt-tax-calculations, other-taxable-income, other-vat-purchase-operations, vat-invoices-received, vat-invoices-issued, commission-sales-reports¹ |
+| registers/information | contact-info, exchange-rates, item-prices, responsible-persons |
+| accounting | accounts, tax-accounts, entries |
+| reports | trial-balance, account-card, debtors, creditors, customer-history, supplier-history, inventory, revenue, sales-breakdown, purchases-breakdown, payments-breakdown, cashflow, deal-history, currency-rates, payroll-month-check, payroll-fund-debts, payroll-salary-debts, payroll-accruals, payroll-vacations, vat-unoffset-esf, regulated |
+| e-docs | e-invoices, service-acts, snt, vat-offset-notices |
+| payroll | employees, positions, accrual-types, deduction-types, planned-accruals, hirings, transfers, dismissals, business-trips, accruals³, deductions³, social-tax-calculations³, payroll-postings³, payout-statements, pension-transfers, social-transfers, single-payment-transfers, fund-transfers¹ |
+| workflows | quick-invoice, quick-sale, reconciliation, services-receipt, import-receipt, kitting-edvs |
+| operations | `/v1/operations` (+ confirm — только токен бэкенда, cancel) |
+| system | health, capabilities, databases, publication, kz-guide |
+
+¹ DECISIONS #10: на проде 100 % ошибок «не опубликовано» — ресурс в API, без публикации — `424 not_published`.
+² DECISIONS #11: чтение и предпросмотр создания; подтверждение — `403 write_disabled`, вместо — manual-entries.
+³ Расчётные части (Начисления, ИсчисленныйИПН, СН/СО, ОтражениеВУчете): суммы пишет только 1С; `calculate` —
+onec-calc в rag-buh (DECISIONS #1), коннектор его не вызывает.
+
+Вторая волна (ОС, НМА, перемещения, инвентаризация…) в индексе — `planned` / `published:false` (DECISIONS #9).
+Ресурсы со 100 % ошибок (vat-receipt-kinds, budget-payment-kinds, commission-sales-reports, fund-transfers) при
+неопубликованном объекте — `424 not_published` с подсказкой (DECISIONS #10).
+
+## 3. Переменные окружения
+
+| Переменная | По умолчанию | Этап | Смысл |
+|---|---|---|---|
+| `ODATA_TOOL_LOG` | `on` | 0 | `off` — выключить журнал вызовов инструментов |
+| `ODATA_TOOL_LOG_ARGS` | `sanitized` | 0 | Аргументы в журнале: `sanitized` — значения без секретов, обрезанные; `keys` — только имена; `off` — ничего (хеш пишется всегда) |
+| `ODATA_REST_ENABLED` | `false` | 3 | `true`/`1`/`yes`/`on` — поднять `/v1/*` в HTTP-режиме (`src/http.ts`, только там, где уже работает `/mcp`, за тем же `MCP_HTTP_TOKEN`). Выключен — `/v1` отдаёт 404, как любой неизвестный путь. В stdio-режиме REST по HTTP нет — только шлюз `onec.request` |
+| `ODATA_REST_CONFIRM_TOKEN` | — | 3 (правило), 4 (операции) | Токен бэкенда для `POST /v1/operations/{id}/confirm` в заголовке `X-Confirm-Token` (сравнение в постоянное время, не логируется). Не короче 24 символов и не равен `MCP_HTTP_TOKEN` — иначе коннектор не стартует. Не задан — confirm `403 confirm_disabled`; через шлюз `onec.request` — `403` всегда |
+| `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | 4 | Срок жизни предпросмотра записи REST (1–1440 мин; иное значение — 30). Истёк — confirm `410 operation_expired`. Результат подтверждённой операции хранится 24 ч (повторный confirm отдаёт его же). Хранилище — в памяти процесса (раздел 5, этап 4) |
+| `ODATA_HTTP_WRITE_TOOLS` | — (пусто) | (было) / 4 | Белый список пишущих MCP-инструментов командного режима; с этапа 4 действует и на REST-запись: операция разрешена, если в списке есть хоть один равнозначный ей инструмент (таблица в разделе 5, этап 4). Пусто — запись через REST невозможна (`write_not_allowed`), предпросмотр показывает причину |
+| `ODATA_MAX_RESPONSE_CHARS` | `200000` | 3 | Потолок данных одного ответа списка REST (символов JSON): страница режется по размеру, остаток — `page.nextCursor`, предупреждение `response_truncated` |
+
+## 4. Журнал вызовов (этап 0)
+
+Каждый вызов MCP-инструмента — одна строка лога `msg: "tool call"` (pino, уровень `info`, при ошибке `warn`):
+
+| Поле | Смысл |
+|---|---|
+| `tool`, `traceId`, `parentTraceId?` | инструмент, идентификатор вызова (вложенный вызов другого инструмента — своя строка) |
+| `database`, `organization?` | база вызова (по `ServerContext.db` или аргументу), организация из аргументов |
+| `durationMs`, `outcome` | длительность и исход `ok` / `error` |
+| `mode?`, `operationId?` | для `write.*`: `preview` / `confirm` и operationId |
+| `errorCode`, `errorKind`, `errorMessage` | код из единого формата ошибки (`invalid_input`, `not_published`, `object_not_found`, `document_posted`, `internal_error`, …; этап 1), класс и текст (обрезан до 300) |
+| `rows?`, `truncated?` | сколько строк отдано и было ли усечение |
+| `warnings?` | коды предупреждений (`autocorrected:entitySet` и т.п.) |
+| `argsHash`, `argKeys`, `args` | хеш аргументов (sha256/16, без секретов), имена ключей, санитизированные значения |
+
+Секреты: ключи `password`, `token`, `secret`, `authorization`, `cookie`, `apiKey`/`key`, `x-onec-connection` и т.п.
+заменяются на `[redacted]`; значения вида `Bearer …`/`Basic …` и логин/пароль в URL — тоже (`src/redact.ts`).
+Реквизиты 1С `…_Key` — ссылки, не секреты, остаются. Плюс страховочный `redact` в `src/logger.ts`.
+
+Реализация: `src/tools/call-log.ts` (AsyncLocalStorage на вызов), `guard()` в `src/tools/_shared.ts`, внешняя
+обёртка `loggedCall` в `src/mcp/server.ts`.
+
+## 5. Журнал этапов
+
+### Этап 0 — наблюдаемость
+- Журнал каждого вызова инструмента с редактированием секретов (раздел 4).
+- Дублирующие строки `logger.warn/info` на каждую ошибку в `guard()` убраны: исход и текст ошибки есть в строке
+  `tool call`; сбой самого сервера по-прежнему пишется `logger.error` со стеком и traceId.
+- `test/startup.test.ts` изолирован от машины: `HOME`/`USERPROFILE` — временный каталог, `ODATA_CONFIG` пуст
+  (раньше подхватывался реальный `~/.1c-odata/databases.json`).
+
+### Этап 1 — исправления текущего MCP (без REST)
+
+**Единый формат ошибки** (`src/errors.ts` `ProblemError`, `src/tools/problem.ts`). У любого `isError`-ответа
+`guard()` теперь есть `structuredContent.error`:
+
+```json
+{"error": {"code": "unknown_filter", "what": "…", "hint": "…", "useTool": "read.schema.describe_entity",
+           "param": "vatRate", "allowedValues": ["…"], "suggestion": "…", "steps": [{"tool": "…", "args": {}}],
+           "status": 422, "kind": "input", "retryable": false},
+ "warnings": [{"code": "autocorrected", "param": "entitySet", "from": "…", "to": "…", "detail": "…"}]}
+```
+
+Текст ответа (`content[0].text`) прежний — старые клиенты не замечают изменений. Коды: `invalid_input`,
+`unknown_filter`, `unknown_sort`, `unknown_field`, `conflicting_params`, `resource_unknown`, `not_published` (424),
+`document_not_supported`, `document_posted` (409, со `steps`), `deletion_marked` (409), `object_not_found` (404),
+`version_mismatch` (412, бывший «412 → bad_request»), `database_read_only` (403), `onec_rejected` (422 —
+детерминированный отказ 1С), `onec_forbidden`, `onec_error`, `onec_unavailable`, `onec_timeout`, `onec_bad_response`,
+`too_many_requests`, `aggregate_overflow`, `outcome_unknown`, `internal_error`. Те же коды пишет журнал вызовов.
+
+**Автоисправление имён объектов** (`src/odata/resource-names.ts` — зачаток registry). Неопубликованное имя
+EntitySet заменяется на опубликованное, в ответе `warnings[]` с `code: "autocorrected"`:
+- точный алиас из каталога (`Document_СчетНаОплатуПокупателя`, `Catalog_Договоры`, `Catalog_Сотрудники`,
+  `Catalog_ВидыПоступленияНДС`/`Catalog_НДСВидыПоступления` → `ChartOfCharacteristicTypes_НДСВидыПоступления`,
+  `Catalog_ДоходыИРасходы`, `Catalog_ТипыЦен`, `Document_ЭАВР`, `…ТоваровИУслуг`, `ВидыПлатежейВБюджетИФонды` в обе
+  стороны) и то же имя без учёта регистра/«ё» — на чтении и записи;
+- нечёткое совпадение (похожесть ≥ 0,9) — только на чтении; на записи — ошибка `resource_unknown` с `suggestion`.
+- Параметр-документ никогда не превращается в справочник.
+
+**Грамматика списков** (`src/odata/arg-grammar.ts`) для `read.document.search_documents` и
+`read.catalog.list_catalog`:
+- синонимы параметров из прода (`counterparty`, `Контрагент_Key` → `counterpartyRef`; `amount` → точная сумма;
+  `date` → `from=to`; `dateFrom/dateTo`, `с/по`; `postedOnly`/`проведен`; `purpose`, `comment`; `per_page`, `top`,
+  `skip`; `Owner_Key`, `deleted=include`, `search`/`q`…) применяются с предупреждением; синоним и канонический параметр
+  с разными значениями — `conflicting_params`;
+- **неизвестный параметр — `unknown_filter`** (`allowedValues` — параметры инструмента), запрос в 1С не уходит;
+- сортировка `sort` — whitelist: документы `-date` (по умолчанию), `date`, `±number`, `±amount`; справочники `name`
+  (по умолчанию), `±code`; принимаются и 1С-формы (`Date desc`, `СуммаДокумента asc`); тай-брейк `Ref_Key`;
+- `search_documents` получил `posted=true|false|any` (раньше только «проведённые»);
+- `search_documents` ходит в 1С с `$select` (только нужная шапка: Ref_Key, Number, Date, Posted, DeletionMark,
+  СуммаДокумента + поля для отборов и `fields`) — табличные части больше не тянутся (таймауты > 30 с на проде);
+- неприменимый к виду документа отбор не применяется, но не молча: `warnings[]` `filter_not_applied` +
+  `unsupportedFilters` (см. отклонение 1);
+- `get_document` принимает `fields` → `$select` (неизвестное поле — `unknown_field`).
+
+**Запись.**
+- `update_document`: проведён ли документ, проверяется до разбора полей и поиска ссылок → `document_posted` (409) со
+  шагами `post_document post=false` → `update_document` → `post_document post=true` (каждый шаг — своё согласие).
+  Так же `update_document_lines` и общий `prepareDocumentPatch` (доверенность, комплектация).
+- Имена полей записи: кроме словаря читаемого вида — camelCase (`vatRate` → `vat_rate`), синонимы (`content` →
+  Содержание, `qty`/`count` → Количество, `unitPrice` → Цена, `amount` → Сумма/СуммаДокумента, `item`/`product` →
+  Номенклатура…) и регистр/«ё» реквизита 1С; каждое исправление — в `warnings[]`. Синоним применяется, только если у
+  объекта есть такой реквизит. Неизвестное поле — `unknown_field` с `allowedValues` и `suggestion` (ближайшее имя).
+
+**Прочее.**
+- Детерминированные 500 1С («Неверное значение…», XDTO, «нельзя сравнивать», «не найден реквизит», нарушение прав,
+  синтаксис) не повторяются (`odata/errors.ts`, `deterministic`); прочие 5xx чтения — как раньше.
+- Логин и пароль в адресе базы запрещены: файл баз/env и заголовок `X-OneC-Connection` с `https://user:pass@…` —
+  ошибка конфигурации без значений.
+- Пустой регистр контактной информации: запись по ключу читается `client.findEntity` — нет записи = `undefined`,
+  404 пишется в лог на уровне debug, не как «odata error» (168 ложных «404» на проде).
+- `get_document` при 404 проверяет, не лежит ли Ref_Key в частых справочниках/документах (по 5 запросов `$top=1`,
+  только после 404) → `object_not_found` с `suggestion` и `useTool`.
+
+**Не сделано в этапе 1 (перенесено, см. раздел 8):** `nextCursor`/курсор во всех списках, разбиение периода при
+таймауте, `ODATA_MAX_RESPONSE_CHARS` и итоги первыми, дедлайн вызова и лимит параллельности на базу вне HTTP-пула,
+постраничные табличные части `get_document`, подсказки субсчетов для «счёт не найден», проверка покрытия Posted/
+идемпотентности у `copy_document` и сценариев.
+
+### Этап 2 — общее ядро и реестр ресурсов (`src/core`)
+
+**Реестр** (`src/core/registry/`): `types.ts` — модель; `common.ts` — общие поля (DECISIONS #5: `id, number, date,
+organization, counterparty, contract, amount, currency, vat, posted, deleted` + `comment, version, code, name, parent,
+owner, isFolder`), фильтры с синонимами (план §4 и прод: `counterpartyRef`, `postedOnly`, `minAmount`,
+`purposeContains`, `includeDeleted`, `per_page`, `с/по`, `Контрагент_Key`…), сортировки, действия; `resources.ts` —
+ресурсы всех групп с объектами 1С (кандидаты), алиасами (ошибки агента с прода), методами, действиями, волной,
+`oftenUnpublished` (DECISIONS #10), `createPreviewOnly` (#11), `calculatedTables` (§11), `tools` (какой MCP-инструмент
+обслуживает), `prod` (чтения/записи из inventory); `index.ts` — пути, `resolveResource` (имя / путь / имя 1С с
+префиксом и без / алиас / русское название / нечёткое ≥ 0,9), `availability` (published / not_published / planned /
+service), `legacyEntityAliases`.
+
+**Ядро:**
+
+| Модуль | Что делает |
+|---|---|
+| `query.ts` | Разбор параметров списка: синоним → канонический фильтр с `warnings[] autocorrected` (значения тоже: `includeDeleted=true` → `deleted=include`, `postedOnly=false` → `posted=any`, `includeDismissed` → `status=all`); неизвестный **или неприменимый** (нет реквизита в $metadata) — `422 unknown_filter` с `allowedValues`; типы (даты YYYY-MM-DD, `from ≤ to`, числа, enum, GUID) — `422 invalid_value`; синоним и канон с разными значениями — `422 conflicting_params`; `limit` 1–500; `offset` — устаревший алиас с предупреждением; сортировка — whitelist + тай-брейк `id`; курсор `c1.<base64url>` привязан к отпечатку фильтров (`422 cursor_mismatch`). У регистров допустим отбор по измерению именем 1С. |
+| `mapping.ts` | Ответ: общие поля по-английски, ссылка `{id, type}` (type — путь ресурса; составное поле — ещё `onecType`), пустая ссылка — `null`, прочее — `attributes` (имена 1С), табличные части — `tables`. Вход записи: общие поля и синонимы, `attributes`/`tables`, имена 1С; ссылки — GUID, `{id, type}`, название (поиск, как в create_document — `fromReadable`); `posted/deleted/id/version` — `422 read_only_field`; неизвестное поле — `422 unknown_field` с ближайшим именем. |
+| `organization.ts` | DECISIONS #7: параметр → `X-Organization` (id, БИН/ИИН, название) → единственная в базе → `422 organization_required` с перечнем (запись); неизвестная — `422 ref_not_found` / `ambiguous_reference` с кандидатами. |
+| `engine.ts` | `listResource` (компактный `$select`, без табличных частей; 200 и `[]`; курсор; `appliedFilters`; отборы по перечислениям 1С и составным полям — на коннекторе), `getResourceItem` (шапка + `tableLinks`; `expand=tables|Имя` — строки, до 100; `fields`; ETag `W/"DataVersion"`; 404 с подсказкой, где найден id; счёт — по коду), `prepareCreate / prepareUpdate (replace|patch) / prepareDelete / prepareAction` → `WritePlan` (предпросмотр: payload 1С, шаги, `basisVersion`, `writable`, заметки), `executePlan` (через `client.create/patch/action` — внутри операции записи работает журнал и идемпотентность), `setDeletionMark`. |
+| `describe.ts` | `apiIndex()` (`GET /v1`), `groupIndex()` (`GET /v1/{group}` с published/wave/prodUsage), `resolveName()` (`GET /v1/resolve`), `describeResource()` (`GET /v1/schema/{r}`: общие поля с именами 1С этой базы, `attributes`, табличные части с `calculatedBy1c`, фильтры с `applicable`, сортировки, действия, печатные формы, MCP-инструменты). |
+| `problem-details.ts` | Ошибка → `application/problem+json` (RFC 9457): `type, status, code, title, detail, field, allowedValues, suggestion, useTool, retryable, traceId` + REST-детали (`allow`, `useEndpoint`, `restSteps`, `alternative`, `missing`, `candidates`). |
+
+**Правила записи в ядре:** документ создаётся непроведённым (`posted` во входе — 422); PATCH/PUT проведённого —
+`409 document_posted` с `restSteps` (unpost → изменение → post) и `alternative: postedPolicy=repost`; с
+`postedPolicy=repost` — один план из трёх шагов и заметка «документ временно будет непроведён»; сбой после unpost —
+`outcome: incomplete`, `posted: false` и инструкция, повторно не проводим. PUT — `If-Match` обязателен (`428`), все
+записываемые поля и табличные части (`422 missing_fields`). Версия фиксируется в предпросмотре и сверяется перед
+записью (`412 version_mismatch`). DELETE — только `DeletionMark=true` (PATCH), повтор — `already_applied`,
+проведённый — 409, папка с живыми элементами — `409 folder_not_empty`. `restore` снимает пометку, `post`/`unpost` —
+через `client.action` с проверкой Posted. Колонки-суммы расчётных частей зарплаты — `422 calculated_by_1c`;
+`calculate` — `501 external_action` (onec-calc). Корректировка долга — `403 write_disabled` при выполнении. База
+только для чтения — план с `writable: false`, выполнение — `database_read_only`. Метод не из реестра — `405` с `allow`
+и `useEndpoint`; неопубликованный объект — `424 not_published`; ресурс второй волны — `501 resource_planned`; отчёты,
+сценарии, проводки, система — `501 not_implemented` с `useTool` (их обёртки — этапы 3–4).
+
+**Старые MCP-инструменты на функциях ядра (контракты прежние):** алиасы EntitySet (`ENTITY_ALIASES` в
+`resource-names.ts`) строятся из реестра — тест сверяет, что набор совпадает с этапом 1; whitelist сортировок
+`search_documents` / `list_catalog` — из `DOCUMENT_SORTS` / `CATALOG_SORTS` реестра; `write.entity.mark_for_deletion`
+помечает через `setDeletionMark` ядра; организация ядра — через `odata/orgs.ts`, как у инструментов. Сравнение имён
+вынесено в `odata/name-match.ts` (общий модуль без циклических импортов).
+
+**Тесты:** `core-registry.test.ts` (каждый объект 1С с прода из inventory — 87 имён, включая алиасы и имена без
+префикса — разрешается в ресурс первой волны; однозначность ключей; группы; пути DECISIONS #4; #9/#10/#11;
+только-чтение; общие поля; инструменты прода обслуживают ресурсы и существуют в MCP; алиасы этапа 1; resolve/schema),
+`core-query.test.ts` (синонимы фильтров с прода, 422 на неизвестный/неприменимый/неверный, курсор, сортировка,
+маппинг ответа и записи), `core-engine.test.ts` (list/get/запись на подставной 1С, организация, 409/412/424/428/405/501,
+repost и incomplete, DELETE-пометка, problem+json, mark_for_deletion через ядро).
+
+### Этап 3 — REST только чтение (`src/rest`) и MCP-шлюз
+
+**Где и как включается.** `src/http.ts`: при `ODATA_REST_ENABLED=true` запросы `/v1` и `/v1/*` идут в
+`src/rest/http.ts` — после той же проверки `Authorization: Bearer <MCP_HTTP_TOKEN>`, что у `/mcp` (без ключа — `401`
+problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (тот же разбор и пул `src/http/pool.ts`: лимит
+параллельности на подключение и общий — как у `/mcp`); без заголовка доступны только `/v1`, `/v1/{group}`,
+`/v1/schema/*`, `/v1/resolve`, `/v1/openapi.json`, данные — `400`. Организация — `X-Organization` (или
+`X-OneC-Organization`). Лог — строка `rest request` (метод, путь, статус, мс, имя базы, traceId); заголовки и query
+не логируются. Тело запроса на этапе 3 не читается.
+
+**Маршрутизатор** (`src/rest/router.ts`, `dispatch()`): не зависит от транспорта — его зовут HTTP и шлюз MCP.
+
+| Запрос | Ответ |
+|---|---|
+| `GET /v1` | индекс групп (`apiIndex`) |
+| `GET /v1/{group}`, `GET /v1/registers` | ресурсы группы: `published`/`status` (`published`, `not_published`, `planned`, `service`) для этой базы, `wave`, `prodUsage` |
+| `GET /v1/schema/{resource}` | поля этой базы (`$metadata`), фильтры с `applicable`, сортировки, действия, печатные формы; ресурс — имя, путь, имя 1С, алиас, русское название |
+| `GET /v1/resolve?name=` | `{resource, path, onecName, match}`; не найдено — `404` с кандидатами |
+| `GET /v1/openapi.json` | OpenAPI 3.1 из реестра (`src/rest/openapi.ts`; снимок — `docs/openapi.json`, `npm run openapi`) |
+| `GET /v1/{group}/{resource}` | список ресурса В1 (справочники, документы, регистры сведений, план счетов, e-docs, кадры) — конверт ниже |
+| `GET /v1/{group}/{resource}/{id}` | объект: шапка, ссылки `tableLinks`, `fields`, `expand`; `ETag: W/"DataVersion"`; план счетов — и по коду (`/accounts/1210`) |
+| `GET …/{id}/lines[/{table}]` | табличные части; строки постранично (`limit` ≤ 500, `cursor`) |
+| `GET …/{id}/entries` · `/movements` · `/history` | проводки, движения, история документа — MCP-инструменты `read.accounting.get_document_postings`, `read.document.get_document_movements`, `read.audit.get_document_history` с EntitySet ресурса |
+| `GET …/{id}/attachments[/{fileId}]` | вложения (`read.files.*`); файл — двоичный ответ |
+| `GET …/{id}/print/{form}` | PDF печатной формы (`invoice`, `invoice-waybill`, `service-act`, `tax-invoice`, `reconciliation`, `power-of-attorney`) |
+| `GET /v1/catalogs/counterparties/{id}/contact-info` | контактная информация (регистр, пусто — `[]`) |
+| `GET /v1/accounting/entries?document=…` / `?account=&from=&to=` | проводки документа (вид — по GUID среди частых документов или `documentType`; `account`/`debitAccount`/`creditAccount` — отбор внутри проводок, явно в `filtered`) / карточка счёта |
+| `GET /v1/reports/{report}`, `GET /v1/system/{name}` | отчёт или системный ресурс: параметры → аргументы MCP-инструмента (`arg` в реестре), ответ инструмента — в `data` |
+| `POST /v1/operations/{id}/confirm` | шлюз — `403 forbidden_scope`; токен не задан — `403 confirm_disabled`; неверный `X-Confirm-Token` — `403 forbidden_scope`; верный — `501` (операции — этап 4) |
+| прочие `POST/PUT/PATCH/DELETE` | ресурс «только чтение» (отчёты, регистры, проводки, план счетов, справочники-классификаторы) — `405` + `Allow` (+ `useEndpoint`); записываемый — `501 not_implemented` с `useTool` (MCP-инструмент записи); `calculate` — `501 external_action` |
+
+**Конверт списка** (план §4; итоги — первыми):
+
+```json
+{"totals": {"count": 2, "byCurrency": [{"currency": {"id": "…", "name": "KZT"}, "amount": 3000, "count": 2}], "complete": true},
+ "page": {"limit": 50, "hasMore": false, "complete": true},
+ "resource": "sales", "path": "/v1/documents/sales",
+ "appliedFilters": {"posted": "any", "deleted": "exclude", "organization": {"id": "…", "name": "…", "source": "header"}},
+ "sort": "-date,-number,id", "asOf": "2026-12-16T…Z",
+ "warnings": [{"code": "autocorrected", "param": "counterpartyRef", "from": "counterpartyRef", "to": "counterparty"}],
+ "traceId": "…",
+ "data": [{"id": "…", "number": "…", "date": "…", "posted": true, "amount": 1000,
+           "counterparty": {"id": "…", "name": "ТОО …", "type": "catalogs/counterparties"}, "attributes": {…}}]}
+```
+
+- `totals` — у документов по всему отбору (`count`, суммы по валютам в тиынах без float-дрейфа). Отбор уместился в
+  страницу — считается по ней без второго запроса; иначе отдельный проход только с полями суммы и валюты до 5 000
+  строк; больше — `totals: {complete: false}` и `totals_incomplete`, выдуманных сумм нет. `totals=false` — не считать.
+- `page.complete=false` и `nextCursor` — при продолжении; пусто — `data: []` и `complete: true` (200, не 404).
+- Размер — по `ODATA_MAX_RESPONSE_CHARS`: лишние строки не теряются, продолжение начинается с первой неотданной
+  (позиции строк в выборке 1С запоминаются, поэтому и при отборах на коннекторе ничего не пропадает).
+- Ссылки — `{id, name, type}`: наименования пачками по объекту 1С с кешем на подключение (10 мин).
+- Ошибки — `application/problem+json`: `type, status, code, title, detail, field, allowedValues, suggestion,
+  useEndpoint, useTool, allow, retryable, traceId`, у ошибок 1С — `onec: {status, message}`; статус по коду (сбой 1С —
+  502, недоступна — 503 с `Retry-After`, таймаут — 504, лимит — 429), а не сырой статус ответа 1С. `X-Trace-Id` — в
+  каждом ответе.
+
+**Отчёты** (`src/core/reports.ts`): параметры отчёта — в реестре (`filters` с `arg`: `counterparty` →
+`counterpartyRef`, `counterpartyType=sole-proprietor` → `counterpartyKind=ИП`, `month` → `period`, `form` →
+`nameContains`…); синоним — с предупреждением, неизвестный — `422 unknown_filter`, обязательный без значения —
+`422 invalid_value` (`missing`), всё — до вызова 1С. Организация по умолчанию — `X-Organization`. Отчёты с
+продолжением (`trial-balance`, `inventory`, `debtors`, `creditors`) листаются `cursor` поверх `nextOffset`
+инструмента. Ошибка инструмента — тот же `code` в problem+json. Инструменты зовутся тем же MCP-сервером в памяти
+процесса (`src/rest/tool-caller.ts`: только `read.*`, своя строка журнала вызовов на каждый).
+
+**Дебиторка и кредиторка** (`src/core/settlements.ts`, правило §11 п.2): `/v1/reports/debtors` — долг 1210 и
+авансы полученные 3510 **отдельными блоками** (`includeAdvances`, по умолчанию `true`), `/v1/reports/creditors` —
+3310 и авансы выданные 1610. Аванс не уменьшает долг ни в итогах (`totals: {debts, advances}` — без «сальдо после
+зачёта»), ни по контрагенту (контрагент с долгом и авансом — в обоих блоках с обеими суммами); сальдо «не в ту
+сторону» на счёте долга (кредитовое на 1210) — отдельный список `oppositeBalances`, тоже без сворачивания.
+
+**MCP-шлюз** (`src/tools/rest-gateway.ts`, DECISIONS #2): `onec.request(method, path, query, body, database,
+organization)` — тот же `dispatch()`; ответ — `HTTP <статус>` и JSON тела текстом, `structuredContent: {status,
+body}`; ошибка — `isError` и `structuredContent.error` (единый формат этапа 1); PDF/файл — ресурсом MCP.
+`onec.schema(path)` — индекс, группа или схема ресурса. Канал шлюза — `gateway`: confirm `403` всегда. Имена с точкой
+допустимы (как у всех инструментов сервера) — отклонения нет. Инструменты опубликованы и в общем HTTP-режиме (не
+`write.*`), аннотация `readOnlyHint: true`; префлайт профиля KZ для них пропускается (маршрутизатор сам отвечает
+`424`/`404`; вызываемые им инструменты проходят префлайт). Инструментов стало **105** (56 + 45 + 2 `meta.*` +
+2 `onec.*`); README, `package.json`, `manifest.json` и тест `docs-consistency` обновлены, `KZ_WRITE_TOOLS` прежний
+(45). `npm run manifest` больше не читает файл баз разработчика (HOME — временный каталог).
+
+**Тесты** (фейковая 1С, без сети): `rest-router.test.ts` (самоописание, конверт и итоги, 422/404/405/424/501,
+алиасы в пути, X-Organization, курсор строк, обрезка по размеру без потерь, отчёты → аргументы инструментов,
+дебиторка 1210/3510, подресурсы и PDF, confirm), `rest-http.test.ts` (включение, 401, 400, учётка из заголовка,
+секреты не в ответе и не в логе, отчёт через инструмент в памяти, confirm-токен, `restOptionsFrom`),
+`rest-openapi.test.ts` (файл = реестр, `$ref`, параметры пути, уникальные `operationId`, JSON Schema 2020-12 через
+Ajv, покрытие всех ресурсов В1 и их фильтров), `rest-gateway.test.ts` (`onec.request`/`onec.schema`, confirm `403`).
+
+### Этап 4 — REST запись: предпросмотр, операции, подтверждение бэкендом
+
+**Эндпоинты записи** (маршрутизатор `src/rest/router.ts` → операции `src/core/operations.ts` → ядро `prepare*` /
+`executePlan` из `src/core/engine.ts`). Любой из них только готовит запись: `202`, тело — операция в статусе
+`preview`, заголовок `Location: /v1/operations/{operationId}`. В 1С ничего не пишется.
+
+| Запрос | Что готовит | Ограничения |
+|---|---|---|
+| `POST /v1/{group}/{resource}` | создание; документ — всегда непроведённый черновик | ресурс с методом `create` в реестре; иначе `405` |
+| `PUT /v1/{group}/{resource}/{id}` | замена всех записываемых полей и табличных частей | `If-Match` обязателен (`428`), не хватает полей — `422 missing_fields` |
+| `PATCH /v1/{group}/{resource}/{id}` | merge-patch шапки; указанная табличная часть заменяется целиком | `If-Match` необязателен — версия фиксируется в предпросмотре |
+| `DELETE /v1/{group}/{resource}/{id}` | только пометка на удаление (`DeletionMark=true`) | уже помечен — `200 already_applied, alreadyMarked:true` без операции; проведённый — `409 document_posted`; папка с живыми элементами — `409 folder_not_empty` |
+| `POST …/{id}/actions/post` · `unpost` · `restore` | проведение, отмена проведения, снятие пометки | уже в нужном состоянии — `200 already_applied`; помеченный на удаление не проводится — `409 deletion_marked` |
+| `?postedPolicy=repost` на `PUT`/`PATCH` | одна операция из трёх шагов: unpost → изменение → post (DECISIONS #6) | по умолчанию `reject` — `409 document_posted` с `restSteps` и `alternative` |
+
+Параметры запроса у записи — только `postedPolicy` (у `PUT`/`PATCH`); прочие — `422 unknown_filter`. Тело — JSON-объект
+(общие поля по-английски, реквизиты 1С, `tables`); неизвестное поле — `422 unknown_field`; у `DELETE` и действий тело
+пустое. Заголовки: `If-Match` (ETag из `GET /{id}`, не совпал — `412 version_mismatch`), `Idempotency-Key`.
+
+**Операции:**
+
+| Запрос | Ответ |
+|---|---|
+| `GET /v1/operations?status=&limit=` | недавние операции этого подключения, новые первыми (без `payload`) |
+| `GET /v1/operations/{id}` | операция: карточка, изменения, payload, статус, результат или ошибка |
+| `POST /v1/operations/{id}/confirm` | запись (только `X-Confirm-Token` = `ODATA_REST_CONFIRM_TOKEN`; шлюз — `403` всегда; тело — `400`) |
+| `POST /v1/operations/{id}/cancel` | отмена предпросмотра (`cancelled`); повтор — `200`; выполненная или `outcome_unknown` — `409 operation_conflict` |
+
+Предпросмотр (`202`):
+
+```json
+{"operationId": "op_…", "status": "preview", "createdAt": "…", "expiresAt": "…+30m",
+ "method": "PATCH", "path": "/v1/documents/sales/…", "resource": "sales", "kind": "patch", "id": "…",
+ "card": {"title": "Реализация товаров и услуг: изменить",
+          "steps": [{"n": 1, "op": "unpost", "method": "POST", "path": "…/actions/unpost", "title": "Отменить проведение"},
+                    {"n": 2, "op": "patch", …}, {"n": 3, "op": "post", …}],
+          "notes": ["Документ проведён: одна операция из трёх шагов … Документ временно будет непроведён."],
+          "warnings": [], "repost": true, "temporarilyUnposted": true},
+ "changes": [{"field": "Комментарий", "from": "…", "to": "…"}],
+ "payload": {"Комментарий": "…"}, "basisVersion": "W/\"…\"", "postedPolicy": "repost",
+ "writable": true, "equivalentTools": ["write.document.update_document"],
+ "confirm": {"method": "POST", "path": "/v1/operations/op_…/confirm", "header": "X-Confirm-Token", "by": "backend"},
+ "cancel": {"method": "POST", "path": "/v1/operations/op_…/cancel"}, "ttlSeconds": 1800}
+```
+
+У создания — ещё `plannedId` (Ref_Key, назначенный будущему объекту) и `location`; `payload.Ref_Key = plannedId`.
+Запись невозможна (база только для чтения, нет инструмента в белом списке, корректировка долга) — предпросмотр всё
+равно есть: `writable: false`, `writeBlocked: {code, reason}` (текст — как у MCP: кто и где включает запись).
+
+**Статусы операции:** `preview` → (`confirm`) `executing` → `applied` | `already_applied` | `applied_with_conflict` |
+`incomplete` | `outcome_unknown` | `failed`; `preview` → `cancelled` | `expired`.
+
+**Ответ confirm:** создано — `201` + `Location` объекта, `{operationId, status, outcome: "applied", id, posted:
+false, steps, data}`; изменено / действие — `200` (`posted`, `deleted`); `incomplete` — `200`, `posted: false`,
+`steps[].status` и `instruction` (повторно не проводим); `applied_with_conflict` — `200` с инструкцией проверить поля;
+`outcome_unknown` — `200`, `retryable: true`, инструкция «не создавайте заново, повторите confirm»; отказ (1С
+отклонила, `412`, `post_not_applied`) — problem+json со статусом ошибки и `operationId`, `operationStatus: "failed"`.
+Повтор confirm завершённой операции ничего не пишет и отдаёт тот же ответ с `replayed: true`; параллельный confirm
+ждёт ту же запись.
+
+**Идемпотентность и потерянный ответ (план §6):**
+- Создание: `Ref_Key` назначается в предпросмотре (`plannedId`) и уходит в POST. Ответ 1С потерян — клиент OData
+  сразу читает объект по этой ссылке (и сверяет реквизиты с командой); не найден — операция `outcome_unknown`.
+  Повторный confirm сначала читает объект по `plannedId`: есть — `applied` (`reconciled: true`) без второго POST;
+  нет — отправка с той же ссылкой (второй объект с ней 1С не создаст).
+- Правка, пометка, действия: повторный confirm после `outcome_unknown` читает объект: версия не сдвинулась — в 1С
+  ничего не дошло, отправка; сдвинулась и поля / `Posted` / `DeletionMark` как в плане — `applied` без повторной
+  записи; repost с непроведённым документом — `incomplete` с инструкцией; иначе — `409 operation_conflict`, повторно
+  не отправляем.
+- `Idempotency-Key`: тот же ключ и тот же запрос — та же операция (`replayed: true`; после confirm — с результатом);
+  другой запрос — `422 idempotency_key_reused`. Без ключа тот же запрос (метод, ресурс, id, тело, `If-Match`,
+  `postedPolicy`, `X-Organization`, подключение) в течение 10 минут возвращает прежний предпросмотр.
+- Версия: `basisVersion` фиксируется в предпросмотре; изменилась к confirm — `412 version_mismatch`, операция `failed`
+  (нужен новый предпросмотр).
+
+**Права записи — те же, что у MCP-инструментов** (проверяются в предпросмотре для карточки и заново при каждом
+confirm по подключению запроса confirm): `READ_ONLY=true` или `writable: false` у базы — `403 database_read_only`;
+профиль не «Бухгалтерия для Казахстана» — `422 unsupported_profile`; в командном режиме — белый список
+`ODATA_HTTP_WRITE_TOOLS` (`403 write_not_allowed`). Равнозначные инструменты:
+
+| Операция REST | Достаточно одного из инструментов в `ODATA_HTTP_WRITE_TOOLS` |
+|---|---|
+| POST документа | `write.document.create_document` или профильный `write.*create*`/`quick*` ресурса |
+| POST справочника | профильный `write.*create*` ресурса (`create_counterparty`, `create_nomenclature`, `create_contract`, `create_bank_account`, …); если его нет — `write.entity.update_entity` |
+| PUT / PATCH документа | `write.document.update_document` или профильный `update_*`/`set_*` ресурса |
+| PUT / PATCH справочника | профильный `update_*` ресурса или `write.entity.update_entity` |
+| DELETE, `actions/restore` | `write.entity.mark_for_deletion` |
+| `actions/post`, `actions/unpost` | `write.document.post_document` |
+
+Операция привязана к подключению (хеш имени базы, адреса и логина; пароль в операции не хранится): из другого
+подключения она не видна (`404 operation_not_found`). Журнал: строка `rest operation` (operationId, ресурс, вид,
+статус, попытка, код ошибки, база, traceId) — без тела записи и заголовков.
+
+**Хранилище — в памяти процесса** (`OperationStore`): предпросмотр живёт `ODATA_REST_PREVIEW_TTL_MINUTES`
+(30 мин), завершённая операция — 24 ч, не больше 5 000 операций (сначала уходят самые старые завершённые).
+**Ограничение: один процесс.** Перезапуск коннектора или второй экземпляр операций не видят — confirm отдаёт
+`404 operation_not_found`, нужен новый предпросмотр; объект, созданный до перезапуска, ищется по `plannedId`
+(`GET /v1/{group}/{resource}/{plannedId}`). Для нескольких экземпляров нужен общий журнал (см. раздел 8).
+
+**Правила предметной области в записи:**
+- Документ создаётся непроведённым (`posted` во входе — `422 read_only_field`); проведение — отдельная операция и
+  отдельное согласие. Проверка `Posted` после post/unpost (клиент перечитывает документ); 1С ответила 2xx, а `Posted`
+  не изменился — `409 post_not_applied`.
+- Зарплата: колонки-суммы расчётных частей (Начисления, ИсчисленныйИПН, СН/СО, ОтражениеВУчете) — `422
+  calculated_by_1c`; `actions/calculate` — `501 external_action` (onec-calc в rag-buh). API суммы не считает.
+- Корректировка долга (DECISIONS #11): `POST /v1/documents/debt-adjustments` — предпросмотр с `writeBlocked:
+  write_disabled`, confirm — `403 write_disabled`; PUT/PATCH/DELETE — `405`. Корректировки — через `manual-entries`.
+- Зачёт аванса (план §11 п.2): тело `debt-adjustments` / `manual-entries`, похожее на зачёт (вид операции «Зачёт
+  аванса…» или строка `СчетДт 3510` / `СчетКт 1210` кодами счетов), без `offsetAdvance: true` — `422
+  offset_requires_consent`; с ним — предупреждение `advance_offset` в карточке. Сам API зачёт не делает никогда.
+- DELETE — только пометка на удаление; физического удаления в API нет ни в каком виде.
+
+**Не выполняется через REST на этом этапе** (`501 not_implemented` с `useTool` — MCP-инструментом): сценарии
+`/v1/workflows/*`, действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`, `link-invoice`,
+`set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`), построчная правка `/lines/{table}[/{n}]`,
+прикрепление файлов `POST …/attachments`, запись проводок `PUT /manual-entries/{id}/entries` (раздел 8).
+
+**HTTP** (`src/rest/http.ts`): тело читается до места в пуле подключений, до 1 МБ (`413 payload_too_large`), не JSON —
+`400`; в лог не пишутся ни тело, ни `If-Match`/`Idempotency-Key`/`X-Confirm-Token`. **Шлюз** `onec.request`:
+`body`, `ifMatch`, `idempotencyKey`; запись — только предпросмотр, белый список командного режима тот же. OpenAPI:
+операции записи на каждом ресурсе (`202 Operation`), действия — на группу, `/v1/operations/*`; компоненты `Operation`,
+`OperationResult`, `WriteBody`, параметры `If-Match`, `Idempotency-Key`, `postedPolicy` (`docs/openapi.json`, 244 пути).
+
+**Тесты** (подставная 1С, без сети): `rest-write.test.ts` — сценарий create → preview → confirm (`201`, назначенная
+ссылка) → повторный confirm без дубля → post → PATCH проведённого `409` → `postedPolicy=repost` (три шага, одно
+согласие) → DELETE проведённого `409` → unpost → DELETE-пометка → повторный DELETE `alreadyMarked`; repost со сбоем
+проведения → `incomplete`; `post_not_applied`; потерянный ответ 1С (создано / не создано / создано позже, правка) и
+параллельные confirm — без второй записи; confirm только токеном бэкенда (шлюз, нет токена, чужой токен — `403`, тело
+confirm — `400`); cancel, срок (`410`), `Idempotency-Key`, окно 10 минут, видимость только своему подключению;
+`writable:false` / `READ_ONLY` / белый список; корректировка долга; зачёт аванса; зарплата; ETag/`412`/`428`;
+алиас в пути записи; журнал без тела. Обновлены `rest-router`, `rest-http` (тело: `400`/`413`, confirm `404`/`400`),
+`rest-gateway` (предпросмотр через шлюз, confirm `403`).
+
+**Живой прогон на Aru Market (16.12.2026, оркестратор) и исправления:**
+- `POST /v1/documents/sales` с `tables.Услуги` (строка без `LineNumber`) → confirm → 1С `500 «внутренняя ошибка
+  OData»`. Прямой OData: без строк — 201, строка без `LineNumber` — 500, с `"1"` — 201. Исправлено в ядре
+  (`numberLines` в `engine.ts`): во всех путях записи с табличными частями — POST, PUT, PATCH с заменой части —
+  строки получают `LineNumber` `"1"`, `"2"`, … по порядку массива (как `normalizeTables` у `create_document`);
+  присланные клиентом номера, не совпадающие с порядком, перенумеровываются с предупреждением `lines_renumbered`.
+  Других путей записи строк в REST нет (`/lines` — `501`).
+- `plannedId` теперь UUID v1 (`uuidV1()` из `src/odata/uuid-v1.ts`), как ссылки самой 1С и Ref_Key, которые задаёт MCP
+  (было `randomUUID()` v4).
+- `type` в problem+json вёл на апстрим (`evilbruce666/1c-odata-mcp`); теперь
+  `https://github.com/malikyantizhanov/1c-odata-mcp-kz/blob/main/docs/REST.md#<code>` — константа
+  `PROBLEM_TYPE_BASE` в `src/core/problem-details.ts` (единственное место; в OpenAPI URL не встречается).
+- Тесты (`rest-write.test.ts`): подставная 1С, отвергающая строки без `LineNumber` (500, как Aru), — POST, PATCH
+  (перенумерация + предупреждение) и PUT проходят; `plannedId` — v1; `type` — URL этого репозитория.
+
+## 6. Отклонения от плана
+
+1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
+   `unsupportedFilters`». В MCP `search_documents` сохранено прежнее поведение (выборка без этого отбора +
+   `unsupportedFilters`), но с явным `warnings[]` `filter_not_applied`: этого требует обратная совместимость 103
+   инструментов и существующий тест `search-documents-fields.test.ts`. Неизвестный параметр (не известный инструменту
+   вообще) — ошибка `unknown_filter`, как в плане. В REST `/v1` неприменимый фильтр будет `422 unknown_filter`.
+2. **traceId не возвращается в MCP-ответе об ошибке** (только в журнале вызовов): ответ шлюза `meta.call_tool` должен
+   совпадать с прямым вызовом (`gateway.test.ts`). В REST traceId будет в problem+json.
+3. **Три существующих теста уточнены, а не ослаблены**: `postings.test.ts` (2) и `turnover.test.ts` (1) проверяли
+   `structuredContent === undefined` у ошибки — смысл «никаких данных при ошибке». Теперь у ошибки есть
+   `structuredContent.error`; тесты проверяют, что кроме `error` там ничего нет.
+4. **`get_document` по умолчанию возвращает документ целиком**, как раньше (на `structuredContent` опираются сценарии и
+   rag-buh); компактный вид — по `fields`. Компактность по умолчанию — в REST (`GET /{id}` со сводкой таблиц).
+5. **Строгая проверка параметров** включена только для `search_documents` и `list_catalog` (там 7,5 % тихих пропусков);
+   остальные инструменты принимают аргументы как раньше (SDK отбрасывает незнакомые ключи).
+6. **Имена ресурсов при конфликтах (этап 2).** План §1 п.2 требует уникальных имён во всём API, а §2.5 дало отчётам
+   имена, уже занятые ресурсами: отчёт `sales` → **`revenue`** (`documents/sales` — документы), отчёт `exchange-rates` →
+   **`currency-rates`** (`registers/information/exchange-rates`); регистр ГСВС → **`item-gsvs-details`**
+   (`catalogs/item-gsvs`). `/v1/system/organizations` не заводится: организации — `/v1/catalogs/organizations` (G —
+   карточка). ЭАВР и СНТ — `service-acts` и `snt` (DECISIONS #4; старые `e-service-acts`, `goods-transport-notes` —
+   алиасы).
+7. **commission-sales-reports и fund-transfers — первая волна** (в плане — В2): DECISIONS #10 оставляет их в API с
+   `424 not_published` при неопубликованном объекте, как vat-receipt-kinds и budget-payment-kinds.
+8. **payroll-payout-table и payroll-compare-months в реестр не входят**: DECISIONS #1 — они остаются в rag-buh.
+   Чистые операции 1С из списка #1 покрыты ресурсами: create_entity — POST справочников, create_operation —
+   `manual-entries`, adjust_debt — `debt-adjustments` (только предпросмотр, #11), similar documents и counterparty
+   lookup — списки документов/контрагентов (подресурс `/similar` — этап 3).
+9. **Вызов ресурса второй волны — `501 resource_planned`** (план не задаёт ответ; DECISIONS #9 — «видны в индексе как
+   planned»). Индекс показывает их со `status: planned, published: false`.
+10. **`calculate` — `501 external_action`**: план §3 описывает нажатие «Рассчитать» через onec-calc, но DECISIONS #1
+    запрещает коннектору вызывать rag-backend. Расчёт делает onec-calc в rag-buh; API суммы не считает и не пишет.
+11. **Организация на чтении**: без `X-Organization` в многоорганизационной базе списки читаются по всем организациям
+    (без отбора); `422 organization_required` — для записи (план §8; DECISIONS #7 применён к записи и к ресурсам, где
+    организация обязательна).
+12. **`GET /{id}` без `expand`** отдаёт шапку и ссылки на табличные части (`tableLinks`) **без числа строк**: для
+    счёта строк пришлось бы читать части целиком — то, от чего уходит компактный режим (таймауты на проде).
+13. **Курсор — смещение под отпечатком запроса**, не keyset и не подписанный: подмена меняет только позицию в той же
+    выборке. Keyset по `Date`/`Ref_Key` (риск R3) — этап 3 после проверки на Aru Market.
+14. ~~Ссылки в ответе — `{id, type}` без `name`~~ — закрыто на этапе 3: `{id, name, type}` (пачками, с кешем). Даты —
+    строкой 1С как есть (`2026-11-28T10:00:00`), без обрезки до дня.
+15. **Фильтр `counterparty`** принимает id и БИН/ИИН; наименование — `422 invalid_value` с подсказкой искать через
+    `/v1/catalogs/counterparties?q=` (неоднозначность имён — частая ошибка на проде).
+16. **Перевод старых инструментов на ядро — частичный.** Тела `search_documents`, `get_document`, `list_catalog`,
+    create/update/post/copy не переписаны на `engine.ts`: их ответы (структура, тексты, `nextOffset`, полный документ
+    по умолчанию) — контракт для rag-buh и снапшот-тестов. Общими стали реестр алиасов, whitelist сортировок, пометка на
+    удаление и организация; остальное — постепенно, когда REST станет основным входом (этап 5).
+17. ~~Итоги `totals` в списке ядра пока не считаются~~ — закрыто на этапе 3 (у документов; см. отклонение 21).
+18. **Конверт списка — `data`, а не `items`.** В задании этапа 3 конверт описан как «items, total/complete/hasMore/
+    cursor»; оставлены имена плана §4 (`data`, `totals.count`, `page.complete/hasMore/nextCursor`): план важнее
+    пересказа, и ядро этапа 2 уже отдаёт `data`.
+19. **Параметры отчётов — только те, что умеет инструмент-источник.** План §2.5 перечисляет для `inventory`
+    `warehouse`/`item`/`account`, для `payroll-salary-debts` — `employee`, для `trial-balance` — необязательный
+    `account`; инструменты их не поддерживают (или требуют `account`). В реестре — ровно поддерживаемые параметры:
+    неподдержанный даёт `422 unknown_filter`, а не тихий пропуск; `trial-balance` требует `account`.
+20. **`debtors`/`creditors` считаются ядром, а не `read.analytics.get_debtors`.** MCP-инструмент (контракт прежний)
+    показывает только 1210; REST-отчёт обязан показать авансы 3510 отдельным блоком без зачёта (§11 п.2), поэтому —
+    своя функция поверх тех же `balanceByAccounts`/`resolveAccounts`. `includeAdvances` по умолчанию `true` (план не
+    задаёт; так агент не примет долг за «сальдо»), `limit`/`cursor` — на каждый блок.
+21. **Итоги списков — только у документов** (суммы и валюты есть только у них); потолок прохода для итогов — 5 000
+    строк (`TOTALS_SCAN_ROWS`), а не `ODATA_ANALYTICS_MAX_ROWS` (200 000 — слишком дорого на каждый список); больше —
+    `complete:false` без сумм. `totals=false` выключает.
+22. **Запись через REST на этапе 3 — `501 not_implemented`** (с `useTool` — MCP-инструментом записи), а не
+    предпросмотр `202`: предпросмотр без журнала операций и confirm превратился бы во второй, непроверенный путь
+    записи. Ресурсы «только чтение» — `405` уже сейчас, как в плане.
+23. **Токен подтверждения — заголовок `X-Confirm-Token`** поверх обычного `Authorization: Bearer <MCP_HTTP_TOKEN>`,
+    а не отдельный Bearer-токен со scope (план §8: таблица токенов — позже). Так ключ `/mcp` у бэкенда один, а
+    подтверждение — отдельный секрет; совпадение с `MCP_HTTP_TOKEN` запрещено при старте.
+24. **OpenAPI: подресурсы описаны на группу** (`/v1/{group}/{resource}/{id}/entries` и т.п. с перечнем ресурсов), общие
+    параметры и ответы — в `components`: по пути на ресурс документ весил 3,4 МБ, так — ~0,7 МБ. В контракте — только
+    реализованные операции (GET) и правило confirm; запись добавится на этапе 4 (не ломая /v1). `info.version` —
+    версия контракта (`1.0.0`), не пакета: иначе файл расходился бы после каждого релиза (version-bump).
+25. **`/v1/accounting/entries` без вида документа**: GUID ищется среди частых документов (`locateRef`), иначе нужен
+    `documentType`; `debitAccount`/`creditAccount` — только вместе с `document` (отбор внутри проводок, итог —
+    в `filtered`), по счёту за период — карточка счёта (обе стороны). Без `document` и без `account+from+to` — `422`.
+26. **Регистры — только записи** (`GET /v1/registers/…/{r}`); режимы `balance`, `turnover`, `slice-last` (план §2.3) —
+    не на этом этапе (остатки — отчётами `inventory`, `debtors`, `currency-rates`).
+27. **`/v1/{group}` без `X-OneC-Connection`** отдаёт статус по реестру (`published: true` у всех В1); с заголовком —
+    по «Составу OData» базы.
+28. **Шлюз `onec.*` пропускает префлайт профиля KZ** (у остальных инструментов он есть): маршрутизатор сам отвечает
+    по реестру (`424`/`404`), а инструменты, которые он вызывает, префлайт проходят.
+29. **Ajv в тесте OpenAPI** — транзитивная зависимость MCP SDK (в `node_modules` есть); в `devDependencies` не
+    добавлен: без сети `package-lock.json` не обновить.
+30. **Операции REST — в памяти процесса, а не в зашифрованном журнале записи на диске** (план §9: «operationId =
+    previewId» поверх `write-journal.ts`). Так задано на этап 4: хранилище в памяти с TTL. Цена — один процесс
+    (раздел 5, этап 4). Защита от дубля создания при этом не теряется: `Ref_Key` назначается в предпросмотре
+    (`plannedId`, UUID v1 — `uuidV1()`, как у ссылок 1С и Ref_Key MCP) и уходит в POST — тот же механизм, что у журнала MCP, но без записи на диск.
+31. **Права REST-записи — по белому списку инструментов `ODATA_HTTP_WRITE_TOOLS`**, а не по новому
+    `ODATA_HTTP_WRITE_RESOURCES` (план §8): одна настройка для MCP и REST, «проверки записи существующих
+    MCP-инструментов соблюдаются и в REST». Соответствие операций инструментам — таблица в разделе 5. POST справочника
+    без своего инструмента создания (статьи затрат, склады…) требует `write.entity.update_entity` — ближайший общий
+    пишущий инструмент (на проде их создавал `create_entity` rag-buh).
+32. **Карточка предпросмотра без блока `references`** (план §7 п.1): ссылки в `payload`/`changes` — GUID и имена
+    реквизитов 1С, как уйдут в 1С; названия — через `GET` объекта. `409 preview_stale` при смене источника/договора
+    (план §7 п.4) — только через версию объекта (`412 version_mismatch` при confirm); сверка связанных карточек — вместе
+    с действиями-инструментами (`copy`, `create-based-on`).
+33. **Истёкший предпросмотр — `410 operation_expired`** (план срок задаёт, ответ — нет); неизвестная операция —
+    `404 operation_not_found`; операция в другом состоянии — `409 operation_conflict`.
+34. **Повторный DELETE и действие «уже в нужном состоянии» — сразу `200 already_applied`** без операции и без
+    согласия (план: «повторный DELETE возвращает 200 и alreadyMarked:true»); то же для post проведённого, unpost
+    непроведённого, restore непомеченного.
+35. **`outcome_unknown` в ответе confirm — `200` с `retryable: true`** (план §7 п.6 и §5: `retryable` у записи — только
+    при `outcome_unknown`); внутри — `problem` с исходной ошибкой 1С. Отмена такой операции запрещена (`409`): запись
+    могла дойти.
+36. **Признак зачёта аванса — эвристика по телу** (вид операции «Зачёт аванса…», пара `СчетДт 3510`/`СчетКт 1210`
+    кодами счетов). Счёт, переданный GUID-ом, не распознаётся: полная проверка проводок `manual-entries` появится вместе
+    с `PUT …/entries` (раздел 8).
+37. **Запись — только в конфигурации для Казахстана** (`422 unsupported_profile`), как префлайт MCP-инструментов
+    записи; чтение REST этой проверки не делает (этап 3).
+38. **`X-Organization` при confirm не учитывается**: организация разрешается в предпросмотре и записана в `payload`;
+    confirm пишет ровно план. Заголовок входит в отпечаток запроса (дедупликация предпросмотров).
+39. **Шлюз `onec.request` остаётся с аннотацией `readOnlyHint: true`**: через него запись только готовится (операция в
+    памяти коннектора), в 1С шлюз не пишет и подтвердить не может.
+40. **Действие «провести» без эффекта** (2xx, а `Posted` прежний) — операция `failed` с `409 post_not_applied`; новый
+    confirm той же операции не повторяет проведение — нужен новый предпросмотр после исправления в 1С.
+41. **OpenAPI вырос до ~1,2 МБ** (операции записи на каждом ресурсе с общими `$ref`-ответами); действия
+    `post`/`unpost`/`restore` описаны на группу (`/v1/{group}/{resource}/{id}/actions/{action}`), как подресурсы.
+
+## 7. Контракт для rag-buh (этап 5, вне репозитория)
+
+- Журнал вызовов: строки `msg = "tool call"` в логе контейнера `rag-onec-connector` (JSON pino) — забирать в
+  rag-postgres для метрик §12. Поля — раздел 4; аргументы без секретов, но с бизнес-данными — хранить как логи.
+- Ошибки инструментов: читать `structuredContent.error.code` вместо разбора текста; `useTool`/`steps` — что
+  предложить агенту; `retryable` — можно ли повторить. `warnings[]` с `autocorrected` — показывать агенту, чтобы он
+  запоминал правильные имена.
+- Правка проведённого: на `document_posted` бэкенд может предложить пользователю карточку из трёх шагов (`steps`), до
+  появления `postedPolicy=repost` в REST (этап 4, DECISIONS #6).
+- Этап 5: инструмент агента `onec.request(method, path, query, body)` / `onec.schema(path)` (DECISIONS #2); confirm
+  записи — только бэкенд с `ODATA_REST_CONFIRM_TOKEN` (DECISIONS #3).
+- Коды ошибок REST (этап 2, `problem+json`, поле `code`): кроме кодов этапа 1 — `invalid_value`, `method_not_allowed`
+  (`allow`, `useEndpoint`), `resource_planned`, `not_implemented` (`useTool`), `external_action`, `action_unknown`,
+  `read_only_field`, `missing_fields` (`missing`), `precondition_required`, `folder_not_empty`, `calculated_by_1c`,
+  `organization_required` / `ref_not_found` / `ambiguous_reference` (`candidates`), `write_disabled`,
+  `cursor_mismatch`. `retryable: true` — только 429/502/503/504.
+- Ответ записи ядра: `outcome` = `applied` | `already_applied` | `incomplete` (+ `instruction`, `steps[].status`).
+  На `incomplete` бэкенд показывает инструкцию пользователю и не повторяет запись сам.
+- Имена ресурсов и алиасы — `GET /v1/resolve?name=…`; русские имена и имена 1С агента принимаются с
+  `warnings[] autocorrected` — бэкенд может показывать их агенту, чтобы он запоминал канонические пути.
+
+**Этап 3 — как rag-buh читает через REST (внутренняя сеть, контейнер `rag-onec-connector`):**
+
+- Включить у коннектора `ODATA_REST_ENABLED=true`. Запрос — `GET http://rag-onec-connector:8080/v1/…` с теми же
+  `Authorization: Bearer <MCP_HTTP_TOKEN>` и `X-OneC-Connection`, что у `/mcp`, плюс `X-Organization: <id|БИН|имя>`
+  выбранной организации клиента (тогда списки и отчёты отбираются по ней; без заголовка в многоорганизационной базе
+  списки читаются по всем организациям — см. отклонение 11).
+- Теневой режим (стоп-точка этапа 3): дублировать часть чтений агента через REST и сравнивать с MCP — соответствие:
+  `search_documents` ↔ `GET /v1/documents/{r}?from&to&counterparty…`, `get_document` ↔ `GET /v1/documents/{r}/{id}?
+  expand=tables`, `list_catalog` ↔ `GET /v1/catalogs/{r}?q&owner…`, `get_document_postings` ↔ `…/{id}/entries`,
+  отчёты `read.*` ↔ `/v1/reports/*` (тот же инструмент — в `source.tool`).
+- Агенту — инструменты `onec.request` и `onec.schema` (уже есть в MCP коннектора, в т.ч. в HTTP-режиме): путь из
+  `GET /v1` → `/v1/{group}` → `/v1/schema/{r}`; ошибки читать по `structuredContent.error.code` / телу problem+json.
+- Разбор ответа: `page.complete=false` → есть `page.nextCursor` (передать `cursor` с теми же параметрами, иначе
+  `422 cursor_mismatch`); `totals.complete=false` → итога нет, не суммировать страницы самому; `warnings` с
+  `response_truncated`/`totals_incomplete`/`autocorrected` — показывать агенту.
+- Дебиторка: `/v1/reports/debtors` отдаёт `data.debts` (1210) и `data.advances` (3510) раздельно; не вычитать одно из
+  другого в интерфейсе — зачёт делает бухгалтер документом.
+- Запись: см. ниже (этап 4). Пока у коннектора нет `ODATA_REST_CONFIRM_TOKEN`, карточки согласования — как сейчас,
+  MCP `write.*`.
+
+**Этап 5 — HTTP-контракт записи для rag-buh (rag-backend → rag-onec-connector, внутренняя сеть):**
+
+1. *Настройка коннектора:* `ODATA_REST_ENABLED=true`, `ODATA_REST_CONFIRM_TOKEN=<секрет ≥ 24 символов, не равный
+   MCP_HTTP_TOKEN>` (хранить в секретах rag-backend, агенту и в промпт не передавать), `READ_ONLY=false`, в
+   `ODATA_HTTP_WRITE_TOOLS` — инструменты, равнозначные нужным операциям (таблица в разделе 5, этап 4). Боевые базы —
+   `writable: false` в `X-OneC-Connection` (предпросмотр работает, confirm — `403 database_read_only`).
+2. *Общие заголовки каждого запроса:* `Authorization: Bearer <MCP_HTTP_TOKEN>`, `X-OneC-Connection: <base64url JSON
+   {id, baseUrl, username, password, writable, label}>` (как у `/mcp`), `X-Organization: <id | БИН/ИИН | название>`
+   организации клиента (DECISIONS #7: без него в базе с одной организацией берётся она; с несколькими запись — `422
+   organization_required` с перечнем `candidates`), `Content-Type: application/json` у тел.
+3. *Предпросмотр* готовит агент — через `onec.request` (MCP) или бэкенд напрямую:
+   `POST /v1/documents/sales` `{"counterparty": "<id|БИН>", "contract": "<id>", "comment": "…", "tables": {"Товары":
+   [...]}}` → `202` и операция (`operationId`, `card.title`, `card.steps`, `card.notes`, `card.warnings`, `changes`,
+   `payload`, `writable`, `writeBlocked`, `plannedId`, `expiresAt`). Повтор с тем же `Idempotency-Key` (рекомендуется:
+   id сообщения агента + номер вызова) — та же операция.
+4. *Карточка согласования:* бэкенд показывает пользователю `card` и `changes` (для `postedPolicy=repost` — три шага и
+   предупреждение «документ временно будет непроведён»; `advance_offset` — отдельным предупреждением). Если
+   `writable: false` — кнопку подтверждения не показывать, вывести `writeBlocked.reason`.
+5. *Подтверждение* — только бэкенд по нажатию пользователя: `POST /v1/operations/{operationId}/confirm` без тела, с
+   общими заголовками того же подключения и `X-Confirm-Token: <ODATA_REST_CONFIRM_TOKEN>`. Ответы: `201` + `Location`
+   (создано: `id` = `plannedId`, `posted: false`), `200` (`outcome: applied | already_applied | applied_with_conflict |
+   incomplete | outcome_unknown`), problem+json (`403`, `404 operation_not_found`, `409`, `410 operation_expired`,
+   `412 version_mismatch`, `422 onec_rejected`, `502/503/504`).
+6. *Обработка исхода:* `incomplete` — показать `instruction` (документ изменён, но не проведён; повторно не проводить
+   автоматически); `applied_with_conflict` — показать `instruction`, предложить открыть документ;
+   `outcome_unknown` — **не создавать заново**: повторить тот же confirm (безопасно: досверка по `plannedId`/версии,
+   второй записи не будет) или опросить `GET /v1/operations/{id}`; `410`/`412` — новый предпросмотр; `409
+   document_posted` на PATCH — предложить `?postedPolicy=repost` (одна карточка) или шаги `restSteps`.
+7. *Отмена:* `POST /v1/operations/{id}/cancel` (пользователь отказался) — операция `cancelled`, confirm по ней — `409`.
+8. *Ограничения:* операции живут в памяти одного процесса коннектора (30 мин предпросмотр, 24 ч результат); после
+   перезапуска — `404 operation_not_found` → новый предпросмотр (созданный объект ищется `GET …/{plannedId}`).
+   Агент confirm вызвать не может: через `onec.request` — всегда `403 forbidden_scope`.
+9. *Коды ошибок записи* (поле `code` в problem+json и в `structuredContent.error` шлюза): `document_posted`,
+   `deletion_marked`, `folder_not_empty`, `version_mismatch`, `precondition_required`, `missing_fields`,
+   `unknown_field`, `read_only_field`, `calculated_by_1c`, `offset_requires_consent`, `organization_required`,
+   `ambiguous_reference`, `ref_not_found`, `write_disabled`, `write_not_allowed`, `database_read_only`,
+   `unsupported_profile`, `idempotency_key_reused`, `operation_not_found`, `operation_conflict`, `operation_expired`,
+   `post_not_applied`, `confirm_disabled`, `forbidden_scope`, `payload_too_large`, `external_action` (calculate —
+   onec-calc), `not_implemented` (с `useTool` — чем это сделать сейчас).
+
+## 8. Что осталось
+
+- Этап 1 (хвост): продолжение (`nextCursor`) во **всех** списках MCP (в REST — есть: списки, строки, отчёты с
+  продолжением), разбиение периода при таймауте, `ODATA_MAX_RESPONSE_CHARS` для ответов MCP (в REST — есть), дедлайн
+  вызова, лимит параллельности на базу в stdio-режиме (в HTTP и REST — пул), подсказки субсчетов для «счёт не найден».
+- Этап 2 (хвост): keyset-курсор (риск R3 — проверка на Aru Market); описания и примеры схемы из `KZ_FLOW`; перевод тел
+  `search_documents` / `get_document` / `list_catalog` / create/update/post/copy на ядро без изменения их ответов
+  (отклонение 16).
+- Этап 3 (хвост): `GET /v1/documents/similar` (поиск образца — замена `onec_similar_documents`); режимы регистров
+  `balance` / `turnover` / `slice-last`; живая проверка на Aru Market (`published` всех ресурсов В1, `424` для
+  неопубликованных) и теневой режим rag-buh на боевых базах (`writable:false`) — вне репозитория, нужен доступ к 1С;
+  замер p95 REST против MCP.
+- Этап 4 (хвост): сценарии `/v1/workflows/*` (quick-invoice, quick-sale, reconciliation, services-receipt,
+  import-receipt, kitting-edvs) как операции; действия-инструменты (`copy`, `create-based-on`, `move`, `create-folder`,
+  `link-invoice`, `set-basis`, `copy-import-item`, `create-import`, `link-import-receipt`); построчная правка
+  `/lines/{table}[/{n}]`; прикрепление файлов `POST …/attachments`; запись проводок `PUT
+  /v1/documents/manual-entries/{id}/entries` (с полной проверкой зачёта 3510/1210 по счетам); `X-Batch-Key` (пакеты
+  quick_invoice/quick_sale); `409 preview_stale` при смене источника/договора; общий журнал операций для нескольких
+  экземпляров коннектора (сейчас — память одного процесса, отклонение 30); таблица токенов со scope / `X-Consent-Token`
+  (план §8, риск R5); живой прогон на Aru Market (документы ZZ-TEST, не трогать № 16): потеря ответа, repost, ETag —
+  вне репозитория, нужен доступ к 1С.
+- Этап 5 (вне репозитория): rag-buh — карточка согласования по операции REST и confirm своим токеном (раздел 7),
+  A/B REST ↔ MCP.
+- Этап 6: ресурсы второй волны уже видны в индексе как `planned` / `published:false`; реализация (чтение, затем запись)
+  — по запросам бухгалтеров (DECISIONS #9).

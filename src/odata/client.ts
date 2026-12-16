@@ -143,10 +143,18 @@ export class ODataClient {
     if (checkingPreview()) throw new InputError("При сверке предпросмотра запись запрещена.");
     // Тексты — в write-status.ts: кто и как включает запись (READ_ONLY, файл баз, env, командный режим).
     if (this.behavior.readOnly) {
-      throw new ODataError({ kind: "bad_request", message: `Операция ${method}: ${readOnlyMessage()}` });
+      throw new ODataError({
+        kind: "bad_request",
+        problemCode: "database_read_only",
+        message: `Операция ${method}: ${readOnlyMessage()}`,
+      });
     }
     if (!this.conn.writable) {
-      throw new ODataError({ kind: "bad_request", message: notWritableMessage(this.conn) });
+      throw new ODataError({
+        kind: "bad_request",
+        problemCode: "database_read_only",
+        message: notWritableMessage(this.conn),
+      });
     }
   }
 
@@ -164,7 +172,13 @@ export class ODataClient {
    * Низкоуровневый запрос с таймаутом и retry.
    * Возвращает распарсенный JSON указанного типа.
    */
-  async request<T>(path: string, method = "GET", body?: unknown, ifMatch?: string): Promise<T> {
+  async request<T>(
+    path: string,
+    method = "GET",
+    body?: unknown,
+    ifMatch?: string,
+    opts: { missingOk?: boolean } = {},
+  ): Promise<T> {
     this.assertWritable(method);
     const url = this.url(path);
     // Запись (POST/PATCH/PUT, в том числе действия Post/Unpost без тела) повторять небезопасно — без retry:
@@ -196,7 +210,10 @@ export class ODataClient {
         if (!res.ok) {
           const text = await res.text().catch(() => undefined);
           const err = fromHttpStatus(res.status, url, text);
-          logger.warn({ url, status: res.status, ms, kind: err.kind }, "odata error");
+          // Ожидаемое «нет записи» (регистр сведений по ключу) — не ошибка: в лог на уровне debug.
+          if (opts.missingOk && res.status === 404)
+            logger.debug({ url, status: res.status, ms }, "odata not found (expected)");
+          else logger.warn({ url, status: res.status, ms, kind: err.kind }, "odata error");
           if (isWrite && err.kind === "unavailable") throw writeOutcomeUnknown(err);
           if (err.retryable && attempt < maxAttempts) {
             lastErr = err;
@@ -276,6 +293,21 @@ export class ODataClient {
     const row = await this.request<T>(path);
     notePreviewRead(this, path, [row]);
     return row;
+  }
+
+  /**
+   * Сущность по ключу, которой может не быть (запись регистра сведений: пустой регистр — норма, а не ошибка).
+   * 404 — undefined без предупреждения в логе; прочие ошибки — как у getEntity.
+   */
+  async findEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T | undefined> {
+    try {
+      const row = await this.request<T>(path, "GET", undefined, undefined, { missingOk: true });
+      notePreviewRead(this, path, [row]);
+      return row;
+    } catch (e) {
+      if (e instanceof ODataError && e.kind === "not_found") return undefined;
+      throw e;
+    }
   }
 
   /** Создаёт объект (POST). Возвращает созданную сущность с Ref_Key. */

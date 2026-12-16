@@ -32,11 +32,14 @@ const names = Object.keys(registered).sort();
 const reads = names.filter((n) => n.startsWith("read.")).length;
 const writes = names.filter((n) => n.startsWith("write.")).length;
 const metas = names.filter((n) => n.startsWith("meta.")).length;
+const gateways = names.filter((n) => n.startsWith("onec.")).length;
 
 describe("документация совпадает с кодом", () => {
-  it("каждый инструмент — read.*, write.* или служебный meta.* (ровно два, имена неизменны)", () => {
-    expect(reads + writes + metas).toBe(names.length);
+  it("каждый инструмент — read.*, write.*, служебный meta.* или шлюз REST onec.* (по два, имена неизменны)", () => {
+    expect(reads + writes + metas + gateways).toBe(names.length);
     expect(names.filter((n) => n.startsWith("meta."))).toEqual(["meta.call_tool", "meta.list_tools"]);
+    // DECISIONS #2: два инструмента шлюза REST /v1 — onec.request и onec.schema.
+    expect(names.filter((n) => n.startsWith("onec."))).toEqual(["onec.request", "onec.schema"]);
   });
 
   it("manifest.json: тот же состав инструментов, что регистрирует сервер", () => {
@@ -91,7 +94,7 @@ describe("документация совпадает с кодом", () => {
     const word = one ? "инструмент" : few ? "инструмента" : "инструментов";
     const genitive = one ? "инструмента" : "инструментов";
     expect(readme).toContain(
-      `${n} ${word} (${reads} чтение/аналитика + ${writes} записей + ${metas} служебных \`meta.*\`)`,
+      `${n} ${word} (${reads} чтение/аналитика + ${writes} записей + ${metas} служебных \`meta.*\` + ${gateways} шлюза REST \`onec.*\`)`,
     );
     expect(readme).toContain(`У всех ${n} ${genitive}`);
     expect(pkg.description).toContain(`${n} tools`);

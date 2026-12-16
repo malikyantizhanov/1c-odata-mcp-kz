@@ -1,7 +1,12 @@
 import { getHeapStatistics } from "node:v8";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { Behavior, ConnectionConfig } from "../config/env.js";
+import {
+  noUrlCredentials,
+  URL_CREDENTIALS_MESSAGE,
+  type Behavior,
+  type ConnectionConfig,
+} from "../config/env.js";
 import { Connection } from "../context.js";
 
 /**
@@ -18,6 +23,7 @@ const HeaderSchema = z.object({
     .string()
     .url("должен быть адресом")
     .refine((u) => u.startsWith("https://"), "только https")
+    .refine(noUrlCredentials, URL_CREDENTIALS_MESSAGE)
     .transform((u) => (u.endsWith("/") ? u : `${u}/`)),
   username: z.string().min(1).max(200),
   password: z.string().min(1).max(500),

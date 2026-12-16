@@ -1,0 +1,230 @@
+import type { Connection } from "../context.js";
+import { ProblemError } from "../errors.js";
+import type { EntityMeta } from "../types/odata.js";
+import { onecFieldOf, SERVICE_WRITE } from "./mapping.js";
+import { firstPresent } from "./query.js";
+import {
+  availability,
+  GROUPS,
+  publishedEntitySet,
+  resolveCandidates,
+  resolveResource,
+  resourcePath,
+  resourcesOf,
+  type Availability,
+  type GroupName,
+  type ResourceDef,
+} from "./registry/index.js";
+import { requireResource } from "./engine.js";
+
+/**
+ * Самоописание API из реестра (план §10): индекс групп `GET /v1`, ресурсы группы `GET /v1/{group}` (с published для
+ * этой базы, wave; вторая волна — planned / published:false, DECISIONS #9), `GET /v1/schema/{resource}` (поля для
+ * этой базы из $metadata) и `GET /v1/resolve?name=…`.
+ */
+
+const HTTP = {
+  list: "GET",
+  get: "GET",
+  create: "POST",
+  replace: "PUT",
+  patch: "PATCH",
+  delete: "DELETE",
+} as const;
+
+export function apiIndex() {
+  return {
+    version: "v1",
+    groups: GROUPS.map((g) => ({
+      name: g.name,
+      title: g.title,
+      path: `/v1/${g.name}`,
+      resources: resourcesOf(g.name).filter((r) => r.wave === 1).length,
+      planned: resourcesOf(g.name).filter((r) => r.wave === 2).length,
+      hint: g.hint,
+    })),
+    start:
+      "Не знаете ресурс — GET /v1/resolve?name=<как в 1С или по-русски>; поля и фильтры — GET /v1/schema/<ресурс>.",
+  };
+}
+
+export interface ResourceSummary {
+  name: string;
+  path: string;
+  title: string;
+  onecName?: string;
+  methods: string[];
+  actions: string[];
+  wave: 1 | 2;
+  status: Availability;
+  published: boolean;
+  prodUsage?: { read: number; write: number };
+  description?: string;
+}
+
+export function summarize(r: ResourceDef, available?: ReadonlySet<string>): ResourceSummary {
+  const status = availability(r, available);
+  const onecName = (available && publishedEntitySet(r, available)) ?? r.onecNames[0];
+  return {
+    name: r.name,
+    path: resourcePath(r),
+    title: r.title,
+    ...(onecName ? { onecName } : {}),
+    methods: [...new Set(r.methods.map((m) => HTTP[m]))],
+    actions: r.actions.map((a) => a.name),
+    wave: r.wave,
+    status,
+    published: status === "published" || status === "service",
+    ...(r.prod ? { prodUsage: r.prod } : {}),
+    ...(r.description ? { description: r.description } : {}),
+  };
+}
+
+/** `GET /v1/{group}`: ресурсы группы; available — «Состав OData» базы (без него published по реестру). */
+export async function groupIndex(group: string, conn?: Connection) {
+  const g = GROUPS.find((x) => x.name === group);
+  if (!g)
+    throw new ProblemError({
+      code: "resource_unknown",
+      what: `Группы «${group}» нет.`,
+      allowedValues: GROUPS.map((x) => x.name),
+      details: { useEndpoint: "/v1" },
+      status: 404,
+    });
+  const available = conn ? await conn.available() : undefined;
+  return {
+    group: g.name,
+    title: g.title,
+    path: `/v1/${g.name}`,
+    resources: resourcesOf(g.name as GroupName).map((r) => summarize(r, available)),
+  };
+}
+
+/** `GET /v1/resolve?name=…`: имя 1С, русское, алиас или ошибка агента → канонический путь. */
+export function resolveName(name: string) {
+  const hit = resolveResource(name);
+  if (hit)
+    return {
+      resource: hit.resource.name,
+      path: resourcePath(hit.resource),
+      onecName: hit.resource.onecNames[0],
+      match: hit.match,
+      ...(hit.score !== undefined ? { score: hit.score } : {}),
+      wave: hit.resource.wave,
+    };
+  const candidates = resolveCandidates(name);
+  throw new ProblemError({
+    code: "resource_unknown",
+    what: `Не удалось однозначно сопоставить «${name}» с ресурсом API.`,
+    ...(candidates.length ? { hint: `Похожие: ${candidates.map(resourcePath).join(", ")}.` } : {}),
+    param: "name",
+    allowedValues: candidates.map((c) => c.name),
+    details: {
+      candidates: candidates.map((c) => ({ resource: c.name, path: resourcePath(c), title: c.title })),
+    },
+    status: 404,
+  });
+}
+
+interface SchemaField {
+  name: string;
+  onecName: string;
+  aliases?: readonly string[];
+  type: string;
+  ref?: string;
+  common: boolean;
+  writable: boolean;
+  filterable: boolean;
+  sortable: boolean;
+}
+
+/**
+ * `GET /v1/schema/{resource}`: общие поля, фильтры, сортировки, действия, печатные формы и — если передано
+ * подключение и объект опубликован — все реквизиты и табличные части объекта этой базы.
+ */
+export async function describeResource(name: string, conn?: Connection) {
+  const { r, warnings } = requireResource(name, { write: false });
+  const available = conn ? await conn.available() : undefined;
+  const entitySet = available ? publishedEntitySet(r, available) : undefined;
+  const em: EntityMeta | undefined =
+    entitySet && conn ? (await conn.getMetadata()).entities.get(entitySet) : undefined;
+  const props = new Set((em?.properties ?? []).map((p) => p.name));
+  const writableResource = r.methods.some((m) => m === "create" || m === "patch" || m === "replace");
+  const filterFields = new Set<string>(
+    r.filters
+      .flatMap((f) => (props.size ? [firstPresent(f.onec, props) ?? ""] : [...(f.onec ?? [])]))
+      .filter(Boolean),
+  );
+  const sortFields = new Set(r.sorts.flatMap((s) => s.onec));
+  const common: SchemaField[] = r.fields
+    .map((spec) => ({ spec, onec: props.size ? onecFieldOf(spec, props) : spec.onec[0] }))
+    .filter((x): x is { spec: (typeof r.fields)[number]; onec: string } => !!x.onec)
+    .map(({ spec, onec }) => ({
+      name: spec.name,
+      onecName: onec,
+      aliases: spec.aliases,
+      type: spec.type,
+      ...(spec.ref ? { ref: spec.ref } : {}),
+      common: true,
+      writable: writableResource && !spec.readOnly,
+      filterable: filterFields.has(onec) || r.filters.some((f) => f.name === spec.name),
+      sortable: sortFields.has(onec),
+    }));
+  const used = new Set(common.map((f) => f.onecName));
+  const collections = (em?.properties ?? []).filter((p) => (p.type ?? "").startsWith("Collection("));
+  const attributes: SchemaField[] = (em?.properties ?? [])
+    .filter((p) => !used.has(p.name) && !p.name.endsWith("_Type") && !collections.includes(p))
+    .map((p) => ({
+      name: p.name,
+      onecName: p.name,
+      type: p.type ?? "",
+      common: false,
+      writable: writableResource && !SERVICE_WRITE.has(p.name),
+      filterable: filterFields.has(p.name) || (r.kind.endsWith("register") && !SERVICE_WRITE.has(p.name)),
+      sortable: sortFields.has(p.name),
+    }));
+  return {
+    ...summarize(r, available),
+    ...(entitySet ? { entitySet } : {}),
+    fields: common,
+    attributes,
+    tables: em
+      ? collections.map((c) => ({
+          name: c.name,
+          onecType: c.type,
+          calculatedBy1c: !!r.calculatedTables?.includes(c.name),
+        }))
+      : (r.tables ?? []).map((t) => ({ name: t, calculatedBy1c: !!r.calculatedTables?.includes(t) })),
+    filters: r.filters.map((f) => ({
+      name: f.name,
+      type: f.type,
+      aliases: f.aliases,
+      ...(f.values ? { allowedValues: f.values } : {}),
+      ...(f.default ? { default: f.default } : {}),
+      ...(f.onec ? { onecName: (props.size ? firstPresent(f.onec, props) : undefined) ?? f.onec[0] } : {}),
+      applicable: !f.onec?.length || !props.size || !!firstPresent(f.onec, props),
+      description: f.description,
+    })),
+    sorts: r.sorts.map((s) => s.name),
+    ...(r.defaultSort ? { defaultSort: r.defaultSort } : {}),
+    actions: r.actions.map((a) => ({
+      name: a.name,
+      title: a.title,
+      via: a.via,
+      ...(a.collection ? { collection: true } : {}),
+      ...(a.description ? { description: a.description } : {}),
+    })),
+    ...(r.printForms ? { printForms: r.printForms } : {}),
+    ...(r.tools ? { mcpTools: r.tools } : {}),
+    ...(r.oftenUnpublished
+      ? {
+          publicationNote:
+            "На проде объект часто не опубликован: без него — 424 not_published (DECISIONS #10).",
+        }
+      : {}),
+    ...(r.createPreviewOnly
+      ? { createNote: `Создание — только предпросмотр (DECISIONS #11); вместо — ${r.useInstead}.` }
+      : {}),
+    ...(warnings.length ? { warnings } : {}),
+  };
+}

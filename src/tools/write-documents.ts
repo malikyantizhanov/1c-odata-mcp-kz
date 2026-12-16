@@ -4,7 +4,9 @@ import { fromReadable, type Loose } from "./readable-write.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
-import { InputError } from "../errors.js";
+import { InputError, ProblemError } from "../errors.js";
+import { documentPostedProblem, POSTED_EDIT_TEXT } from "./problem.js";
+import { nameSimilarity } from "../odata/resource-names.js";
 import { ensurePublished } from "../odata/publication.js";
 import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
@@ -104,11 +106,27 @@ export function normalizeFields(
           ? `${value}T00:00:00`
           : value;
   }
+  let known: string[] = [];
   if (unknown.length) {
-    const known = em.properties
+    known = em.properties
       .filter((p) => !SERVICE_FIELDS[p.name] && !rowEntitySet(p.type) && !p.name.endsWith("_Type"))
       .map((p) => p.name);
     problems.push(`нет полей ${unknown.join(", ")}; есть: ${known.join(", ")}`);
+  }
+  if (problems.length && unknown.length) {
+    // Единый формат (этап 1): unknown_field, допустимые поля и ближайшее по написанию — текст прежний.
+    const near = known
+      .map((k) => ({ k, s: nameSimilarity(unknown[0]!.replace(/_Key$/, ""), k.replace(/_Key$/, "")) }))
+      .filter((x) => x.s >= 0.75)
+      .sort((a, b) => b.s - a.s)[0]?.k;
+    throw new ProblemError({
+      code: "unknown_field",
+      what: `${where}: ${problems.join("; ")}.`,
+      param: unknown[0]!,
+      allowedValues: known,
+      ...(near ? { suggestion: near } : {}),
+      useTool: "read.schema.describe_entity",
+    });
   }
   if (problems.length) throw new InputError(`${where}: ${problems.join("; ")}.`);
   return out;
@@ -466,30 +484,30 @@ function keepRowColumns(
 export async function prepareDocumentPatch(
   conn: Connection,
   { entitySet, ref, fields = {}, tables = {} }: PrepareDocumentPatchArgs,
+  editTool = "write.document.update_document",
 ): Promise<{ guid: string; patch: Record<string, unknown>; notes: string[]; snapshot: ODataEntity }> {
   const em = await documentMeta(conn, entitySet);
   if (!Object.keys(fields).length && !Object.keys(tables).length)
     throw new InputError("Не заданы fields или tables для изменения.");
+  const guid = ref.replace(/[{}']/g, "");
+  // Заголовок, сохраняемые колонки строк и DataVersion должны принадлежать одному чтению. Читаем ДО проверки полей:
+  // правка проведённого документа — сразу 409 document_posted со шагами, а не ошибка имени поля (этап 1 REST).
+  const doc = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
+  if (doc["DeletionMark"] === true)
+    throw new ProblemError({
+      code: "deletion_marked",
+      what: "Документ помечен на удаление — не используйте его и не снимайте пометку: создайте новый документ.",
+      param: "ref",
+      status: 409,
+    });
+  if (doc["Posted"] === true)
+    throw documentPostedProblem({ entitySet, ref: guid, tool: editTool, what: POSTED_EDIT_TEXT });
   const patch = (
     await resolveAccountCodes(conn, em, {
       ...normalizeFields(em, fields, entitySet),
       ...(await normalizeTables(conn, em, tables)),
     })
   ).payload;
-  const guid = ref.replace(/[{}']/g, "");
-  // Заголовок, сохраняемые колонки строк и DataVersion должны принадлежать одному чтению.
-  const doc = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
-  if (doc["DeletionMark"] === true) {
-    throw new InputError(
-      "Документ помечен на удаление — не используйте его и не снимайте пометку: создайте новый документ.",
-    );
-  }
-  if (doc["Posted"] === true) {
-    throw new InputError(
-      "Документ проведён — так его не меняют. Отмените проведение (write.document.post_document post=false), " +
-        "внесите изменения и проведите снова.",
-    );
-  }
   const notes: string[] = [];
   retainEmptyTypes(doc, patch);
   notes.push(...keepRowColumns(em, doc, patch, tables));
@@ -649,6 +667,19 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
     ({ database, entitySet, ref, fields = {}, tables = {}, confirm }) =>
       guard("write.document.update_document", async () => {
         const conn = ctx.db(database);
+        // Проведён ли документ — до разбора полей (поиск ссылок по названиям может отказать раньше и скрыть
+        // главную причину). Не прочитался — дальше как раньше: точную ошибку даст prepareDocumentPatch.
+        const target = ref.replace(/[{}']/g, "");
+        const state = await conn.client
+          .getEntity(`${entitySet}(guid'${target}')${buildQuery({ select: ["Ref_Key", "Posted"] })}`)
+          .catch(() => undefined);
+        if (state?.["Posted"] === true)
+          throw documentPostedProblem({
+            entitySet,
+            ref: target,
+            tool: "write.document.update_document",
+            what: POSTED_EDIT_TEXT,
+          });
         const plain = await plainFields(conn, entitySet, fields, tables, true);
         const { guid, patch, notes, snapshot } = await prepareDocumentPatch(conn, {
           entitySet,

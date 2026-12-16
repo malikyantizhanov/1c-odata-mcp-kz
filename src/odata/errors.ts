@@ -23,6 +23,10 @@ export class ODataError extends Error {
   readonly retryable: boolean;
   readonly notForwarded: boolean;
   readonly url?: string;
+  /** Детерминированный отказ 1С (500 «Неверное значение…», XDTO, …): повтор того же запроса ничего не даст. */
+  readonly deterministic: boolean;
+  /** Код ошибки для единого формата (Problem.code), если он точнее вывода по kind/status. */
+  readonly problemCode?: string;
 
   constructor(opts: {
     kind: ODataErrorKind;
@@ -33,6 +37,8 @@ export class ODataError extends Error {
     notForwarded?: boolean;
     url?: string;
     cause?: unknown;
+    deterministic?: boolean;
+    problemCode?: string;
   }) {
     super(opts.message, { cause: opts.cause });
     this.name = "ODataError";
@@ -40,10 +46,22 @@ export class ODataError extends Error {
     this.status = opts.status;
     this.odataCode = opts.odataCode;
     this.notForwarded = opts.notForwarded === true;
-    this.retryable = opts.retryable ?? RETRYABLE_DEFAULT[opts.kind];
+    this.deterministic = opts.deterministic === true;
+    this.retryable = this.deterministic ? false : (opts.retryable ?? RETRYABLE_DEFAULT[opts.kind]);
     this.url = opts.url;
+    if (opts.problemCode) this.problemCode = opts.problemCode;
   }
 }
+
+/**
+ * Тексты 1С, при которых 500 — не сбой, а отказ по существу запроса: повторять чтение бессмысленно (план §6).
+ * Неверное значение/тип, XDTO, сравнение несовместимых полей, неизвестный реквизит, нарушение прав, синтаксис запроса.
+ */
+const DETERMINISTIC_500 =
+  /неверн(?:ое|ый|ые)\s+(?:значени|тип|параметр)|xdto|нельзя\s+сравнивать|не\s+найден\s+реквизит|реквизит\s+не\s+найден|поле\s+объекта\s+не\s+обнаружено|нарушение\s+прав|недостаточно\s+прав|ошибка\s+преобразования|синтаксическ\w*\s+ошибк|неизвестн\w*\s+(?:поле|свойство|реквизит)|property\s+.*\s+not\s+found/iu;
+
+export const isDeterministic1cText = (text: string | undefined): boolean =>
+  !!text && DETERMINISTIC_500.test(text);
 
 /** Запрос мог дойти до 1С, а в журнале пока нет подтверждённого результата. */
 export class UncertainWrite extends ODataError {
@@ -123,7 +141,16 @@ export function fromHttpStatus(status: number, url: string, body?: string): ODat
     );
   }
   if (status === 412)
-    return base("1С отклонила запись (412). Возможна блокировка объекта, перечитайте его", "bad_request");
+    return new ODataError({
+      kind: "bad_request",
+      status,
+      odataCode,
+      url,
+      problemCode: "version_mismatch",
+      message:
+        "1С отклонила запись (412). Возможна блокировка объекта, перечитайте его" +
+        (detail ? `: ${detail}` : ""),
+    });
   if (status === 400) return base("Некорректный запрос к OData (400)", "bad_request");
   if ([429, 502, 503, 504].includes(status)) {
     const page = body && looksLikeHtml(body) ? htmlText(body, 300) : "";
@@ -151,7 +178,18 @@ export function fromHttpStatus(status: number, url: string, body?: string): ODat
         (detail ? ` Ответ: ${detail}` : page ? ` Текст страницы: «${page}»` : ""),
     });
   }
-  if (status >= 500) return base(`Ошибка сервера 1С (${status})`, "server");
+  if (status >= 500) {
+    const err = base(`Ошибка сервера 1С (${status})`, "server");
+    if (!isDeterministic1cText(detail)) return err;
+    return new ODataError({
+      kind: "server",
+      status,
+      odataCode,
+      url,
+      deterministic: true,
+      message: err.message,
+    });
+  }
   return base(`Неожиданный ответ OData (${status})`, "unknown");
 }
 

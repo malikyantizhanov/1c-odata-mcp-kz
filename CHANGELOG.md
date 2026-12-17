@@ -5,6 +5,8 @@
 
 ## [Не выпущено]
 
+## [0.7.57] — 2026-12-17
+
 ### Добавлено
 
 - `write.purchase.create_supplier_invoice` и REST `POST /v1/workflows/supplier-invoice`: «Счёт на оплату поставщика»
@@ -1437,7 +1439,8 @@ POST-тестом (create → read → mark) на реальной базе — 
   коды плана счетов); вежливый фоллбэк при отсутствии объекта в «Составе OData».
 - npm-пакет с запуском через `npx 1c-odata-mcp`.
 
-[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.56...HEAD
+[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.57...HEAD
+[0.7.57]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.56...v0.7.57
 [0.7.56]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.55...v0.7.56
 [0.7.55]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.54...v0.7.55
 [0.7.54]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.53...v0.7.54

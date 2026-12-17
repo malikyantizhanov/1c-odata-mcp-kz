@@ -7,6 +7,7 @@ import {
   PAYROLL_SUM_DOCS,
   checkPayrollSums,
   payrollPostRefusal,
+  payrollReflectionHint,
   payrollSumNotes,
 } from "../src/tools/payroll-sums.js";
 import { KZ_FLOW_BY_SET } from "../src/tools/kz-flow.js";
@@ -33,6 +34,19 @@ describe("checkPayrollSums / payrollSumNotes / payrollPostRefusal", () => {
     expect(checkPayrollSums(ACCRUAL, { Начисления: [{ Результат: 150000 }] })!.empty).toBe(false);
     expect(checkPayrollSums("Document_РеализацияТоваровУслуг", {})).toBeUndefined();
     expect(payrollPostRefusal("Document_РеализацияТоваровУслуг", {})).toBeUndefined();
+  });
+
+  it("пустой способ отражения в шапке — подсказка про способ, не про договор; нет реквизита или заполнен — нет", () => {
+    const REFL = "СпособОтраженияВБухучете_Key";
+    for (const empty of ["", "00000000-0000-0000-0000-000000000000", null]) {
+      const hint = payrollReflectionHint(ACCRUAL, { [REFL]: empty })!;
+      expect(hint).toContain("Не заполнен способ отражения в бухучёте");
+      expect(hint).toContain("write.document.update_document");
+      expect(hint).not.toMatch(/договор|Расшифровк/i);
+    }
+    expect(payrollReflectionHint(ACCRUAL, { [REFL]: ref })).toBeUndefined();
+    expect(payrollReflectionHint(ACCRUAL, {})).toBeUndefined();
+    expect(payrollReflectionHint("Document_РеализацияТоваровУслуг", { [REFL]: "" })).toBeUndefined();
   });
 
   it("часть строк с нулём — предупреждение со строками, но не отказ", () => {

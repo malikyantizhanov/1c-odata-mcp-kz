@@ -42,7 +42,7 @@ export const PAYROLL_ACCRUAL_TOOL = "write.payroll.create_payroll_accrual";
 
 const EMPLOYEES = "Catalog_СотрудникиОрганизаций";
 const DEPARTMENTS = "Catalog_ПодразделенияОрганизаций";
-const REFLECTIONS = "Catalog_СпособыОтраженияЗарплатыВРеглУчете";
+export const REFLECTIONS = "Catalog_СпособыОтраженияЗарплатыВРеглУчете";
 const HIRING = "Document_ПриемНаРаботуВОрганизацию";
 const TRANSFER = "Document_КадровоеПеремещениеОрганизаций";
 const DISMISSAL = "Document_УвольнениеИзОрганизаций";
@@ -490,6 +490,18 @@ async function catalogOptions(
     .sort((a, b) => a.name.localeCompare(b.name, "ru") || a.ref.localeCompare(b.ref));
 }
 
+/** Способ отражения зарплаты по ссылке или наименованию (параметр reflection начисления месяца и отпускных). */
+export async function pickReflection(
+  conn: Connection,
+  query: string,
+): Promise<{ ref: string; name: string }> {
+  return pick(
+    await catalogOptions(conn, REFLECTIONS, "Способы отражения зарплаты в регламентированном учёте"),
+    query,
+    { param: "reflection", what: "Способ отражения зарплаты" },
+  );
+}
+
 /** Вид расчёта и размер (запасные источники: регистр, прошлое начисление). */
 interface Planned {
   kind: string;
@@ -823,17 +835,7 @@ export function registerPayrollAccrualTool(server: McpServer, ctx: ServerContext
               what: `Подразделение организации «${org.name}»`,
             })
           : undefined;
-        const reflection = a.reflection
-          ? pick(
-              await catalogOptions(
-                conn,
-                REFLECTIONS,
-                "Способы отражения зарплаты в регламентированном учёте",
-              ),
-              a.reflection,
-              { param: "reflection", what: "Способ отражения зарплаты" },
-            )
-          : undefined;
+        const reflection = a.reflection ? await pickReflection(conn, a.reflection) : undefined;
 
         if (!working.length)
           blockers.push({

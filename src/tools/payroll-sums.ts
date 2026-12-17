@@ -143,6 +143,29 @@ export function payrollSumNotes(entitySet: string, doc: Row, onlyPresent = false
   return [];
 }
 
+/**
+ * Способ отражения в бухучёте (шапка начисления зарплаты). Пустой — 1С проводит документ без бухгалтерских
+ * проводок (прод 17.12.2026: компенсация отпуска проведена без проводок).
+ */
+export const PAYROLL_REFLECTION_FIELD = "СпособОтраженияВБухучете_Key";
+const EMPTY_REF = "00000000-0000-0000-0000-000000000000";
+
+/**
+ * Зарплатный документ из 1С, у которого в шапке есть способ отражения и он пустой: подсказка, почему проводок нет.
+ * Реквизита в объекте нет (другой документ или конфигурация) — undefined.
+ */
+export function payrollReflectionHint(entitySet: string, doc: Row): string | undefined {
+  if (!PAYROLL_SUM_SETS.has(entitySet) || !(PAYROLL_REFLECTION_FIELD in doc)) return undefined;
+  const v = doc[PAYROLL_REFLECTION_FIELD];
+  const ref = typeof v === "string" ? v.replace(/[{}']/g, "").replace(/^guid/, "") : "";
+  if (ref && ref !== EMPTY_REF) return undefined;
+  return (
+    "Не заполнен способ отражения в бухучёте (СпособОтраженияВБухучете_Key) — без него 1С проводит документ без " +
+    "бухгалтерских проводок. Укажите его (как в прошлом начислении) через write.document.update_document и " +
+    "проведите снова."
+  );
+}
+
 /** Текст отказа проведения или undefined, если суммы есть. */
 export function payrollPostRefusal(entitySet: string, doc: Row): string | undefined {
   const c = checkPayrollSums(entitySet, doc);

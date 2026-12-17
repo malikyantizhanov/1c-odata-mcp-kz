@@ -65,9 +65,12 @@ import { tengeRef, vatKey, vatPercent } from "./write-kz.js";
  * приводятся к своим ДО проверки схемы, неизвестные поля пропускаются с предупреждением; поставщик, договор,
  * номенклатура, ставки НДС, валюта, счёт организации, склад и единица ищутся в справочниках ЭТОЙ базы; строки
  * раскладываются по «Товары» и «Услуги»; суммы и НДС считаются по ставке и признаку «Сумма включает НДС».
- * Несколько подходящих — уточнение (ready:false, choices/questions; в REST 200 needs_input), не найдено — ошибка
- * ввода с допустимыми значениями (REST 422 allowedValues). Блокеры до записи — дата запрета изменения и счёт с тем же
- * входящим номером (allowDuplicate=true). Документ записывается НЕПРОВЕДЁННЫМ: счёт поставщика проводок не делает.
+ * Несколько подходящих — уточнение (ready:false, choices/questions; в REST 200 needs_input); договор и номенклатура
+ * строки не найдены — тоже уточнение (с договорами поставщика и похожими позициями), остальное не найдено — ошибка
+ * ввода с допустимыми значениями (REST 422 allowedValues). Сумма строки главнее цены: количество × цена ≠ сумме — цена
+ * пересчитывается из суммы с предупреждением; ставка, не найденная в справочнике, выводится из суммы НДС. Блокеры до
+ * записи — дата запрета изменения и счёт с тем же входящим номером (allowDuplicate=true). Документ записывается
+ * НЕПРОВЕДЁННЫМ: счёт поставщика проводок не делает.
  */
 
 export const SUPPLIER_INVOICE_TOOL = "write.purchase.create_supplier_invoice";
@@ -592,7 +595,7 @@ export const supplierInvoiceLine = z.object({
     .optional()
     .describe(
       "Номенклатура (Номенклатура_Key): guid, код или название — ищется в этой базе (точное название, затем все слова). " +
-        "Услуга не найдена — строка без номенклатуры с содержанием из названия (предупреждение); товар не найден — ошибка с похожими",
+        "Услуга не найдена — строка без номенклатуры с содержанием из названия (предупреждение); товар, guid или код не найдены — уточнение с похожими",
     ),
   content: z
     .string()
@@ -613,14 +616,16 @@ export const supplierInvoiceLine = z.object({
     .positive()
     .optional()
     .describe(
-      "Сумма строки (Сумма). Только сумма — количество 1 и цена = сумма; количество и цена без суммы — сумма = количество × цена; расхождение больше 0,01 — ошибка",
+      "Сумма строки (Сумма), главнее цены. Только сумма — количество 1 и цена = сумма; количество и цена без суммы — сумма = количество × цена; " +
+        "количество × цена ≠ сумме — цена = сумма / количество (как форма 1С), с предупреждением",
     ),
   vatRate: z
     .string()
     .max(100)
     .optional()
     .describe(
-      "Ставка НДС (СтавкаНДС_Key): «16%», 16, «Без НДС», «0%» или guid элемента справочника «Ставки НДС» этой базы; не задана — из номенклатуры, без НДС при applyVat=false",
+      "Ставка НДС (СтавкаНДС_Key): «16%», 16, «Без НДС», «0%» или guid элемента справочника «Ставки НДС» этой базы; не задана — из номенклатуры, без НДС при applyVat=false; " +
+        "не найдена в справочнике или не сходится с vatAmount — по отношению vatAmount к сумме (предупреждение)",
     ),
   vatAmount: z
     .number()
@@ -659,7 +664,8 @@ export const supplierInvoiceInput = {
     .optional()
     .describe(
       "Договор поставщика (ДоговорКонтрагента_Key): guid, название, номер или часть номера («№1 от 19.12.2025»), «Без договора»; " +
-        "не задан — единственный договор вида «С поставщиком» этой организации (или основной договор поставщика), нет таких — единственный вида «Прочее»",
+        "не задан — единственный договор вида «С поставщиком» этой организации (или основной договор поставщика), нет таких — единственный вида «Прочее»; " +
+        "передан и не найден — тот же единственный с предупреждением, иначе уточнение со списком договоров",
     ),
   date: dateText("Дата документа (Date), по умолчанию сегодня по Алматы").optional(),
   incomingNumber: z
@@ -780,12 +786,14 @@ interface Option {
   [extra: string]: unknown;
 }
 
-/** Уточнение (needs_input): поле, причина, варианты, как ответить. */
+/** Уточнение (needs_input): поле, причина, варианты, как ответить; нет нужного — каким инструментом завести. */
 interface Choice {
   field: string;
   reason: string;
   options: Option[];
   howTo: string;
+  allowedValues?: string[] | undefined;
+  useTool?: string | undefined;
 }
 
 /**
@@ -1073,24 +1081,51 @@ async function resolveContract(
       howTo: "Передайте contract — guid или точное название нужного договора.",
     },
   });
-  const none = (what: string) =>
-    inputProblem(
-      "ref_not_found",
-      what,
-      "contract",
-      all.map(contractOption),
-      all.length
-        ? "Передайте contract — guid или название договора из списка."
-        : `У поставщика нет договоров с организацией «${org.name}». ${NEW_CONTRACT}`,
-      all.length ? undefined : "write.catalog.create_contract",
-    );
+  // Переданный договор не найден: единственный подходящий («С поставщиком», иначе единственный «Прочее») — он с
+  // предупреждением; несколько — уточнение со списком договоров поставщика; договоров нет — 422 (create_contract).
+  const notFound = async (what: string): Promise<{ contract?: Contract; choice?: Choice }> => {
+    if (!all.length)
+      throw inputProblem(
+        "ref_not_found",
+        what,
+        "contract",
+        [],
+        `У поставщика нет договоров с организацией «${org.name}». ${NEW_CONTRACT}`,
+        "write.catalog.create_contract",
+      );
+    const suitable = all.filter(fits);
+    const other = all.filter((r) => str(r["ВидДоговора"]) === "Прочее");
+    const single =
+      suitable.length === 1 ? suitable[0] : !suitable.length && other.length === 1 ? other[0] : undefined;
+    if (single) {
+      warn({
+        code: "contract_substituted",
+        param: "contract",
+        from: query,
+        to: str(single["Description"]),
+        detail:
+          `${what} Подставлен единственный подходящий договор поставщика — «${str(single["Description"])}» ` +
+          `(${contractKindText(str(single["ВидДоговора"]))}). Проверьте; нужен другой — передайте contract из договоров поставщика или заведите новый: write.catalog.create_contract.`,
+      });
+      return { contract: await withCurrency(single) };
+    }
+    const { choice } = choose(what, all);
+    return {
+      choice: {
+        ...choice,
+        howTo: `Передайте contract — guid или точное название договора из списка. ${NEW_CONTRACT}`,
+        allowedValues: choice.options.map((o) => o.label),
+        useTool: "write.catalog.create_contract",
+      },
+    };
+  };
   const text = query?.trim();
   if (text) {
     const guid = GUID_IN_TEXT.exec(text)?.[0];
     if (guid) {
       const hit = all.find((r) => sameRef(r["Ref_Key"], guid));
       if (!hit)
-        throw none(
+        return notFound(
           `Договор ${guid} не найден среди договоров «${supplier.name}» с организацией «${org.name}» (или помечен на удаление).`,
         );
       if (!fits(hit)) wrongKind(hit, "договор передан явно");
@@ -1139,7 +1174,7 @@ async function resolveContract(
       }
       return choose(`Под «${text}» подходит несколько договоров поставщика.`, rows);
     }
-    throw none(
+    return notFound(
       `Договор «${text}» не найден среди договоров «${supplier.name}» с организацией «${org.name}».`,
     );
   }
@@ -1319,7 +1354,50 @@ async function findItem(
       item: itemOf(inside[0]!.row),
       approximate: `название «${str(inside[0]!.row["Description"])}» целиком входит в «${name}»`,
     };
-  return { status: "none", similar: hits.map((h) => itemOf(h.row)) };
+  return { status: "none", similar: await similarItems(conn, qWords, hits, select, liveFilter) };
+}
+
+/**
+ * Похожие позиции для уточнения (до 10): номенклатура, в названии которой есть слова запроса (три самых длинных), —
+ * больше совпавших слов выше; похожие по написанию — в том же ряду с небольшим перевесом.
+ */
+async function similarItems(
+  conn: Connection,
+  qWords: string[],
+  fuzzy: Array<{ row: ODataEntity }>,
+  select: string[],
+  liveFilter: string,
+): Promise<Item[]> {
+  const probe = [...new Set(qWords)]
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w))
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 3);
+  const { rows } = probe.length
+    ? await fetchAll(
+        conn.client,
+        NOMENCLATURE,
+        { filter: and(liveFilter, or(...probe.map((w) => contains("Description", w)))), select },
+        50,
+        100,
+      ).catch(() => ({ rows: [] as ODataEntity[] }))
+    : { rows: [] as ODataEntity[] };
+  const score = (r: ODataEntity) => {
+    const nameKey = ` ${textKey(str(r["Description"]))}`;
+    return qWords.filter((w) => nameKey.includes(` ${w}`)).length;
+  };
+  const ranked = [
+    ...fuzzy.map((h) => ({ row: h.row, score: score(h.row) + 0.5 })),
+    ...rows.filter(live).map((row) => ({ row, score: score(row) })),
+  ]
+    .filter((x) => x.score > 0)
+    .sort((x, y) => y.score - x.score);
+  const out: Item[] = [];
+  for (const { row } of ranked) {
+    const item = itemOf(row);
+    if (!out.some((x) => sameRef(x.ref, item.ref))) out.push(item);
+    if (out.length === 10) break;
+  }
+  return out;
 }
 
 /** Точные названия номенклатуры всех строк одним чтением (по 12 названий в отборе). */
@@ -1377,27 +1455,68 @@ async function vatRates(conn: Connection): Promise<VatRate[]> {
 
 const WITHOUT_VAT = /^(без\s*ндс|без|бн|нет|не\s*облагается|освобожден\w*|no\s*vat|none|exempt|-)$/i;
 
-/** Ставка по тексту («16%», «Без НДС», «НДС 12%») или guid; не найдена — 422 со всеми ставками базы. */
-function pickRate(rates: VatRate[], value: string, param: string): VatRate {
+/** Ставка числом в тексте: «16 %», «НДС 16», «ставка 16%», «0,16» → 16; иначе undefined. */
+function ratePercent(t: string): number | undefined {
+  const bare = t
+    .toLowerCase()
+    .replace(/ндс|ставка|vat|%/g, "")
+    .replace(/\s+/g, "")
+    .replace(",", ".");
+  if (!/^\d+(\.\d+)?$/.test(bare)) return undefined;
+  const n = Number(bare);
+  return n > 0 && n < 1 ? round2(n * 100) : n;
+}
+
+/** Ставка процентом: элемент «16%», иначе любой с тем же процентом («НДС 12%»); 0 — только «0%». */
+const rateByPercent = (rates: VatRate[], p: number): VatRate | undefined =>
+  rates.find((r) => r.key === `${p}%`) ?? (p > 0 ? rates.find((r) => r.percent === p) : undefined);
+
+/** Ставка по тексту («16%», «16 %», «НДС 16», 0.16, «Без НДС», «НДС 12%») или guid; не найдена — undefined. */
+function findRate(rates: VatRate[], value: string): VatRate | undefined {
   const t = value.trim();
   const guid = GUID_IN_TEXT.exec(t)?.[0];
-  const hit = guid
-    ? rates.find((r) => sameRef(r.ref, guid))
-    : WITHOUT_VAT.test(t.replace(/[.%]/g, "").trim())
-      ? rates.find((r) => r.key === "без ндс")
-      : (rates.find((r) => r.key === vatKey(t)) ??
-        rates.find((r) => r.key === vatKey(t.replace(/ндс/gi, "").trim())) ??
-        rates.find(
-          (r) => /^\d+%$/.test(r.key) && /^\d+(\.\d+)?%$/.test(vatKey(t)) && r.percent === vatPercent(t),
-        ));
-  if (hit) return hit;
-  throw inputProblem(
+  if (guid) return rates.find((r) => sameRef(r.ref, guid));
+  if (WITHOUT_VAT.test(t.replace(/[.%]/g, "").trim())) return rates.find((r) => r.key === "без ндс");
+  const pct = ratePercent(t);
+  return (
+    rates.find((r) => r.key === vatKey(t)) ??
+    rates.find((r) => r.key === vatKey(t.replace(/ндс/gi, "").trim())) ??
+    (pct !== undefined ? rateByPercent(rates, pct) : undefined)
+  );
+}
+
+/** Ставка не найдена в справочнике — 422 со всеми ставками базы. */
+const rateProblem = (rates: VatRate[], value: string, param: string) =>
+  inputProblem(
     "invalid_value",
     `Ставка НДС «${value}» не найдена в справочнике «Ставки НДС» этой базы.`,
     param,
     rates.map((r) => ({ id: r.ref, label: r.name, name: r.name })),
     "Передайте наименование ставки («16%», «Без НДС») или её guid.",
   );
+
+/** НДС суммы строки по ставке: в т.ч. — сумма × p / (100 + p), сверху — сумма × p / 100. */
+const vatAt = (amount: number, p: number, included: boolean) =>
+  round2(included ? (amount * p) / (100 + p) : (amount * p) / 100);
+
+/**
+ * Ставка по сумме НДС строки: процент из отношения НДС к сумме (в т.ч. — vat/amount = p/(100+p), сверху — p/100) и
+ * ближайшая ставка базы с ненулевым процентом, отличие не больше 0,5 п.п. или НДС по ней не дальше 1 тенге.
+ */
+function rateFromVat(rates: VatRate[], vat: number, amount: number, included: boolean): VatRate | undefined {
+  if (!(vat > 0) || !(amount > 0) || (included && amount <= vat)) return undefined;
+  const p = included ? (100 * vat) / (amount - vat) : (100 * vat) / amount;
+  return rates
+    .filter(
+      (r) =>
+        r.percent > 0 &&
+        (Math.abs(r.percent - p) <= 0.5 || Math.abs(vatAt(amount, r.percent, included) - vat) <= 1),
+    )
+    .sort(
+      (x, y) =>
+        Math.abs(x.percent - p) - Math.abs(y.percent - p) ||
+        Number(y.key === `${y.percent}%`) - Number(x.key === `${x.percent}%`),
+    )[0];
 }
 
 const CURRENCY_WORDS: Readonly<Record<string, string>> = {
@@ -1619,41 +1738,69 @@ const day = (v: unknown): string | undefined => {
 };
 const docNumber = (n: string) => n.replace(/^0+(?=\d)/, "");
 
-/** Суммы строки: только сумма — количество 1 и цена = сумма; количество и цена — сумма; всё три — сверка. */
-function lineAmounts(l: SupplierInvoiceLine, i: number): { quantity: number; price: number; amount: number } {
-  const param = `lines[${i}]`;
-  if (l.amount === undefined && l.price === undefined)
+/** Сумма строки: переданная (она главная) или количество × цена; нет ни того, ни другого — 422. */
+function lineAmount(l: SupplierInvoiceLine, i: number): number {
+  if (l.amount !== undefined) return l.amount;
+  if (l.price === undefined)
     throw new ProblemError({
       code: "missing_fields",
       what: `Строка ${i + 1}: нет суммы — передайте amount (сумма строки) или price (цена) и quantity.`,
-      param: `${param}.amount`,
+      param: `lines[${i}].amount`,
       status: 422,
     });
-  if (l.amount === undefined) {
-    const quantity = l.quantity ?? 1;
-    return { quantity, price: l.price!, amount: round2(quantity * l.price!) };
-  }
+  return round2((l.quantity ?? 1) * l.price);
+}
+
+/** Цена пересчитана из суммы: переданная цена, цена × количество и была ли она без НДС при сумме с НДС. */
+interface PriceRecalc {
+  given: number;
+  product: number;
+  withoutVat: boolean;
+}
+
+/**
+ * Количество и цена строки при сумме `amount`. Только сумма — количество 1 и цена = сумма; цена и сумма без количества
+ * — количество = сумма / цена, если делится (целое — сначала, затем целое с НДС сверх цены, затем дробное). Сумма
+ * главная (как в форме 1С при вводе суммы): количество × цена ≠ сумме — цена = сумма / количество, recalc — исходные
+ * цифры для предупреждения; цена без НДС при сумме с НДС (amountIncludesVat, ставка pct) — тоже так.
+ */
+function linePrice(
+  l: SupplierInvoiceLine,
+  amount: number,
+  pct: number,
+  included: boolean,
+): { quantity: number; price: number; recalc?: PriceRecalc } {
+  if (l.amount === undefined) return { quantity: l.quantity ?? 1, price: l.price! };
   if (l.price === undefined) {
     const quantity = l.quantity ?? 1;
-    return { quantity, price: round2(l.amount / quantity), amount: l.amount };
+    return { quantity, price: round2(amount / quantity) };
   }
-  // Цена и сумма без количества: количество = сумма / цена, если делится (1 500 = 3 × 500).
-  const quantity =
-    l.quantity ??
-    (l.price > 0 && Math.abs(round2(l.amount / l.price) * l.price - l.amount) <= 0.01
-      ? Math.round((l.amount / l.price) * 1000) / 1000
-      : 1);
-  if (Math.abs(round2(quantity * l.price) - l.amount) > 0.01)
-    throw new ProblemError({
-      code: "invalid_value",
-      what:
-        `Строка ${i + 1}: количество × цена = ${quantity} × ${l.price} = ${round2(quantity * l.price)}, а сумма — ${l.amount} ` +
-        "(расхождение больше 0,01).",
-      hint: "Проверьте строку счёта поставщика: передайте верные quantity и price или только amount.",
-      param: `${param}.amount`,
-      status: 422,
-    });
-  return { quantity, price: l.price, amount: l.amount };
+  const price = l.price;
+  const gross = included && pct > 0 ? 1 + pct / 100 : 1;
+  const near = (product: number, tolerance: number) => Math.abs(product - amount) <= tolerance;
+  const vatTolerance = Math.max(1, amount * 0.001);
+  let quantity = l.quantity;
+  if (quantity === undefined && price > 0) {
+    const plain = Math.round(amount / price);
+    const withVat = Math.round(amount / (price * gross));
+    const fraction = Math.round((amount / price) * 1000) / 1000;
+    quantity =
+      plain >= 1 && near(round2(plain * price), 0.01)
+        ? plain
+        : gross > 1 && withVat >= 1 && near(withVat * price * gross, vatTolerance)
+          ? withVat
+          : near(round2(round2(amount / price) * price), 0.01)
+            ? fraction
+            : 1;
+  }
+  quantity ??= 1;
+  const product = round2(quantity * price);
+  if (near(product, 0.01)) return { quantity, price };
+  return {
+    quantity,
+    price: round2(amount / quantity),
+    recalc: { given: price, product, withoutVat: gross > 1 && near(product * gross, vatTolerance) },
+  };
 }
 
 /** Основной банковский счёт организации (ОсновнойБанковскийСчет_Key); не прочитан — undefined. */
@@ -1814,26 +1961,49 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
       });
       continue;
     }
-    if ((l.kind ?? "services") === "goods" || m.byRef)
-      throw inputProblem(
-        "ref_not_found",
-        `Строка ${i + 1}: ${m.byRef ? `номенклатуры с guid/кодом «${l.nomenclature}» нет (или она помечена на удаление)` : `товар «${l.nomenclature}» не найден в номенклатуре базы`}.`,
+    // Товар или guid/код не найдены — уточнение с похожими (не 422): выбрать похожую, завести номенклатуру или, для
+    // услуги, передать строку без nomenclature — только content (1С принимает «Услуги» без номенклатуры).
+    if (m.byRef || l.kind === "goods") {
+      const options = m.similar.slice(0, 10).map(itemOption);
+      choices.push({
+        field: param,
+        reason:
+          `Строка ${i + 1}: ${m.byRef ? `номенклатуры с guid/кодом «${l.nomenclature}» нет (или она помечена на удаление)` : `товар «${l.nomenclature}» не найден в номенклатуре базы`}` +
+          (options.length ? " — есть похожие." : "."),
+        options,
+        howTo:
+          `Передайте ${param} — guid или код подходящей позиции${options.length ? " из вариантов" : ""}. Нужной нет — заведите ` +
+          "номенклатуру: write.catalog.create_nomenclature, затем повторите. Это услуга — передайте строку без nomenclature, " +
+          "только content (содержание) и kind=services.",
+        ...(options.length ? { allowedValues: options.map((o) => o.label) } : {}),
+        useTool: "write.catalog.create_nomenclature",
+      });
+      continue;
+    }
+    const similarText = m.similar.length
+      ? ` Похожие: ${m.similar
+          .slice(0, 5)
+          .map((x) => `«${x.name}»`)
+          .join(", ")} — если подходит, передайте её guid или код.`
+      : "";
+    // Явная услуга (kind=services, строка из «Услуги»/services) — сразу строка с содержанием, без номенклатуры.
+    if (l.kind === "services") {
+      warn({
+        code: "nomenclature_not_found_service_content",
         param,
-        m.similar.map(itemOption),
-        "Передайте guid или код номенклатуры. Такого товара в 1С нет — заведите его: write.catalog.create_nomenclature, затем повторите.",
-        "write.catalog.create_nomenclature",
-      );
+        from: l.nomenclature,
+        detail:
+          `Строка ${i + 1}: номенклатура «${l.nomenclature}» не найдена — строка услуги с содержанием «${l.content ?? l.nomenclature}», без номенклатуры.` +
+          similarText,
+      });
+      continue;
+    }
     warn({
       code: "nomenclature_not_found",
       param,
       detail:
         `Строка ${i + 1}: номенклатура «${l.nomenclature}» не найдена — строка услуги с содержанием «${l.content ?? l.nomenclature}», без номенклатуры.` +
-        (m.similar.length
-          ? ` Похожие: ${m.similar
-              .slice(0, 5)
-              .map((x) => `«${x.name}»`)
-              .join(", ")} — если подходит, передайте её guid или код.`
-          : ""),
+        similarText,
     });
   }
   if (choices.length)
@@ -1893,15 +2063,56 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
         param: `lines[${i}].content`,
         detail: `Строка ${i + 1}: содержание у товара не пишется (в «Товары» нет колонки «Содержание») — пропущено.`,
       });
-    const { quantity, price, amount } = lineAmounts(l, i);
+    const amount = lineAmount(l, i);
+    const param = `lines[${i}].vatRate`;
+    const itemRate = item?.vatRef ? rates.find((r) => sameRef(r.ref, item.vatRef)) : undefined;
+    // Ставка по сумме НДС строки — когда переданная не найдена в справочнике или ставка по умолчанию не сходится с НДС.
+    const inferred =
+      a.applyVat !== false && l.vatAmount !== undefined
+        ? rateFromVat(rates, l.vatAmount, amount, included)
+        : undefined;
+    const inferredWarning = (why: string, r: VatRate) =>
+      warn({
+        code: "vat_rate_inferred",
+        param,
+        ...(l.vatRate ? { from: l.vatRate } : {}),
+        to: r.name,
+        detail:
+          `Строка ${i + 1}: ${why} — по НДС ${money(l.vatAmount!)} от суммы ${money(amount)} (${included ? "в т.ч." : "сверху"}) ` +
+          `это ставка ${r.name}: подставлена она. Проверьте по счёту поставщика.`,
+      });
     let rate: VatRate | undefined;
-    if (l.vatRate) rate = pickRate(rates, l.vatRate, `lines[${i}].vatRate`);
-    else if (applyVat) {
-      rate = (item?.vatRef ? rates.find((r) => sameRef(r.ref, item.vatRef)) : undefined) ?? basic;
-      if (!item?.vatRef && rate)
+    if (l.vatRate) {
+      rate = findRate(rates, l.vatRate);
+      if (!rate && inferred) {
+        rate = inferred;
+        inferredWarning(`ставки «${l.vatRate}» нет в справочнике «Ставки НДС» этой базы`, rate);
+      } else if (!rate && GUID_IN_TEXT.test(l.vatRate)) {
+        // guid ставки из другой базы: ставка номенклатуры, иначе основная 16 %.
+        rate = itemRate ?? basic;
+        if (!rate) throw rateProblem(rates, l.vatRate, param);
+        warn({
+          code: "vat_rate_substituted",
+          param,
+          from: l.vatRate,
+          to: rate.name,
+          detail:
+            `Строка ${i + 1}: ставки НДС ${l.vatRate} нет в справочнике «Ставки НДС» этой базы (guid из другой базы?) — ` +
+            `взята ${itemRate ? `ставка номенклатуры «${item!.name}»` : "основная ставка"} ${rate.name}. Если в счёте поставщика другая — передайте vatRate («16%», «Без НДС»).`,
+        });
+      } else if (!rate) throw rateProblem(rates, l.vatRate, param);
+    } else if (applyVat) {
+      rate = itemRate ?? basic;
+      if (inferred && (!rate || Math.abs(vatAt(amount, rate.percent, included) - l.vatAmount!) > 1)) {
+        inferredWarning(
+          `ставка НДС не задана${rate ? `, а по ${itemRate ? "номенклатуре" : "умолчанию"} вышла бы ${rate.name}` : ""}`,
+          inferred,
+        );
+        rate = inferred;
+      } else if (!item?.vatRef && rate)
         warn({
           code: "vat_rate_default",
-          param: `lines[${i}].vatRate`,
+          param,
           detail: `Строка ${i + 1}: ставка НДС не задана — ${rate.name} (основная ставка). Если в счёте поставщика другая — передайте vatRate.`,
         });
     } else rate = noVat;
@@ -1914,7 +2125,21 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
         status: 422,
       });
     const pct = applyVat && rate ? rate.percent : 0;
-    const computed = round2(included ? (amount * pct) / (100 + pct) : (amount * pct) / 100);
+    // Сумма главная: количество × цена не сходится — цена пересчитывается из суммы (как форма 1С при вводе суммы).
+    const { quantity, price, recalc } = linePrice(l, amount, pct, included);
+    if (recalc)
+      warn({
+        code: "price_recalculated",
+        param: `lines[${i}].price`,
+        from: recalc.given,
+        to: price,
+        detail: recalc.withoutVat
+          ? `Строка ${i + 1}: ${quantity} × ${recalc.given} = ${money(recalc.product)} — цена без НДС, а сумма ${money(amount)} ` +
+            `с НДС ${rate?.name} (amountIncludesVat=true). Сумма главная: цена с НДС = ${money(amount)} / ${quantity} = ${price}.`
+          : `Строка ${i + 1}: количество × цена = ${quantity} × ${recalc.given} = ${money(recalc.product)}, а сумма — ${money(amount)}. ` +
+            `Сумма главная (как в форме 1С при вводе суммы): цена пересчитана — ${money(amount)} / ${quantity} = ${price}. Проверьте по счёту поставщика.`,
+      });
+    const computed = vatAt(amount, pct, included);
     const vat = l.vatAmount ?? computed;
     if (vat > 0 && pct === 0)
       throw new ProblemError({
@@ -2249,8 +2474,9 @@ export function registerSupplierInvoiceTool(server: McpServer, ctx: ServerContex
         "(amountIncludesVat, по умолчанию true), ставит валюту, курс и счёт организации (bankAccount — IBAN; СтруктурнаяЕдиница " +
         "с типом). incomingNumber/incomingDate — номер и дата счёта поставщика. Английские и 1С-имена полей (Контрагент_Key, " +
         "СтавкаНДС_Key, Содержание, sumIncludesVat, fields/tables) принимаются; лишние поля пропускаются с предупреждением. " +
-        "Несколько подходящих — ready:false с вариантами (choices/questions); не найдено — ошибка с допустимыми значениями. " +
-        "Услуга без номенклатуры в базе — строка с содержанием. Блокеры: период закрыт, счёт с тем же входящим номером " +
+        "Несколько подходящих, договор или номенклатура не найдены — ready:false с вариантами (choices/questions); прочее не найдено — " +
+        "ошибка с допустимыми значениями. Услуга без номенклатуры в базе — строка с содержанием. Сумма строки главнее цены " +
+        "(расхождение — цена из суммы, предупреждение). Блокеры: период закрыт, счёт с тем же входящим номером " +
         "(allowDuplicate=true). По умолчанию предпросмотр; запись — confirm=true с operationId после согласия. " +
         'Пример: {"supplier":"Кселл АО","incomingNumber":"1234","incomingDate":"2026-12-10","lines":[{"nomenclature":"Услуги связи","amount":11200,"vatRate":"16%"}]}.',
       inputSchema: supplierInvoiceInput,

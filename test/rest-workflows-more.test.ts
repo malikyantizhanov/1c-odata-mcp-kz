@@ -1156,7 +1156,7 @@ describe.each(["memory", "file"] as const)("хранилище операций:
       expect(f.posts).toEqual([]);
     });
 
-    it("не найдено — 422 с allowedValues (ставка, договор, товар); поля сервера — 422 unknown_field", async () => {
+    it("ставка не найдена — 422 с allowedValues; договор и товар не найдены — 200 needs_input с вариантами; поля сервера — 422 unknown_field", async () => {
       const f = supplierInvoiceFake({ printOnCreate: false });
       const r = rest(f, "supplier-invoice");
       const rate = await r.preview({
@@ -1167,19 +1167,35 @@ describe.each(["memory", "file"] as const)("хранилище операций:
       expect(body(rate)).toMatchObject({ code: "invalid_value", field: "lines[0].vatRate" });
       expect(body(rate).allowedValues).toContain("16%");
       const contract = await r.preview({
+        supplier: "TRADESPACE KZ",
+        contract: "Договор 999",
+        lines: [{ content: "a", amount: 1 }],
+      });
+      expect(contract.status, JSON.stringify(contract.body)).toBe(200);
+      expect(body(contract)).toMatchObject({
+        status: "needs_input",
+        choices: [{ field: "contract", useTool: "write.catalog.create_contract" }],
+        questions: [{ field: "contract", text: expect.stringMatching(/create_contract/) }],
+      });
+      expect(body(contract).choices[0].allowedValues).toHaveLength(3);
+      const substituted = await r.preview({
         supplier: "Кселл АО",
         contract: "Договор 999",
         lines: [{ content: "a", amount: 1 }],
       });
-      expect(contract.status).toBe(422);
-      expect(body(contract)).toMatchObject({ code: "ref_not_found", field: "contract" });
-      expect(body(contract).allowedValues).toHaveLength(2);
+      expect(substituted.status, JSON.stringify(substituted.body)).toBe(202);
+      expect(body(substituted).card.warnings).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: "contract_substituted" })]),
+      );
       const goods = await r.preview({
         supplier: "Кселл АО",
         lines: [{ nomenclature: "Холодильник", kind: "goods", amount: 1 }],
       });
-      expect(goods.status).toBe(422);
-      expect(body(goods)).toMatchObject({ code: "ref_not_found", field: "lines[0].nomenclature" });
+      expect(goods.status, JSON.stringify(goods.body)).toBe(200);
+      expect(body(goods)).toMatchObject({
+        status: "needs_input",
+        choices: [{ field: "lines[0].nomenclature", useTool: "write.catalog.create_nomenclature" }],
+      });
       for (const field of ["confirm", "operationId", "batchKey", "outputDir", "database"]) {
         const forbidden = await r.preview({
           supplier: "Кселл АО",

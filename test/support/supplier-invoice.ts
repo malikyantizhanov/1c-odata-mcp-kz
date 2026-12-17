@@ -46,6 +46,8 @@ export const N_LINK_1 = id(637);
 export const N_LINK_2 = id(638);
 export const N_LAPTOP = id(639);
 export const N_RENT = id(640);
+/** Товар со ставкой номенклатуры «без НДС». */
+export const N_WATER = id(649);
 
 export const VAT16 = id(641);
 export const VAT_NONE = id(642);
@@ -247,6 +249,7 @@ export function supplierInvoiceStore(): Store {
     item(N_LINK_2, "00000000503", "Услуги связи", true),
     item(N_LAPTOP, "00000000504", "Ноутбук HP 250 G8", false),
     item(N_RENT, "00000000505", "Аренда помещения", true),
+    item(N_WATER, "00000000506", "Вода питьевая 19 л", false, { СтавкаНДС_Key: VAT_NONE }),
   ];
   store["Catalog_СтавкиНДС"] = [
     { Ref_Key: VAT0, Description: "0%", DeletionMark: false },

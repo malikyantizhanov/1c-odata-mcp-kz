@@ -461,7 +461,8 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
         },
         dependsOn: ["supplier", "organization"],
         default:
-          "единственный договор вида «С поставщиком» (или основной договор поставщика); нет таких — единственный вида «Прочее» с предупреждением; несколько — 200 needs_input; только «С покупателем» — 422 (write.catalog.create_contract)",
+          "единственный договор вида «С поставщиком» (или основной договор поставщика); нет таких — единственный вида «Прочее» с предупреждением; несколько — 200 needs_input; только «С покупателем» — 422 (write.catalog.create_contract). " +
+          "Переданный не найден — единственный подходящий с предупреждением contract_substituted, иначе 200 needs_input со списком договоров поставщика",
       },
       date: { accepts: "дата YYYY-MM-DD", default: "сегодня по Алматы" },
       incomingNumber: { accepts: "номер счёта поставщика как в его документе", default: "не заполняется" },
@@ -502,13 +503,14 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
         accepts: "id, код или наименование номенклатуры (точно, затем все слова)",
         lookup: { method: "GET", path: "/v1/catalogs/items", query: { q: "<наименование>" } },
         default:
-          "услуга не найдена — строка без номенклатуры с содержанием из названия (предупреждение); товар не найден — 422 с похожими",
+          "услуга не найдена — строка без номенклатуры с содержанием из названия (предупреждение); товар, id или код не найдены — 200 needs_input с похожими (до 10) и подсказкой write.catalog.create_nomenclature",
       },
       "lines[].vatRate": {
         ref: "catalogs/vat-rates",
         accepts: "«16%», 16, «Без НДС», «0%» или id ставки этой базы",
         lookup: { method: "GET", path: "/v1/catalogs/vat-rates" },
-        default: "ставка номенклатуры, иначе 16 %; при applyVat=false — «без НДС»",
+        default:
+          "ставка номенклатуры, иначе 16 %; при applyVat=false — «без НДС»; не найдена в справочнике или не сходится с vatAmount — по отношению vatAmount к сумме строки (предупреждение)",
       },
       "lines[].unit": {
         ref: "catalogs/units",

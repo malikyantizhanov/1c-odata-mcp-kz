@@ -34,6 +34,7 @@ import {
   N_LINK_2,
   N_PLATE,
   N_SMS,
+  N_WATER,
   OLD_INVOICE,
   SI,
   SI_TOOL as T,
@@ -42,6 +43,7 @@ import {
   TWIN_A,
   USD,
   VAT0,
+  VAT12,
   VAT16,
   VAT_NONE,
   supplierInvoiceFake as setup,
@@ -432,14 +434,49 @@ describe("write.purchase.create_supplier_invoice: договор", () => {
     expect(r.structuredContent.choices[0].options).toHaveLength(3);
   });
 
-  it("не найден — 422 со списком договоров поставщика этой организации (чужая организация не видна)", async () => {
-    const r = await contractOf("Кселл АО", "Договор поставки");
-    expect(r.isError).toBe(true);
-    expect(error(r)).toMatchObject({ code: "ref_not_found", param: "contract", status: 422 });
-    expect(error(r).allowedValues).toEqual([
-      `«Без договора» (С поставщиком, ${C_KCELL})`,
-      `«Договор Виртуальный АТС №11748 от 13.05.2026г.» (Прочее, ${C_KCELL_ATS})`,
-    ]);
+  it("не найден, у поставщика один подходящий («С поставщиком», иначе единственный «Прочее») — он с предупреждением contract_substituted", async () => {
+    // «Договор поставки» у Кселл есть только с другой организацией — не виден.
+    const kcell = await contractOf("Кселл АО", "Договор поставки");
+    expect(kcell.isError, text(kcell)).toBeFalsy();
+    expect(kcell.structuredContent.contract.ref).toBe(C_KCELL);
+    expect(warnings(kcell)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "contract_substituted",
+          param: "contract",
+          from: "Договор поставки",
+          to: "Без договора",
+          detail: expect.stringMatching(/Договор «Договор поставки» не найден.*Подставлен.*«Без договора»/),
+        }),
+      ]),
+    );
+    const magnum = await contractOf("Magnum Cash-Carry ТОО", "00000000-0000-4000-8000-000000000999");
+    expect(magnum.isError, text(magnum)).toBeFalsy();
+    expect(magnum.structuredContent.payload.ДоговорКонтрагента_Key).toBe(C_MAGNUM);
+    expect(codes(magnum)).toContain("contract_substituted");
+  });
+
+  it("не найден, подходящих несколько — уточнение со списком договоров поставщика (allowedValues, create_contract); договоров нет — 422", async () => {
+    const trade = await contractOf("TRADESPACE KZ", "Договор 999");
+    expect(trade.isError, text(trade)).toBeFalsy();
+    expect(trade.structuredContent).toMatchObject({
+      ready: false,
+      choices: [{ field: "contract", useTool: "write.catalog.create_contract" }],
+    });
+    const choice = trade.structuredContent.choices[0];
+    expect(choice.options.map((o: Row) => o.id)).toEqual([C_TRADE_AST, C_TRADE_MINI, C_TRADE_USD]);
+    expect(choice.allowedValues).toHaveLength(3);
+    expect(choice.reason).toMatch(/«Договор 999» не найден/);
+    expect(choice.howTo).toMatch(/create_contract/);
+    const cdek = await contractOf("СДЭК Центральная Азия", "Договор 5");
+    expect(cdek.structuredContent.choices[0].options.map((o: Row) => o.id)).toEqual([C_CDEK_1, C_CDEK_2]);
+    const none = await contractOf("Альфа Сервис ТОО", "Договор 1");
+    expect(none.isError).toBe(true);
+    expect(error(none)).toMatchObject({
+      code: "ref_not_found",
+      param: "contract",
+      useTool: "write.catalog.create_contract",
+    });
   });
 });
 
@@ -540,12 +577,52 @@ describe("write.purchase.create_supplier_invoice: номенклатура и с
       supplier: "Magnum Cash-Carry ТОО",
       lines: [{ nomenclature: "Тарелка глубокая 30 см", kind: "goods", amount: 100 }],
     })) as Res;
-    expect(goods.isError).toBe(true);
-    expect(error(goods)).toMatchObject({
-      code: "ref_not_found",
-      param: "lines[0].nomenclature",
-      useTool: "write.catalog.create_nomenclature",
+    expect(goods.isError, text(goods)).toBeFalsy();
+    expect(goods.structuredContent).toMatchObject({
+      ready: false,
+      choices: [{ field: "lines[0].nomenclature", useTool: "write.catalog.create_nomenclature" }],
     });
+    const choice = goods.structuredContent.choices[0];
+    expect(choice.options.map((o: Row) => o.id)).toContain(N_PLATE);
+    expect(choice.options.length).toBeLessThanOrEqual(10);
+    expect(choice.howTo).toMatch(/write\.catalog\.create_nomenclature.*без nomenclature, только content/);
+    expect(goods.structuredContent.questions[0].options[0]).toMatchObject({ value: N_PLATE });
+  });
+
+  it("явная услуга (kind=services или таблица «Услуги») не найдена — строка с содержанием, nomenclature_not_found_service_content", async () => {
+    for (const args of [
+      { lines: [{ nomenclature: "Консультация по 1С", kind: "services", amount: 5000 }] },
+      { tables: { Услуги: [{ Номенклатура: "Консультация по 1С", Сумма: 5000 }] } },
+    ]) {
+      const r = (await setup().call(T, { supplier: "Кселл АО", ...args })) as Res;
+      expect(r.isError, text(r)).toBeFalsy();
+      expect(r.structuredContent.payload.Услуги).toEqual([
+        expect.objectContaining({ Содержание: "Консультация по 1С", Сумма: 5000 }),
+      ]);
+      expect(r.structuredContent.payload.Услуги[0]).not.toHaveProperty("Номенклатура_Key");
+      expect(warnings(r)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: "nomenclature_not_found_service_content",
+            param: "lines[0].nomenclature",
+            from: "Консультация по 1С",
+          }),
+        ]),
+      );
+    }
+  });
+
+  it("guid номенклатуры не найден — уточнение (не 422), даже для услуги", async () => {
+    const r = (await setup().call(T, {
+      supplier: "Кселл АО",
+      lines: [{ nomenclature: "00000000-0000-4000-8000-000000000998", kind: "services", amount: 100 }],
+    })) as Res;
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({
+      ready: false,
+      choices: [{ field: "lines[0].nomenclature", options: [] }],
+    });
+    expect(r.structuredContent.choices[0].reason).toMatch(/guid\/кодом/);
   });
 
   it("содержание услуги совпадает с номенклатурой — она подставляется; товар без номенклатуры — 422", async () => {
@@ -595,10 +672,109 @@ describe("write.purchase.create_supplier_invoice: суммы, НДС, справ
     ]);
   });
 
-  it("количество × цена ≠ сумма больше 0,01 — 422 с полем строки", async () => {
-    const r = await preview({ lines: [{ content: "a", quantity: 2, price: 100, amount: 250 }] });
-    expect(error(r)).toMatchObject({ code: "invalid_value", param: "lines[0].amount", status: 422 });
-    expect(error(r).what).toMatch(/2 × 100 = 200, а сумма — 250/);
+  it("количество × цена ≠ сумма — сумма главная, цена = сумма / количество, предупреждение price_recalculated (прод)", async () => {
+    const r = await preview({
+      lines: [
+        { content: "a", quantity: 266, price: 680.08, amount: 180900 },
+        { content: "b", quantity: 2, price: 100, amount: 250 },
+      ],
+    });
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(r.structuredContent.lines.map((l: Row) => [l.quantity, l.price, l.amount])).toEqual([
+      [266, 680.08, 180900],
+      [2, 125, 250],
+    ]);
+    expect(r.structuredContent.payload.Услуги[1]).toMatchObject({ Количество: 2, Цена: 125, Сумма: 250 });
+    const recalc = warnings(r).filter((w) => w.code === "price_recalculated");
+    expect(recalc.map((w) => [w.param, w.from, w.to])).toEqual([
+      ["lines[0].price", 680.08, 680.08],
+      ["lines[1].price", 100, 125],
+    ]);
+    expect(recalc[0]!.detail).toMatch(/266 × 680\.08 = 180\s901,28, а сумма — 180\s900,00/);
+  });
+
+  it("цена без НДС, сумма с НДС (amountIncludesVat=true) — сумма главная, цена с НДС, предупреждение (прод)", async () => {
+    const r = await preview({
+      lines: [
+        { content: "a", quantity: 30.6, price: 13971.77, amount: 495942.1, vatRate: "16%" },
+        { content: "b", price: 100, amount: 116, vatRate: "16%" },
+      ],
+    });
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(r.structuredContent.lines.map((l: Row) => [l.quantity, l.price, l.amount, l.vatAmount])).toEqual([
+      [30.6, 16207.26, 495942.1, 68405.81],
+      [1, 116, 116, 16],
+    ]);
+    const recalc = warnings(r).filter((w) => w.code === "price_recalculated");
+    expect(recalc).toHaveLength(2);
+    expect(recalc[0]!.detail).toMatch(/цена без НДС, а сумма 495\s942,10 с НДС 16%/);
+  });
+
+  it("ставка по сумме НДС: не задана и по номенклатуре «без НДС», не сходится с основной, guid из другой базы — vat_rate_inferred (прод)", async () => {
+    const water = await preview({
+      lines: [{ nomenclature: "Вода питьевая 19 л", amount: 3758.4, vatAmount: 518.4 }],
+    });
+    expect(water.isError, text(water)).toBeFalsy();
+    expect(water.structuredContent.payload.Товары[0]).toMatchObject({
+      Номенклатура_Key: N_WATER,
+      СтавкаНДС_Key: VAT16,
+      СуммаНДС: 518.4,
+    });
+    expect(warnings(water)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "vat_rate_inferred", param: "lines[0].vatRate", to: "16%" }),
+      ]),
+    );
+    expect(codes(water)).not.toContain("vat_differs");
+    const twelve = await preview({ lines: [{ content: "a", amount: 3136, vatAmount: 336 }] });
+    expect(twelve.structuredContent.payload.Услуги[0]).toMatchObject({ СтавкаНДС_Key: VAT12, СуммаНДС: 336 });
+    expect(codes(twelve)).toContain("vat_rate_inferred");
+    expect(codes(twelve)).not.toContain("vat_rate_default");
+    const top = await preview({
+      amountIncludesVat: false,
+      lines: [
+        { content: "a", amount: 3240, vatAmount: 518.4, vatRate: "00000000-0000-4000-8000-000000000997" },
+      ],
+    });
+    expect(top.structuredContent.payload.Услуги[0]).toMatchObject({ СтавкаНДС_Key: VAT16, СуммаНДС: 518.4 });
+    expect(warnings(top)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "vat_rate_inferred", from: "00000000-0000-4000-8000-000000000997" }),
+      ]),
+    );
+    const unknownText = await preview({
+      lines: [{ content: "a", amount: 1160, vatAmount: 160, vatRate: "20%" }],
+    });
+    expect(unknownText.structuredContent.payload.Услуги[0]).toMatchObject({ СтавкаНДС_Key: VAT16 });
+  });
+
+  it("ставка-guid из другой базы без суммы НДС — ставка номенклатуры, иначе 16 %, vat_rate_substituted; ставка словами — нормализуется", async () => {
+    const other = "00000000-0000-4000-8000-000000000996";
+    const r = await preview({
+      lines: [
+        { content: "a", amount: 1160, vatRate: other },
+        { nomenclature: "Вода питьевая 19 л", amount: 100, vatRate: other },
+      ],
+    });
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(r.structuredContent.payload.Услуги[0]).toMatchObject({ СтавкаНДС_Key: VAT16, СуммаНДС: 160 });
+    expect(r.structuredContent.payload.Товары[0]).toMatchObject({ СтавкаНДС_Key: VAT_NONE, СуммаНДС: 0 });
+    expect(
+      warnings(r)
+        .filter((w) => w.code === "vat_rate_substituted")
+        .map((w) => [w.param, w.to]),
+    ).toEqual([
+      ["lines[0].vatRate", "16%"],
+      ["lines[1].vatRate", "без НДС"],
+    ]);
+    for (const vatRate of ["16 %", "НДС 16", "НДС 16%", 0.16, "0,16", 16, "16"]) {
+      const named = await preview({ lines: [{ content: "a", amount: 1160, vatRate }] });
+      expect(named.isError, `${vatRate}: ${text(named)}`).toBeFalsy();
+      expect(named.structuredContent.payload.Услуги[0], String(vatRate)).toMatchObject({
+        СтавкаНДС_Key: VAT16,
+        СуммаНДС: 160,
+      });
+    }
   });
 
   it("НДС в т.ч. и сверху; ставка «Без НДС» — applyVat=false; ставка номенклатуры; total сверяется", async () => {

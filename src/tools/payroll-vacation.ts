@@ -12,6 +12,8 @@ import { dateField, databaseField, guard, ok, organizationField } from "./_share
 import { confirmField, createOrPreview } from "./write.js";
 import { prepareDocument } from "./write-documents.js";
 import { cleanName, fromCents, monthLabel, monthStart, realRef, toCents } from "./payroll-data.js";
+import { REFLECTIONS, pickReflection } from "./payroll-accrual.js";
+import { PAYROLL_REFLECTION_FIELD } from "./payroll-sums.js";
 
 /**
  * Отпускные (Казахстан, 1С:Бухгалтерия 3.0 для РК). Отдельного документа «Отпуск» в БК нет (проверено по
@@ -295,6 +297,81 @@ async function vacationLines(
 
 const overlaps = (a1: string, a2: string, b1?: string, b2?: string) => !!b1 && !!b2 && a1 <= b2 && b1 <= a2;
 
+/**
+ * Способ отражения в бухучёте для шапки отпускных: заданный reflection (ссылка или наименование) или из последнего
+ * проведённого начисления зарплаты организации с непустым способом. Без него 1С проводит документ без проводок
+ * (прод 17.12.2026: компенсация отпуска). Реквизита нет в метаданных — undefined (поле не пишется).
+ */
+async function vacationReflection(
+  conn: Connection,
+  orgRef: string,
+  query: string | undefined,
+  notes: string[],
+): Promise<string | undefined> {
+  const em = (await conn.getMetadata()).entities.get(ACCRUAL);
+  if (em && !em.properties.some((p) => p.name === PAYROLL_REFLECTION_FIELD)) {
+    if (query)
+      notes.push(
+        "В этой базе у начисления зарплаты нет реквизита «Способ отражения в бухучёте» — reflection не записан.",
+      );
+    return undefined;
+  }
+  if (query) {
+    const r = await pickReflection(conn, query);
+    notes.push(`Способ отражения в бухучёте: «${r.name}».`);
+    return r.ref;
+  }
+  let last: ODataEntity | undefined;
+  try {
+    const docs = await fetchMatches(
+      conn.client,
+      ACCRUAL,
+      {
+        filter: and(
+          cmp("DeletionMark", "eq", "false"),
+          cmp("Posted", "eq", "true"),
+          cmp("Организация_Key", "eq", odataGuid(orgRef)),
+        ),
+        select: ["Ref_Key", "Number", "Date", PAYROLL_REFLECTION_FIELD],
+      },
+      conn.behavior.pageSize,
+      (d) => !!realRef(d[PAYROLL_REFLECTION_FIELD]),
+    );
+    last = (docs as ODataEntity[]).sort(
+      (x, y) =>
+        String(y["Date"] ?? "").localeCompare(String(x["Date"] ?? "")) ||
+        String(y["Ref_Key"]).localeCompare(String(x["Ref_Key"])),
+    )[0];
+  } catch {
+    /* прошлые начисления не прочитались — как будто их нет: предупреждение ниже */
+  }
+  const ref = last && realRef(last[PAYROLL_REFLECTION_FIELD]);
+  if (!last || !ref) {
+    notes.push(
+      "Внимание: способ отражения в бухучёте не заполнен — в проведённых начислениях организации его нет. Без него " +
+        "1С проведёт документ БЕЗ бухгалтерских проводок. Передайте reflection (способ отражения зарплаты, напр. " +
+        "«Отражение начислений по умолчанию») или заполните его в 1С до проведения.",
+    );
+    return undefined;
+  }
+  let name = ref;
+  try {
+    const r = await conn.client.getEntity(
+      `${REFLECTIONS}(guid'${ref}')${buildQuery({ select: ["Description"] })}`,
+    );
+    name = String(r["Description"] ?? "") || ref;
+  } catch {
+    /* наименование только для показа */
+  }
+  const number = String(last["Number"] ?? "").replace(/^0+/, "") || "?";
+  const date = day(last["Date"]);
+  notes.push(
+    `Способ отражения в бухучёте: «${name}» — как в последнем проведённом начислении № ${number}` +
+      `${date ? ` от ${ruDate(date)}` : ""}. Другой — параметр reflection.`,
+  );
+  return ref;
+}
+
 export function registerPayrollVacationTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "write.payroll.create_vacation_accrual",
@@ -307,7 +384,9 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
         "сотрудник, физлицо, подразделение, период отпуска ДатаНачала–ДатаОкончания. Отдельного документа «Отпуск» в " +
         "БК для РК нет. Сумму по среднему заработку MCP НЕ считает и «Результат» не пишет: бухгалтер открывает документ " +
         "в 1С → «Рассчитать», проверяет и проводит (post_document пустой документ проводить откажется). Удержания ИПН, " +
-        "ОПВ, ВОСМС и СН/СО/ОПВР/ООСМС (или ЕП) — расчётные документы месяца в 1С. Отпуск, пересекающийся с уже " +
+        "ОПВ, ВОСМС и СН/СО/ОПВР/ООСМС (или ЕП) — расчётные документы месяца в 1С. Способ отражения в бухучёте — " +
+        "reflection или как в последнем проведённом начислении организации (без него 1С проведёт без проводок). " +
+        "Отпуск, пересекающийся с уже " +
         "начисленным тому же сотруднику, — отказ (allowDuplicate=true — всё равно). По умолчанию предпросмотр; " +
         "создание — confirm=true с operationId после согласия. Посмотреть — read.payroll.get_vacations. " +
         'Пример: {"employees":[{"employee":"Касымова","startDate":"2026-12-01","endDate":"2026-12-24"}]}.',
@@ -346,6 +425,15 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
             "Месяц начисления (ПериодРегистрации) YYYY-MM; по умолчанию — месяц начала первого отпуска",
           ),
         date: dateField("Дата документа (по умолчанию — сейчас)").optional(),
+        reflection: z
+          .string()
+          .trim()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe(
+            "Способ отражения зарплаты в учёте (Catalog_СпособыОтраженияЗарплатыВРеглУчете): Ref_Key или наименование; по умолчанию — как в последнем проведённом начислении зарплаты организации",
+          ),
         responsibleRef: z
           .string()
           .optional()
@@ -435,6 +523,7 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
             "проводить откажется. Удержания и взносы с отпускных 1С считает расчётными документами месяца (облагаемость — по настройкам вида расчёта); " +
             "проверка — read.payroll.check_month.",
         );
+        const reflection = await vacationReflection(conn, org.ref, a.reflection, notes);
         const responsible = await responsibleFields(conn, a.responsibleRef, notes);
         const prepared = await prepareDocument(conn, {
           organization: org.name,
@@ -444,6 +533,7 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
             Организация_Key: org.ref,
             ПериодРегистрации: month,
             ВидРасчета_Key: kind.ref,
+            ...(reflection ? { [PAYROLL_REFLECTION_FIELD]: reflection } : {}),
             ...responsible,
             ...(a.comment ? { Комментарий: a.comment } : {}),
           },

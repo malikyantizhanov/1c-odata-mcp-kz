@@ -77,7 +77,7 @@ import { ODataError, htmlText } from "../odata/errors.js";
 import { resolveCurrency } from "./currency-kz.js";
 import { getDocumentMovements } from "../odata/movements.js";
 import { getDocumentPostings } from "./registers.js";
-import { PAYROLL_SUM_SETS, payrollPostRefusal } from "./payroll-sums.js";
+import { PAYROLL_SUM_SETS, payrollPostRefusal, payrollReflectionHint } from "./payroll-sums.js";
 import { buildPreviewView, documentCard, readDocumentCard } from "./preview-view.js";
 import { findDocumentByNumber } from "./print.js";
 import { notWritableMessage } from "../write-status.js";
@@ -1272,15 +1272,21 @@ async function createSubordinate(
 }
 
 /** Тело ответа 1С для сообщения: HTML-страницу сервиса не вываливаем целиком. */
-/** Зарплатный расчётный документ с пустыми суммами: текст отказа проведения (документ читается из 1С). */
+/**
+ * Зарплатный расчётный документ перед проведением (читается из 1С): refusal — пустые суммы, отказ проведения;
+ * reflection — пустой способ отражения в бухучёте, проводок не будет (не блокирует).
+ */
 async function payrollRefusal(
   conn: Connection,
   entitySet: string,
   guid: string,
-): Promise<string | undefined> {
-  if (!PAYROLL_SUM_SETS.has(entitySet)) return undefined;
+): Promise<{ refusal?: string | undefined; reflection?: string | undefined }> {
+  if (!PAYROLL_SUM_SETS.has(entitySet)) return {};
   const doc = await conn.client.getEntity(`${entitySet}(guid'${guid}')?$format=json`);
-  return payrollPostRefusal(entitySet, doc);
+  return {
+    refusal: payrollPostRefusal(entitySet, doc),
+    reflection: payrollReflectionHint(entitySet, doc),
+  };
 }
 
 /** Сырой ответ 1С на Post/Unpost — отдельным полем, без разметки HTML в основном тексте. */
@@ -2063,9 +2069,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             }
           }
           const missing = post && (await missingContract(conn, entitySet, guid));
-          const refusal = post && (await payrollRefusal(conn, entitySet, guid));
+          const payroll = post ? await payrollRefusal(conn, entitySet, guid) : {};
+          const refusal = payroll.refusal;
           if (missing) notes.push(missing);
           if (refusal) notes.push(refusal);
+          else if (payroll.reflection) notes.push(payroll.reflection);
           return ok({
             dryRun: true,
             ...(missing
@@ -2087,7 +2095,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (post) {
           const missing = await missingContract(conn, entitySet, guid);
           if (missing) return fail(missing);
-          const refusal = await payrollRefusal(conn, entitySet, guid);
+          const { refusal } = await payrollRefusal(conn, entitySet, guid);
           if (refusal) return fail(refusal);
         }
         // Состояние до и после действия: 1С может ответить 2xx, но документ не провести
@@ -2150,6 +2158,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (post) {
           try {
             const p = await getDocumentPostings(conn, entitySet, guid);
+            // Зарплата без проводок: причина — пустой способ отражения в шапке, а не договор или расшифровка платежа.
+            const reflection = p.postingsCount === 0 ? payrollReflectionHint(entitySet, after) : undefined;
             postings = {
               postings: {
                 count: p.postingsCount,
@@ -2157,9 +2167,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 creditTotal: p.creditTotal,
                 byCorrespondence: p.byCorrespondence.slice(0, 20),
               },
-              ...(p.postingsCount === 0
-                ? { postingsNote: "Документ проведён, но проводок по бухгалтерскому учёту не сформировал." }
-                : {}),
+              ...(reflection
+                ? {
+                    postingsNote: `Документ проведён, но проводок по бухгалтерскому учёту не сформировал. ${reflection}`,
+                    noPostingsReason: "missing_reflection",
+                  }
+                : p.postingsCount === 0
+                  ? { postingsNote: "Документ проведён, но проводок по бухгалтерскому учёту не сформировал." }
+                  : {}),
             };
             const warnings = [
               ...kzPostingWarnings(entitySet, p.byCorrespondence),

@@ -94,8 +94,63 @@ const vacDoc = (n: number, posted: boolean, line: Row, extra: Row = {}): Row => 
   ...extra,
 });
 
-function setup(opts: { readOnly?: boolean } = {}) {
+const REFLECTIONS = "Catalog_СпособыОтраженияЗарплатыВРеглУчете";
+const REFLECTION = "СпособОтраженияВБухучете_Key";
+const EMPTY_REF = "00000000-0000-0000-0000-000000000000";
+const R_DEFAULT = id(531);
+const R_OTHER = id(532);
+const R_DRAFT = id(533);
+const POSTINGS = "AccountingRegister_Типовой_RecordType";
+/** Метаданные с «Способом отражения в бухучёте» в шапке начисления (как в БК для РК на проде). */
+const withReflection = {
+  ...entities,
+  // Набор записей регистра «Типовой» — post_document читает проводки (у этих документов их нет).
+  [POSTINGS]: {
+    entitySet: POSTINGS,
+    class: "accountingRegister",
+    properties: props([
+      "Recorder",
+      "Period",
+      "LineNumber",
+      "Active",
+      "AccountDr_Key",
+      "AccountCr_Key",
+      "Сумма",
+    ]),
+  },
+  // entitySet и class — чтобы post_document прочитал проводки (регистратор — документ).
+  [ACCRUAL]: {
+    entitySet: ACCRUAL,
+    class: "document",
+    properties: [...entities[ACCRUAL].properties, ...props([REFLECTION])],
+  },
+};
+/** Начисление оклада организации (проведённое или нет) со способом отражения в шапке. */
+const salaryDoc = (n: number, date: string, posted: boolean, reflection: string): Row => ({
+  Ref_Key: id(700 + n),
+  Number: String(n).padStart(11, "0"),
+  Date: date,
+  Posted: posted,
+  DeletionMark: false,
+  Организация_Key: ORG,
+  ПериодРегистрации: `${date.slice(0, 7)}-01T00:00:00`,
+  [REFLECTION]: reflection,
+  Начисления: [
+    { LineNumber: "1", Сотрудник_Key: EMP2, Физлицо_Key: P2, ВидРасчета_Key: SALARY_KIND, Результат: 1 },
+  ],
+});
+
+function setup(opts: { readOnly?: boolean; reflection?: boolean } = {}) {
   const store = baseStore();
+  if (opts.reflection) {
+    store[REFLECTIONS] = [
+      { Ref_Key: R_DEFAULT, Description: "Отражение начислений по умолчанию", DeletionMark: false },
+      { Ref_Key: R_OTHER, Description: "Отражение на 7210", DeletionMark: false },
+      { Ref_Key: R_DRAFT, Description: "Черновой способ", DeletionMark: false },
+    ];
+    store[POSTINGS] = [];
+    store["AccountingRegister_Типовой"] = [];
+  }
   store["Catalog_ФизическиеЛица"] = [
     { Ref_Key: P1, Description: "Касымова Диана Сериковна." },
     { Ref_Key: P2, Description: "Жумабекова Алина Ерлановна" },
@@ -146,7 +201,11 @@ function setup(opts: { readOnly?: boolean } = {}) {
       { DeletionMark: true },
     ),
   ];
-  return fake1C({ store, entities, readOnly: opts.readOnly ?? false });
+  return fake1C({
+    store,
+    entities: opts.reflection ? withReflection : entities,
+    readOnly: opts.readOnly ?? false,
+  });
 }
 
 type Res = { structuredContent?: any; isError?: boolean; content: Array<{ text?: string }> };
@@ -386,6 +445,122 @@ describe("write.payroll.create_vacation_accrual", () => {
     expect(post.isError, text(post)).toBe(true);
     expect(actions).toHaveLength(0);
     expect(store[ACCRUAL]!.find((d) => d["Ref_Key"] === ref)!["Posted"]).toBe(false);
+  });
+});
+
+describe("create_vacation_accrual: способ отражения в бухучёте (прод 17.12.2026)", () => {
+  const args = { employees: [{ employee: EMP2, startDate: "2027-02-01", endDate: "2027-02-14" }] };
+
+  it("по умолчанию — из последнего проведённого начисления организации с непустым способом; предпросмотр его называет", async () => {
+    const { call, store, posts } = setup({ reflection: true });
+    store[ACCRUAL]!.push(
+      salaryDoc(1, "2026-10-31T23:59:59", true, R_OTHER),
+      salaryDoc(2, "2026-11-30T23:59:59", true, R_DEFAULT),
+      // Позже, но не подходят: не проведён, пустой способ, другая организация, помечен на удаление.
+      salaryDoc(3, "2026-12-31T23:59:59", false, R_DRAFT),
+      salaryDoc(4, "2026-12-15T23:59:59", true, EMPTY_REF),
+      { ...salaryDoc(5, "2026-12-20T23:59:59", true, R_DRAFT), Организация_Key: id(999) },
+      { ...salaryDoc(6, "2026-12-25T23:59:59", true, R_DRAFT), DeletionMark: true },
+    );
+    const plan = (await call(T, args)) as Res;
+    expect(plan.isError, text(plan)).toBeFalsy();
+    expect(plan.structuredContent.payload[REFLECTION]).toBe(R_DEFAULT);
+    expect(notes(plan)).toContain(
+      "Способ отражения в бухучёте: «Отражение начислений по умолчанию» — как в последнем проведённом начислении № 2 от 30.11.2026",
+    );
+    expect(notes(plan)).not.toContain("БЕЗ бухгалтерских проводок");
+    const r = (await call(T, {
+      ...args,
+      confirm: true,
+      operationId: plan.structuredContent.operationId,
+    })) as Res;
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(posts[0]!.body[REFLECTION]).toBe(R_DEFAULT);
+  });
+
+  it("reflection — по наименованию или ссылке; неизвестный — отказ с вариантами", async () => {
+    const { call, store } = setup({ reflection: true });
+    store[ACCRUAL]!.push(salaryDoc(2, "2026-11-30T23:59:59", true, R_DEFAULT));
+    const byName = (await call(T, { ...args, reflection: "на 7210" })) as Res;
+    expect(byName.isError, text(byName)).toBeFalsy();
+    expect(byName.structuredContent.payload[REFLECTION]).toBe(R_OTHER);
+    expect(notes(byName)).toContain("Способ отражения в бухучёте: «Отражение на 7210».");
+    const byRef = (await call(T, { ...args, reflection: R_DRAFT })) as Res;
+    expect(byRef.structuredContent.payload[REFLECTION]).toBe(R_DRAFT);
+    const bad = (await call(T, { ...args, reflection: "Нет такого" })) as Res;
+    expect(bad.isError).toBe(true);
+    expect(text(bad)).toContain("reflection");
+    expect(text(bad)).toContain("Отражение начислений по умолчанию");
+  });
+
+  it("проведённых начислений со способом нет — поле не заполняется, предупреждение о проводках", async () => {
+    const { call, store } = setup({ reflection: true });
+    store[ACCRUAL]!.push(salaryDoc(4, "2026-12-15T23:59:59", true, EMPTY_REF));
+    const r = (await call(T, args)) as Res;
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(r.structuredContent.payload).not.toHaveProperty(REFLECTION);
+    expect(notes(r)).toContain("способ отражения в бухучёте не заполнен");
+    expect(notes(r)).toContain("БЕЗ бухгалтерских проводок");
+  });
+
+  it("реквизита нет в метаданных — поле не пишется, reflection не применяется", async () => {
+    const { call } = setup();
+    const r = (await call(T, args)) as Res;
+    expect(r.structuredContent.payload).not.toHaveProperty(REFLECTION);
+    expect(notes(r)).not.toContain("Способ отражения");
+    const given = (await call(T, { ...args, reflection: "по умолчанию" })) as Res;
+    expect(given.isError, text(given)).toBeFalsy();
+    expect(given.structuredContent.payload).not.toHaveProperty(REFLECTION);
+    expect(notes(given)).toContain("reflection не записан");
+  });
+
+  it("post_document: рассчитанное начисление без способа отражения — подсказка про способ, не про договор", async () => {
+    const { call, store } = setup({ reflection: true });
+    const calculated = (n: number, reflection: string) =>
+      vacDoc(
+        n,
+        false,
+        {
+          Сотрудник_Key: EMP2,
+          Физлицо_Key: P2,
+          ДатаНачала: "2027-03-01T00:00:00",
+          ДатаОкончания: "2027-03-05T00:00:00",
+          Результат: 42000,
+        },
+        { ВидРасчета_Key: COMP, ПериодРегистрации: "2027-03-01T00:00:00", [REFLECTION]: reflection },
+      );
+    store[ACCRUAL]!.push(calculated(50, EMPTY_REF), calculated(51, R_DEFAULT));
+    const post = (n: number, confirm: boolean) =>
+      call("write.document.post_document", {
+        entitySet: ACCRUAL,
+        ref: id(600 + n),
+        post: true,
+        confirm,
+      }) as Promise<Res>;
+
+    const preview = await post(50, false);
+    expect(preview.isError, text(preview)).toBeFalsy();
+    expect(preview.structuredContent.ready).not.toBe(false);
+    expect(notes(preview)).toContain("Не заполнен способ отражения в бухучёте");
+    const done = await post(50, true);
+    expect(done.isError, text(done)).toBeFalsy();
+    const s = done.structuredContent;
+    expect(s.posted).toBe(true);
+    expect(store[ACCRUAL]!.find((d) => d["Ref_Key"] === id(650))!["Posted"]).toBe(true);
+    expect(s.postings.count).toBe(0);
+    expect(s.noPostingsReason).toBe("missing_reflection");
+    expect(s.postingsNote).toContain("Не заполнен способ отражения в бухучёте");
+    expect(s.postingsNote).toContain("как в прошлом начислении");
+    expect(s.postingsNote).toContain("write.document.update_document");
+    expect(s.postingsNote).not.toMatch(/договор|Расшифровк/i);
+
+    // Способ заполнен — прежний текст без подсказки про способ.
+    expect(notes(await post(51, false))).not.toContain("способ отражения");
+    const filled = (await post(51, true)).structuredContent;
+    expect(filled.noPostingsReason).toBeUndefined();
+    expect(filled.postingsNote).toBe(
+      "Документ проведён, но проводок по бухгалтерскому учёту не сформировал.",
+    );
   });
 });
 

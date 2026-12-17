@@ -175,7 +175,7 @@ describe("MCP-шлюз REST /v1", () => {
     expect(request.annotations).toMatchObject({ readOnlyHint: true });
     expect(tools.find((t) => t.name === "onec.schema")).toBeDefined();
     expect(sharedToolFilter("onec.request")).toBe(true);
-    expect(KZ_WRITE_TOOLS).toHaveLength(46);
+    expect(KZ_WRITE_TOOLS).toHaveLength(47);
     expect(KZ_WRITE_TOOLS.some((t) => t.startsWith("onec."))).toBe(false);
     await client.close();
   });

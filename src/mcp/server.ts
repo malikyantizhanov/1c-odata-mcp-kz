@@ -43,6 +43,11 @@ import { registerPayrollMonthTools } from "../tools/payroll-month.js";
 import { registerPayrollWriteTools } from "../tools/payroll-write.js";
 import { registerPayrollVacationTools } from "../tools/payroll-vacation.js";
 import { registerPayrollAccrualTool } from "../tools/payroll-accrual.js";
+import {
+  normalizeSupplierInvoiceArgs,
+  registerSupplierInvoiceTool,
+  SUPPLIER_INVOICE_TOOL,
+} from "../tools/supplier-invoice.js";
 import { registerKzRecordTools } from "../tools/kz-records.js";
 import { registerRegulatedReportTools } from "../tools/regulated-report.js";
 import { registerEsfAvrTools } from "../tools/esf-avr.js";
@@ -117,6 +122,19 @@ const EDIT_OPERATION_TOOLS = new Set([
   "write.esf.link_invoice",
   "write.avr.set_basis",
 ]);
+
+/**
+ * Нормализация входа до проверки схемы SDK: синонимы полей и значения в привычном модели виде → канонические
+ * аргументы; лишнее — предупреждением, а не отказом (SDK иначе молча выбросил бы незнакомые ключи или отверг вызов).
+ */
+const INPUT_NORMALIZERS: Readonly<
+  Record<
+    string,
+    (args: Record<string, unknown>) => { args: Record<string, unknown>; warnings: CallWarning[] }
+  >
+> = {
+  [SUPPLIER_INVOICE_TOOL]: normalizeSupplierInvoiceArgs,
+};
 
 // Протокол C. Только эти правки раньше подтверждались без идентификатора.
 const LEGACY_CONFIRM_TOOLS = new Set([
@@ -430,10 +448,12 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     const grammar = TOOL_GRAMMARS[toolName] && args && typeof args === "object" && !Array.isArray(args);
     let warnings: CallWarning[] = [];
     const original = args as Record<string, unknown>;
-    if (grammar) {
-      const known = schemaKeys(tool);
+    const prepare =
+      args && typeof args === "object" && !Array.isArray(args) ? INPUT_NORMALIZERS[toolName] : undefined;
+    if (grammar || prepare) {
       try {
-        ({ args, warnings } = applyAliases(toolName, original, known));
+        if (grammar) ({ args, warnings } = applyAliases(toolName, original, schemaKeys(tool)));
+        else ({ args, warnings } = prepare!(original));
       } catch (error) {
         if (!(error instanceof ProblemError)) throw error;
         const rejected = {};
@@ -443,6 +463,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     }
     try {
       const parsed = await validate.call(server, tool, unwrapRefs(toolName, args), toolName);
+      if (prepare && parsed && typeof parsed === "object") inputNotes.set(parsed, { warnings, original });
       if (grammar && parsed && typeof parsed === "object") {
         const problem = unknownParamsProblem(
           toolName,
@@ -504,6 +525,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
   registerPayrollWriteTools(server, ctx);
   registerPayrollVacationTools(server, ctx);
   registerPayrollAccrualTool(server, ctx);
+  registerSupplierInvoiceTool(server, ctx);
   registerKzRecordTools(server, ctx);
   registerRegulatedReportTools(server, ctx);
   registerEsfAvrTools(server, ctx);

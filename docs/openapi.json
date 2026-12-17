@@ -34795,7 +34795,7 @@
           "documents"
         ],
         "summary": "Счёт на оплату поставщика: создать (предпросмотр)",
-        "description": "Документ создаётся непроведённым (черновик). Ответ — операция preview; Ref_Key назначается заранее (plannedId).",
+        "description": "Документ создаётся непроведённым (черновик). Ответ — операция preview; Ref_Key назначается заранее (plannedId). Новый счёт поставщика — POST /v1/workflows/supplier-invoice (поля тела и где взять их значения — GET /v1/schema/supplier-invoice, x-values): поставщик, договор, номенклатура, ставки НДС, валюта и счёт организации (СтруктурнаяЕдиница) ищутся по справочникам, строки товаров и услуг — вместе, суммы и НДС считает коннектор; синонимы полей принимаются.",
         "parameters": [
           {
             "$ref": "#/components/parameters/XOneCConnection"
@@ -57940,6 +57940,374 @@
                   "lines"
                 ],
                 "description": "Аргументы write.purchase.create_services_receipt (имена — как у инструмента). Не принимаются: confirm, operationId, database, outputDir, batchKey."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Не хватает данных (needs_input: варианты и вопросы) или объект уже есть (already_applied): операции нет",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NeedsInput"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AlreadyApplied"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/workflows/supplier-invoice": {
+      "post": {
+        "operationId": "workflow_supplier_invoice",
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Счёт поставщика за один вызов (предпросмотр через write.purchase.create_supplier_invoice)",
+        "description": "Тело — аргументы write.purchase.create_supplier_invoice (имена — как у инструмента). Синонимы полей (английские и имена реквизитов 1С, обёртка fields/tables, объект {name} вместо значения) приводятся к этим именам, неизвестные поля пропускаются с предупреждением в warnings карточки — не 422. Организация — из X-Organization, если в теле её нет. Не принимаются (422 unknown_field): confirm, operationId, database, outputDir, batchKey — batchKey (пакеты) через REST запрещён. Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input без операции; объект уже есть — 200 already_applied. Записывает только POST /v1/operations/{operationId}/confirm с токеном бэкенда: 201, Location документа, ids шагов, ссылки на печать; данные в 1С изменились после предпросмотра — 412 version_mismatch.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "organization": {
+                    "description": "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).",
+                    "type": "string",
+                    "maxLength": 300,
+                    "x-values": {
+                      "ref": "catalogs/organizations",
+                      "accepts": "id, БИН/ИИН или наименование организации",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/catalogs/organizations"
+                      },
+                      "default": "заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required"
+                    }
+                  },
+                  "supplier": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "description": "Поставщик (Контрагент_Key): guid, БИН/ИИН (12 цифр), «Название (код)» или название — без учёта регистра, кавычек и «ТОО»/«ИП»",
+                    "x-values": {
+                      "ref": "catalogs/counterparties",
+                      "accepts": "id контрагента, БИН/ИИН (12 цифр), «Название (код)» или наименование (без учёта регистра, кавычек и ОПФ)",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/catalogs/counterparties",
+                        "query": {
+                          "q": "<название или БИН>"
+                        }
+                      },
+                      "default": "обязательно; несколько похожих — 200 needs_input с вариантами (choices), не найден — 422 с похожими (allowedValues)"
+                    }
+                  },
+                  "contract": {
+                    "description": "Договор поставщика (ДоговорКонтрагента_Key): guid, название, номер или часть номера («№1 от 19.12.2025»), «Без договора»; не задан — единственный договор вида «С поставщиком» этой организации (или основной договор поставщика), нет таких — единственный вида «Прочее»; передан и не найден — тот же единственный с предупреждением, иначе уточнение со списком договоров",
+                    "type": "string",
+                    "maxLength": 500,
+                    "x-values": {
+                      "ref": "catalogs/contracts",
+                      "accepts": "id, номер (или часть номера), наименование договора поставщика с этой организацией; «Без договора»",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/catalogs/contracts",
+                        "query": {
+                          "owner": "{supplier}",
+                          "organization": "{organization}",
+                          "kind": "СПоставщиком"
+                        }
+                      },
+                      "dependsOn": [
+                        "supplier",
+                        "organization"
+                      ],
+                      "default": "единственный договор вида «С поставщиком» (или основной договор поставщика); нет таких — единственный вида «Прочее» с предупреждением; несколько — 200 needs_input; только «С покупателем» — 422 (write.catalog.create_contract). Переданный не найден — единственный подходящий с предупреждением contract_substituted, иначе 200 needs_input со списком договоров поставщика"
+                    }
+                  },
+                  "date": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                    "description": "Дата документа (Date), по умолчанию сегодня по Алматы (ГГГГ-ММ-ДД)",
+                    "x-values": {
+                      "accepts": "дата YYYY-MM-DD",
+                      "default": "сегодня по Алматы"
+                    }
+                  },
+                  "incomingNumber": {
+                    "description": "Номер счёта поставщика (НомерВходящегоДокумента) — как в его счёте",
+                    "type": "string",
+                    "maxLength": 100,
+                    "x-values": {
+                      "accepts": "номер счёта поставщика как в его документе",
+                      "default": "не заполняется"
+                    }
+                  },
+                  "incomingDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+                    "description": "Дата счёта поставщика (ДатаВходящегоДокумента) (ГГГГ-ММ-ДД)",
+                    "x-values": {
+                      "accepts": "дата YYYY-MM-DD (или ДД.ММ.ГГГГ)",
+                      "default": "не заполняется"
+                    }
+                  },
+                  "amountIncludesVat": {
+                    "description": "Суммы строк включают НДС (СуммаВключаетНДС), по умолчанию true",
+                    "type": "boolean",
+                    "x-values": {
+                      "accepts": "true | false",
+                      "default": "true — суммы строк включают НДС"
+                    }
+                  },
+                  "applyVat": {
+                    "description": "Учитывать НДС (УчитыватьНДС); по умолчанию true, если в строках есть ставка или сумма НДС, иначе false (без НДС)",
+                    "type": "boolean",
+                    "x-values": {
+                      "accepts": "true | false",
+                      "default": "true, если в строках есть ставка или сумма НДС; иначе false (без НДС)"
+                    }
+                  },
+                  "currency": {
+                    "description": "Валюта документа (ВалютаДокумента_Key): KZT/USD/RUB/EUR, код 398, «тенге», «доллар США» или guid; по умолчанию — валюта договора, иначе тенге",
+                    "type": "string",
+                    "maxLength": 100,
+                    "x-values": {
+                      "ref": "catalogs/currencies",
+                      "accepts": "KZT, USD, RUB, EUR, цифровой код (398), «тенге», «доллар США» или id",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/catalogs/currencies"
+                      },
+                      "default": "валюта взаиморасчётов договора, иначе тенге; курс — из регистра «Курсы валют» на дату"
+                    }
+                  },
+                  "bankAccount": {
+                    "description": "Банковский счёт организации для оплаты (СтруктурнаяЕдиница, тип — Catalog_БанковскиеСчета ставит коннектор): IBAN, часть названия или guid; по умолчанию — основной счёт организации в валюте документа",
+                    "type": "string",
+                    "maxLength": 300,
+                    "x-values": {
+                      "ref": "catalogs/bank-accounts",
+                      "accepts": "IBAN (или его часть), часть названия или id банковского счёта ОРГАНИЗАЦИИ (не поставщика)",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/catalogs/bank-accounts",
+                        "query": {
+                          "owner": "{organization}"
+                        }
+                      },
+                      "dependsOn": [
+                        "organization"
+                      ],
+                      "default": "основной счёт организации в валюте счёта; пишется в СтруктурнаяЕдиница с типом Catalog_БанковскиеСчета"
+                    }
+                  },
+                  "paymentCode": {
+                    "description": "КНП — код назначения платежа (КодНазначенияПлатежа), три цифры: 710 — товары, 859 — услуги",
+                    "type": "string",
+                    "pattern": "^\\d{3}$",
+                    "x-values": {
+                      "accepts": "КНП — три цифры (710 — товары, 859 — услуги)",
+                      "default": "не заполняется"
+                    }
+                  },
+                  "comment": {
+                    "description": "Комментарий (Комментарий)",
+                    "type": "string",
+                    "maxLength": 1000
+                  },
+                  "warehouse": {
+                    "description": "Склад для товаров (Склад_Key): название или guid; по умолчанию — единственный склад базы (для услуг не нужен)",
+                    "type": "string",
+                    "maxLength": 300,
+                    "x-values": {
+                      "ref": "catalogs/warehouses",
+                      "accepts": "id или наименование склада (только для товаров)",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/catalogs/warehouses",
+                        "query": {
+                          "q": "<наименование>"
+                        }
+                      },
+                      "default": "единственный склад базы; несколько — 1С подставит склад в форме"
+                    }
+                  },
+                  "responsibleRef": {
+                    "description": "Ответственный (Ответственный_Key): guid пользователя; по умолчанию его ставит 1С",
+                    "type": "string"
+                  },
+                  "allowDuplicate": {
+                    "description": "true — создать, даже если у поставщика уже есть счёт с тем же входящим номером",
+                    "type": "boolean",
+                    "x-values": {
+                      "accepts": "true | false",
+                      "default": "false — если у поставщика уже есть счёт с тем же входящим номером, 200 needs_input с possibleDuplicates"
+                    }
+                  },
+                  "total": {
+                    "description": "Итог счёта поставщика (СуммаДокумента) — для сверки с суммой строк; расхождение больше 0,01 — ошибка",
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "lines": {
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "nomenclature": {
+                          "description": "Номенклатура (Номенклатура_Key): guid, код или название — ищется в этой базе (точное название, затем все слова). Услуга не найдена — строка без номенклатуры с содержанием из названия (предупреждение); товар, guid или код не найдены — уточнение с похожими",
+                          "type": "string",
+                          "maxLength": 500,
+                          "x-values": {
+                            "ref": "catalogs/items",
+                            "accepts": "id, код или наименование номенклатуры (точно, затем все слова)",
+                            "lookup": {
+                              "method": "GET",
+                              "path": "/v1/catalogs/items",
+                              "query": {
+                                "q": "<наименование>"
+                              }
+                            },
+                            "default": "услуга не найдена — строка без номенклатуры с содержанием из названия (предупреждение); товар, id или код не найдены — 200 needs_input с похожими (до 10) и подсказкой write.catalog.create_nomenclature"
+                          }
+                        },
+                        "content": {
+                          "description": "Содержание услуги (Содержание): текст строки счёта; по умолчанию — название номенклатуры",
+                          "type": "string",
+                          "maxLength": 1000
+                        },
+                        "quantity": {
+                          "description": "Количество (Количество), по умолчанию 1",
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "unit": {
+                          "description": "Единица измерения товара (ЕдиницаИзмерения_Key): guid, код (796) или название («шт»); по умолчанию — базовая единица номенклатуры",
+                          "type": "string",
+                          "maxLength": 100,
+                          "x-values": {
+                            "ref": "catalogs/units",
+                            "accepts": "id, код (796) или наименование («шт») единицы измерения",
+                            "lookup": {
+                              "method": "GET",
+                              "path": "/v1/catalogs/units",
+                              "query": {
+                                "q": "<наименование>"
+                              }
+                            },
+                            "default": "базовая единица номенклатуры (только товары)"
+                          }
+                        },
+                        "price": {
+                          "description": "Цена за единицу (Цена)",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "amount": {
+                          "description": "Сумма строки (Сумма), главнее цены. Только сумма — количество 1 и цена = сумма; количество и цена без суммы — сумма = количество × цена; количество × цена ≠ сумме — цена = сумма / количество (как форма 1С), с предупреждением",
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "vatRate": {
+                          "description": "Ставка НДС (СтавкаНДС_Key): «16%», 16, «Без НДС», «0%» или guid элемента справочника «Ставки НДС» этой базы; не задана — из номенклатуры, без НДС при applyVat=false; не найдена в справочнике или не сходится с vatAmount — по отношению vatAmount к сумме (предупреждение)",
+                          "type": "string",
+                          "maxLength": 100,
+                          "x-values": {
+                            "ref": "catalogs/vat-rates",
+                            "accepts": "«16%», 16, «Без НДС», «0%» или id ставки этой базы",
+                            "lookup": {
+                              "method": "GET",
+                              "path": "/v1/catalogs/vat-rates"
+                            },
+                            "default": "ставка номенклатуры, иначе 16 %; при applyVat=false — «без НДС»; не найдена в справочнике или не сходится с vatAmount — по отношению vatAmount к сумме строки (предупреждение)"
+                          }
+                        },
+                        "vatAmount": {
+                          "description": "Сумма НДС строки (СуммаНДС); не задана — по ставке и amountIncludesVat",
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "kind": {
+                          "description": "Вид строки: goods — табличная часть «Товары», services — «Услуги»; не задан — по признаку «Услуга» номенклатуры, без номенклатуры — услуга",
+                          "type": "string",
+                          "enum": [
+                            "goods",
+                            "services"
+                          ]
+                        }
+                      }
+                    },
+                    "description": "Строки счёта: товары и услуги вместе — коннектор сам разложит их по «Товары» и «Услуги»"
+                  }
+                },
+                "required": [
+                  "supplier",
+                  "lines"
+                ],
+                "description": "Аргументы write.purchase.create_supplier_invoice (имена — как у инструмента). Синонимы полей (английские, имена реквизитов 1С, fields/tables) принимаются, лишние поля пропускаются с предупреждением. Не принимаются: confirm, operationId, database, outputDir, batchKey."
               }
             }
           }

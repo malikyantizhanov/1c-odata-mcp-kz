@@ -662,7 +662,7 @@ async function monthAccruals(
  * записи «ДляВсехПользователей» с пустым Объект, разделом или этой организацией; наибольшая дата.
  * state: off — константа false (даты не используются); unknown — не опубликовано или не прочиталось.
  */
-async function closingDate(
+export async function closingDate(
   conn: Connection,
   orgRef: string,
 ): Promise<{ state: "off" | "on" | "unknown"; date?: string; personal?: boolean }> {

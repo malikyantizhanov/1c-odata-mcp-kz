@@ -511,7 +511,10 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
   const store = storeOf(ctx);
   const connKey = connKeyOf(ctx.conn);
   checkIdempotencyKey(req.idempotencyKey);
-  const args = workflowArgs(def, req.body);
+  // Синонимы полей тела (сценарий с нормализацией) — предупреждениями в карточку и ответ.
+  const normalized: CallWarning[] = [];
+  const args = workflowArgs(def, req.body, normalized);
+  if (normalized.length) req = { ...req, warnings: [...(req.warnings ?? []), ...normalized] };
   const fingerprint = fingerprintWriteInput("rest:tool", {
     connKey,
     resource: def.resource,

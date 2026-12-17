@@ -33,6 +33,7 @@ import {
   type Store,
 } from "./support/fake-1c.js";
 import { payrollFake } from "./support/payroll-accrual.js";
+import { IBAN, supplierInvoiceFake } from "./support/supplier-invoice.js";
 
 /**
  * Контрактные фикстуры для чата (пакет A3, п. 7): для каждого пишущего инструмента из KZ_WRITE_TOOLS —
@@ -1477,6 +1478,21 @@ const writeCases: WriteCase[] = [
     tool: "write.payroll.create_payroll_accrual",
     args: { period: "2027-01" },
     build: () => payrollFake(),
+  },
+  {
+    kind: "write",
+    tool: "write.purchase.create_supplier_invoice",
+    args: {
+      supplier: "Кселл АО",
+      incomingNumber: "КС-200",
+      incomingDate: "2026-12-10",
+      bankAccount: IBAN,
+      lines: [
+        { nomenclature: "Услуги СМС рассылок", amount: 11200, vatRate: "16%" },
+        { nomenclature: "Стакан 10 шт 250мл", quantity: 2, price: 500, vatRate: "16%" },
+      ],
+    },
+    build: () => supplierInvoiceFake(),
   },
   {
     kind: "write",

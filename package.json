@@ -1,7 +1,7 @@
 {
   "name": "1c-odata-mcp",
   "version": "0.7.56",
-  "description": "MCP server for 1C Accounting for Kazakhstan over OData. 107 tools for reports, directories and documents. Read-only by default, with previews and explicit confirmation for writes.",
+  "description": "MCP server for 1C Accounting for Kazakhstan over OData. 108 tools for reports, directories and documents. Read-only by default, with previews and explicit confirmation for writes.",
   "type": "module",
   "bin": {
     "1c-odata-mcp": "dist/index.js",

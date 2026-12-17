@@ -65,9 +65,10 @@ import { tengeRef, vatKey, vatPercent } from "./write-kz.js";
  * приводятся к своим ДО проверки схемы, неизвестные поля пропускаются с предупреждением; поставщик, договор,
  * номенклатура, ставки НДС, валюта, счёт организации, склад и единица ищутся в справочниках ЭТОЙ базы; строки
  * раскладываются по «Товары» и «Услуги»; суммы и НДС считаются по ставке и признаку «Сумма включает НДС».
- * Несколько подходящих — уточнение (ready:false, choices/questions; в REST 200 needs_input); договор и номенклатура
- * строки не найдены — тоже уточнение (с договорами поставщика и похожими позициями), остальное не найдено — ошибка
- * ввода с допустимыми значениями (REST 422 allowedValues). Сумма строки главнее цены: количество × цена ≠ сумме — цена
+ * Несколько подходящих — уточнение (ready:false, choices/questions; в REST 200 needs_input); договор, номенклатура
+ * строки и счёт организации не найдены — тоже уточнение (с договорами поставщика, похожими позициями — почти
+ * совпадающая первой с recommended, — счетами организации), остальное не найдено — ошибка ввода с допустимыми
+ * значениями (REST 422 allowedValues). Сумма строки главнее цены: количество × цена ≠ сумме — цена
  * пересчитывается из суммы с предупреждением; ставка, не найденная в справочнике, выводится из суммы НДС. Блокеры до
  * записи — дата запрета изменения и счёт с тем же входящим номером (allowDuplicate=true). Документ записывается
  * НЕПРОВЕДЁННЫМ: счёт поставщика проводок не делает.
@@ -103,6 +104,27 @@ const textKey = (s: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 const words = (s: string): string[] => textKey(s).split(" ").filter(Boolean);
+/** Части названия: слова и числа отдельно («250мл» → «250», «мл»). */
+const parts = (s: string): string[] =>
+  textKey(s)
+    .replace(/(\p{N})(\p{L})/gu, "$1 $2")
+    .replace(/(\p{L})(\p{N})/gu, "$1 $2")
+    .split(" ")
+    .filter(Boolean);
+/** Значимые части запроса: числа и слова от 3 букв (единицы «мл», «шт», «см» не в счёт). */
+const significant = (s: string): string[] => [
+  ...new Set(parts(s).filter((p) => /^\p{N}+$/u.test(p) || p.length >= 3)),
+];
+/** Одно слово с точностью до окончания («стаканы» = «стакан», «белая» = «белые»); числа — только равные. */
+function sameWord(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (/\p{N}/u.test(a) || /\p{N}/u.test(b)) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return i >= 3 && i >= Math.max(a.length, b.length) - 2;
+}
+/** Основа слова для отбора в 1С: без окончания (до двух букв), не короче трёх. */
+const stem = (w: string) => w.slice(0, Math.max(3, w.length - 2));
 /** Номер документа для сравнения: без «№», пробелов, регистра и ведущих нулей. */
 const numberKey = (s: string): string =>
   s
@@ -1261,12 +1283,13 @@ const live = (r: ODataEntity) => r["IsFolder"] !== true && r["DeletionMark"] !==
 type ItemMatch =
   | { status: "found"; item: Item; approximate?: string | undefined }
   | { status: "choose"; items: Item[]; reason: string }
-  | { status: "none"; similar: Item[]; byRef?: boolean };
+  | { status: "none"; similar: Item[]; byRef?: boolean; recommended?: Item | undefined };
 
 /**
  * Номенклатура по guid, коду («Название (код)» тоже), точному названию (без регистра, ё, кавычек и знаков), затем —
  * все слова запроса входят в название; затем единственная, чьё название (из 2+ слов) целиком входит в запрос
- * (длинное название с моделью и размерами). Ничего — похожие по написанию для подсказки.
+ * (длинное название с моделью и размерами). Ничего — похожие для подсказки; единственная, где есть все значимые слова и
+ * числа запроса с точностью до окончаний («Стаканы 250 мл» — «Стакан 10 шт 250мл»), — recommended, первой (не подставляется).
  */
 async function findItem(
   conn: Connection,
@@ -1312,14 +1335,22 @@ async function findItem(
   const probe = [...qWords]
     .filter((w) => w.length >= 3 && !/^\d+$/.test(w))
     .sort((a, b) => b.length - a.length);
+  const sig = significant(name);
+  let strong: ODataEntity[] = [];
   if (probe.length) {
+    // Отбор по основам двух самых длинных слов: «стаканы» находит и «Стакан».
     const { rows } = await fetchAll(
       conn.client,
       NOMENCLATURE,
-      { filter: and(liveFilter, ...probe.slice(0, 2).map((w) => contains("Description", w))), select },
+      { filter: and(liveFilter, ...probe.slice(0, 2).map((w) => contains("Description", stem(w)))), select },
       50,
       100,
     );
+    const covers = (r: ODataEntity) => {
+      const p = parts(str(r["Description"]));
+      return sig.every((q) => p.some((x) => sameWord(q, x)));
+    };
+    strong = rows.filter(covers);
     const all = rows.filter((r) => {
       const nameKey = ` ${textKey(str(r["Description"]))} `;
       return qWords.every((w) => nameKey.includes(` ${w}`));
@@ -1354,7 +1385,14 @@ async function findItem(
       item: itemOf(inside[0]!.row),
       approximate: `название «${str(inside[0]!.row["Description"])}» целиком входит в «${name}»`,
     };
-  return { status: "none", similar: await similarItems(conn, qWords, hits, select, liveFilter) };
+  const similar = await similarItems(conn, qWords, hits, select, liveFilter);
+  if (strong.length !== 1) return { status: "none", similar };
+  const recommended = itemOf(strong[0]!);
+  return {
+    status: "none",
+    similar: [recommended, ...similar.filter((x) => !sameRef(x.ref, recommended.ref))],
+    recommended,
+  };
 }
 
 /**
@@ -1585,7 +1623,8 @@ const ibanKey = (s: string) => s.replace(/[\s-]/g, "").toUpperCase();
 /**
  * Банковский счёт организации (СтруктурнаяЕдиница): guid, IBAN (целиком или часть) или часть названия; среди счетов
  * этой организации. Счёт самого поставщика (модель путает «куда платить» со «счётом оплаты») — supplierAccount: в
- * документе такого реквизита нет, вызывающий подставит счёт организации с предупреждением. Чужой — 422 с владельцем.
+ * документе такого реквизита нет, вызывающий подставит счёт организации с предупреждением. Несколько подходящих, чужой
+ * или неизвестный счёт — уточнение со счетами организации (основной первым), чей счёт — в reason; счетов нет — 422.
  */
 async function pickBankAccount(
   conn: Connection,
@@ -1593,7 +1632,7 @@ async function pickBankAccount(
   supplier: Supplier,
   accounts: OrgBankAccount[],
   value: string,
-): Promise<{ account?: OrgBankAccount; supplierAccount?: string }> {
+): Promise<{ account?: OrgBankAccount; supplierAccount?: string; choice?: Choice }> {
   const t = value.trim();
   const guid = GUID_IN_TEXT.exec(t)?.[0];
   const iban = ibanKey(t);
@@ -1610,15 +1649,28 @@ async function pickBankAccount(
         );
   }
   if (hits.length === 1) return { account: hits[0]! };
-  const options = accounts.filter((a) => !a.closed).map(accountOption);
+  const main = await mainBankAccount(conn, org);
+  const choose = (reason: string, list: OrgBankAccount[]): { choice: Choice } => {
+    const options = [
+      ...list.filter((a) => sameRef(a.ref, main)),
+      ...list.filter((a) => !sameRef(a.ref, main)),
+    ]
+      .slice(0, MAX_OPTIONS)
+      .map((a) => ({ ...accountOption(a), ...(sameRef(a.ref, main) ? { main: true } : {}) }));
+    return {
+      choice: {
+        field: "bankAccount",
+        reason,
+        options,
+        howTo:
+          "Передайте bankAccount — IBAN или guid счёта организации, с которого платят поставщику, или уберите bankAccount — " +
+          "возьмётся основной счёт организации (в валюте счёта). Реквизиты поставщика 1С берёт из его карточки.",
+        allowedValues: options.map((o) => o.label),
+      },
+    };
+  };
   if (hits.length > 1)
-    throw inputProblem(
-      "ambiguous_reference",
-      `Под «${value}» подходит несколько счетов организации «${org.name}».`,
-      "bankAccount",
-      hits.map(accountOption),
-      "Передайте IBAN целиком или guid счёта.",
-    );
+    return choose(`Под «${value}» подходит несколько счетов организации «${org.name}».`, hits);
   // Чужой счёт: СтруктурнаяЕдиница — счёт организации, с которого платят; реквизиты поставщика — в его карточке.
   let owner = "";
   const set = resolveEntity(CATALOGS.bankAccounts, await conn.available());
@@ -1647,14 +1699,15 @@ async function pickBankAccount(
         "указывают счёт организации, с которого платят (реквизиты поставщика 1С берёт из его карточки).";
     } else if (foreign) owner = " Это счёт другого владельца, не этой организации.";
   }
+  const what = `Банковский счёт «${value}» не найден среди счетов организации «${org.name}».${owner}`;
+  const open = accounts.filter((a) => !a.closed);
+  if (open.length) return choose(what, open);
   throw inputProblem(
     "ref_not_found",
-    `Банковский счёт «${value}» не найден среди счетов организации «${org.name}».${owner}`,
+    what,
     "bankAccount",
-    options,
-    options.length
-      ? "Передайте IBAN или guid счёта организации."
-      : "У организации нет банковских счетов в 1С.",
+    [],
+    "У организации нет открытых банковских счетов в 1С — уберите bankAccount (счёт запишется без СтруктурнаяЕдиница).",
   );
 }
 
@@ -1892,7 +1945,11 @@ function needsChoice(conn: Connection, choices: Choice[], context: Record<string
     questions: choices.map((c) => ({
       field: c.field,
       text: choiceText(c),
-      options: c.options.map((o) => ({ value: o.id, label: o.label })),
+      options: c.options.map((o) => ({
+        value: o.id,
+        label: o.label,
+        ...(o.recommended ? { recommended: true } : {}),
+      })),
     })),
     note: "Нужно уточнение — выберите вариант (value) и повторите предпросмотр с ним. Ничего не создано.",
   });
@@ -1961,15 +2018,23 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
       });
       continue;
     }
-    // Товар или guid/код не найдены — уточнение с похожими (не 422): выбрать похожую, завести номенклатуру или, для
-    // услуги, передать строку без nomenclature — только content (1С принимает «Услуги» без номенклатуры).
-    if (m.byRef || l.kind === "goods") {
-      const options = m.similar.slice(0, 10).map(itemOption);
+    // Товар или guid/код не найдены, либо есть единственная почти совпадающая позиция (все значимые слова с точностью до
+    // окончаний; явной услуге — только услуга) — уточнение с похожими (не 422, не молчаливая подстановка): выбрать
+    // похожую, завести номенклатуру или, для услуги, передать строку без nomenclature — только content.
+    const rec = m.recommended && (l.kind !== "services" || m.recommended.service) ? m.recommended : undefined;
+    if (m.byRef || l.kind === "goods" || rec) {
+      const options = m.similar
+        .slice(0, 10)
+        .map((x) => ({ ...itemOption(x), ...(rec && sameRef(x.ref, rec.ref) ? { recommended: true } : {}) }));
       choices.push({
         field: param,
         reason:
-          `Строка ${i + 1}: ${m.byRef ? `номенклатуры с guid/кодом «${l.nomenclature}» нет (или она помечена на удаление)` : `товар «${l.nomenclature}» не найден в номенклатуре базы`}` +
-          (options.length ? " — есть похожие." : "."),
+          `Строка ${i + 1}: ${m.byRef ? `номенклатуры с guid/кодом «${l.nomenclature}» нет (или она помечена на удаление)` : `${l.kind === "goods" ? "товар" : "номенклатура"} «${l.nomenclature}» не найден${l.kind === "goods" ? "" : "а"} в номенклатуре базы`}` +
+          (rec
+            ? ` — похоже, это «${rec.name}» (код ${rec.code}, ${rec.service ? "услуга" : "товар"}): в названии все слова и числа запроса. Подтвердите выбором (recommended) или передайте другую.`
+            : options.length
+              ? " — есть похожие."
+              : "."),
         options,
         howTo:
           `Передайте ${param} — guid или код подходящей позиции${options.length ? " из вариантов" : ""}. Нужной нет — заведите ` +
@@ -2006,6 +2071,10 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
         similarText,
     });
   }
+  // Счёт организации для оплаты (СтруктурнаяЕдиница): чужой, неизвестный или неоднозначный — уточнение вместе с прочими.
+  const accounts = await orgBankAccountsWithCurrency(conn, org.ref);
+  const picked = a.bankAccount ? await pickBankAccount(conn, org, supplier, accounts, a.bankAccount) : {};
+  if (picked.choice) choices.push(picked.choice);
   if (choices.length)
     return needsChoice(conn, choices, {
       organization: org.name,
@@ -2204,16 +2273,11 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
       detail: `Курса ${settlement.name} на ${ruDate(date)} в регистре «Курсы валют» нет — курс взаиморасчётов не заполнен; загрузите курсы в 1С.`,
     });
 
-  // Счёт организации для оплаты (СтруктурнаяЕдиница).
-  const accounts = await orgBankAccountsWithCurrency(conn, org.ref);
-  let bank: OrgBankAccount | undefined;
-  if (a.bankAccount) {
-    const picked = await pickBankAccount(conn, org, supplier, accounts, a.bankAccount);
-    bank = picked.account;
-    if (bank) {
-      const pick = pickBankForCurrency(accounts, currency, { explicitRef: bank.ref, tengeRef: tenge });
-      if (pick.note) warn({ code: "bank_currency", param: "bankAccount", detail: pick.note });
-    }
+  // Счёт организации для оплаты (СтруктурнаяЕдиница): переданный — проверка валюты; иначе основной в валюте счёта.
+  let bank = picked.account;
+  if (bank) {
+    const pick = pickBankForCurrency(accounts, currency, { explicitRef: bank.ref, tengeRef: tenge });
+    if (pick.note) warn({ code: "bank_currency", param: "bankAccount", detail: pick.note });
   }
   if (!bank && accounts.length) {
     const pick = pickBankForCurrency(accounts, currency, {
@@ -2222,7 +2286,7 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
     });
     bank = accounts.find((x) => sameRef(x.ref, pick.ref));
     if (pick.note) notes.push(pick.note);
-    if (a.bankAccount)
+    if (picked.supplierAccount)
       warn({
         code: "supplier_bank_account",
         param: "bankAccount",
@@ -2474,7 +2538,8 @@ export function registerSupplierInvoiceTool(server: McpServer, ctx: ServerContex
         "(amountIncludesVat, по умолчанию true), ставит валюту, курс и счёт организации (bankAccount — IBAN; СтруктурнаяЕдиница " +
         "с типом). incomingNumber/incomingDate — номер и дата счёта поставщика. Английские и 1С-имена полей (Контрагент_Key, " +
         "СтавкаНДС_Key, Содержание, sumIncludesVat, fields/tables) принимаются; лишние поля пропускаются с предупреждением. " +
-        "Несколько подходящих, договор или номенклатура не найдены — ready:false с вариантами (choices/questions); прочее не найдено — " +
+        "Несколько подходящих, договор, номенклатура или счёт организации не найдены — ready:false с вариантами (choices/questions; " +
+        "почти совпадающая номенклатура — первой, recommended:true, не подставляется); прочее не найдено — " +
         "ошибка с допустимыми значениями. Услуга без номенклатуры в базе — строка с содержанием. Сумма строки главнее цены " +
         "(расхождение — цена из суммы, предупреждение). Блокеры: период закрыт, счёт с тем же входящим номером " +
         "(allowDuplicate=true). По умолчанию предпросмотр; запись — confirm=true с operationId после согласия. " +

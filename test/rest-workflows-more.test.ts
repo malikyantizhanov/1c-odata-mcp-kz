@@ -46,6 +46,7 @@ import {
   IBAN,
   KCELL,
   KCELL_BIN,
+  N_CUP,
   N_SMS,
   OLD_INVOICE,
   SI,
@@ -1152,6 +1153,28 @@ describe.each(["memory", "file"] as const)("хранилище операций:
         status: "needs_input",
         choices: [{ field: "lines[0].nomenclature" }],
       });
+      // Почти совпадающая позиция — не подставляется: первой и recommended.
+      const cups = await r.preview({
+        supplier: "Magnum Cash-Carry ТОО",
+        lines: [{ nomenclature: "Стаканы 250мл", amount: 1 }],
+      });
+      expect(cups.status, JSON.stringify(cups.body)).toBe(200);
+      expect(body(cups)).toMatchObject({
+        status: "needs_input",
+        choices: [{ field: "lines[0].nomenclature" }],
+      });
+      expect(body(cups).choices[0].options[0]).toMatchObject({ id: N_CUP, recommended: true });
+      expect(body(cups).questions[0].options[0]).toMatchObject({ value: N_CUP, recommended: true });
+      // Счёт третьего лица — уточнение со счетами организации, не 422.
+      const bank = await r.preview({
+        supplier: "Кселл АО",
+        bankAccount: "KZ04821LG4ME10000099",
+        lines: [{ content: "a", amount: 1 }],
+      });
+      expect(bank.status, JSON.stringify(bank.body)).toBe(200);
+      expect(body(bank)).toMatchObject({ status: "needs_input", choices: [{ field: "bankAccount" }] });
+      expect(body(bank).choices[0].reason).toMatch(/счёт контрагента «Альфа Сервис ТОО»/);
+      expect(body(bank).choices[0].options.map((o: { id: string }) => o.id)).toContain(ACC_IBAN);
       expect(body((await r.call("GET", "/v1/operations")) as RestResponse).data).toEqual([]);
       expect(f.posts).toEqual([]);
     });

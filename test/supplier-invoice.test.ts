@@ -612,6 +612,42 @@ describe("write.purchase.create_supplier_invoice: номенклатура и с
     }
   });
 
+  it("не найдена, но одна позиция со всеми значимыми словами и числами (с точностью до окончаний) — уточнение, она первой и recommended", async () => {
+    for (const [nomenclature, kind] of [
+      ["Стаканы 250мл", undefined],
+      ["стаканы 250 мл 10 шт", undefined],
+      ["Стаканы 250мл", "goods"],
+      ["Тарелки 25,5 см", "goods"],
+    ] as const) {
+      const r = (await setup().call(T, {
+        supplier: "Magnum Cash-Carry ТОО",
+        lines: [{ nomenclature, kind, amount: 100 }],
+      })) as Res;
+      const sc = r.structuredContent;
+      expect(r.isError, text(r)).toBeFalsy();
+      expect(sc.ready, nomenclature).toBe(false);
+      expect(sc).not.toHaveProperty("payload");
+      const want = nomenclature.startsWith("Тарел") ? N_PLATE : N_CUP;
+      expect(sc.choices[0].options[0], nomenclature).toMatchObject({ id: want, recommended: true });
+      expect(sc.choices[0].options.filter((o: Row) => o.recommended)).toHaveLength(1);
+      expect(sc.questions[0].options[0]).toMatchObject({ value: want, recommended: true });
+      expect(sc.choices[0].reason).toMatch(/похоже, это «(Стакан 10 шт 250мл|Тарелка 25,5 см белая)»/);
+      expect(codes(r)).not.toContain("approximate_match");
+    }
+    // Число не совпало — не рекомендуется; явная услуга с кандидатом-товаром — строка с содержанием, как раньше.
+    const other = (await setup().call(T, {
+      supplier: "Magnum Cash-Carry ТОО",
+      lines: [{ nomenclature: "Стаканы 400мл", kind: "goods", amount: 100 }],
+    })) as Res;
+    expect(other.structuredContent.choices[0].options.some((o: Row) => o.recommended)).toBe(false);
+    const service = (await setup().call(T, {
+      supplier: "Magnum Cash-Carry ТОО",
+      lines: [{ nomenclature: "Стаканы 250мл", kind: "services", amount: 100 }],
+    })) as Res;
+    expect(service.structuredContent.ready).not.toBe(false);
+    expect(codes(service)).toContain("nomenclature_not_found_service_content");
+  });
+
   it("guid номенклатуры не найден — уточнение (не 422), даже для услуги", async () => {
     const r = (await setup().call(T, {
       supplier: "Кселл АО",
@@ -852,7 +888,7 @@ describe("write.purchase.create_supplier_invoice: суммы, НДС, справ
     expect(error(bad).allowedValues).toEqual(["KZT (398)", "USD (840)", "RUB (643)"]);
   });
 
-  it("счёт организации: IBAN, guid, часть названия; по умолчанию — основной; счёт поставщика — основной с предупреждением; чужой — 422", async () => {
+  it("счёт организации: IBAN, guid, часть названия; по умолчанию — основной; счёт поставщика — основной с предупреждением; чужой — уточнение", async () => {
     for (const bankAccount of [IBAN, ACC_IBAN, "LG4ME1"]) {
       const r = await preview({ bankAccount, lines: [SERVICE] });
       expect(r.structuredContent.payload.СтруктурнаяЕдиница, String(bankAccount)).toBe(ACC_IBAN);
@@ -866,11 +902,49 @@ describe("write.purchase.create_supplier_invoice: суммы, НДС, справ
     expect(own.isError, text(own)).toBeFalsy();
     expect(own.structuredContent.payload.СтруктурнаяЕдиница).toBe(BANK_ACC);
     expect(codes(own)).toContain("supplier_bank_account");
-    const other = await preview({ bankAccount: "KZ04821LG4ME10000099", lines: [SERVICE] });
-    expect(error(other)).toMatchObject({ code: "ref_not_found", param: "bankAccount" });
-    expect(error(other).what).toMatch(/счёт контрагента «Альфа Сервис ТОО»/);
-    expect(error(other).allowedValues).toHaveLength(3);
     expect(ACC_SUPPLIER).toBeTruthy();
+  });
+
+  it("счёт третьего лица, неизвестный IBAN или несколько подходящих — уточнение со счетами организации (основной первым), не 422", async () => {
+    const accounts = [BANK_ACC, ACC_USD, ACC_IBAN];
+    const other = await preview({ bankAccount: "KZ04821LG4ME10000099", lines: [SERVICE] });
+    expect(other.isError, text(other)).toBeFalsy();
+    expect(other.structuredContent).toMatchObject({
+      ready: false,
+      choices: [{ field: "bankAccount" }],
+      questions: [{ field: "bankAccount" }],
+    });
+    const choice = other.structuredContent.choices[0];
+    expect(choice.options.map((o: Row) => o.id)).toEqual(accounts);
+    expect(choice.options[0]).toMatchObject({ main: true, number: "KZ86125KZT1004100100" });
+    expect(other.structuredContent.questions[0].options.map((o: Row) => o.value)).toEqual(accounts);
+    expect(choice.allowedValues).toHaveLength(3);
+    expect(choice.reason).toMatch(
+      /«KZ04821LG4ME10000099» не найден среди счетов организации.*счёт контрагента «Альфа Сервис ТОО»/,
+    );
+    expect(choice.howTo).toMatch(/уберите bankAccount — возьмётся основной счёт организации/);
+    expect(other.structuredContent).not.toHaveProperty("payload");
+
+    const unknown = await preview({ bankAccount: "KZ000000000000000001", lines: [SERVICE] });
+    const u = unknown.structuredContent.choices[0];
+    expect(u).toMatchObject({ field: "bankAccount" });
+    expect(u.reason).toMatch(/не найден среди счетов организации/);
+    expect(u.reason).not.toMatch(/контрагента/);
+    expect(u.options.map((o: Row) => o.id)).toEqual(accounts);
+
+    const many = await preview({ bankAccount: "Основн", lines: [SERVICE] });
+    expect(many.structuredContent.choices[0]).toMatchObject({ field: "bankAccount" });
+    expect(many.structuredContent.choices[0].options.map((o: Row) => o.id)).toEqual([BANK_ACC, ACC_IBAN]);
+
+    // Вместе с другими уточнениями — одним ответом.
+    const both = await preview({
+      bankAccount: "KZ000000000000000001",
+      lines: [{ nomenclature: "Услуги связи", amount: 10 }],
+    });
+    expect(both.structuredContent.choices.map((c: Row) => c.field)).toEqual([
+      "lines[0].nomenclature",
+      "bankAccount",
+    ]);
   });
 
   it("склад: по названию; неизвестный — 422 со списком; организация неизвестная — 422 со списком", async () => {

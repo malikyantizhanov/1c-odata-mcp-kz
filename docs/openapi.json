@@ -40795,6 +40795,7 @@
                 "positions",
                 "accrual-types",
                 "deduction-types",
+                "reflection-methods",
                 "hirings",
                 "transfers",
                 "dismissals",
@@ -41014,6 +41015,7 @@
                 "positions",
                 "accrual-types",
                 "deduction-types",
+                "reflection-methods",
                 "hirings",
                 "transfers",
                 "dismissals",
@@ -41357,6 +41359,7 @@
                 "positions",
                 "accrual-types",
                 "deduction-types",
+                "reflection-methods",
                 "hirings",
                 "transfers",
                 "dismissals",
@@ -41469,6 +41472,7 @@
                 "positions",
                 "accrual-types",
                 "deduction-types",
+                "reflection-methods",
                 "hirings",
                 "transfers",
                 "dismissals",
@@ -42494,7 +42498,7 @@
           "payroll"
         ],
         "summary": "Начисление зарплаты: создать (предпросмотр)",
-        "description": "Документ создаётся непроведённым (черновик). Ответ — операция preview; Ref_Key назначается заранее (plannedId).",
+        "description": "Документ создаётся непроведённым (черновик). Ответ — операция preview; Ref_Key назначается заранее (plannedId). Начисление зарплаты за месяц — POST /v1/workflows/payroll (поля тела и где взять их значения — GET /v1/schema/payroll, x-values): строки по плановым начислениям сотрудников из кадровых данных 1С, без «Результат». Суммы, налоги и удержания считает 1С («Рассчитать» — actions/calculate, onec-calc), коннектор их не считает.",
         "parameters": [
           {
             "$ref": "#/components/parameters/XOneCConnection"
@@ -49204,6 +49208,172 @@
           "payroll"
         ],
         "summary": "Должности организаций: объект",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Fields"
+          },
+          {
+            "$ref": "#/components/parameters/Expand"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "W/\"DataVersion\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/payroll/reflection-methods": {
+      "get": {
+        "operationId": "list_payroll_reflection_methods",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Способы отражения зарплаты в учёте: список",
+        "description": "Объект 1С: Catalog_СпособыОтраженияЗарплатыВРеглУчете.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/q_limit_c4cvtb"
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1nrmugi"
+          },
+          {
+            "$ref": "#/components/parameters/q_offset_1cqt0e"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1o8era0"
+          },
+          {
+            "$ref": "#/components/parameters/q_q_1fpebwb"
+          },
+          {
+            "$ref": "#/components/parameters/q_code_uewq3q"
+          },
+          {
+            "$ref": "#/components/parameters/q_owner_1aenctv"
+          },
+          {
+            "$ref": "#/components/parameters/q_parent_9848j0"
+          },
+          {
+            "$ref": "#/components/parameters/q_folders_1xalldt"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/payroll/reflection-methods/{id}": {
+      "get": {
+        "operationId": "get_payroll_reflection_methods",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Способы отражения зарплаты в учёте: объект",
         "parameters": [
           {
             "$ref": "#/components/parameters/XOneCConnection"
@@ -56637,6 +56807,225 @@
                   "date"
                 ],
                 "description": "Аргументы read.warehouse.prepare_kitting_edvs (подготовка; план записи write.warehouse.create_kitting_edvs — из её ответа, как есть). Не принимаются: confirm, operationId, database, outputDir, batchKey."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Не хватает данных (needs_input: варианты и вопросы) или объект уже есть (already_applied): операции нет",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NeedsInput"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AlreadyApplied"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "$ref": "#/components/responses/OperationAccepted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/workflows/payroll": {
+      "post": {
+        "operationId": "workflow_payroll",
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Начисление зарплаты за месяц (предпросмотр через write.payroll.create_payroll_accrual)",
+        "description": "Тело — аргументы write.payroll.create_payroll_accrual (имена — как у инструмента). Организация — из X-Organization, если в теле её нет. Не принимаются (422 unknown_field): confirm, operationId, database, outputDir, batchKey — batchKey (пакеты) через REST запрещён. Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), possibleDuplicates, пометками; в 1С ничего не записано. Не хватает данных (варианты, вопросы) — 200 needs_input без операции; объект уже есть — 200 already_applied. Записывает только POST /v1/operations/{operationId}/confirm с токеном бэкенда: 201, Location документа, ids шагов, ссылки на печать; данные в 1С изменились после предпросмотра — 412 version_mismatch.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "organization": {
+                    "description": "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).",
+                    "type": "string",
+                    "x-values": {
+                      "ref": "catalogs/organizations",
+                      "accepts": "id, БИН/ИИН или наименование организации",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/catalogs/organizations"
+                      },
+                      "default": "заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required"
+                    }
+                  },
+                  "period": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+                    "description": "Месяц начисления YYYY-MM (обязательно): ПериодРегистрации — 1-е число, дата документа — последний день",
+                    "x-values": {
+                      "accepts": "месяц YYYY-MM (например 2027-01); иной формат — 422 invalid_value",
+                      "default": "обязательно; дата документа — последний день месяца 23:59:59, ПериодРегистрации — 1-е число месяца"
+                    }
+                  },
+                  "employees": {
+                    "description": "Сотрудники: ФИО (или часть) или Ref_Key из «Сотрудники организаций»; не задано — все, кто работает в месяце по кадровым документам 1С",
+                    "maxItems": 200,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "x-values": {
+                      "ref": "payroll/employees",
+                      "accepts": "массив: ФИО (или часть) или id сотрудника этой организации, работающего в period по датам приёма и увольнения; неизвестный — 422 с допустимыми (allowedValues)",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/payroll/employees",
+                        "query": {
+                          "q": "<ФИО>",
+                          "organization": "{organization}",
+                          "status": "all"
+                        }
+                      },
+                      "dependsOn": [
+                        "organization",
+                        "period"
+                      ],
+                      "default": "все, кто работает в period по кадровым данным 1С"
+                    }
+                  },
+                  "accrualKind": {
+                    "description": "Вид начисления (ChartOfCalculationTypes_ОсновныеНачисленияОрганизаций): Ref_Key или наименование — вместо вида из плановых начислений; отпуск и больничный по среднему не принимаются",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "x-values": {
+                      "ref": "payroll/accrual-types",
+                      "accepts": "id или наименование вида начисления зарплаты (не отпуск и не больничный по среднему); неизвестный — 422 с допустимыми",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/payroll/accrual-types",
+                        "query": {
+                          "q": "<наименование>"
+                        }
+                      },
+                      "default": "вид, размер и отрезки месяца — из проведённых «Приём на работу» и «Кадровое перемещение» (как «Автозаполнение» 1С); документы не опубликованы — регистр плановых начислений, затем прошлое проведённое начисление"
+                    }
+                  },
+                  "department": {
+                    "description": "Подразделение организации (Ref_Key или наименование) для шапки и всех строк; по умолчанию — из приёма/перемещения сотрудника",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "x-values": {
+                      "ref": "catalogs/departments",
+                      "accepts": "id или наименование подразделения этой организации — для шапки и всех строк",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/catalogs/departments",
+                        "query": {
+                          "owner": "{organization}"
+                        }
+                      },
+                      "dependsOn": [
+                        "organization"
+                      ],
+                      "default": "строка — подразделение из приёма или перемещения (иначе текущее у сотрудника), шапка — самое частое в строках"
+                    }
+                  },
+                  "reflection": {
+                    "description": "Способ отражения зарплаты в учёте (Catalog_СпособыОтраженияЗарплатыВРеглУчете): Ref_Key или наименование; по умолчанию не заполняется",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "x-values": {
+                      "ref": "payroll/reflection-methods",
+                      "accepts": "id или наименование способа отражения зарплаты в учёте",
+                      "lookup": {
+                        "method": "GET",
+                        "path": "/v1/payroll/reflection-methods",
+                        "query": {
+                          "q": "<наименование>"
+                        }
+                      },
+                      "default": "не заполняется — отражение по настройкам 1С"
+                    }
+                  },
+                  "responsibleRef": {
+                    "description": "Ref_Key пользователя-ответственного (Catalog_Пользователи)",
+                    "type": "string"
+                  },
+                  "comment": {
+                    "description": "Комментарий",
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "allowDuplicate": {
+                    "description": "true — создать, даже если за этот месяц уже есть начисление зарплаты организации",
+                    "type": "boolean",
+                    "x-values": {
+                      "accepts": "true | false",
+                      "default": "false — если за period уже есть начисление зарплаты организации, 200 needs_input с possibleDuplicates"
+                    }
+                  }
+                },
+                "required": [
+                  "period"
+                ],
+                "description": "Аргументы write.payroll.create_payroll_accrual (имена — как у инструмента). Не принимаются: confirm, operationId, database, outputDir, batchKey."
               }
             }
           }

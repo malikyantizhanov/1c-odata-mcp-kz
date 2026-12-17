@@ -71,8 +71,8 @@ REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-ш
 | accounting | accounts, tax-accounts, entries |
 | reports | trial-balance, account-card, debtors, creditors, customer-history, supplier-history, inventory, revenue, sales-breakdown, purchases-breakdown, payments-breakdown, cashflow, deal-history, currency-rates, payroll-month-check, payroll-fund-debts, payroll-salary-debts, payroll-accruals, payroll-vacations, vat-unoffset-esf, regulated |
 | e-docs | e-invoices, service-acts, snt, vat-offset-notices |
-| payroll | employees, positions, accrual-types, deduction-types, planned-accruals, hirings, transfers, dismissals, business-trips, accruals³, deductions³, social-tax-calculations³, payroll-postings³, payout-statements, pension-transfers, social-transfers, single-payment-transfers, fund-transfers¹ |
-| workflows | quick-invoice, quick-sale, reconciliation, services-receipt, import-receipt, kitting-edvs |
+| payroll | employees, positions, accrual-types, deduction-types, reflection-methods, planned-accruals, hirings, transfers, dismissals, business-trips, accruals³, deductions³, social-tax-calculations³, payroll-postings³, payout-statements, pension-transfers, social-transfers, single-payment-transfers, fund-transfers¹ |
+| workflows | quick-invoice, quick-sale, reconciliation, services-receipt, import-receipt, kitting-edvs, payroll |
 | operations | `/v1/operations` (+ confirm — только токен бэкенда, cancel) |
 | system | health, capabilities, databases, publication, kz-guide |
 
@@ -1257,6 +1257,154 @@ DELETE файла, PATCH списка); шлюз — confirm `403`; белый �
 `needs_input` с вариантами) → confirm бэкендом по нажатию → `GET /v1/documents/reconciliation-acts/{id}` и
 `GET …/{id}/print/reconciliation`.
 
+### Сценарий `payroll` (17.12.2026) — начисление зарплаты за месяц через REST
+
+Решение владельца: **суммы зарплаты, налоги и удержания считает 1С, коннектор их не считает.** Сценарий создаёт
+НЕПРОВЕДЁННЫЙ документ «Начисление зарплаты работникам организаций» (`Document_НачислениеЗарплатыРаботникамОрганизаций`,
+ресурс `accruals`) за месяц, как образец Aru Market № 1 от 31.01.2027: шапка — организация, `Date` = последний день
+месяца 23:59:59, `ПериодРегистрации` = 1-е число, подразделение, способ отражения (только если задан), ответственный,
+комментарий; строки «Начисления» — сотрудник, физлицо, вид расчёта, размер, подразделение, `ДатаНачала`/`ДатаОкончания`
+(месяц, обрезанный датой приёма и увольнения). **Без «Результат» и отработанного времени** — их заполняет 1С кнопкой
+«Рассчитать» (`POST /v1/payroll/accruals/{id}/actions/calculate` — onec-calc в rag-buh по ref документа, не коннектор).
+
+| Путь | Инструмент | Тело | Документ (`data`) | Печать |
+|---|---|---|---|---|
+| `POST /v1/workflows/payroll` | `write.payroll.create_payroll_accrual` | `period` (обязательно, `YYYY-MM`), `organization`, `employees`, `accrualKind`, `department`, `reflection`, `responsibleRef`, `comment`, `allowDuplicate` | `accruals` (`data.document` — `{ref, number, date, posted:false}`, `data.period`, `data.employees`) | нет (`printForms: []`) |
+
+**Откуда строки** — то же, что берёт «Автозаполнение» 1С и сервис onec-calc (проверено на проде): проведённые и не
+помеченные на удаление документы организации (`Организация_Key eq guid'…' and Posted eq true`):
+
+- «Приём на работу» (`Document_ПриемНаРаботуВОрганизацию`): `РаботникиОрганизации` (`Сотрудник_Key`, `ФизЛицо_Key`,
+  `ПодразделениеОрганизации_Key`, `ДатаПриема`) и `ОсновныеНачисления` (`Сотрудник_Key`, `ВидРасчета_Key`, `Размер`) —
+  событие на дату приёма;
+- «Кадровое перемещение» (`Document_КадровоеПеремещениеОрганизаций`): `РаботникиОрганизации.ДатаНачала` и
+  подразделение, `ОсновныеНачисления` с `Действие` («Прекратить» — размер 0);
+- «Увольнение» (`Document_УвольнениеИзОрганизаций`): `РаботникиОрганизации.ДатаУвольнения`.
+
+По сотруднику и виду расчёта события не позже конца месяца упорядочиваются; размер на 1-е число — последнее событие
+≤ 1-го; изменение внутри месяца открывает новый отрезок; отрезки обрезаются периодом работы (приём — увольнение;
+уволен и принят снова — новый период с нового приёма). Строка документа — ненулевой отрезок: `Размер`, `ДатаНачала`
+/`ДатаОкончания` отрезка, подразделение из приёма/перемещения на начало отрезка (иначе текущее у сотрудника). Сотрудник
+работает в месяце, если по этим документам принят не позже конца месяца и не уволен раньше начала; кадровых
+документов по нему нет — даты карточки «Сотрудники организаций».
+
+Запасные источники (пометка в `notes`, у строки `source`): нет событий по сотруднику — набор записей регистра
+`InformationRegister_ПлановыеНачисленияРаботниковОрганизаций_RecordType` (регистр подчинён регистратору: у самого
+EntitySet только `Recorder`/`RecordSet`, поля `Действие` нет) — последняя активная запись по сотруднику и виду с
+`Period` ≤ конца месяца, `Размер` 0 — нет начисления; нет и её — строки последнего проведённого начисления
+организации за 12 месяцев (кроме видов «по среднему» — отпуск, больничный). Нет ничего — сотрудник в `skipped` с
+предупреждением (передайте `accrualKind`).
+
+«Оклад от обратного» (на руки): сумму на руки 1С держит в `ДополнительныеДанные` строки. Если источник её даёт
+(прошлое начисление) — переносится; иначе не заполняется, в предпросмотре предупреждение по таким сотрудникам: сумму
+1С рассчитает при «Рассчитать»/«Автозаполнении».
+
+**Поля тела и `x-values`** (`GET /v1/schema/payroll`, попадает и в `docs/openapi.json`):
+
+- `organization` — как у всех сценариев (`X-Organization`, единственная организация, иначе `422 organization_required`);
+  с подключением — организации базы в `allowedValues`/`options`.
+- `period` — `YYYY-MM`; иной формат — `422 invalid_value` (`field: period`).
+- `employees` — массив ФИО (часть) или id; `lookup` — `GET /v1/payroll/employees?q=<ФИО>&organization={organization}&status=all`,
+  `dependsOn: [organization, period]`; не задано — все работающие в месяце. Неизвестный или неоднозначный — `422
+  invalid_value` / `ambiguous_reference` с `allowedValues` («Имя (id)» работающих в месяце — их можно передать как есть)
+  и `options` (`{id, name}`); ничего не создаётся.
+- `accrualKind` — id или наименование вида из `GET /v1/payroll/accrual-types?q=` (только начисления зарплаты: отпуск
+  и больничный по среднему — `422` со списком допустимых). Заменяет вид плановых начислений: строки (отрезки) и размер —
+  основного планового начисления сотрудника.
+- Ошибки ввода `employees`, `accrualKind`, `department`, `reflection`: в REST — `allowedValues` (до 50) и `options`;
+  в тексте ответа MCP-инструмента — перечень до 30 допустимых значений «имя (id)» (дальше — «и ещё N»).
+- `department` — `GET /v1/catalogs/departments?owner={organization}`; подразделение шапки и всех строк.
+- `reflection` — `GET /v1/payroll/reflection-methods?q=` (новый ресурс только чтения,
+  `Catalog_СпособыОтраженияЗарплатыВРеглУчете`); не задан — `СпособОтраженияВБухучете` не заполняется.
+- `allowDuplicate` — `false` по умолчанию.
+
+**Проверки до записи (блокеры).** Предпросмотр с блокерами — `200 needs_input` без операции: `blockers[]` (`code`,
+`field`, `message`), `questions[]`, `possibleDuplicates`, `hint`; confirm с ними не проходит (MCP — `409
+precondition_failed`, REST — блокер появился после предпросмотра — `412 version_mismatch`, в 1С ничего).
+
+| `code` | Когда |
+|---|---|
+| `no_employees` | В месяце в организации никто не работает (например, месяц до первого приёма) |
+| `employee_not_working` | Выбранный сотрудник принят позже или уволен раньше месяца |
+| `nothing_to_accrue` | Ни для одного сотрудника нет строки (нет плановых начислений и прошлого начисления, `accrualKind` не задан) |
+| `period_closed` | Даты запрета включены, и конец месяца ≤ общей даты запрета изменения |
+| `duplicate_month` | За месяц уже есть начисление зарплаты организации (не помеченное на удаление; документы только с отпуском/больничным по среднему не считаются) — пока не передан `allowDuplicate=true` |
+
+Дата запрета (БСП): `Constant_ИспользоватьДатыЗапретаИзменения` (`Value`) — `false`: запрета нет, пометка «даты запрета
+изменения в базе не используются» (в Aru Market так: `Value=false`, одна запись 31.12.1979); `true`: из
+`InformationRegister_ДатыЗапретаИзменения` берутся записи `Пользователь = «ДляВсехПользователей»` с пустым `Объект`,
+разделом дат запрета или этой организацией — наибольшая `ДатаЗапрета`; конец месяца ≤ неё — блокер `period_closed`.
+Личные даты пользователей не проверяются (пометка). Ни константа, ни регистр не опубликованы — пометка «Дата запрета
+изменения не проверена», и 1С сама откажет при записи в закрытый период.
+
+Пример предпросмотра (сокращено):
+
+```http
+POST /v1/workflows/payroll
+{"period": "2027-01"}
+
+202 Accepted
+{
+  "operationId": "op_…", "status": "preview", "resource": "payroll", "kind": "tool",
+  "plannedId": "c5adf560-…", "location": "/v1/payroll/accruals/c5adf560-…",
+  "card": {
+    "title": "Начисление зарплаты: создать (без проведения)",
+    "steps": [{"n": 1, "op": "create", "path": "/v1/payroll/accruals",
+               "title": "Начисление зарплаты работникам организаций за месяц (без проведения и без расчёта)"}],
+    "organization": {"id": "…", "name": "Aru Market ИП", "source": "single"},
+    "summary": {
+      "period": "01.2027",
+      "employees": [
+        {"employee": "Касымова Диана Сериковна", "accrualKind": "Оклад по дням", "size": 600000,
+         "department": "Основное подразделение", "startDate": "2027-01-01", "endDate": "2027-01-31", "source": "planned"},
+        {"employee": "Новенький Сотрудник", "accrualKind": "Оклад по дням", "size": 300000,
+         "startDate": "2027-01-15", "endDate": "2027-01-31", "source": "planned"}
+      ],
+      "payload": {"Date": "2027-01-31T23:59:59", "ПериодРегистрации": "2027-01-01T00:00:00", "Начисления": […]}
+    },
+    "possibleDuplicates": [],
+    "notes": ["Документ создаётся без проведения; суммы, налоги и удержания рассчитывает 1С: …",
+              "Дата запрета изменения не проверена: …"]
+  }
+}
+```
+
+Confirm (бэкенд, `X-Confirm-Token`): `POST /v1/operations/{operationId}/confirm` → `201`, `Location:
+/v1/payroll/accruals/{id}`, `posted: false`, `data.document` (`ref`, `number`, `date`, `posted`), `data.period`,
+`data.employees`, `data.print: []`. Затем — «Рассчитать» (onec-calc) и проведение в 1С; проверка месяца —
+`GET /v1/reports/payroll-month-check?month=YYYY-MM`.
+
+Дубль месяца:
+
+```http
+POST /v1/workflows/payroll
+{"period": "2027-02"}
+
+200 OK
+{"status": "needs_input", "resource": "payroll",
+ "blockers": [{"code": "duplicate_month", "field": "allowDuplicate", "message": "За 02.2027 уже есть начисление …"}],
+ "possibleDuplicates": [{"ref": "…", "number": "00000000008", "date": "2027-02-28", "posted": true}],
+ "hint": "… нужен ещё один документ — повторите POST /v1/workflows/payroll с allowDuplicate=true."}
+```
+
+С `allowDuplicate: true` — обычный `202`, в карточке `possibleDuplicates` и предупреждение `possible_duplicate`.
+
+Неизвестный сотрудник:
+
+```http
+422 application/problem+json
+{"code": "invalid_value", "field": "employees",
+ "detail": "Сотрудник организации «Aru Market ИП» «Иванов» не найден(о). …",
+ "allowedValues": ["Касымова Диана Сериковна (00000000-…-711)", "Кот Котович (…)", "Новенький Сотрудник (…)"],
+ "options": [{"id": "…", "name": "Касымова Диана Сериковна"}, …]}
+```
+
+Путь агента: `GET /v1/schema/payroll` → (при необходимости) `GET /v1/payroll/employees?q=…` и
+`GET /v1/payroll/accrual-types?q=…` → `POST /v1/workflows/payroll` (`202` и карточка; `200 needs_input` с блокерами)
+→ confirm бэкендом по нажатию → «Рассчитать» (onec-calc) → `GET /v1/payroll/accruals/{id}`. У `accruals` —
+`writeNotes`: новое начисление месяца — этот сценарий. В `ODATA_HTTP_WRITE_TOOLS` нужен
+`write.payroll.create_payroll_accrual`.
+
 ## 6. Отклонения от плана
 
 1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
@@ -1738,6 +1886,13 @@ DELETE файла, PATCH списка); шлюз — confirm `403`; белый �
    создаётся непроведённым, провести — отдельная операция `…/actions/post`. Поступление по образцу (`sampleRef`) после
    перезапуска коннектора — `412`, новый предпросмотр. В `ODATA_HTTP_WRITE_TOOLS` — `write.sales.quick_sale`,
    `write.counterparty.quick_reconciliation`, `write.purchase.create_services_receipt`.
+   *Начисление зарплаты за месяц (17.12.2026):* `POST /v1/workflows/payroll` (`period` `YYYY-MM`; `employees`,
+   `accrualKind`, `department`, `reflection` — значения и где их взять — `x-values` в `GET /v1/schema/payroll`).
+   Строки — плановые начисления сотрудников из кадровых данных 1С, без «Результат»; `200 needs_input` с `blockers`
+   (никто не работает, сотрудник не работает, период закрыт, начисление месяца уже есть — показать пользователю;
+   дубль — по его решению повторить с `allowDuplicate: true`). После confirm (`201`, `Location`
+   `/v1/payroll/accruals/{id}`) бэкенд вызывает onec-calc «Рассчитать» по `id` — суммы, налоги и удержания считает 1С.
+   В `ODATA_HTTP_WRITE_TOOLS` — `write.payroll.create_payroll_accrual`.
    *Сценарии (волна 2, PR 5):* `POST /v1/workflows/import-receipt` (аргументы `create_import_receipt`); `200
    needs_input` с `pendingItems` — сначала создать товары запросами из `actions` (`POST
    /v1/catalogs/items/actions/copy-import-item`, каждая — своя карточка и confirm), затем повторить тот же POST.
@@ -1888,3 +2043,4 @@ DELETE файла, PATCH списка); шлюз — confirm `403`; белый �
 | <a id="outcome_unknown"></a>`outcome_unknown` | 200 / ошибка MCP | Исход записи неизвестен (1С не ответила) | Не создавать заново: повторить confirm (досверка без дубля), список — `GET /v1/operations?status=outcome_unknown` |
 | <a id="post_not_applied"></a>`post_not_applied` | 409 | 1С приняла проведение (отмену), но `Posted` не изменился | Исправить документ в 1С, новый предпросмотр действия |
 | <a id="document_not_supported"></a>`document_not_supported` | 422 | MCP: вид документа не поддерживается профилем Казахстана | `read.system.capabilities` — доступные документы |
+| <a id="precondition_failed"></a>`precondition_failed` | 409 | Запись с непройденными проверками до записи (начисление зарплаты: никто не работает в месяце, сотрудник не работает, период закрыт, начисление месяца уже есть) — `blockers`; в 1С ничего не записано. В REST предпросмотр с блокерами — `200 needs_input`, confirm — `412` | Исправить тело по `blockers` (дубль — `allowDuplicate=true`), новый предпросмотр |

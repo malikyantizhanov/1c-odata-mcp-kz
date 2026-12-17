@@ -191,7 +191,8 @@ async function resolveEmployee(conn: Connection, orgRef: string, employee: strin
   );
 }
 
-async function responsibleFields(
+/** Ответственный документа зарплаты: Ref_Key пользователя или пометка «поставит 1С» (отпускные, начисление месяца). */
+export async function responsibleFields(
   conn: Connection,
   responsibleRef: string | undefined,
   notes: string[],

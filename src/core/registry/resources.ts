@@ -1519,6 +1519,13 @@ const PAYROLL: ResourceDef[] = [
     { methods: RO },
     "payroll",
   ),
+  catalog(
+    "reflection-methods",
+    "Catalog_СпособыОтраженияЗарплатыВРеглУчете",
+    "Способы отражения зарплаты в учёте",
+    { methods: RO },
+    "payroll",
+  ),
   register(
     "information-register",
     "planned-accruals",
@@ -1543,7 +1550,10 @@ const PAYROLL: ResourceDef[] = [
     prod: { read: 41, write: 44 },
     tables: ["Начисления"],
     calculatedTables: ["Начисления"],
-    tools: ["write.payroll.create_vacation_accrual"],
+    tools: ["write.payroll.create_vacation_accrual", "write.payroll.create_payroll_accrual"],
+    writeNotes: [
+      "Начисление зарплаты за месяц — POST /v1/workflows/payroll (поля тела и где взять их значения — GET /v1/schema/payroll, x-values): строки по плановым начислениям сотрудников из кадровых данных 1С, без «Результат». Суммы, налоги и удержания считает 1С («Рассчитать» — actions/calculate, onec-calc), коннектор их не считает.",
+    ],
   }),
   payrollDoc("deductions", "Document_РасчетУдержанийРаботниковОрганизаций", "Расчёт удержаний (ИПН, ОПВ…)", {
     ...CALC,
@@ -1686,6 +1696,7 @@ const WORKFLOWS: ResourceDef[] = [
     "read.warehouse.prepare_kitting_edvs",
     "write.warehouse.create_kitting_edvs",
   ]),
+  workflow("payroll", "Начисление зарплаты за месяц", ["write.payroll.create_payroll_accrual"]),
 ];
 
 const OPERATIONS: ResourceDef[] = [

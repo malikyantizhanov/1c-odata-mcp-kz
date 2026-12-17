@@ -30,6 +30,16 @@ import {
   type Row,
   type Store,
 } from "./support/fake-1c.js";
+import {
+  ACCRUAL as PAYROLL_ACCRUAL,
+  EMP1 as PAYROLL_EMP1,
+  EMP2 as PAYROLL_EMP2,
+  EMP_NEW as PAYROLL_EMP_NEW,
+  EMP_BACK as PAYROLL_EMP_BACK,
+  PAYROLL_TOOL,
+  accrualDoc as payrollAccrualDoc,
+  payrollFake,
+} from "./support/payroll-accrual.js";
 
 /**
  * Сценарии PLAN2 PR 4 через механизм PR 3 (тот же проверенный MCP-инструмент, предпросмотр → операция tool → confirm
@@ -866,6 +876,160 @@ describe.each(["memory", "file"] as const)("хранилище операций:
         expect(postsTo(f, RECEIPTS)).toHaveLength(1);
       });
   });
+
+  describe("REST /v1/workflows/payroll", () => {
+    it("предпросмотр 202 (строки по плановым начислениям) → confirm 201 + Location начисления, без Результат; повтор — replayed", async () => {
+      const f = payrollFake({ printOnCreate: false });
+      const r = rest(f, "payroll");
+      const res = await r.preview({ period: "2027-01" });
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      const p = body(res);
+      expect(p).toMatchObject({
+        kind: "tool",
+        resource: "payroll",
+        equivalentTools: [PAYROLL_TOOL],
+        card: {
+          title: "Начисление зарплаты: создать (без проведения)",
+          steps: [{ n: 1, op: "create", path: "/v1/payroll/accruals" }],
+          organization: { id: ORG, source: "single" },
+          summary: { period: "01.2027", organization: "Aru Market ИП" },
+          possibleDuplicates: [],
+        },
+      });
+      expect(p.card.summary.employees).toHaveLength(4);
+      expect(p.card.notes.join(" ")).toMatch(/суммы, налоги и удержания рассчитывает 1С/);
+      expect(p.card.notes).not.toContain(VAT_NOTE);
+      expect(p.location).toBe(`/v1/payroll/accruals/${p.plannedId}`);
+      expect(f.posts).toEqual([]);
+
+      const done = await r.confirm(p.operationId);
+      expect(done.status, JSON.stringify(done.body)).toBe(201);
+      expect(body(done)).toMatchObject({
+        id: p.plannedId,
+        location: `/v1/payroll/accruals/${p.plannedId}`,
+        posted: false,
+        data: {
+          document: { ref: p.plannedId, posted: false, date: "2027-01-31" },
+          ids: [{ step: "accrual", resource: "accruals", id: p.plannedId }],
+          print: [],
+          period: "01.2027",
+          employees: [
+            expect.objectContaining({ ref: PAYROLL_EMP_BACK, startDate: "2027-01-20" }),
+            expect.objectContaining({ ref: PAYROLL_EMP1 }),
+            expect.objectContaining({ ref: PAYROLL_EMP2 }),
+            expect.objectContaining({ ref: PAYROLL_EMP_NEW, startDate: "2027-01-15" }),
+          ],
+        },
+      });
+      const sent = postsTo(f, PAYROLL_ACCRUAL);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.body).toMatchObject({
+        Ref_Key: p.plannedId,
+        Posted: false,
+        Date: "2027-01-31T23:59:59",
+        ПериодРегистрации: "2027-01-01T00:00:00",
+      });
+      for (const line of sent[0]!.body["Начисления"] as Row[]) expect(line).not.toHaveProperty("Результат");
+      expect(toolCalls(r)).toEqual([
+        [PAYROLL_TOOL, false],
+        [PAYROLL_TOOL, true],
+      ]);
+      const again = await r.confirm(p.operationId);
+      expect(body(again)).toMatchObject({ replayed: true, id: p.plannedId });
+      expect(postsTo(f, PAYROLL_ACCRUAL)).toHaveLength(1);
+    });
+
+    it("неизвестный сотрудник — 422 с allowedValues (работающие в месяце); неверный period и поля сервера — 422", async () => {
+      const f = payrollFake({ printOnCreate: false });
+      const r = rest(f, "payroll");
+      const bad = await r.preview({ period: "2027-01", employees: ["Нетакого"] });
+      expect(bad.status, JSON.stringify(bad.body)).toBe(422);
+      expect(body(bad)).toMatchObject({ code: "invalid_value", field: "employees" });
+      expect(body(bad).allowedValues).toEqual([
+        `Возвращенцев Пётр (${PAYROLL_EMP_BACK})`,
+        `Касымова Диана Сериковна (${PAYROLL_EMP1})`,
+        `Кот Котович (${PAYROLL_EMP2})`,
+        `Новенький Сотрудник (${PAYROLL_EMP_NEW})`,
+      ]);
+      expect(body(bad).options).toHaveLength(4);
+      const kind = await r.preview({ period: "2027-01", accrualKind: "Сдельная" });
+      expect(kind.status).toBe(422);
+      expect(body(kind)).toMatchObject({ code: "invalid_value", field: "accrualKind" });
+      expect(body(kind).allowedValues).toHaveLength(3);
+      const period = await r.preview({ period: "01.2027" });
+      expect(period.status).toBe(422);
+      expect(body(period)).toMatchObject({ code: "invalid_value", field: "period" });
+      expect(body(period).detail).toMatch(/YYYY-MM/);
+      for (const field of ["confirm", "operationId", "batchKey"]) {
+        const forbidden = await r.preview({ period: "2027-01", [field]: field === "confirm" ? true : "x" });
+        expect(forbidden.status).toBe(422);
+        expect(body(forbidden)).toMatchObject({ code: "unknown_field", field });
+      }
+      expect(f.posts).toEqual([]);
+      expect(body((await r.call("GET", "/v1/operations")) as RestResponse).data).toEqual([]);
+    });
+
+    it("месяц без работающих — 200 needs_input с блокером, операции нет", async () => {
+      const f = payrollFake({ printOnCreate: false });
+      const r = rest(f, "payroll");
+      const res = await r.preview({ period: "2026-02" });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(body(res)).toMatchObject({
+        status: "needs_input",
+        resource: "payroll",
+        blockers: [{ code: "no_employees", field: "period" }],
+        questions: [{ field: "period" }],
+      });
+      expect(body(res).hint).toMatch(/ничего не создано/);
+      expect(body((await r.call("GET", "/v1/operations")) as RestResponse).data).toEqual([]);
+      expect(f.posts).toEqual([]);
+    });
+
+    it("начисление месяца уже есть — needs_input с possibleDuplicates; allowDuplicate=true — 202 с предупреждением", async () => {
+      const f = payrollFake({ printOnCreate: false });
+      f.store[PAYROLL_ACCRUAL]!.push(
+        payrollAccrualDoc(
+          8,
+          "2027-01-01T00:00:00",
+          [{ Сотрудник_Key: PAYROLL_EMP2, ВидРасчета_Key: id(732) }],
+          {
+            Posted: false,
+          },
+        ),
+      );
+      const r = rest(f, "payroll");
+      const dup = await r.preview({ period: "2027-01" });
+      expect(dup.status, JSON.stringify(dup.body)).toBe(200);
+      expect(body(dup)).toMatchObject({
+        status: "needs_input",
+        blockers: [{ code: "duplicate_month", field: "allowDuplicate" }],
+        possibleDuplicates: [{ ref: id(808), number: "00000000008", posted: false }],
+      });
+      expect(body(dup).hint).toMatch(/allowDuplicate=true/);
+      const forced = await r.preview({ period: "2027-01", allowDuplicate: true });
+      expect(forced.status, JSON.stringify(forced.body)).toBe(202);
+      expect(body(forced).card.possibleDuplicates).toHaveLength(1);
+      expect(body(forced).card.warnings).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: "possible_duplicate" })]),
+      );
+      expect(f.posts).toEqual([]);
+    });
+
+    it("начисление месяца появилось между предпросмотром и confirm — 412, в 1С ничего", async () => {
+      const f = payrollFake({ printOnCreate: false });
+      const r = rest(f, "payroll");
+      const p = body(await r.preview({ period: "2027-01", employees: ["Касымова"] }));
+      f.store[PAYROLL_ACCRUAL]!.push(
+        payrollAccrualDoc(9, "2027-01-01T00:00:00", [
+          { Сотрудник_Key: PAYROLL_EMP1, ВидРасчета_Key: id(731) },
+        ]),
+      );
+      const res = await r.confirm(p.operationId);
+      expect(res.status, JSON.stringify(res.body)).toBe(412);
+      expect(body(res)).toMatchObject({ code: "version_mismatch", writeAttempted: false });
+      expect(f.posts).toEqual([]);
+    });
+  });
 });
 
 describe("REST /v1/workflows PR 4: самоописание", () => {
@@ -879,6 +1043,13 @@ describe("REST /v1/workflows PR 4: самоописание", () => {
     ],
     ["reconciliation", RECON_TOOL, "reconciliation-acts", ["reconciliation"], ["counterparty", "from", "to"]],
     ["services-receipt", RECEIPT_TOOL, "purchases", [], ["counterpartyRef", "lines", "costArticle"]],
+    [
+      "payroll",
+      PAYROLL_TOOL,
+      "accruals",
+      [],
+      ["period", "employees", "accrualKind", "department", "reflection"],
+    ],
   ])(
     "/v1/schema/%s и OpenAPI: тело — аргументы инструмента без полей сервера",
     async (name, tool, target, forms, fields) => {

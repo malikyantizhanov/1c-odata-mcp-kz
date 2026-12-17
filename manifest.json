@@ -4,7 +4,7 @@
   "display_name": "1С:Бухгалтерия для Казахстана через OData",
   "version": "0.7.55",
   "description": "MCP-сервер для 1С:Бухгалтерии для Казахстана через OData: аналитика (дебиторка, остатки, продажи, деньги, ОСВ, проводки) и создание/изменение документов — на естественном языке.",
-  "long_description": "106 инструментов для 1С:Бухгалтерии для Казахстана через OData. Справочники, продажи, закупки, банк и касса, ОСВ, проводки, зарплата, ЭСФ и ЭАВР. По умолчанию доступно чтение. Запись требует предпросмотра и явного подтверждения.",
+  "long_description": "107 инструментов для 1С:Бухгалтерии для Казахстана через OData. Справочники, продажи, закупки, банк и касса, ОСВ, проводки, зарплата, ЭСФ и ЭАВР. По умолчанию доступно чтение. Запись требует предпросмотра и явного подтверждения.",
   "author": {
     "name": "malikyantizhanov",
     "url": "https://github.com/malikyantizhanov"
@@ -5474,6 +5474,297 @@
       },
       "annotations": {
         "readOnlyHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.payroll.create_payroll_accrual",
+      "title": "Начисление зарплаты за месяц (документ без расчёта)",
+      "description": "Казахстан. Создаёт НЕПРОВЕДЁННОЕ «Начисление зарплаты работникам организаций» за месяц period (YYYY-MM): дата — последний день месяца 23:59:59, ПериодРегистрации — 1-е число; строки «Начисления» — по плановым начислениям сотрудников, как «Автозаполнение» 1С: проведённые «Приём на работу» и «Кадровое перемещение» (вид расчёта, размер, подразделение; изменение внутри месяца — отдельная строка со своими датами), период строки обрезан приёмом и увольнением. Суммы, налоги и удержания MCP НЕ считает и «Результат» не пишет: «Рассчитать» и «Провести» — в 1С (или onec-calc по ref документа). employees — ФИО или Ref_Key (пусто — все, кто работает в месяце); accrualKind — свой вид начисления вместо планового; department, reflection — подразделение и способ отражения; неизвестное значение — ошибка с перечнем допустимых. Блокеры (никто не работает, сотрудник не работает в месяце, период закрыт, за месяц уже есть начисление зарплаты — allowDuplicate=true) предпросмотр показывает в blockers (ready:false), confirm с ними не проходит. По умолчанию предпросмотр; создание — confirm=true с operationId после согласия. Пример: {\"period\":\"2027-01\"}.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию.",
+            "type": "string"
+          },
+          "organization": {
+            "description": "Название организации (юрлица) для фильтра. Без указания — все организации базы.",
+            "type": "string"
+          },
+          "period": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+            "description": "Месяц начисления YYYY-MM (обязательно): ПериодРегистрации — 1-е число, дата документа — последний день"
+          },
+          "employees": {
+            "description": "Сотрудники: ФИО (или часть) или Ref_Key из «Сотрудники организаций»; не задано — все, кто работает в месяце по кадровым документам 1С",
+            "maxItems": 200,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "accrualKind": {
+            "description": "Вид начисления (ChartOfCalculationTypes_ОсновныеНачисленияОрганизаций): Ref_Key или наименование — вместо вида из плановых начислений; отпуск и больничный по среднему не принимаются",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "department": {
+            "description": "Подразделение организации (Ref_Key или наименование) для шапки и всех строк; по умолчанию — из приёма/перемещения сотрудника",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "reflection": {
+            "description": "Способ отражения зарплаты в учёте (Catalog_СпособыОтраженияЗарплатыВРеглУчете): Ref_Key или наименование; по умолчанию не заполняется",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "responsibleRef": {
+            "description": "Ref_Key пользователя-ответственного (Catalog_Пользователи)",
+            "type": "string"
+          },
+          "comment": {
+            "description": "Комментарий",
+            "type": "string",
+            "maxLength": 500
+          },
+          "allowDuplicate": {
+            "description": "true — создать, даже если за этот месяц уже есть начисление зарплаты организации",
+            "type": "boolean"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — применить изменения. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true с теми же параметрами.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "period"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "applied_with_conflict",
+              "creation_conflict",
+              "outcome_unknown",
+              "incomplete"
+            ]
+          },
+          "versionCheck": {
+            "type": "string",
+            "const": "unavailable"
+          },
+          "dataVersionBefore": {
+            "type": "string"
+          },
+          "dataVersionAfter": {
+            "type": "string"
+          },
+          "differingFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "comparisonIncomplete": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "unknown": {
+            "type": "boolean"
+          },
+          "writeChecks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "applied",
+                    "applied_with_conflict",
+                    "creation_conflict",
+                    "outcome_unknown",
+                    "incomplete"
+                  ]
+                },
+                "versionCheck": {
+                  "type": "string",
+                  "const": "unavailable"
+                },
+                "dataVersionBefore": {
+                  "type": "string"
+                },
+                "dataVersionAfter": {
+                  "type": "string"
+                },
+                "differingFields": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "comparisonIncomplete": {
+                  "type": "boolean"
+                },
+                "reconciled": {
+                  "type": "boolean"
+                },
+                "problem": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": {}
+            }
+          },
+          "targetRef": {
+            "type": "string"
+          },
+          "catalogUpdates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "operationSteps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "rejected",
+                    "outcome_unknown",
+                    "applied_with_conflict",
+                    "creation_conflict",
+                    "incomplete"
+                  ]
+                },
+                "operationId": {
+                  "type": "string"
+                },
+                "savedRef": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "state"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "savedRef": {
+            "type": "string"
+          },
+          "incomplete": {
+            "type": "boolean"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
         "openWorldHint": true
       }
     },

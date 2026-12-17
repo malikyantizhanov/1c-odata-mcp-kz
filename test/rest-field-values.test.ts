@@ -131,3 +131,69 @@ describe("сценарий /v1/workflows/reconciliation: x-values полей т�
     expect(body.body.properties.counterparty!["x-values"]).toBeDefined();
   });
 });
+
+describe("сценарий /v1/workflows/payroll: x-values полей тела", () => {
+  const def = workflowOf("payroll")!;
+
+  it("месяц, сотрудники (после организации и месяца), вид начисления, подразделение, способ отражения", () => {
+    const props = workflowBodySchema(def).properties as Props;
+    expect(Object.keys(props)).toEqual(
+      expect.arrayContaining([
+        "organization",
+        "period",
+        "employees",
+        "accrualKind",
+        "department",
+        "reflection",
+      ]),
+    );
+    expect(props.period!["x-values"]).toMatchObject({ accepts: expect.stringMatching(/YYYY-MM/) });
+    expect(props.employees!["x-values"]).toMatchObject({
+      ref: "payroll/employees",
+      dependsOn: ["organization", "period"],
+      lookup: { method: "GET", path: "/v1/payroll/employees", query: { organization: "{organization}" } },
+    });
+    expect(props.accrualKind!["x-values"]).toMatchObject({
+      ref: "payroll/accrual-types",
+      lookup: { path: "/v1/payroll/accrual-types" },
+    });
+    expect(props.department!["x-values"]).toMatchObject({
+      ref: "catalogs/departments",
+      dependsOn: ["organization"],
+      lookup: { query: { owner: "{organization}" } },
+    });
+    expect(props.reflection!["x-values"]).toMatchObject({
+      ref: "payroll/reflection-methods",
+      lookup: { path: "/v1/payroll/reflection-methods" },
+    });
+    expect(props.allowDuplicate!["x-values"]!.default).toMatch(/needs_input/);
+    expect(props.organization!["x-values"]!.liveOrganizations).toBeUndefined();
+    for (const k of ["confirm", "operationId", "database"]) expect(props[k]).toBeUndefined();
+  });
+
+  it("ресурсы lookup есть в реестре (сотрудники, виды начислений, подразделения, способы отражения)", async () => {
+    for (const name of [
+      "payroll/employees",
+      "payroll/accrual-types",
+      "catalogs/departments",
+      "payroll/reflection-methods",
+    ]) {
+      const res = await dispatch({ channel: "http" }, { method: "GET", path: `/v1/schema/${name}` });
+      expect(res.status, name).toBe(200);
+    }
+  });
+
+  it("GET /v1/schema/payroll с подключением: x-values и организации базы; результат — начисления без печати", async () => {
+    const f = fake1C();
+    const res = await dispatch(
+      { conn: f.conn, channel: "http" },
+      { method: "GET", path: "/v1/schema/payroll" },
+    );
+    expect(res.status).toBe(200);
+    const body = res.body as { tool: string; result: Record<string, unknown>; body: { properties: Props } };
+    expect(body.tool).toBe("write.payroll.create_payroll_accrual");
+    expect(body.result).toMatchObject({ resource: "accruals", printForms: [] });
+    expect(body.body.properties.employees!["x-values"]).toBeDefined();
+    expect(body.body.properties.organization!["x-values"]!.allowedValues).toEqual(["Aru Market ИП"]);
+  });
+});

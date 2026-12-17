@@ -10,6 +10,7 @@ import {
   copyImportItemInput,
   receiptSchema,
 } from "../tools/import-receipt.js";
+import { PAYROLL_ACCRUAL_TOOL, payrollAccrualInput } from "../tools/payroll-accrual.js";
 import { QUICK_INVOICE_TOOL, quickInvoiceInput } from "../tools/quick-invoice.js";
 import { QUICK_RECONCILIATION_TOOL, quickReconciliationInput } from "../tools/quick-reconciliation.js";
 import { QUICK_SALE_TOOL, quickSaleInput } from "../tools/quick-sale.js";
@@ -145,6 +146,16 @@ const SERVER_FIELDS: Readonly<Record<string, string>> = {
     "пакеты (batchKey, X-Batch-Key) через REST не поддерживаются (DECISIONS2 #6): каждый документ — отдельный запрос и отдельное согласие",
 };
 
+/** Организация тела сценария: id, БИН/ИИН или наименование; организации базы — списком в схеме. */
+const ORGANIZATION_VALUES: WorkflowFieldValues = {
+  ref: "catalogs/organizations",
+  accepts: "id, БИН/ИИН или наименование организации",
+  lookup: { method: "GET", path: "/v1/catalogs/organizations" },
+  default:
+    "заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required",
+  liveOrganizations: true,
+};
+
 /** НДС строки инструмент считает по ставке (как форма 1С): коннектор его не пересчитывает — пометка (DECISIONS2 #4). */
 export const VAT_NOTE = "НДС строки рассчитан по ставке так же, как в форме 1С — проверьте.";
 
@@ -214,14 +225,7 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
     resource: "reconciliation",
     tool: QUICK_RECONCILIATION_TOOL,
     fieldValues: {
-      organization: {
-        ref: "catalogs/organizations",
-        accepts: "id, БИН/ИИН или наименование организации",
-        lookup: { method: "GET", path: "/v1/catalogs/organizations" },
-        default:
-          "заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required",
-        liveOrganizations: true,
-      },
+      organization: ORGANIZATION_VALUES,
       counterparty: {
         ref: "catalogs/counterparties",
         accepts: "id контрагента, БИН/ИИН (12 цифр) или наименование",
@@ -344,6 +348,79 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
     resultFields: ["productSourceRef", "catalogUpdates"],
     noToolReplay: true,
   },
+  {
+    // Начисление зарплаты за месяц: строки — плановые начисления сотрудников из кадровых данных 1С, без «Результат».
+    // Суммы, налоги и удержания считает 1С («Рассчитать» — onec-calc по ref документа), коннектор их не считает.
+    // Блокеры инструмента (никто не работает, период закрыт, начисление месяца уже есть) — 200 needs_input.
+    // Общая обёртка server.ts: один документ, результат — в корне ответа ({ref, number, date, posted}), поэтому
+    // resultKey не задан; месяц и сотрудники — в resultFields.
+    resource: "payroll",
+    tool: PAYROLL_ACCRUAL_TOOL,
+    fieldValues: {
+      organization: ORGANIZATION_VALUES,
+      period: {
+        accepts: "месяц YYYY-MM (например 2027-01); иной формат — 422 invalid_value",
+        default:
+          "обязательно; дата документа — последний день месяца 23:59:59, ПериодРегистрации — 1-е число месяца",
+      },
+      employees: {
+        ref: "payroll/employees",
+        accepts:
+          "массив: ФИО (или часть) или id сотрудника этой организации, работающего в period по датам приёма и увольнения; неизвестный — 422 с допустимыми (allowedValues)",
+        lookup: {
+          method: "GET",
+          path: "/v1/payroll/employees",
+          query: { q: "<ФИО>", organization: "{organization}", status: "all" },
+        },
+        dependsOn: ["organization", "period"],
+        default: "все, кто работает в period по кадровым данным 1С",
+      },
+      accrualKind: {
+        ref: "payroll/accrual-types",
+        accepts:
+          "id или наименование вида начисления зарплаты (не отпуск и не больничный по среднему); неизвестный — 422 с допустимыми",
+        lookup: { method: "GET", path: "/v1/payroll/accrual-types", query: { q: "<наименование>" } },
+        default:
+          "вид, размер и отрезки месяца — из проведённых «Приём на работу» и «Кадровое перемещение» (как «Автозаполнение» 1С); документы не опубликованы — регистр плановых начислений, затем прошлое проведённое начисление",
+      },
+      department: {
+        ref: "catalogs/departments",
+        accepts: "id или наименование подразделения этой организации — для шапки и всех строк",
+        lookup: { method: "GET", path: "/v1/catalogs/departments", query: { owner: "{organization}" } },
+        dependsOn: ["organization"],
+        default:
+          "строка — подразделение из приёма или перемещения (иначе текущее у сотрудника), шапка — самое частое в строках",
+      },
+      reflection: {
+        ref: "payroll/reflection-methods",
+        accepts: "id или наименование способа отражения зарплаты в учёте",
+        lookup: { method: "GET", path: "/v1/payroll/reflection-methods", query: { q: "<наименование>" } },
+        default: "не заполняется — отражение по настройкам 1С",
+      },
+      allowDuplicate: {
+        accepts: "true | false",
+        default:
+          "false — если за period уже есть начисление зарплаты организации, 200 needs_input с possibleDuplicates",
+      },
+    },
+    title: "Начисление зарплаты",
+    target: "accruals",
+    input: payrollAccrualInput,
+    organizationArg: "organization",
+    forbidden: SERVER_FIELDS,
+    stepResource: (step) => (step === "accrual" ? "accruals" : undefined),
+    singleStep: "accrual",
+    createTitle: "Начисление зарплаты работникам организаций за месяц (без проведения и без расчёта)",
+    printForms: [],
+    duplicateRule:
+      "начисление зарплаты той же организации за тот же месяц (кроме документов только с отпуском)",
+    notes: [
+      "Документ создаётся без проведения; суммы, налоги и удержания рассчитывает 1С: «Рассчитать» — POST /v1/payroll/accruals/{id}/actions/calculate (onec-calc), затем проведение в 1С.",
+      "Строки — плановые начисления из кадровых документов 1С (приём, перемещение, увольнение — как «Автозаполнение»): вид расчёта, размер, подразделение, отрезок месяца; «Результат» и отработанное время коннектор не заполняет.",
+    ],
+    needsInputParts: payrollBlockers,
+    resultFields: ["period", "employees"],
+  },
 ];
 
 /** Сценарий /v1/workflows/{resource} или действие на коллекции ресурса (`action`). */
@@ -378,6 +455,21 @@ function pendingImportItems(sc: Record<string, unknown>): NeedsInputParts | unde
     hint:
       `Поступление не подготовлено: сначала создайте новые артикулы — POST ${path} на каждый (тело — из actions; ` +
       "предпросмотр и confirm, как у любой записи), затем повторите POST /v1/workflows/import-receipt с тем же телом.",
+  };
+}
+
+/** Блокеры начисления зарплаты (ready:false): needs_input с причинами и подсказкой, что поменять в теле. */
+function payrollBlockers(sc: Record<string, unknown>): NeedsInputParts | undefined {
+  const blockers = Array.isArray(sc.blockers) ? (sc.blockers as Array<Record<string, unknown>>) : [];
+  if (!blockers.length) return undefined;
+  const duplicate = blockers.some((b) => b.code === "duplicate_month");
+  return {
+    fields: { blockers },
+    hint:
+      "Начисление не подготовлено — ничего не создано и операции нет (причины — blockers). " +
+      (duplicate
+        ? "Начисление за месяц уже есть (possibleDuplicates): откройте его (GET /v1/payroll/accruals/{id}); нужен ещё один документ — повторите POST /v1/workflows/payroll с allowDuplicate=true."
+        : "Исправьте тело (period, employees, accrualKind) и повторите POST /v1/workflows/payroll."),
   };
 }
 

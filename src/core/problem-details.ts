@@ -69,6 +69,7 @@ const TITLES: Readonly<Record<string, string>> = {
   outcome_unknown: "Исход записи неизвестен",
   post_not_applied: "Проведение не применилось",
   document_not_supported: "Вид документа не поддерживается",
+  precondition_failed: "Проверки до записи не пройдены",
 };
 
 /**

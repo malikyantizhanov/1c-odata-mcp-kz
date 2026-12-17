@@ -32,6 +32,7 @@ import {
   type Row,
   type Store,
 } from "./support/fake-1c.js";
+import { payrollFake } from "./support/payroll-accrual.js";
 
 /**
  * Контрактные фикстуры для чата (пакет A3, п. 7): для каждого пишущего инструмента из KZ_WRITE_TOOLS —
@@ -1470,6 +1471,12 @@ const writeCases: WriteCase[] = [
     tool: "write.payroll.create_vacation_accrual",
     args: { employees: [{ employee: id(511), startDate: "2026-11-02", endDate: "2026-11-15" }] },
     build: () => fake1C({ store: vacationStore(), entities: vacEntities }),
+  },
+  {
+    kind: "write",
+    tool: "write.payroll.create_payroll_accrual",
+    args: { period: "2027-01" },
+    build: () => payrollFake(),
   },
   {
     kind: "write",

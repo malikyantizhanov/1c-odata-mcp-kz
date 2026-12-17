@@ -534,6 +534,7 @@ describe("REST /v1/workflows: безопасность и самоописани
         "write.catalog.copy_import_item",
         "read.warehouse.prepare_kitting_edvs",
         "write.warehouse.create_kitting_edvs",
+        "write.payroll.create_payroll_accrual",
         "write.operation.status",
       ].sort(),
     );

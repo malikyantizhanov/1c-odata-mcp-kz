@@ -52,6 +52,7 @@ export const KZ_WRITE_TOOLS = [
   "write.payroll.create_payroll_statement",
   "write.payroll.create_fund_transfer",
   "write.payroll.create_vacation_accrual",
+  "write.payroll.create_payroll_accrual",
   "write.document.create_document",
   "write.document.update_document",
   "write.document.update_document_lines",

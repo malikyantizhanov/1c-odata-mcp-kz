@@ -1179,7 +1179,7 @@ describe.each(["memory", "file"] as const)("хранилище операций:
       expect(f.posts).toEqual([]);
     });
 
-    it("ставка не найдена — 422 с allowedValues; договор и товар не найдены — 200 needs_input с вариантами; поля сервера — 422 unknown_field", async () => {
+    it("ставка не найдена — 422 с allowedValues; поставщик, договор и товар не найдены — 200 needs_input с вариантами; поля сервера — 422 unknown_field", async () => {
       const f = supplierInvoiceFake({ printOnCreate: false });
       const r = rest(f, "supplier-invoice");
       const rate = await r.preview({
@@ -1218,6 +1218,26 @@ describe.each(["memory", "file"] as const)("хранилище операций:
       expect(body(goods)).toMatchObject({
         status: "needs_input",
         choices: [{ field: "lines[0].nomenclature", useTool: "write.catalog.create_nomenclature" }],
+      });
+      // Поставщик не найден (есть похожий / нет вовсе) и нет договора «С поставщиком» — тоже needs_input, не 422.
+      const birzha = await r.preview({ supplier: "Биржа МФЦА", lines: [{ content: "a", amount: 1 }] });
+      expect(birzha.status, JSON.stringify(birzha.body)).toBe(200);
+      expect(body(birzha)).toMatchObject({
+        status: "needs_input",
+        choices: [{ field: "supplier", useTool: "write.counterparty.create_counterparty" }],
+        questions: [{ field: "supplier", options: [{ recommended: true }] }],
+      });
+      const unknown = await r.preview({ supplier: "999999999999", lines: [{ content: "a", amount: 1 }] });
+      expect(unknown.status, JSON.stringify(unknown.body)).toBe(200);
+      expect(body(unknown)).toMatchObject({
+        status: "needs_input",
+        questions: [{ field: "supplier", text: expect.stringMatching(/БИН\/ИИН 999999999999/) }],
+      });
+      const buyer = await r.preview({ supplier: "Бета Трейд ТОО", lines: [{ content: "a", amount: 1 }] });
+      expect(buyer.status, JSON.stringify(buyer.body)).toBe(200);
+      expect(body(buyer)).toMatchObject({
+        status: "needs_input",
+        choices: [{ field: "contract", useTool: "write.catalog.create_contract" }],
       });
       for (const field of ["confirm", "operationId", "batchKey", "outputDir", "database"]) {
         const forbidden = await r.preview({

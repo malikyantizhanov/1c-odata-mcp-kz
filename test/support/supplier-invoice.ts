@@ -20,6 +20,8 @@ export const CDEK = id(605);
 export const TWIN_A = id(606);
 export const TWIN_B = id(607);
 export const TRADESPACE = id(608);
+export const BIRZHA = id(609);
+export const BUYER_ONLY = id(610);
 export const KCELL_BIN = "980540002879";
 
 export const C_KCELL = id(611);
@@ -35,6 +37,9 @@ export const C_TRADE_AST = id(620);
 export const C_TRADE_MINI = id(621);
 export const C_KCELL_FOREIGN_ORG = id(622);
 export const C_TRADE_USD = id(623);
+export const C_BUYER_ONLY = id(624);
+/** Банк с «Казахстан» в названии: при поиске «Кселл Казахстан» — ниже «Кселл АО» (редкое слово весомее). */
+export const HALYK = id(625);
 
 export const N_SMS = id(631);
 export const N_DELIVERY = id(632);
@@ -207,6 +212,14 @@ export function supplierInvoiceStore(): Store {
     cp(TRADESPACE, 'ТОО "TRADESPACE KZ"', "333333333333", "000000903", {
       НаименованиеПолное: 'Товарищество с ограниченной ответственностью "TRADESPACE KZ"',
     }),
+    cp(
+      BIRZHA,
+      "Частная компания «Биржа Международного финансового центра «Астана»»",
+      "170240900040",
+      "000000904",
+    ),
+    cp(BUYER_ONLY, "Бета Трейд ТОО", "444444444444", "000000905"),
+    cp(HALYK, "АО «Народный Банк Казахстана»", "940140000385", "000000906"),
   ];
   store["Catalog_ДоговорыКонтрагентов"] = [
     ...store["Catalog_ДоговорыКонтрагентов"]!,
@@ -236,6 +249,7 @@ export function supplierInvoiceStore(): Store {
       НомерДоговора: "USD-7",
       ВалютаВзаиморасчетов_Key: USD,
     }),
+    contract(C_BUYER_ONLY, BUYER_ONLY, "Договор продажи № 5", "СПокупателем", { НомерДоговора: "5" }),
   ];
   store["Catalog_Номенклатура"] = [
     ...store["Catalog_Номенклатура"]!,

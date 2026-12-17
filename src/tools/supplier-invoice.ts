@@ -14,7 +14,7 @@ import {
   pickDefaultContract,
   resolveContractText,
 } from "../odata/contracts.js";
-import { fuzzyCandidates } from "../odata/fuzzy.js";
+import { fuzzyCandidates, normalizeName } from "../odata/fuzzy.js";
 import { EMPTY_GUID, guidOf, guidValue, sameRef } from "../odata/guid.js";
 import { listOrganizations, resolveOrganization, type Organization } from "../odata/orgs.js";
 import { fetchAll, fetchCatalogMatches, fetchMatches } from "../odata/pagination.js";
@@ -65,13 +65,14 @@ import { tengeRef, vatKey, vatPercent } from "./write-kz.js";
  * приводятся к своим ДО проверки схемы, неизвестные поля пропускаются с предупреждением; поставщик, договор,
  * номенклатура, ставки НДС, валюта, счёт организации, склад и единица ищутся в справочниках ЭТОЙ базы; строки
  * раскладываются по «Товары» и «Услуги»; суммы и НДС считаются по ставке и признаку «Сумма включает НДС».
- * Несколько подходящих — уточнение (ready:false, choices/questions; в REST 200 needs_input); договор, номенклатура
- * строки и счёт организации не найдены — тоже уточнение (с договорами поставщика, похожими позициями — почти
- * совпадающая первой с recommended, — счетами организации), остальное не найдено — ошибка ввода с допустимыми
- * значениями (REST 422 allowedValues). Сумма строки главнее цены: количество × цена ≠ сумме — цена
- * пересчитывается из суммы с предупреждением; ставка, не найденная в справочнике, выводится из суммы НДС. Блокеры до
- * записи — дата запрета изменения и счёт с тем же входящим номером (allowDuplicate=true). Документ записывается
- * НЕПРОВЕДЁННЫМ: счёт поставщика проводок не делает.
+ * Несколько подходящих — уточнение (ready:false, choices/questions; в REST 200 needs_input); поставщик, договор,
+ * номенклатура строки и счёт организации не найдены — тоже уточнение (с похожими контрагентами и позициями — лучший
+ * первым с recommended, — договорами поставщика, счетами организации; нет нужного — useTool: create_counterparty,
+ * create_contract, create_nomenclature). 422 с допустимыми значениями (allowedValues) — только недопустимые значения:
+ * формат, суммы, неизвестные ставка (не выводится из суммы НДС), валюта, склад, единица. Сумма строки главнее цены:
+ * количество × цена ≠ сумме — цена пересчитывается из суммы с предупреждением; ставка, не найденная в справочнике,
+ * выводится из суммы НДС. Блокеры до записи — дата запрета изменения и счёт с тем же входящим номером
+ * (allowDuplicate=true). Документ записывается НЕПРОВЕДЁННЫМ: счёт поставщика проводок не делает.
  */
 
 export const SUPPLIER_INVOICE_TOOL = "write.purchase.create_supplier_invoice";
@@ -887,7 +888,7 @@ interface Supplier {
   code?: string | undefined;
 }
 
-const supplierOf = (h: CatalogHit): Supplier => ({
+const supplierOf = (h: Pick<CatalogHit, "row" | "ref" | "name">): Supplier => ({
   ref: h.ref,
   name: h.name,
   bin: str(h.row["ИдентификационныйКодЛичности"]) || undefined,
@@ -899,12 +900,29 @@ const supplierOption = (s: Supplier): Option => ({
   name: s.name,
   ...(s.bin ? { bin: s.bin } : {}),
 });
-const NEW_COUNTERPARTY =
-  "Нет нужного — заведите контрагента: write.counterparty.create_counterparty (БИН, название), затем повторите.";
+const NEW_COUNTERPARTY = "write.counterparty.create_counterparty";
+
+/**
+ * Название контрагента покрывает запрос: каждое слово запроса (без ОПФ) есть в названии с точностью до окончания или
+ * это аббревиатура подряд идущих слов названия («Биржа МФЦА» — «Биржа Международного финансового центра «Астана»»).
+ */
+function coversName(query: string, name: string): boolean {
+  const q = words(normalizeName(query));
+  const n = words(normalizeName(name));
+  if (!q.length || !n.length) return false;
+  const initials = [n, n.filter((w) => w.length > 2)].map((ws) => ws.map((w) => w[0]).join(""));
+  return q.every(
+    (w) =>
+      n.some((x) => sameWord(w, x)) ||
+      (w.length >= 2 && w.length <= 6 && /^\p{L}+$/u.test(w) && initials.some((i) => i.includes(w))),
+  );
+}
 
 /**
  * Поставщик: guid; 12 цифр — БИН/ИИН, затем код; «Название (код)»; название — точное без учёта регистра, кавычек и
- * ОПФ, затем вхождение. Один — он; несколько — уточнение с вариантами; ничего (только похожие по написанию) — 422.
+ * ОПФ, затем вхождение. Один — он; несколько — уточнение с вариантами. Не найден — тоже уточнение: похожие (лучший —
+ * recommended, если он единственный сильный по написанию или в его названии все слова запроса) и как завести
+ * контрагента (write.counterparty.create_counterparty, с переданным БИН/ИИН); похожих нет — только подсказка.
  */
 async function resolveSupplier(
   conn: Connection,
@@ -926,18 +944,50 @@ async function resolveSupplier(
     },
   });
   const guid = GUID_IN_TEXT.exec(text)?.[0];
+  const bin = guid ? undefined : /(?:^|\D)(\d{12})(?:\D|$)/.exec(text)?.[1];
+  const name = text
+    .replace(/\s*\((?:БИН|ИИН|BIN|IIN)?\s*\d{1,12}\)\s*$/i, "")
+    .replace(/,?\s*(?:БИН|ИИН|BIN|IIN)\s*:?\s*\d{12}\s*$/i, "")
+    .trim();
+  // Не найден: уточнение с похожими (лучший — recommended) и подсказкой завести контрагента; это не ошибка ввода.
+  const notFound = (what: string, similar: Supplier[], best?: Supplier): { choice: Choice } => {
+    const options = [
+      ...similar.filter((s) => best && sameRef(s.ref, best.ref)),
+      ...similar.filter((s) => !best || !sameRef(s.ref, best.ref)),
+    ]
+      .slice(0, 10)
+      .map((s) => ({
+        ...supplierOption(s),
+        ...(best && sameRef(s.ref, best.ref) ? { recommended: true } : {}),
+      }));
+    const named = /\p{L}/u.test(name) && !guid ? `, название «${name}»` : ", название";
+    return {
+      choice: {
+        field: "supplier",
+        reason:
+          what +
+          (best
+            ? ` Похоже, это «${best.name}»${best.bin ? ` (БИН ${best.bin})` : ""}. Подтвердите выбором (recommended) или передайте другого.`
+            : options.length
+              ? " Есть похожие."
+              : ""),
+        options,
+        howTo:
+          `Передайте supplier — guid или БИН подходящего контрагента${options.length ? " из вариантов" : ""}. Нужного нет — ` +
+          `заведите контрагента: ${NEW_COUNTERPARTY} (${bin ? `БИН/ИИН ${bin}` : "БИН/ИИН"}${named}), затем повторите с ним.`,
+        ...(options.length ? { allowedValues: options.map((o) => o.label) } : {}),
+        useTool: NEW_COUNTERPARTY,
+      },
+    };
+  };
   if (guid) {
     const r = await catalogCandidates(conn, COUNTERPARTIES, guid, { select });
-    if (r.match) return { supplier: supplierOf(r.match) };
-    throw inputProblem(
-      "ref_not_found",
-      `Контрагент ${guid}${r.deleted ? " помечен на удаление" : " не найден в базе"}.`,
-      "supplier",
+    if (r.match && !r.deleted) return { supplier: supplierOf(r.match) };
+    return notFound(
+      `Контрагент ${guid}${r.deleted ? ` («${r.match?.name ?? ""}») помечен на удаление.` : " не найден в базе."}`,
       [],
-      NEW_COUNTERPARTY,
     );
   }
-  const bin = /(?:^|\D)(\d{12})(?:\D|$)/.exec(text)?.[1];
   if (bin) {
     const r = await catalogCandidates(conn, COUNTERPARTIES, bin, { select, taxId: true });
     if (r.status === "found" && r.match) return { supplier: supplierOf(r.match) };
@@ -951,18 +1001,8 @@ async function resolveSupplier(
     if (r.how === "code" && r.candidates.length > 1)
       return choose(`Код ${code} у нескольких контрагентов.`, r.candidates);
   }
-  const name = text
-    .replace(/\s*\((?:БИН|ИИН|BIN|IIN)?\s*\d{1,12}\)\s*$/i, "")
-    .replace(/,?\s*(?:БИН|ИИН|BIN|IIN)\s*:?\s*\d{12}\s*$/i, "")
-    .trim();
   if (!/\p{L}/u.test(name))
-    throw inputProblem(
-      "ref_not_found",
-      `Контрагент с ${bin ? `БИН/ИИН ${bin}` : `кодом ${code ?? text}`} не найден.`,
-      "supplier",
-      [],
-      NEW_COUNTERPARTY,
-    );
+    return notFound(`Контрагент с ${bin ? `БИН/ИИН ${bin}` : `кодом ${code ?? text}`} не найден в базе.`, []);
   const r = await catalogCandidates(conn, COUNTERPARTIES, name, { select, variants: true, limit: 10 });
   if (r.status === "found" && r.match) return { supplier: supplierOf(r.match) };
   if (r.how === "contains" && r.status === "probable" && r.match) {
@@ -978,36 +1018,56 @@ async function resolveSupplier(
   }
   if ((r.how === "exact" || r.how === "contains") && r.candidates.length)
     return choose(`Под «${query}» подходит несколько контрагентов.`, r.candidates);
-  // Похожих по написанию нет — ближайшие: в названии есть слово запроса (два самых длинных).
-  let similar = r.candidates.map((h) => supplierOf(h));
-  const probe = words(name)
-    .filter((w) => w.length >= 3 && !/^\d+$/.test(w))
-    .sort((x, y) => y.length - x.length)
-    .slice(0, 2);
-  if (!similar.length && probe.length) {
+  // Похожие по написанию и по словам запроса (в названии основа одного из трёх самых длинных слов). Выше — все слова
+  // запроса в названии, затем совпавшие слова, редкие весомее частых («Кселл» важнее «Казахстан»), затем по написанию.
+  const pool: Array<{ s: Supplier; fuzzy: boolean }> = r.candidates.map((h) => ({
+    s: supplierOf(h),
+    fuzzy: true,
+  }));
+  const probe = [
+    ...new Set(
+      words(normalizeName(name))
+        .filter((w) => w.length >= 3 && !/^\d+$/.test(w))
+        .sort((x, y) => y.length - x.length)
+        .slice(0, 3)
+        .map((w) => (w.length > 4 ? stem(w) : w)),
+    ),
+  ];
+  if (probe.length) {
     const { rows } = await fetchAll(
       conn.client,
       COUNTERPARTIES,
       {
         filter: and(cmp("DeletionMark", "eq", "false"), or(...probe.map((w) => contains("Description", w)))),
-        select: ["Ref_Key", "Description", ...select],
+        select: ["Ref_Key", "Description", "IsFolder", "DeletionMark", ...select],
       },
-      20,
-      20,
+      50,
+      50,
     ).catch(() => ({ rows: [] as ODataEntity[] }));
-    similar = rows.filter(live).map((row) => ({
-      ref: guidOf(str(row["Ref_Key"])),
-      name: str(row["Description"]),
-      bin: str(row["ИдентификационныйКодЛичности"]) || undefined,
-    }));
+    for (const row of rows.filter(live)) {
+      const s = supplierOf({ row, ref: guidOf(str(row["Ref_Key"])), name: str(row["Description"]) });
+      if (!pool.some((x) => sameRef(x.s.ref, s.ref))) pool.push({ s, fuzzy: false });
+    }
   }
-  throw inputProblem(
-    "ref_not_found",
-    `Поставщик «${query}» не найден${similar.length ? " — есть только похожие" : ""}.`,
-    "supplier",
-    similar.map(supplierOption),
-    NEW_COUNTERPARTY,
-    "write.counterparty.create_counterparty",
+  const qWords = [...new Set(words(normalizeName(name)))];
+  const has = (s: Supplier, w: string) => words(normalizeName(s.name)).some((x) => sameWord(w, x));
+  const seen = new Map(qWords.map((w) => [w, pool.filter((x) => has(x.s, w)).length]));
+  const rank = (x: { s: Supplier; fuzzy: boolean }) =>
+    (coversName(name, x.s.name) ? 10 : 0) +
+    qWords.filter((w) => has(x.s, w)).reduce((sum, w) => sum + 1 / seen.get(w)!, 0) +
+    (x.fuzzy ? 0.25 : 0);
+  const similar = pool
+    .map((x) => ({ s: x.s, score: rank(x) }))
+    .filter((x) => x.score > 0)
+    .sort((x, y) => y.score - x.score)
+    .map((x) => x.s);
+  const strong = r.how === "fuzzy" && r.status === "probable" && r.match ? supplierOf(r.match) : undefined;
+  const covering = similar.filter((s) => coversName(name, s.name));
+  const best = strong ?? (covering.length === 1 ? covering[0] : undefined);
+  return notFound(
+    `Поставщик «${query}» не найден в базе${bin ? ` (по БИН/ИИН ${bin} — тоже)` : ""}.`,
+    similar,
+    best,
   );
 }
 
@@ -1037,8 +1097,6 @@ const contractOption = (r: ODataEntity): Option => ({
     ? { date: str(r["ДатаДоговора"]).slice(0, 10) }
     : {}),
 });
-const NEW_CONTRACT =
-  "Нужен новый договор — write.catalog.create_contract (владелец — поставщик, вид «С поставщиком», организация), затем повторите.";
 
 /** Текст договора без хвостов, которые мешают сравнению: «г.», «года», кавычки. */
 const contractVariants = (q: string): string[] => {
@@ -1103,18 +1161,29 @@ async function resolveContract(
       howTo: "Передайте contract — guid или точное название нужного договора.",
     },
   });
+  const newContract =
+    `Нужен новый договор — заведите: write.catalog.create_contract (counterpartyRef=${supplier.ref} — «${supplier.name}», ` +
+    `kind=СПоставщиком, organization «${org.name}»), затем повторите с ним.`;
+  // Договора «С поставщиком» нет — уточнение (не ошибка): завести договор; имеющиеся договоры — для справки (подходит
+  // один из них — передать contract явно).
+  const create = (what: string): { choice: Choice } => ({
+    choice: {
+      field: "contract",
+      reason: what,
+      options: all.slice(0, MAX_OPTIONS).map(contractOption),
+      howTo:
+        newContract +
+        (all.length
+          ? " Счёт относится к одному из имеющихся договоров (они другого вида) — передайте contract (guid) явно."
+          : ""),
+      ...(all.length ? { allowedValues: all.slice(0, MAX_OPTIONS).map(contractLabel) } : {}),
+      useTool: "write.catalog.create_contract",
+    },
+  });
   // Переданный договор не найден: единственный подходящий («С поставщиком», иначе единственный «Прочее») — он с
-  // предупреждением; несколько — уточнение со списком договоров поставщика; договоров нет — 422 (create_contract).
+  // предупреждением; несколько — уточнение со списком договоров поставщика; договоров нет — уточнение (create_contract).
   const notFound = async (what: string): Promise<{ contract?: Contract; choice?: Choice }> => {
-    if (!all.length)
-      throw inputProblem(
-        "ref_not_found",
-        what,
-        "contract",
-        [],
-        `У поставщика нет договоров с организацией «${org.name}». ${NEW_CONTRACT}`,
-        "write.catalog.create_contract",
-      );
+    if (!all.length) return create(`${what} У поставщика нет договоров с организацией «${org.name}».`);
     const suitable = all.filter(fits);
     const other = all.filter((r) => str(r["ВидДоговора"]) === "Прочее");
     const single =
@@ -1135,7 +1204,7 @@ async function resolveContract(
     return {
       choice: {
         ...choice,
-        howTo: `Передайте contract — guid или точное название договора из списка. ${NEW_CONTRACT}`,
+        howTo: `Передайте contract — guid или точное название договора из списка. ${newContract}`,
         allowedValues: choice.options.map((o) => o.label),
         useTool: "write.catalog.create_contract",
       },
@@ -1219,19 +1288,24 @@ async function resolveContract(
     wrongKind(other[0]!, "договоров «С поставщиком» нет, этот — единственный вида «Прочее»");
     return { contract: await withCurrency(other[0]!) };
   }
-  if (other.length > 1)
-    return choose(
-      `У поставщика нет договора «С поставщиком» с организацией «${org.name}», есть ${other.length} вида «Прочее». ${NEW_CONTRACT}`,
+  if (other.length > 1) {
+    const { choice } = choose(
+      `У поставщика нет договора «С поставщиком» с организацией «${org.name}», есть ${other.length} вида «Прочее».`,
       other,
     );
-  throw inputProblem(
-    "ref_not_found",
+    return {
+      choice: {
+        ...choice,
+        howTo: `Передайте contract — guid или точное название договора из списка. ${newContract}`,
+        useTool: "write.catalog.create_contract",
+      },
+    };
+  }
+  return create(
     `У «${supplier.name}» нет договора вида «С поставщиком» или «Прочее» с организацией «${org.name}»` +
-      (all.length ? ` (есть ${all.length} договора другого вида) — передайте contract.` : "."),
-    "contract",
-    all.map(contractOption),
-    NEW_CONTRACT,
-    "write.catalog.create_contract",
+      (all.length
+        ? ` — есть только договоры другого вида: ${[...new Set(all.map((r) => `«${contractKindText(str(r["ВидДоговора"]))}»`))].join(", ")} (${all.length}).`
+        : " — договоров с ней нет."),
   );
 }
 
@@ -1961,17 +2035,15 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
   const org = await pickOrganization(conn, a.organization);
   const date = a.date ?? kzNow().date;
 
-  // Поставщик и договор: договор ищется среди договоров найденного поставщика.
+  // Поставщик и договор: договор ищется среди договоров найденного поставщика. Поставщик не определён — договор и счёт
+  // организации не проверяются, номенклатура — да: все уточнения одним ответом.
   const found = await resolveSupplier(conn, a.supplier, warn);
-  if (found.choice) return needsChoice(conn, [found.choice], { organization: org.name });
-  const supplier = found.supplier!;
-  const supplierView = {
-    name: supplier.name,
-    ...(supplier.bin ? { bin: supplier.bin } : {}),
-    ref: supplier.ref,
-  };
-  const resolved = await resolveContract(conn, supplier, org, a.contract, warn);
-  const choices: Choice[] = resolved.choice ? [resolved.choice] : [];
+  const supplier = found.supplier;
+  const choices: Choice[] = found.choice ? [found.choice] : [];
+  const resolved: { contract?: Contract; choice?: Choice } = supplier
+    ? await resolveContract(conn, supplier, org, a.contract, warn)
+    : {};
+  if (resolved.choice) choices.push(resolved.choice);
 
   // Номенклатура строк: точные названия — одним чтением; несколько подходящих — уточнение по строке.
   const exact = await exactItems(
@@ -2073,12 +2145,18 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
   }
   // Счёт организации для оплаты (СтруктурнаяЕдиница): чужой, неизвестный или неоднозначный — уточнение вместе с прочими.
   const accounts = await orgBankAccountsWithCurrency(conn, org.ref);
-  const picked = a.bankAccount ? await pickBankAccount(conn, org, supplier, accounts, a.bankAccount) : {};
+  const picked =
+    a.bankAccount && supplier ? await pickBankAccount(conn, org, supplier, accounts, a.bankAccount) : {};
   if (picked.choice) choices.push(picked.choice);
-  if (choices.length)
+  const supplierView = supplier && {
+    name: supplier.name,
+    ...(supplier.bin ? { bin: supplier.bin } : {}),
+    ref: supplier.ref,
+  };
+  if (choices.length || !supplier)
     return needsChoice(conn, choices, {
       organization: org.name,
-      supplier: supplierView,
+      ...(supplierView ? { supplier: supplierView } : {}),
       ...(resolved.contract
         ? { contract: { name: resolved.contract.name, ref: resolved.contract.ref } }
         : {}),
@@ -2538,9 +2616,10 @@ export function registerSupplierInvoiceTool(server: McpServer, ctx: ServerContex
         "(amountIncludesVat, по умолчанию true), ставит валюту, курс и счёт организации (bankAccount — IBAN; СтруктурнаяЕдиница " +
         "с типом). incomingNumber/incomingDate — номер и дата счёта поставщика. Английские и 1С-имена полей (Контрагент_Key, " +
         "СтавкаНДС_Key, Содержание, sumIncludesVat, fields/tables) принимаются; лишние поля пропускаются с предупреждением. " +
-        "Несколько подходящих, договор, номенклатура или счёт организации не найдены — ready:false с вариантами (choices/questions; " +
-        "почти совпадающая номенклатура — первой, recommended:true, не подставляется); прочее не найдено — " +
-        "ошибка с допустимыми значениями. Услуга без номенклатуры в базе — строка с содержанием. Сумма строки главнее цены " +
+        "Несколько подходящих, поставщик, договор «С поставщиком», номенклатура или счёт организации не найдены — ready:false " +
+        "с вариантами (choices/questions; почти совпадающие поставщик и номенклатура — первыми, recommended:true, не " +
+        "подставляются; нет нужного — useTool: create_counterparty/create_contract/create_nomenclature); недопустимые " +
+        "значения (ставка, валюта, суммы) — ошибка с допустимыми значениями. Услуга без номенклатуры в базе — строка с содержанием. Сумма строки главнее цены " +
         "(расхождение — цена из суммы, предупреждение). Блокеры: период закрыт, счёт с тем же входящим номером " +
         "(allowDuplicate=true). По умолчанию предпросмотр; запись — confirm=true с operationId после согласия. " +
         'Пример: {"supplier":"Кселл АО","incomingNumber":"1234","incomingDate":"2026-12-10","lines":[{"nomenclature":"Услуги связи","amount":11200,"vatRate":"16%"}]}.',

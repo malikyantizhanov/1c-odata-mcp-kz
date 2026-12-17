@@ -12,8 +12,11 @@ import {
   ACC_SUPPLIER,
   ACC_USD,
   AILAT,
+  BIRZHA,
+  BUYER_ONLY,
   C_AILAT_1,
   C_AILAT_NONE,
+  C_BUYER_ONLY,
   C_CDEK_1,
   C_CDEK_2,
   C_KCELL,
@@ -22,6 +25,7 @@ import {
   C_TRADE_AST,
   C_TRADE_MINI,
   C_TRADE_USD,
+  HALYK,
   IBAN,
   KCELL,
   KCELL_BIN,
@@ -371,19 +375,76 @@ describe("write.purchase.create_supplier_invoice: поставщик", () => {
     expect(posts).toHaveLength(0);
   });
 
-  it("не найден — 422 ref_not_found с похожими и подсказкой create_counterparty; БИН — без похожих", async () => {
-    const r = (await setup().call(T, { supplier: "Кселл Казахстан", lines: [SERVICE] })) as Res;
-    expect(r.isError).toBe(true);
-    expect(error(r)).toMatchObject({
-      code: "ref_not_found",
-      param: "supplier",
-      status: 422,
-      useTool: "write.counterparty.create_counterparty",
+  it("не найден, есть похожий со всеми словами запроса (аббревиатура — по первым буквам) — уточнение, он первым и recommended", async () => {
+    const { call, posts } = setup();
+    const r = (await call(T, { supplier: "Биржа МФЦА", lines: [SERVICE] })) as Res;
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({
+      dryRun: true,
+      ready: false,
+      choices: [
+        {
+          field: "supplier",
+          useTool: "write.counterparty.create_counterparty",
+          options: [{ id: BIRZHA, recommended: true }],
+        },
+      ],
+      questions: [{ field: "supplier", options: [{ value: BIRZHA, recommended: true }] }],
     });
-    expect(error(r).allowedValues[0]).toMatch(/^Кселл АО \(БИН 980540002879/);
+    const choice = r.structuredContent.choices[0];
+    expect(choice.reason).toMatch(
+      /«Биржа МФЦА» не найден.*Похоже, это «Частная компания «Биржа Международного/,
+    );
+    expect(choice.howTo).toMatch(
+      /write\.counterparty\.create_counterparty \(БИН\/ИИН, название «Биржа МФЦА»\)/,
+    );
+    expect(r.structuredContent.contract).toBeUndefined();
+    expect(posts).toHaveLength(0);
+  });
+
+  it("не найден, похожие без всех слов запроса — уточнение без recommended; номенклатура уточняется тем же ответом", async () => {
+    const r = (await setup().call(T, {
+      supplier: "Кселл Казахстан",
+      lines: [{ nomenclature: "Стакан бумажный 400 мл", kind: "goods", quantity: 1, price: 10 }],
+    })) as Res;
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(r.structuredContent.choices.map((c: Row) => c.field)).toEqual([
+      "supplier",
+      "lines[0].nomenclature",
+    ]);
+    const choice = r.structuredContent.choices[0];
+    // «Кселл» — у одного контрагента, «Казахстан» — и у банка: Кселл АО первым.
+    expect(choice.options.map((o: Row) => o.id)).toEqual(expect.arrayContaining([KCELL, HALYK]));
+    expect(choice.options[0]).toMatchObject({ id: KCELL });
+    expect(choice.options[0].recommended).toBeUndefined();
+    expect(choice.allowedValues[0]).toMatch(/^Кселл АО \(БИН 980540002879/);
+    expect(choice.reason).toMatch(/Есть похожие/);
+  });
+
+  it("не найден вообще (БИН, guid) — уточнение без вариантов с подсказкой create_counterparty и переданным БИН", async () => {
     const bin = (await setup().call(T, { supplier: "999999999999", lines: [SERVICE] })) as Res;
-    expect(error(bin)).toMatchObject({ code: "ref_not_found", param: "supplier" });
-    expect(text(bin)).toMatch(/create_counterparty/);
+    expect(bin.isError, text(bin)).toBeFalsy();
+    expect(bin.structuredContent).toMatchObject({
+      ready: false,
+      choices: [{ field: "supplier", options: [], useTool: "write.counterparty.create_counterparty" }],
+    });
+    expect(bin.structuredContent.choices[0].howTo).toMatch(
+      /create_counterparty \(БИН\/ИИН 999999999999, название\)/,
+    );
+    const named = (await setup().call(T, {
+      supplier: "Ромашка Плюс ТОО, БИН 999999999999",
+      lines: [SERVICE],
+    })) as Res;
+    expect(named.structuredContent.choices[0].howTo).toMatch(
+      /БИН\/ИИН 999999999999, название «Ромашка Плюс ТОО»/,
+    );
+    const guid = (await setup().call(T, {
+      supplier: "00000000-0000-4000-8000-000000000998",
+      lines: [SERVICE],
+    })) as Res;
+    expect(guid.isError, text(guid)).toBeFalsy();
+    expect(guid.structuredContent.choices[0]).toMatchObject({ field: "supplier", options: [] });
+    expect(guid.structuredContent.choices[0].reason).toMatch(/не найден в базе/);
   });
 });
 
@@ -425,7 +486,8 @@ describe("write.purchase.create_supplier_invoice: договор", () => {
     expect(cdek.isError).toBeFalsy();
     expect(cdek.structuredContent).toMatchObject({ ready: false, choices: [{ field: "contract" }] });
     expect(cdek.structuredContent.choices[0].options.map((o: Row) => o.id)).toEqual([C_CDEK_1, C_CDEK_2]);
-    expect(cdek.structuredContent.choices[0].reason).toMatch(/create_contract/);
+    expect(cdek.structuredContent.choices[0]).toMatchObject({ useTool: "write.catalog.create_contract" });
+    expect(cdek.structuredContent.choices[0].howTo).toMatch(/create_contract \(counterpartyRef=/);
   });
 
   it("договоры «С поставщиком» — несколько, основной не задан: уточнение", async () => {
@@ -456,7 +518,7 @@ describe("write.purchase.create_supplier_invoice: договор", () => {
     expect(codes(magnum)).toContain("contract_substituted");
   });
 
-  it("не найден, подходящих несколько — уточнение со списком договоров поставщика (allowedValues, create_contract); договоров нет — 422", async () => {
+  it("не найден, подходящих несколько — уточнение со списком договоров поставщика (allowedValues, create_contract); договоров нет — уточнение create_contract", async () => {
     const trade = await contractOf("TRADESPACE KZ", "Договор 999");
     expect(trade.isError, text(trade)).toBeFalsy();
     expect(trade.structuredContent).toMatchObject({
@@ -471,12 +533,55 @@ describe("write.purchase.create_supplier_invoice: договор", () => {
     const cdek = await contractOf("СДЭК Центральная Азия", "Договор 5");
     expect(cdek.structuredContent.choices[0].options.map((o: Row) => o.id)).toEqual([C_CDEK_1, C_CDEK_2]);
     const none = await contractOf("Альфа Сервис ТОО", "Договор 1");
-    expect(none.isError).toBe(true);
-    expect(error(none)).toMatchObject({
-      code: "ref_not_found",
-      param: "contract",
-      useTool: "write.catalog.create_contract",
+    expect(none.isError, text(none)).toBeFalsy();
+    expect(none.structuredContent).toMatchObject({
+      ready: false,
+      choices: [{ field: "contract", options: [], useTool: "write.catalog.create_contract" }],
     });
+    expect(none.structuredContent.choices[0].reason).toMatch(/нет договоров с организацией/);
+  });
+});
+
+describe("write.purchase.create_supplier_invoice: договор (нет подходящего)", () => {
+  it("только «С покупателем» или договоров нет — уточнение create_contract (владелец, вид, организация), договоры — для справки", async () => {
+    const { call, posts } = setup();
+    const buyer = (await call(T, { supplier: "Бета Трейд ТОО", lines: [SERVICE] })) as Res;
+    expect(buyer.isError, text(buyer)).toBeFalsy();
+    expect(buyer.structuredContent).toMatchObject({
+      ready: false,
+      supplier: { ref: BUYER_ONLY },
+      choices: [
+        {
+          field: "contract",
+          useTool: "write.catalog.create_contract",
+          options: [{ id: C_BUYER_ONLY, kind: "СПокупателем" }],
+        },
+      ],
+    });
+    const choice = buyer.structuredContent.choices[0];
+    expect(choice.reason).toMatch(
+      /нет договора вида «С поставщиком» или «Прочее».*есть только договоры другого вида: «С покупателем» \(1\)/,
+    );
+    expect(choice.howTo).toContain(
+      `counterpartyRef=${BUYER_ONLY} — «Бета Трейд ТОО», kind=СПоставщиком, organization`,
+    );
+    expect(choice.howTo).toMatch(/передайте contract \(guid\) явно/);
+    const none = (await call(T, { supplier: "Альфа Сервис ТОО", lines: [SERVICE] })) as Res;
+    expect(none.isError, text(none)).toBeFalsy();
+    expect(none.structuredContent.choices[0]).toMatchObject({ field: "contract", options: [] });
+    expect(none.structuredContent.choices[0].reason).toMatch(/договоров с ней нет/);
+    expect(posts).toHaveLength(0);
+  });
+
+  it("договор «С покупателем» передан явно — берётся с предупреждением contract_kind", async () => {
+    const r = (await setup().call(T, {
+      supplier: "Бета Трейд ТОО",
+      contract: C_BUYER_ONLY,
+      lines: [SERVICE],
+    })) as Res;
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(r.structuredContent.payload.ДоговорКонтрагента_Key).toBe(C_BUYER_ONLY);
+    expect(codes(r)).toContain("contract_kind");
   });
 });
 

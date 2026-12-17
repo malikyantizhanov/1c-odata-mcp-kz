@@ -15,6 +15,11 @@ import { QUICK_INVOICE_TOOL, quickInvoiceInput } from "../tools/quick-invoice.js
 import { QUICK_RECONCILIATION_TOOL, quickReconciliationInput } from "../tools/quick-reconciliation.js";
 import { QUICK_SALE_TOOL, quickSaleInput } from "../tools/quick-sale.js";
 import { SERVICES_RECEIPT_TOOL, servicesReceiptInput } from "../tools/services-receipt.js";
+import {
+  normalizeSupplierInvoiceArgs,
+  SUPPLIER_INVOICE_TOOL,
+  supplierInvoiceInput,
+} from "../tools/supplier-invoice.js";
 import type { ToolCallPlan, WriteResult, WriteStep } from "./engine.js";
 import { getResource, resourcePath } from "./registry/index.js";
 import { listOrganizations } from "../odata/orgs.js";
@@ -70,6 +75,11 @@ export interface WorkflowDef {
   /** Пишущий MCP-инструмент сценария. */
   tool: string;
   /**
+   * Нормализация тела до проверки (как у инструмента до схемы MCP): синонимы полей → свои, лишние поля —
+   * предупреждением, а не 422 unknown_field. Не задана — тело строго по схеме инструмента.
+   */
+  normalize?: (body: Record<string, unknown>) => { args: Record<string, unknown>; warnings: CallWarning[] };
+  /**
    * Подготовка инструментом чтения до предпросмотра записи (ЭДВС: prepare_kitting_edvs отвечает вопросами и планом с
    * basisVersion): тело — аргументы подготовки; пока план не готов — needs_input без операции; готов — `next` даёт
    * аргументы пишущего инструмента (план подготовки как есть).
@@ -81,7 +91,8 @@ export interface WorkflowDef {
   /**
    * Допустимые значения полей тела для агента (JSON Schema, ключ `x-values`): ссылка на ресурс API, где взять варианты
    * (GET с подстановкой уже известных полей), зависимость от других полей, значение по умолчанию. Организации базы
-   * подставляются списком в `GET /v1/schema/{сценарий}` при подключении (workflowBodyWithValues).
+   * подставляются списком в `GET /v1/schema/{сценарий}` при подключении (workflowBodyWithValues). Поле строки массива —
+   * `lines[].nomenclature`.
    */
   fieldValues?: Readonly<Record<string, WorkflowFieldValues>>;
   /** Что создаёт сценарий — для заголовка карточки. */
@@ -421,6 +432,107 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
     needsInputParts: payrollBlockers,
     resultFields: ["period", "employees"],
   },
+  {
+    // Счёт на оплату поставщика (входящий): поставщик, договор, номенклатура, ставки, валюта, счёт организации — по
+    // справочникам базы; строки товаров и услуг — вместе, суммы и НДС считает инструмент. Синонимы полей (английские,
+    // 1С-имена, fields/tables) — normalize, лишние поля — предупреждение, не 422. Несколько подходящих — 200 needs_input,
+    // блокеры (период закрыт, тот же входящий номер) — тоже. Общая обёртка server.ts: результат — в корне ответа.
+    resource: "supplier-invoice",
+    tool: SUPPLIER_INVOICE_TOOL,
+    normalize: normalizeSupplierInvoiceArgs,
+    fieldValues: {
+      organization: ORGANIZATION_VALUES,
+      supplier: {
+        ref: "catalogs/counterparties",
+        accepts:
+          "id контрагента, БИН/ИИН (12 цифр), «Название (код)» или наименование (без учёта регистра, кавычек и ОПФ)",
+        lookup: { method: "GET", path: "/v1/catalogs/counterparties", query: { q: "<название или БИН>" } },
+        default:
+          "обязательно; несколько похожих — 200 needs_input с вариантами (choices), не найден — 422 с похожими (allowedValues)",
+      },
+      contract: {
+        ref: "catalogs/contracts",
+        accepts:
+          "id, номер (или часть номера), наименование договора поставщика с этой организацией; «Без договора»",
+        lookup: {
+          method: "GET",
+          path: "/v1/catalogs/contracts",
+          query: { owner: "{supplier}", organization: "{organization}", kind: "СПоставщиком" },
+        },
+        dependsOn: ["supplier", "organization"],
+        default:
+          "единственный договор вида «С поставщиком» (или основной договор поставщика); нет таких — единственный вида «Прочее» с предупреждением; несколько — 200 needs_input; только «С покупателем» — 422 (write.catalog.create_contract)",
+      },
+      date: { accepts: "дата YYYY-MM-DD", default: "сегодня по Алматы" },
+      incomingNumber: { accepts: "номер счёта поставщика как в его документе", default: "не заполняется" },
+      incomingDate: { accepts: "дата YYYY-MM-DD (или ДД.ММ.ГГГГ)", default: "не заполняется" },
+      currency: {
+        ref: "catalogs/currencies",
+        accepts: "KZT, USD, RUB, EUR, цифровой код (398), «тенге», «доллар США» или id",
+        lookup: { method: "GET", path: "/v1/catalogs/currencies" },
+        default: "валюта взаиморасчётов договора, иначе тенге; курс — из регистра «Курсы валют» на дату",
+      },
+      bankAccount: {
+        ref: "catalogs/bank-accounts",
+        accepts: "IBAN (или его часть), часть названия или id банковского счёта ОРГАНИЗАЦИИ (не поставщика)",
+        lookup: { method: "GET", path: "/v1/catalogs/bank-accounts", query: { owner: "{organization}" } },
+        dependsOn: ["organization"],
+        default:
+          "основной счёт организации в валюте счёта; пишется в СтруктурнаяЕдиница с типом Catalog_БанковскиеСчета",
+      },
+      warehouse: {
+        ref: "catalogs/warehouses",
+        accepts: "id или наименование склада (только для товаров)",
+        lookup: { method: "GET", path: "/v1/catalogs/warehouses", query: { q: "<наименование>" } },
+        default: "единственный склад базы; несколько — 1С подставит склад в форме",
+      },
+      paymentCode: { accepts: "КНП — три цифры (710 — товары, 859 — услуги)", default: "не заполняется" },
+      amountIncludesVat: { accepts: "true | false", default: "true — суммы строк включают НДС" },
+      applyVat: {
+        accepts: "true | false",
+        default: "true, если в строках есть ставка или сумма НДС; иначе false (без НДС)",
+      },
+      allowDuplicate: {
+        accepts: "true | false",
+        default:
+          "false — если у поставщика уже есть счёт с тем же входящим номером, 200 needs_input с possibleDuplicates",
+      },
+      "lines[].nomenclature": {
+        ref: "catalogs/items",
+        accepts: "id, код или наименование номенклатуры (точно, затем все слова)",
+        lookup: { method: "GET", path: "/v1/catalogs/items", query: { q: "<наименование>" } },
+        default:
+          "услуга не найдена — строка без номенклатуры с содержанием из названия (предупреждение); товар не найден — 422 с похожими",
+      },
+      "lines[].vatRate": {
+        ref: "catalogs/vat-rates",
+        accepts: "«16%», 16, «Без НДС», «0%» или id ставки этой базы",
+        lookup: { method: "GET", path: "/v1/catalogs/vat-rates" },
+        default: "ставка номенклатуры, иначе 16 %; при applyVat=false — «без НДС»",
+      },
+      "lines[].unit": {
+        ref: "catalogs/units",
+        accepts: "id, код (796) или наименование («шт») единицы измерения",
+        lookup: { method: "GET", path: "/v1/catalogs/units", query: { q: "<наименование>" } },
+        default: "базовая единица номенклатуры (только товары)",
+      },
+    },
+    title: "Счёт на оплату поставщика",
+    target: "supplier-invoices",
+    input: supplierInvoiceInput,
+    organizationArg: "organization",
+    forbidden: SERVER_FIELDS,
+    stepResource: (step) => (step === "invoice" ? "supplier-invoices" : undefined),
+    singleStep: "invoice",
+    createTitle: "Счёт на оплату поставщика (без проведения)",
+    printForms: [],
+    duplicateRule: "счёт того же поставщика с тем же входящим номером или на ту же сумму и дату",
+    notes: [
+      "Поставщик, договор, номенклатура, ставки НДС, валюта и счёт организации подобраны по справочникам 1С; суммы и НДС строк посчитаны по ставке и «Сумма включает НДС» — проверьте по счёту поставщика.",
+    ],
+    needsInputParts: supplierInvoiceBlockers,
+    resultFields: ["supplier", "contract", "incomingNumber", "lines", "totals"],
+  },
 ];
 
 /** Сценарий /v1/workflows/{resource} или действие на коллекции ресурса (`action`). */
@@ -470,6 +582,21 @@ function payrollBlockers(sc: Record<string, unknown>): NeedsInputParts | undefin
       (duplicate
         ? "Начисление за месяц уже есть (possibleDuplicates): откройте его (GET /v1/payroll/accruals/{id}); нужен ещё один документ — повторите POST /v1/workflows/payroll с allowDuplicate=true."
         : "Исправьте тело (period, employees, accrualKind) и повторите POST /v1/workflows/payroll."),
+  };
+}
+
+/** Блокеры счёта поставщика (ready:false): needs_input с причинами и подсказкой, что поменять в теле. */
+function supplierInvoiceBlockers(sc: Record<string, unknown>): NeedsInputParts | undefined {
+  const blockers = Array.isArray(sc.blockers) ? (sc.blockers as Array<Record<string, unknown>>) : [];
+  if (!blockers.length) return undefined;
+  const duplicate = blockers.some((b) => b.code === "duplicate_incoming_number");
+  return {
+    fields: { blockers },
+    hint:
+      "Счёт не подготовлен — ничего не создано и операции нет (причины — blockers). " +
+      (duplicate
+        ? "Счёт с тем же входящим номером уже есть (possibleDuplicates): откройте его (GET /v1/documents/supplier-invoices/{id}); нужен ещё один — повторите POST /v1/workflows/supplier-invoice с allowDuplicate=true."
+        : "Исправьте тело (date) и повторите POST /v1/workflows/supplier-invoice."),
   };
 }
 
@@ -601,7 +728,14 @@ export function workflowBodySchema(def: WorkflowDef): Record<string, unknown> {
       "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).";
   const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
   for (const [key, v] of Object.entries(def.fieldValues ?? {})) {
-    const prop = props[key];
+    // «lines[].nomenclature» — свойство элемента массива lines.
+    const [list, item] = key.split("[].");
+    const prop = item
+      ? (
+          (props[list!]?.items as Record<string, unknown> | undefined)?.properties as
+            Record<string, Record<string, unknown>> | undefined
+        )?.[item]
+      : props[key];
     if (!prop) continue;
     const { liveOrganizations: _live, ...values } = v;
     prop["x-values"] = values;
@@ -612,6 +746,9 @@ export function workflowBodySchema(def: WorkflowDef): Record<string, unknown> {
       (def.prepare
         ? `Аргументы ${def.prepare.tool} (подготовка; план записи ${def.tool} — из её ответа, как есть).`
         : `Аргументы ${def.tool} (имена — как у инструмента).`) +
+      (def.normalize
+        ? " Синонимы полей (английские, имена реквизитов 1С, fields/tables) принимаются, лишние поля пропускаются с предупреждением."
+        : "") +
       ` Не принимаются: ${Object.keys(def.forbidden).join(", ")}.`,
   };
 }
@@ -641,8 +778,16 @@ export async function workflowBodyWithValues(
   return schema;
 }
 
-/** Тело запроса → аргументы инструмента: запрещённые и неизвестные поля — 422 unknown_field, неверные значения — 422. */
-export function workflowArgs(def: WorkflowDef, body: unknown): Record<string, unknown> {
+/**
+ * Тело запроса → аргументы инструмента: запрещённые и неизвестные поля — 422 unknown_field, неверные значения — 422.
+ * У сценария с нормализацией (def.normalize) синонимы приводятся к полям инструмента, лишние поля пропускаются —
+ * их предупреждения добавляются в `warnings` (карточка); аргументы — уже канонические.
+ */
+export function workflowArgs(
+  def: WorkflowDef,
+  body: unknown,
+  warnings?: CallWarning[],
+): Record<string, unknown> {
   if (!isObject(body))
     throw new ProblemError({
       code: "malformed_request",
@@ -652,7 +797,7 @@ export function workflowArgs(def: WorkflowDef, body: unknown): Record<string, un
     });
   const shape = bodyShape(def);
   const allowed = Object.keys(shape);
-  for (const key of Object.keys(body)) {
+  const forbidden = (key: string) => {
     const reason = def.forbidden[key];
     if (reason)
       throw new ProblemError({
@@ -662,6 +807,14 @@ export function workflowArgs(def: WorkflowDef, body: unknown): Record<string, un
         allowedValues: allowed,
         status: 422,
       });
+  };
+  // Поля сервера (batchKey, outputDir…) — 422 и у сценария с нормализацией: она бы их только пропустила.
+  if (def.normalize) Object.keys(body).forEach(forbidden);
+  const normalized = def.normalize?.(body);
+  if (normalized) warnings?.push(...normalized.warnings);
+  const input = normalized?.args ?? body;
+  for (const key of Object.keys(input)) {
+    forbidden(key);
     if (!(key in shape))
       throw new ProblemError({
         code: "unknown_field",
@@ -672,7 +825,7 @@ export function workflowArgs(def: WorkflowDef, body: unknown): Record<string, un
         status: 422,
       });
   }
-  const parsed = z.object(shape).safeParse(body);
+  const parsed = z.object(shape).safeParse(input);
   if (!parsed.success) {
     const issues = parsed.error.issues.slice(0, 10).map((i) => ({
       field: i.path.map(String).join("."),
@@ -687,8 +840,9 @@ export function workflowArgs(def: WorkflowDef, body: unknown): Record<string, un
       status: 422,
     });
   }
-  // Тело — как прислано (значения по умолчанию подставляет сам инструмент: и в предпросмотре, и в confirm одинаково).
-  return { ...body };
+  // Тело — как прислано (у сценария с нормализацией — после неё); значения по умолчанию подставляет сам инструмент:
+  // и в предпросмотре, и в confirm одинаково.
+  return { ...input };
 }
 
 /** Служебные поля ответа инструмента — не в сводку карточки. */

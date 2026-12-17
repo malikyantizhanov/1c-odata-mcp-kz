@@ -197,3 +197,67 @@ describe("сценарий /v1/workflows/payroll: x-values полей тела",
     expect(body.body.properties.organization!["x-values"]!.allowedValues).toEqual(["Aru Market ИП"]);
   });
 });
+
+describe("сценарий /v1/workflows/supplier-invoice: x-values полей тела (и полей строк)", () => {
+  const def = workflowOf("supplier-invoice")!;
+
+  it("поставщик — поиск, договор — после поставщика и организации, номенклатура, ставки, валюта, счета, склады", () => {
+    const props = workflowBodySchema(def).properties as Props;
+    expect(props.supplier!["x-values"]).toMatchObject({
+      ref: "catalogs/counterparties",
+      lookup: { method: "GET", path: "/v1/catalogs/counterparties", query: { q: expect.any(String) } },
+    });
+    expect(props.contract!["x-values"]).toMatchObject({
+      ref: "catalogs/contracts",
+      dependsOn: ["supplier", "organization"],
+      lookup: { query: { owner: "{supplier}", organization: "{organization}", kind: "СПоставщиком" } },
+    });
+    expect(props.currency!["x-values"]).toMatchObject({ ref: "catalogs/currencies" });
+    expect(props.bankAccount!["x-values"]).toMatchObject({
+      ref: "catalogs/bank-accounts",
+      dependsOn: ["organization"],
+      lookup: { query: { owner: "{organization}" } },
+    });
+    expect(props.warehouse!["x-values"]).toMatchObject({ ref: "catalogs/warehouses" });
+    expect(props.organization!["x-values"]).toMatchObject({ ref: "catalogs/organizations" });
+    expect(props.allowDuplicate!["x-values"]!.default).toMatch(/needs_input/);
+    const line = (props.lines as unknown as { items: { properties: Props } }).items.properties;
+    expect(line.nomenclature!["x-values"]).toMatchObject({
+      ref: "catalogs/items",
+      lookup: { path: "/v1/catalogs/items" },
+    });
+    expect(line.vatRate!["x-values"]).toMatchObject({ ref: "catalogs/vat-rates" });
+    expect(line.unit!["x-values"]).toMatchObject({ ref: "catalogs/units" });
+    for (const k of ["confirm", "operationId", "database"]) expect(props[k]).toBeUndefined();
+    expect(String(workflowBodySchema(def).description)).toMatch(/Синонимы полей/);
+  });
+
+  it("ресурсы lookup есть в реестре", async () => {
+    for (const name of [
+      "catalogs/counterparties",
+      "catalogs/contracts",
+      "catalogs/items",
+      "catalogs/vat-rates",
+      "catalogs/currencies",
+      "catalogs/bank-accounts",
+      "catalogs/warehouses",
+      "catalogs/units",
+    ]) {
+      const res = await dispatch({ channel: "http" }, { method: "GET", path: `/v1/schema/${name}` });
+      expect(res.status, name).toBe(200);
+    }
+  });
+
+  it("GET /v1/schema/supplier-invoice с подключением: организации базы; результат — счета поставщика без печати", async () => {
+    const f = fake1C();
+    const res = await dispatch(
+      { conn: f.conn, channel: "http" },
+      { method: "GET", path: "/v1/schema/supplier-invoice" },
+    );
+    expect(res.status).toBe(200);
+    const body = res.body as { tool: string; result: Record<string, unknown>; body: { properties: Props } };
+    expect(body.tool).toBe("write.purchase.create_supplier_invoice");
+    expect(body.result).toMatchObject({ resource: "supplier-invoices", printForms: [] });
+    expect(body.body.properties.organization!["x-values"]!.allowedValues).toEqual(["Aru Market ИП"]);
+  });
+});

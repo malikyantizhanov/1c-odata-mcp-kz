@@ -44,6 +44,7 @@ export const KZ_WRITE_TOOLS = [
   "write.entity.update_entity",
   "write.operation.status",
   "write.purchase.create_services_receipt",
+  "write.purchase.create_supplier_invoice",
   "write.document.create_power_of_attorney",
   "write.document.update_power_of_attorney",
   "write.warehouse.create_kitting",

@@ -18,9 +18,8 @@ const removed = [
     "create_cash_receipt",
     "create_cash_payment",
   ].map((n) => "write.money." + n),
-  ...["create_purchase", "create_supplier_invoice", "create_received_invoice"].map(
-    (n) => "write.purchase." + n,
-  ),
+  // write.purchase.create_supplier_invoice снова есть (счёт поставщика одним вызовом, REST supplier-invoice) — не в списке.
+  ...["create_purchase", "create_received_invoice"].map((n) => "write.purchase." + n),
   ...["create_act", "create_services_act", "create_issued_invoice", "create_shipment"].map(
     (n) => "write.sales." + n,
   ),

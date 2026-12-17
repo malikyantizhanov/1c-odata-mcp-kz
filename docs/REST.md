@@ -72,7 +72,7 @@ REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-ш
 | reports | trial-balance, account-card, debtors, creditors, customer-history, supplier-history, inventory, revenue, sales-breakdown, purchases-breakdown, payments-breakdown, cashflow, deal-history, currency-rates, payroll-month-check, payroll-fund-debts, payroll-salary-debts, payroll-accruals, payroll-vacations, vat-unoffset-esf, regulated |
 | e-docs | e-invoices, service-acts, snt, vat-offset-notices |
 | payroll | employees, positions, accrual-types, deduction-types, reflection-methods, planned-accruals, hirings, transfers, dismissals, business-trips, accruals³, deductions³, social-tax-calculations³, payroll-postings³, payout-statements, pension-transfers, social-transfers, single-payment-transfers, fund-transfers¹ |
-| workflows | quick-invoice, quick-sale, reconciliation, services-receipt, import-receipt, kitting-edvs, payroll |
+| workflows | quick-invoice, quick-sale, reconciliation, services-receipt, import-receipt, kitting-edvs, payroll, supplier-invoice |
 | operations | `/v1/operations` (+ confirm — только токен бэкенда, cancel) |
 | system | health, capabilities, databases, publication, kz-guide |
 
@@ -1405,6 +1405,145 @@ POST /v1/workflows/payroll
 `writeNotes`: новое начисление месяца — этот сценарий. В `ODATA_HTTP_WRITE_TOOLS` нужен
 `write.payroll.create_payroll_accrual`.
 
+### Сценарий `supplier-invoice` (17.12.2026) — счёт на оплату поставщика через REST
+
+Прод за 30 дней: агент создавал «Счёт на оплату поставщика» общим `write.document.create_document` и ошибался в ~40 %
+вызовов (73 ошибки): английские и лишние имена полей (`content`, `vatRate`, `vatSum`, `incomingNumber`,
+`sumIncludesVat`, `bankAccount`…) — 37; ссылка не найдена (номенклатура по названию из счёта, контрагент по БИН в
+`Контрагент_Key`, «Без договора» при нескольких одноимённых, договор по части номера, валюта «Казахстанский тенге») — 24;
+составной `СтруктурнаяЕдиница` без типа — 8; объект `{"name": …}` вместо ссылки — 3; «16%» в `СтавкаНДС_Key` — 1.
+Сценарий делает всё это сам: НЕПРОВЕДЁННЫЙ `Document_СчетНаОплатуПоставщика` (ресурс `supplier-invoices`) через
+`write.purchase.create_supplier_invoice`.
+
+| Путь | Инструмент | Тело | Документ (`data`) | Печать |
+|---|---|---|---|---|
+| `POST /v1/workflows/supplier-invoice` | `write.purchase.create_supplier_invoice` | `supplier` (обязательно), `lines` (обязательно), `organization`, `contract`, `date`, `incomingNumber`, `incomingDate`, `amountIncludesVat`, `applyVat`, `currency`, `bankAccount`, `paymentCode`, `comment`, `warehouse`, `responsibleRef`, `allowDuplicate`, `total` | `supplier-invoices` (`data.document` — `{ref, number, date, total, posted:false}`, `data.supplier`, `data.contract`, `data.incomingNumber`, `data.lines`, `data.totals`) | нет (`printForms: []`) |
+
+Строка `lines[]`: `nomenclature` (guid, код, название), `content` (содержание услуги), `quantity` (по умолчанию 1),
+`unit` (только товары), `price`, `amount`, `vatRate` («16%», 16, «Без НДС», «0%», guid), `vatAmount`, `kind`
+(`goods` | `services`). Товары и услуги передаются вместе — коннектор раскладывает их по «Товары» и «Услуги» (вид — из
+`kind`, иначе по признаку «Услуга» номенклатуры, без номенклатуры — услуга).
+
+**Синонимы и лишние поля.** В отличие от остальных сценариев тело нормализуется до проверки (`WorkflowDef.normalize`,
+тот же код, что у MCP-инструмента до схемы SDK): английские и 1С-имена приводятся к полям инструмента, лишнее поле — не
+`422 unknown_field`, а предупреждение `ignored_field` («поле X не используется — пропущено») в `card.warnings`;
+переименования — одно предупреждение `autocorrected` со списком. Поля сервера (`confirm`, `operationId`, `database`,
+`outputDir`, `batchKey`) — по-прежнему `422 unknown_field`.
+
+| Поле инструмента | Синонимы |
+|---|---|
+| `supplier` | `counterparty`, `Контрагент`, `Контрагент_Key`, `vendor`, `поставщик` |
+| `contract` | `ДоговорКонтрагента`, `ДоговорКонтрагента_Key`, `contractRef`, `договор` |
+| `incomingNumber` / `incomingDate` | `НомерВходящегоДокумента`, `numberIncoming`, `invoiceNumber`, `number` / `ДатаВходящегоДокумента`, `invoiceDate` |
+| `amountIncludesVat` / `applyVat` | `sumIncludesVat`, `СуммаВключаетНДС` / `УчитыватьНДС` |
+| `currency`, `bankAccount`, `paymentCode` | `ВалютаДокумента(_Key)`; `СтруктурнаяЕдиница`, `iban`; `КодНазначенияПлатежа`, `knp` |
+| `comment`, `warehouse`, `organization`, `total` | `Комментарий`; `Склад(_Key)`; `Организация`; `СуммаДокумента` |
+| `lines` (с `kind`) | `items`; `goods`/`Товары` (`kind=goods`); `services`/`Услуги` (`kind=services`); `tables` create_document |
+| строка | `Номенклатура(_Key)`/`name`, `Содержание`, `Количество`, `Цена`, `Сумма`/`sum`, `СтавкаНДС(_Key)`, `СуммаНДС`/`vatSum`, `ЕдиницаИзмерения(_Key)` |
+
+Обёртка `create_document` (`entitySet` счёта поставщика, `fields`, `tables`) принимается; `entitySet` другого документа
+— `422`. Объект `{"name": …}`, `{"ref": …}`, `{"guid": …}` вместо значения — значение (guid, затем БИН, код, название).
+Числа строкой («11 200,00») и даты «ДД.ММ.ГГГГ» приводятся к числу и `YYYY-MM-DD`; `СтруктурнаяЕдиница_Type`, `LineNumber`,
+`Коэффициент` пропускаются молча (их ставит коннектор).
+
+**Поиск по справочникам этой базы** (`x-values` в `GET /v1/schema/supplier-invoice`, поля строк —
+`lines.items.properties.*`):
+
+- `supplier` — guid; 12 цифр — БИН/ИИН (`ИдентификационныйКодЛичности`), затем код; «Название (код)»; название — точное
+  без регистра, кавычек и ОПФ («Товарищество с ограниченной ответственностью "X"» = «ТОО "X"»), затем вхождение
+  (единственное — с предупреждением `approximate_match`). Несколько — `200 needs_input` (`choices`: название, БИН, guid);
+  нет — `422 ref_not_found` с похожими в `allowedValues` и `useTool: write.counterparty.create_counterparty`.
+- `contract` — среди договоров этого поставщика с этой организацией (не помеченных): guid, номер и дата («№1 от
+  19.12.2025»), номер с хвостом «г.» и без пробелов, часть названия («миниоф56»), «Без договора» (одноимённых несколько —
+  вид «С поставщиком»). Не задан — единственный «С поставщиком» или основной договор поставщика; «С поставщиком» нет —
+  единственный вида «Прочее» с предупреждением `contract_kind` (так оформлен и образец Aru, 1С записывает — проверено);
+  несколько — `needs_input`; только «С покупателем» или не найден — `422` со списком договоров поставщика и
+  `useTool: write.catalog.create_contract`. Валюта по умолчанию — валюта взаиморасчётов договора.
+- `lines[].nomenclature` — guid; код; точное название (без регистра, ё, знаков); все слова запроса в названии; название
+  из 2+ слов целиком в запросе (длинное название с моделью) — последние два с предупреждением `approximate_match`.
+  Несколько — `needs_input` по строке (`field: lines[i].nomenclature`, варианты — название, код, услуга/товар, guid).
+  Не найдена: услуга — строка БЕЗ номенклатуры с `Содержание` = названию и предупреждением `nomenclature_not_found`
+  (1С записывает «Услуги» без `Номенклатура_Key` — проверено на Aru); товар — `422` с похожими и
+  `useTool: write.catalog.create_nomenclature`. Услуга только с `content`, совпадающим с номенклатурой, — номенклатура
+  подставляется (`nomenclature_from_content`). `Содержание` услуги с номенклатурой — её полное наименование, как форма 1С.
+- `lines[].vatRate`, `currency`, `bankAccount`, `warehouse`, `lines[].unit`, `organization` — по справочникам базы;
+  неизвестное — `422` с полным списком (до 30) в `allowedValues`. `bankAccount` — счёт ОРГАНИЗАЦИИ, с которого платят
+  (`СтруктурнаяЕдиница` + `СтруктурнаяЕдиница_Type = StandardODATA.Catalog_БанковскиеСчета`): IBAN, часть, guid; по
+  умолчанию — основной счёт в валюте счёта. Счёт самого поставщика — предупреждение `supplier_bank_account` и счёт
+  организации; счёт третьего лица — `422` с владельцем. Склад (только товары) — заданный, единственный или «Основной склад».
+
+**Суммы и НДС.** Только `amount` — количество 1 и цена = сумма; `quantity` и `price` — сумма = их произведение; цена и
+сумма без количества — количество = сумма / цена; расхождение больше 0,01 — `422` (`field: lines[i].amount`).
+`applyVat` по умолчанию — есть ли в строках ставка или сумма НДС; ставка строки — заданная, номенклатуры, иначе 16 %
+(`vat_rate_default`), при `applyVat=false` — «без НДС»; ставка при `applyVat=false` — `422 conflicting_params`.
+`vatAmount` не задан — по ставке и `amountIncludesVat` (по умолчанию `true`: «в т.ч.»), задан — как в счёте поставщика
+(отличие от расчётного — `vat_differs`). Итог = сумма строк (+ НДС сверху); `total` — сверка (`422`, если расходится).
+Курс и кратность — `1/1` для тенге, иначе срез регистра «Курсы валют» на дату по валюте договора.
+
+**Проверки до записи (блокеры)** — как у `payroll`: `200 needs_input` с `blockers`, confirm с ними — MCP `409
+precondition_failed`, REST — `412` (блокер после предпросмотра).
+
+| `code` | Когда |
+|---|---|
+| `period_closed` | Дата счёта ≤ даты запрета изменения (константа и регистр БСП, как у `payroll`) |
+| `duplicate_incoming_number` | У поставщика есть непомеченный счёт с тем же входящим номером (и датой, если обе заданы) — пока не передан `allowDuplicate=true` |
+
+Счёт с той же суммой и датой — только `possibleDuplicates` и `possible_duplicate` в карточке (не блокер).
+
+Пример (вызов, как его прислала модель на проде):
+
+```http
+POST /v1/workflows/supplier-invoice
+{"Контрагент_Key": "980540002879", "ДоговорКонтрагента_Key": {"name": "Без договора"},
+ "numberIncoming": "KC-2026-12", "ДатаВходящегоДокумента": "10.12.2026", "sumIncludesVat": true,
+ "СтруктурнаяЕдиница": "KZ86125KZT1004100100",
+ "items": [{"content": "Услуги связи за ноябрь", "sum": "11 200,00", "vatRate": 16, "vatSum": 1544.83}]}
+
+202 Accepted
+{
+  "operationId": "op_…", "status": "preview", "resource": "supplier-invoice", "kind": "tool",
+  "plannedId": "…", "location": "/v1/documents/supplier-invoices/…",
+  "card": {
+    "title": "Счёт на оплату поставщика: создать (без проведения)",
+    "summary": {
+      "supplier": {"name": "Кселл АО", "bin": "980540002879", "ref": "…"},
+      "contract": {"name": "Без договора", "kind": "С поставщиком", "ref": "…"},
+      "incomingNumber": "KC-2026-12", "incomingDate": "2026-12-10", "currency": "KZT (398)", "rate": "тенге, курс 1",
+      "bankAccount": {"name": "Расчётный Kaspi (тест)", "number": "KZ86125KZT1004100100", "ref": "…"},
+      "lines": [{"line": 1, "table": "Услуги", "nomenclature": null, "content": "Услуги связи за ноябрь",
+                 "quantity": 1, "price": 11200, "amount": 11200, "vatRate": "16%", "vatAmount": 1544.83}],
+      "totals": {"amount": 11200, "vat": 1544.83, "total": 11200},
+      "payload": {"СтруктурнаяЕдиница": "…", "СтруктурнаяЕдиница_Type": "StandardODATA.Catalog_БанковскиеСчета", …}
+    },
+    "warnings": [{"code": "autocorrected", "detail": "Имена полей приведены к полям инструмента: Контрагент_Key → supplier; …"}]
+  }
+}
+```
+
+Неоднозначный поставщик — `200 needs_input` (`choices[0].field: "supplier"`, варианты «Название (БИН …, guid)» — их
+можно передать как есть); неизвестная ставка:
+
+```http
+422 application/problem+json
+{"code": "invalid_value", "field": "lines[0].vatRate",
+ "detail": "Ставка НДС «20%» не найдена в справочнике «Ставки НДС» этой базы. Допустимые значения lines[0].vatRate: 0%; 10%; …",
+ "allowedValues": ["0%", "10%", "12%", "16%", "5%", "без НДС", "без НДС - не РК", "НДС 12%"]}
+```
+
+Confirm (бэкенд, `X-Confirm-Token`): `POST /v1/operations/{operationId}/confirm` → `201`, `Location:
+/v1/documents/supplier-invoices/{id}`, `posted: false`, `data.document`, `data.supplier`, `data.lines`, `data.totals`.
+Путь агента: `GET /v1/schema/supplier-invoice` → `POST /v1/workflows/supplier-invoice` (`202`; `200 needs_input` —
+вопрос пользователю и повтор с выбранным `value`; `422` — исправить поле по `allowedValues`) → confirm по нажатию. У
+`supplier-invoices` — `writeNotes`: новый счёт — этот сценарий. В `ODATA_HTTP_WRITE_TOOLS` нужен
+`write.purchase.create_supplier_invoice`.
+
+Живая проверка на Aru Market (17.12.2026): предпросмотры СМС-центр ТОО, Кселл АО (по БИН), СДЭК Центральная Азия (два
+договора «Прочее» → выбор), Частная компания Ailat AI Ltd. (договор «№1 от 19.12.2025», услуга «Разработка дизайна и
+макетов» без номенклатуры), TRADESPACE по полному наименованию (IBAN KZ04821LG4ME10000006 — счёт контрагента
+«Real Estate Investment Trust SEVEN OEIC Ltd.», не организации → `422`), Magnum Cash&Carry ТОО (товары, договор «Прочее»);
+две записи с последующей пометкой на удаление — 1С приняла «Услуги» без номенклатуры, `СтруктурнаяЕдиница` с типом,
+договор «Прочее», товары с единицей и складом.
+
 ## 6. Отклонения от плана
 
 1. **Неприменимый фильтр в MCP остаётся мягким.** План (этап 1, п. 2): «неприменимый фильтр → ошибка вместо
@@ -1893,6 +2032,13 @@ POST /v1/workflows/payroll
    дубль — по его решению повторить с `allowDuplicate: true`). После confirm (`201`, `Location`
    `/v1/payroll/accruals/{id}`) бэкенд вызывает onec-calc «Рассчитать» по `id` — суммы, налоги и удержания считает 1С.
    В `ODATA_HTTP_WRITE_TOOLS` — `write.payroll.create_payroll_accrual`.
+   *Счёт на оплату поставщика (17.12.2026):* `POST /v1/workflows/supplier-invoice` (`supplier`, `lines`; синонимы
+   полей и 1С-имена принимаются, лишние поля — предупреждение в `card.warnings`, не `422`; значения и где их взять —
+   `x-values` в `GET /v1/schema/supplier-invoice`). `200 needs_input` — несколько поставщиков, договоров или номенклатур
+   (вопрос пользователю, повтор с `value` варианта) или блокер (период закрыт; тот же входящий номер — по решению
+   пользователя `allowDuplicate: true`). `422` — поле и `allowedValues`: исправить одним повтором. После confirm (`201`,
+   `Location` `/v1/documents/supplier-invoices/{id}`) документ непроведённый. В `ODATA_HTTP_WRITE_TOOLS` —
+   `write.purchase.create_supplier_invoice`.
    *Сценарии (волна 2, PR 5):* `POST /v1/workflows/import-receipt` (аргументы `create_import_receipt`); `200
    needs_input` с `pendingItems` — сначала создать товары запросами из `actions` (`POST
    /v1/catalogs/items/actions/copy-import-item`, каждая — своя карточка и confirm), затем повторить тот же POST.

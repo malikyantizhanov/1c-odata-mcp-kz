@@ -4,7 +4,7 @@
   "display_name": "1С:Бухгалтерия для Казахстана через OData",
   "version": "0.7.56",
   "description": "MCP-сервер для 1С:Бухгалтерии для Казахстана через OData: аналитика (дебиторка, остатки, продажи, деньги, ОСВ, проводки) и создание/изменение документов — на естественном языке.",
-  "long_description": "107 инструментов для 1С:Бухгалтерии для Казахстана через OData. Справочники, продажи, закупки, банк и касса, ОСВ, проводки, зарплата, ЭСФ и ЭАВР. По умолчанию доступно чтение. Запись требует предпросмотра и явного подтверждения.",
+  "long_description": "108 инструментов для 1С:Бухгалтерии для Казахстана через OData. Справочники, продажи, закупки, банк и касса, ОСВ, проводки, зарплата, ЭСФ и ЭАВР. По умолчанию доступно чтение. Запись требует предпросмотра и явного подтверждения.",
   "author": {
     "name": "malikyantizhanov",
     "url": "https://github.com/malikyantizhanov"
@@ -5552,6 +5552,384 @@
         },
         "required": [
           "period"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "references": {
+            "description": "Актуальные реквизиты согласованных ссылок (entitySet, ref, name, taxId, accountNumber, owner, ownerType).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "applied_with_conflict",
+              "creation_conflict",
+              "outcome_unknown",
+              "incomplete"
+            ]
+          },
+          "versionCheck": {
+            "type": "string",
+            "const": "unavailable"
+          },
+          "dataVersionBefore": {
+            "type": "string"
+          },
+          "dataVersionAfter": {
+            "type": "string"
+          },
+          "differingFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "comparisonIncomplete": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "unknown": {
+            "type": "boolean"
+          },
+          "writeChecks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "applied",
+                    "applied_with_conflict",
+                    "creation_conflict",
+                    "outcome_unknown",
+                    "incomplete"
+                  ]
+                },
+                "versionCheck": {
+                  "type": "string",
+                  "const": "unavailable"
+                },
+                "dataVersionBefore": {
+                  "type": "string"
+                },
+                "dataVersionAfter": {
+                  "type": "string"
+                },
+                "differingFields": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "comparisonIncomplete": {
+                  "type": "boolean"
+                },
+                "reconciled": {
+                  "type": "boolean"
+                },
+                "problem": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": {}
+            }
+          },
+          "targetRef": {
+            "type": "string"
+          },
+          "catalogUpdates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "operationSteps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "rejected",
+                    "outcome_unknown",
+                    "applied_with_conflict",
+                    "creation_conflict",
+                    "incomplete"
+                  ]
+                },
+                "operationId": {
+                  "type": "string"
+                },
+                "savedRef": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "state"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "savedRef": {
+            "type": "string"
+          },
+          "incomplete": {
+            "type": "boolean"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.purchase.create_supplier_invoice",
+      "title": "Счёт на оплату поставщика (входящий счёт)",
+      "description": "Казахстан. Создаёт НЕПРОВЕДЁННЫЙ «Счёт на оплату поставщика» (Document_СчетНаОплатуПоставщика) одним вызовом — вместо write.document.create_document. supplier — guid, БИН/ИИН или название; contract — guid, номер, название или «Без договора» (не задан — единственный договор «С поставщиком»); lines — товары и услуги вместе: nomenclature (guid, код, название), content, quantity, price, amount, vatRate («16%», «Без НДС»), vatAmount, kind (goods|services) — коннектор сам ищет всё в справочниках базы, раскладывает строки по «Товары»/«Услуги», считает суммы и НДС (amountIncludesVat, по умолчанию true), ставит валюту, курс и счёт организации (bankAccount — IBAN; СтруктурнаяЕдиница с типом). incomingNumber/incomingDate — номер и дата счёта поставщика. Английские и 1С-имена полей (Контрагент_Key, СтавкаНДС_Key, Содержание, sumIncludesVat, fields/tables) принимаются; лишние поля пропускаются с предупреждением. Несколько подходящих — ready:false с вариантами (choices/questions); не найдено — ошибка с допустимыми значениями. Услуга без номенклатуры в базе — строка с содержанием. Блокеры: период закрыт, счёт с тем же входящим номером (allowDuplicate=true). По умолчанию предпросмотр; запись — confirm=true с operationId после согласия. Пример: {\"supplier\":\"Кселл АО\",\"incomingNumber\":\"1234\",\"incomingDate\":\"2026-12-10\",\"lines\":[{\"nomenclature\":\"Услуги связи\",\"amount\":11200,\"vatRate\":\"16%\"}]}.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию.",
+            "type": "string"
+          },
+          "organization": {
+            "description": "Организация (Организация_Key): название, БИН или guid; не задана — единственная организация базы",
+            "type": "string",
+            "maxLength": 300
+          },
+          "supplier": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Поставщик (Контрагент_Key): guid, БИН/ИИН (12 цифр), «Название (код)» или название — без учёта регистра, кавычек и «ТОО»/«ИП»"
+          },
+          "contract": {
+            "description": "Договор поставщика (ДоговорКонтрагента_Key): guid, название, номер или часть номера («№1 от 19.12.2025»), «Без договора»; не задан — единственный договор вида «С поставщиком» этой организации (или основной договор поставщика), нет таких — единственный вида «Прочее»",
+            "type": "string",
+            "maxLength": 500
+          },
+          "date": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+            "description": "Дата документа (Date), по умолчанию сегодня по Алматы (ГГГГ-ММ-ДД)"
+          },
+          "incomingNumber": {
+            "description": "Номер счёта поставщика (НомерВходящегоДокумента) — как в его счёте",
+            "type": "string",
+            "maxLength": 100
+          },
+          "incomingDate": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+            "description": "Дата счёта поставщика (ДатаВходящегоДокумента) (ГГГГ-ММ-ДД)"
+          },
+          "amountIncludesVat": {
+            "description": "Суммы строк включают НДС (СуммаВключаетНДС), по умолчанию true",
+            "type": "boolean"
+          },
+          "applyVat": {
+            "description": "Учитывать НДС (УчитыватьНДС); по умолчанию true, если в строках есть ставка или сумма НДС, иначе false (без НДС)",
+            "type": "boolean"
+          },
+          "currency": {
+            "description": "Валюта документа (ВалютаДокумента_Key): KZT/USD/RUB/EUR, код 398, «тенге», «доллар США» или guid; по умолчанию — валюта договора, иначе тенге",
+            "type": "string",
+            "maxLength": 100
+          },
+          "bankAccount": {
+            "description": "Банковский счёт организации для оплаты (СтруктурнаяЕдиница, тип — Catalog_БанковскиеСчета ставит коннектор): IBAN, часть названия или guid; по умолчанию — основной счёт организации в валюте документа",
+            "type": "string",
+            "maxLength": 300
+          },
+          "paymentCode": {
+            "description": "КНП — код назначения платежа (КодНазначенияПлатежа), три цифры: 710 — товары, 859 — услуги",
+            "type": "string",
+            "pattern": "^\\d{3}$"
+          },
+          "comment": {
+            "description": "Комментарий (Комментарий)",
+            "type": "string",
+            "maxLength": 1000
+          },
+          "warehouse": {
+            "description": "Склад для товаров (Склад_Key): название или guid; по умолчанию — единственный склад базы (для услуг не нужен)",
+            "type": "string",
+            "maxLength": 300
+          },
+          "responsibleRef": {
+            "description": "Ответственный (Ответственный_Key): guid пользователя; по умолчанию его ставит 1С",
+            "type": "string"
+          },
+          "allowDuplicate": {
+            "description": "true — создать, даже если у поставщика уже есть счёт с тем же входящим номером",
+            "type": "boolean"
+          },
+          "total": {
+            "description": "Итог счёта поставщика (СуммаДокумента) — для сверки с суммой строк; расхождение больше 0,01 — ошибка",
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "lines": {
+            "minItems": 1,
+            "maxItems": 200,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "nomenclature": {
+                  "description": "Номенклатура (Номенклатура_Key): guid, код или название — ищется в этой базе (точное название, затем все слова). Услуга не найдена — строка без номенклатуры с содержанием из названия (предупреждение); товар не найден — ошибка с похожими",
+                  "type": "string",
+                  "maxLength": 500
+                },
+                "content": {
+                  "description": "Содержание услуги (Содержание): текст строки счёта; по умолчанию — название номенклатуры",
+                  "type": "string",
+                  "maxLength": 1000
+                },
+                "quantity": {
+                  "description": "Количество (Количество), по умолчанию 1",
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "unit": {
+                  "description": "Единица измерения товара (ЕдиницаИзмерения_Key): guid, код (796) или название («шт»); по умолчанию — базовая единица номенклатуры",
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "price": {
+                  "description": "Цена за единицу (Цена)",
+                  "type": "number",
+                  "minimum": 0
+                },
+                "amount": {
+                  "description": "Сумма строки (Сумма). Только сумма — количество 1 и цена = сумма; количество и цена без суммы — сумма = количество × цена; расхождение больше 0,01 — ошибка",
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "vatRate": {
+                  "description": "Ставка НДС (СтавкаНДС_Key): «16%», 16, «Без НДС», «0%» или guid элемента справочника «Ставки НДС» этой базы; не задана — из номенклатуры, без НДС при applyVat=false",
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "vatAmount": {
+                  "description": "Сумма НДС строки (СуммаНДС); не задана — по ставке и amountIncludesVat",
+                  "type": "number",
+                  "minimum": 0
+                },
+                "kind": {
+                  "description": "Вид строки: goods — табличная часть «Товары», services — «Услуги»; не задан — по признаку «Услуга» номенклатуры, без номенклатуры — услуга",
+                  "type": "string",
+                  "enum": [
+                    "goods",
+                    "services"
+                  ]
+                }
+              }
+            },
+            "description": "Строки счёта: товары и услуги вместе — коннектор сам разложит их по «Товары» и «Услуги»"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — применить изменения. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true с теми же параметрами.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "supplier",
+          "lines"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },

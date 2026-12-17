@@ -545,6 +545,10 @@ const DOCUMENTS: ResourceDef[] = [
     prod: { read: 219, write: 208 },
     tables: ["Товары", "Услуги"],
     extraFilters: [DF.incomingNumber, DF.incomingDate],
+    tools: ["write.purchase.create_supplier_invoice"],
+    writeNotes: [
+      "Новый счёт поставщика — POST /v1/workflows/supplier-invoice (поля тела и где взять их значения — GET /v1/schema/supplier-invoice, x-values): поставщик, договор, номенклатура, ставки НДС, валюта и счёт организации (СтруктурнаяЕдиница) ищутся по справочникам, строки товаров и услуг — вместе, суммы и НДС считает коннектор; синонимы полей принимаются.",
+    ],
   }),
   document("customer-returns", "Document_ВозвратТоваровОтПокупателя", "Возврат товаров от покупателя", {
     prod: { read: 1, write: 0 },
@@ -1697,6 +1701,9 @@ const WORKFLOWS: ResourceDef[] = [
     "write.warehouse.create_kitting_edvs",
   ]),
   workflow("payroll", "Начисление зарплаты за месяц", ["write.payroll.create_payroll_accrual"]),
+  workflow("supplier-invoice", "Счёт поставщика за один вызов", ["write.purchase.create_supplier_invoice"], {
+    prod: { read: 0, write: 208 },
+  }),
 ];
 
 const OPERATIONS: ResourceDef[] = [

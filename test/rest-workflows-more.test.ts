@@ -40,6 +40,20 @@ import {
   accrualDoc as payrollAccrualDoc,
   payrollFake,
 } from "./support/payroll-accrual.js";
+import {
+  ACC_IBAN,
+  C_KCELL,
+  IBAN,
+  KCELL,
+  KCELL_BIN,
+  N_SMS,
+  OLD_INVOICE,
+  SI,
+  SI_TOOL,
+  TWIN_A,
+  VAT16,
+  supplierInvoiceFake,
+} from "./support/supplier-invoice.js";
 
 /**
  * Сценарии PLAN2 PR 4 через механизм PR 3 (тот же проверенный MCP-инструмент, предпросмотр → операция tool → confirm
@@ -1030,6 +1044,203 @@ describe.each(["memory", "file"] as const)("хранилище операций:
       expect(f.posts).toEqual([]);
     });
   });
+  describe("REST /v1/workflows/supplier-invoice", () => {
+    it("предпросмотр 202 (синонимы прода → предупреждения карточки) → confirm 201 + Location счёта; повтор — replayed", async () => {
+      const f = supplierInvoiceFake({ printOnCreate: false });
+      const r = rest(f, "supplier-invoice");
+      const res = await r.preview({
+        Контрагент_Key: KCELL_BIN,
+        ДоговорКонтрагента_Key: { name: "Без договора" },
+        numberIncoming: "КС-500",
+        ДатаВходящегоДокумента: "10.12.2026",
+        sumIncludesVat: true,
+        СтруктурнаяЕдиница: IBAN,
+        items: [{ content: "Услуги СМС рассылок", sum: 11200, vatRate: 16, vatSum: 1544.83 }],
+        foo: "bar",
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      const p = body(res);
+      expect(p).toMatchObject({
+        kind: "tool",
+        resource: "supplier-invoice",
+        equivalentTools: [SI_TOOL],
+        card: {
+          title: "Счёт на оплату поставщика: создать (без проведения)",
+          steps: [{ n: 1, op: "create", path: "/v1/documents/supplier-invoices" }],
+          organization: { id: ORG, source: "single" },
+          summary: {
+            supplier: { ref: KCELL },
+            contract: { ref: C_KCELL },
+            incomingNumber: "КС-500",
+            incomingDate: "2026-12-10",
+            bankAccount: { ref: ACC_IBAN },
+            totals: { amount: 11200, vat: 1544.83, total: 11200 },
+          },
+          possibleDuplicates: [],
+        },
+      });
+      expect(p.card.summary.lines).toEqual([
+        expect.objectContaining({ nomenclatureRef: N_SMS, content: "Услуги СМС рассылок", vatRate: "16%" }),
+      ]);
+      expect(p.card.warnings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: "autocorrected",
+            detail: expect.stringMatching(/Контрагент_Key → supplier/),
+          }),
+          expect.objectContaining({ code: "ignored_field", param: "foo" }),
+          expect.objectContaining({ code: "nomenclature_from_content" }),
+        ]),
+      );
+      expect(p.location).toBe(`/v1/documents/supplier-invoices/${p.plannedId}`);
+      expect(f.posts).toEqual([]);
+
+      const done = await r.confirm(p.operationId);
+      expect(done.status, JSON.stringify(done.body)).toBe(201);
+      expect(body(done)).toMatchObject({
+        id: p.plannedId,
+        location: `/v1/documents/supplier-invoices/${p.plannedId}`,
+        posted: false,
+        data: {
+          document: { ref: p.plannedId, posted: false, total: 11200 },
+          ids: [{ step: "invoice", resource: "supplier-invoices", id: p.plannedId }],
+          print: [],
+          supplier: { ref: KCELL },
+          incomingNumber: "КС-500",
+          totals: { total: 11200 },
+        },
+      });
+      const sent = postsTo(f, SI);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.body).toMatchObject({
+        Ref_Key: p.plannedId,
+        Posted: false,
+        Контрагент_Key: KCELL,
+        СтруктурнаяЕдиница: ACC_IBAN,
+        СтруктурнаяЕдиница_Type: "StandardODATA.Catalog_БанковскиеСчета",
+        НомерВходящегоДокумента: "КС-500",
+      });
+      expect((sent[0]!.body.Услуги as Row[])[0]).toMatchObject({
+        Номенклатура_Key: N_SMS,
+        СтавкаНДС_Key: VAT16,
+      });
+      expect(toolCalls(r)).toEqual([
+        [SI_TOOL, false],
+        [SI_TOOL, true],
+      ]);
+      const again = await r.confirm(p.operationId);
+      expect(body(again)).toMatchObject({ replayed: true, id: p.plannedId });
+      expect(postsTo(f, SI)).toHaveLength(1);
+    });
+
+    it("несколько поставщиков или номенклатур — 200 needs_input с вариантами, операции нет", async () => {
+      const f = supplierInvoiceFake({ printOnCreate: false });
+      const r = rest(f, "supplier-invoice");
+      const res = await r.preview({ supplier: "Альфа Сервис", lines: [{ content: "a", amount: 1 }] });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(body(res)).toMatchObject({
+        status: "needs_input",
+        resource: "supplier-invoice",
+        choices: [{ field: "supplier" }],
+        questions: [{ field: "supplier", options: [{ value: TWIN_A }, { value: expect.any(String) }] }],
+      });
+      const lines = await r.preview({
+        supplier: "Кселл АО",
+        lines: [{ nomenclature: "Услуги связи", amount: 1 }],
+      });
+      expect(body(lines)).toMatchObject({
+        status: "needs_input",
+        choices: [{ field: "lines[0].nomenclature" }],
+      });
+      expect(body((await r.call("GET", "/v1/operations")) as RestResponse).data).toEqual([]);
+      expect(f.posts).toEqual([]);
+    });
+
+    it("не найдено — 422 с allowedValues (ставка, договор, товар); поля сервера — 422 unknown_field", async () => {
+      const f = supplierInvoiceFake({ printOnCreate: false });
+      const r = rest(f, "supplier-invoice");
+      const rate = await r.preview({
+        supplier: "Кселл АО",
+        lines: [{ content: "a", amount: 1, vatRate: "20%" }],
+      });
+      expect(rate.status).toBe(422);
+      expect(body(rate)).toMatchObject({ code: "invalid_value", field: "lines[0].vatRate" });
+      expect(body(rate).allowedValues).toContain("16%");
+      const contract = await r.preview({
+        supplier: "Кселл АО",
+        contract: "Договор 999",
+        lines: [{ content: "a", amount: 1 }],
+      });
+      expect(contract.status).toBe(422);
+      expect(body(contract)).toMatchObject({ code: "ref_not_found", field: "contract" });
+      expect(body(contract).allowedValues).toHaveLength(2);
+      const goods = await r.preview({
+        supplier: "Кселл АО",
+        lines: [{ nomenclature: "Холодильник", kind: "goods", amount: 1 }],
+      });
+      expect(goods.status).toBe(422);
+      expect(body(goods)).toMatchObject({ code: "ref_not_found", field: "lines[0].nomenclature" });
+      for (const field of ["confirm", "operationId", "batchKey", "outputDir", "database"]) {
+        const forbidden = await r.preview({
+          supplier: "Кселл АО",
+          lines: [{ content: "a", amount: 1 }],
+          [field]: field === "confirm" ? true : "x",
+        });
+        expect(forbidden.status, field).toBe(422);
+        expect(body(forbidden)).toMatchObject({ code: "unknown_field", field });
+      }
+      expect(f.posts).toEqual([]);
+    });
+
+    it("тот же входящий номер — needs_input с possibleDuplicates; allowDuplicate=true — 202 с предупреждением", async () => {
+      const f = supplierInvoiceFake({ printOnCreate: false });
+      const r = rest(f, "supplier-invoice");
+      const req = { supplier: "Кселл АО", incomingNumber: "КС-100", lines: [{ content: "a", amount: 1 }] };
+      const dup = await r.preview(req);
+      expect(dup.status, JSON.stringify(dup.body)).toBe(200);
+      expect(body(dup)).toMatchObject({
+        status: "needs_input",
+        blockers: [{ code: "duplicate_incoming_number", field: "allowDuplicate" }],
+        possibleDuplicates: [{ ref: OLD_INVOICE }],
+      });
+      expect(body(dup).hint).toMatch(/allowDuplicate=true/);
+      const forced = await r.preview({ ...req, allowDuplicate: true });
+      expect(forced.status, JSON.stringify(forced.body)).toBe(202);
+      expect(body(forced).card.possibleDuplicates).toHaveLength(1);
+      expect(body(forced).card.warnings).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: "possible_duplicate" })]),
+      );
+      expect(f.posts).toEqual([]);
+    });
+
+    it("счёт с тем же номером появился между предпросмотром и confirm — 412, в 1С ничего", async () => {
+      const f = supplierInvoiceFake({ printOnCreate: false });
+      const r = rest(f, "supplier-invoice");
+      const p = body(
+        await r.preview({
+          supplier: "Кселл АО",
+          incomingNumber: "КС-900",
+          lines: [{ content: "a", amount: 7 }],
+        }),
+      );
+      f.store[SI]!.push({
+        Ref_Key: id(699),
+        Number: "00000000009",
+        Date: "2026-12-16T10:00:00",
+        Posted: false,
+        DeletionMark: false,
+        Организация_Key: ORG,
+        Контрагент_Key: KCELL,
+        НомерВходящегоДокумента: "КС-900",
+        ДатаВходящегоДокумента: "0001-01-01T00:00:00",
+        СуммаДокумента: 7,
+      });
+      const res = await r.confirm(p.operationId);
+      expect(res.status, JSON.stringify(res.body)).toBe(412);
+      expect(body(res)).toMatchObject({ code: "version_mismatch", writeAttempted: false });
+      expect(postsTo(f, SI)).toEqual([]);
+    });
+  });
 });
 
 describe("REST /v1/workflows PR 4: самоописание", () => {
@@ -1049,6 +1260,13 @@ describe("REST /v1/workflows PR 4: самоописание", () => {
       "accruals",
       [],
       ["period", "employees", "accrualKind", "department", "reflection"],
+    ],
+    [
+      "supplier-invoice",
+      SI_TOOL,
+      "supplier-invoices",
+      [],
+      ["supplier", "contract", "incomingNumber", "incomingDate", "bankAccount", "lines"],
     ],
   ])(
     "/v1/schema/%s и OpenAPI: тело — аргументы инструмента без полей сервера",

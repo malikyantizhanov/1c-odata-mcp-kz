@@ -300,6 +300,11 @@ function toolActionPaths(r: ResourceDef): Record<string, Json> {
   return out;
 }
 
+/** Сценарий с нормализацией тела (def.normalize): синонимы полей принимаются, лишние — предупреждением. */
+const NORMALIZE_TEXT =
+  "Синонимы полей (английские и имена реквизитов 1С, обёртка fields/tables, объект {name} вместо значения) " +
+  "приводятся к этим именам, неизвестные поля пропускаются с предупреждением в warnings карточки — не 422. ";
+
 function toolOperation(def: WorkflowDef, operationId: string, tags: string[], title: string): Json {
   return {
     operationId,
@@ -310,6 +315,7 @@ function toolOperation(def: WorkflowDef, operationId: string, tags: string[], ti
         ? `Тело — аргументы ${def.prepare.tool} (подготовка): пока план не готов — 200 needs_input (вопросы, склад, ` +
           `пересмотр карточки); готов — предпросмотр ${def.tool} с планом подготовки. `
         : `Тело — аргументы ${def.tool} (имена — как у инструмента). `) +
+      (def.normalize ? NORMALIZE_TEXT : "") +
       (def.organizationArg ? "Организация — из X-Organization, если в теле её нет. " : "") +
       `Не принимаются (422 unknown_field): ${Object.keys(def.forbidden).join(", ")} — batchKey (пакеты) через REST запрещён. ` +
       "Ответ — операция вида tool (202): карточка с шагами (договор / номенклатура / документ, plannedId), " +

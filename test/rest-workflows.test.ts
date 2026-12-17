@@ -535,6 +535,7 @@ describe("REST /v1/workflows: безопасность и самоописани
         "read.warehouse.prepare_kitting_edvs",
         "write.warehouse.create_kitting_edvs",
         "write.payroll.create_payroll_accrual",
+        "write.purchase.create_supplier_invoice",
         "write.operation.status",
       ].sort(),
     );

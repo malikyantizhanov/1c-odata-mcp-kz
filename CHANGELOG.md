@@ -5,6 +5,8 @@
 
 ## [Не выпущено]
 
+## [0.7.56] — 2026-12-17
+
 ### Добавлено
 
 - `write.payroll.create_payroll_accrual` и REST `POST /v1/workflows/payroll`: начисление зарплаты за месяц. Создаёт
@@ -1407,7 +1409,8 @@ POST-тестом (create → read → mark) на реальной базе — 
   коды плана счетов); вежливый фоллбэк при отсутствии объекта в «Составе OData».
 - npm-пакет с запуском через `npx 1c-odata-mcp`.
 
-[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.55...HEAD
+[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.56...HEAD
+[0.7.56]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.55...v0.7.56
 [0.7.55]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.54...v0.7.55
 [0.7.54]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.53...v0.7.54
 [0.7.53]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.52...v0.7.53

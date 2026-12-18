@@ -358,7 +358,7 @@ export function registerPayrollWriteTools(server: McpServer, ctx: ServerContext)
         const owed = [...sums.entries()].filter(([, c]) => c > 0);
         if (!owed.length)
           throw new InputError(
-            `Нечего перечислять по ${fund.title} за ${monthLabel(month)}: ${source} — сумма 0 или переплата. Проверьте read.payroll.get_fund_debts.`,
+            `Нечего перечислять по ${fund.title} за ${monthLabel(month)}: сумма 0 или переплата. Проверьте задолженность перед фондом.`,
           );
         await duplicateGuard(
           conn,

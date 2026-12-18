@@ -356,7 +356,7 @@ export async function contractCandidates(
         guid: toHit(r).guid,
         name: str(r["Description"]),
         note:
-          `«${text}»` +
+          (guidValue(text) ? "Выбранный договор" : `«${text}»`) +
           (hit.wrongKind ? `: вид «${contractKindText(str(r["ВидДоговора"]))}», а нужен «${kindText}»` : "") +
           (contractActiveOn(r, opts.date) ? "" : `; не действует на ${opts.date}`),
         candidates: [],

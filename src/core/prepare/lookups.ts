@@ -1,11 +1,12 @@
 import type { Connection } from "../../context.js";
-import { ownerFilter, sameOwner } from "../../odata/owner.js";
+import { ownerFieldOf, ownerFilter, sameOwner } from "../../odata/owner.js";
 import { guidValue, EMPTY_GUID } from "../../odata/guid.js";
 import { and, cmp, odataGuid, odataString } from "../../odata/query.js";
 import { fetchAll } from "../../odata/pagination.js";
 import { getResource } from "../registry/index.js";
 import {
   catalogPick,
+  currencyPick,
   contractCandidates,
   counterpartyCandidates,
   organizationCandidates,
@@ -130,7 +131,7 @@ export class Lookups {
     const props = new Set(em.properties.map((p) => p.name));
     const { org, owner, id, posted, operation } = options;
     const guid = guidValue(id);
-    const ownerField = ["Owner_Key", "Owner", "Владелец_Key"].find((k) => props.has(k));
+    const ownerField = ownerFieldOf(em.properties)?.field;
     const filter = and(
       props.has("DeletionMark") ? "DeletionMark eq false" : undefined,
       props.has("IsFolder") ? "IsFolder eq false" : undefined,
@@ -240,6 +241,8 @@ export class Lookups {
           date: this.date,
           limit: this.limit,
         });
+      } else if (q && field === "currency" && set === "Catalog_Валюты") {
+        pick = await currencyPick(this.conn, { text: q });
       } else if (q && field === "counterparty") pick = await counterpartyCandidates(this.conn, q, this.limit);
       else if (
         q &&

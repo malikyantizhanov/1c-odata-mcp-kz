@@ -1,7 +1,7 @@
 import { expect, it, describe } from "vitest";
 import { dispatch } from "../src/rest/router.js";
 import { connectionToolCaller, toolWriteCaller } from "../src/rest/tool-caller.js";
-import { fake1C, baseStore, BUYER, BIN, ORG, SERVICE_NAME, id } from "./support/fake-1c.js";
+import { fake1C, baseStore, BUYER, BIN, ORG, KZT, SERVICE_NAME, id } from "./support/fake-1c.js";
 import { problemDetails } from "../src/core/problem-details.js";
 import { ProblemError } from "../src/errors.js";
 import { inReadOnlyCall } from "../src/odata/read-only-scope.js";
@@ -56,6 +56,13 @@ function fixture({ warehouses = false } = {}) {
   return { f, ctx, prepare };
 }
 describe("Подготовка REST", () => {
+  it.each(["Казахстанский тенге", "тенге", "KZT", "398"])("валюта счёта поставщика: %s", async (currency) => {
+    const { prepare } = fixture();
+    const p = await prepare({ target: "supplier-invoice", draft: { currency } });
+    expect(p.candidates.currency).toEqual([expect.objectContaining({ guid: KZT })]);
+    expect(Object.values(p.candidates).every((hits) => hits.length > 0)).toBe(true);
+    expect(p.questions).not.toContainEqual(expect.objectContaining({ field: "currency" }));
+  });
   it("счёт по БИН, подбор позиций и предпросмотр", async () => {
     const { prepare, ctx, f } = fixture();
     const original = f.conn.available.bind(f.conn);

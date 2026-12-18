@@ -228,7 +228,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     organization,
     fields,
     lines,
-    candidates,
+    candidates: Object.fromEntries(Object.entries(candidates).filter(([, hits]) => hits.length)),
     known,
     questions,
     actions,
@@ -335,7 +335,8 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     for (const q of old.questions) {
       const field = q.field.replace(/^services\[/, "lines[");
       const label = humanLabel(field.split(".").at(-1)!);
-      ask(field, label, humanError(q.text, "Уточните поле «" + label + "»."));
+      const note = fields.find((f) => f.field === field)?.note;
+      ask(field, label, humanError(q.text, typeof note === "string" ? note : "Уточните поле «" + label + "»."));
     }
     actions.push(
       ...(old.actions ?? []).map((a) => ({

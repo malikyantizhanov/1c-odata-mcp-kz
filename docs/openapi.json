@@ -77056,6 +77056,16 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 10
+          },
+          "owner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "findEntity": {
+            "description": "Название или ссылка элемента справочника, для контрагента также БИН/ИИН. Только поиск.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
           }
         },
         "additionalProperties": false,

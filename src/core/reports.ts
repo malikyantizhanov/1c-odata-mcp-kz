@@ -15,6 +15,11 @@ import {
   type ResourceDef,
 } from "./registry/index.js";
 import { settlementsReport } from "./settlements.js";
+import { CATALOGS, resolveEntity } from "../config/mapping.js";
+import { activeReferences, type ActiveReference } from "../odata/active-reference.js";
+import { EMPTY_GUID, guidValue } from "../odata/guid.js";
+import { nameKey } from "../odata/name-match.js";
+import { accountInfo, loadChart, subcontoKinds } from "../tools/chart.js";
 import { kzNow } from "../odata/kz-time.js";
 
 /**
@@ -112,6 +117,58 @@ function argValue(spec: FilterSpec, value: string): unknown {
   }
 }
 
+/** Все субсчета префикса и все слоты. В старых публикациях без видов субконто доступен
+ * поиск по контрагентам, а переданный напрямую GUID может относиться и к другому типу. */
+async function resolveSubconto(
+  conn: CoreContext["conn"],
+  account: string,
+  value: string,
+): Promise<ActiveReference> {
+  const available = await conn.available();
+  const cp = resolveEntity(CATALOGS.counterparties, available);
+  const { rows } = await loadChart(conn);
+  const kinds = await subcontoKinds(conn);
+  const types = new Set<string>();
+  const codeByRef = new Map<string, string>();
+  for (const row of rows) {
+    if (row.DeletionMark === true || !String(row.Code).startsWith(account)) continue;
+    for (const slot of accountInfo(row, kinds, codeByRef).subconto) {
+      for (const type of slot.types) types.add(type.replace(/^StandardODATA\./, ""));
+      // В публикациях без ValueType допустимо точное совпадение имени вида с именем справочника.
+      if (!slot.types.length && slot.kind) {
+        const key = nameKey("Catalog_" + slot.kind);
+        for (const set of available) if (nameKey(set) === key) types.add(set);
+      }
+    }
+  }
+  const guid = guidValue(value);
+  const sets = new Set<string>();
+  if (cp && (!types.size || types.has(cp))) sets.add(cp);
+  for (const type of types) {
+    if (available.has(type) && (type.startsWith("Catalog_") || (guid && type.startsWith("Document_"))))
+      sets.add(type);
+  }
+  // Прямая ссылка допустима и для неопубликованного типа. Если справочник доступен,
+  // отсутствие активной записи нельзя трактовать как разрешение использовать переданный GUID.
+  if (guid && guid !== EMPTY_GUID && !sets.size) return { id: guid, name: guid };
+  const hits: ActiveReference[] = [];
+  for (const set of sets) hits.push(...(await activeReferences(conn, set, value)));
+  if (hits.length === 1) return hits[0]!;
+  throw new ProblemError({
+    status: 422,
+    param: "subconto",
+    code: hits.length ? "ambiguous_reference" : "not_found",
+    what: hits.length
+      ? `По запросу «${value}» найдено несколько значений субконто счёта ${account}. Укажите id.`
+      : `Субконто «${value}» не найдено среди активных элементов для счёта ${account}.`,
+    ...(hits.length
+      ? {
+          allowedValues: hits.map(({ id, name, bin }) => `${name} (${bin ? `БИН ${bin}, ` : ""}id ${id})`),
+        }
+      : {}),
+  });
+}
+
 const NATIVE = new Set(["debtors", "creditors", "publication"]);
 
 /** Отчёт или системный ресурс по имени (каноническому или алиасу) — только GET. */
@@ -186,11 +243,37 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
     if (value === undefined || !spec.arg) continue;
     args[spec.arg] = spec.name === "resource" ? onecNameOf(value) : argValue(spec, value);
   }
+  if (params.subconto && (r.name === "trial-balance" || r.name === "account-card")) {
+    const subconto = await resolveSubconto(ctx.conn, params.account!, params.subconto);
+    args.subconto = subconto.id;
+    applied.subconto = subconto;
+    if (r.name === "trial-balance") {
+      args.byAnalytics = true;
+      applied.byAnalytics = true;
+    }
+  }
   if (r.paged && parsed.offset) args.offset = parsed.offset;
   const { data, warnings: toolWarnings } = await callToolData(ctx.callTool, tool, args);
   const nextOffset = typeof data.nextOffset === "number" ? data.nextOffset : undefined;
   return {
     ...base,
+    ...(r.name === "trial-balance" && params.subconto
+      ? {
+          // Итоги инструмента по всем отобранным проводкам, включая следующие страницы аналитики.
+          totals: Object.fromEntries(
+            [
+              "openingDebit",
+              "openingCredit",
+              "debitTurnover",
+              "creditTurnover",
+              "closingDebit",
+              "closingCredit",
+              "openingNet",
+              "closingNet",
+            ].map((field) => [field, data[field]]),
+          ),
+        }
+      : {}),
     ...(r.paged
       ? {
           page: {
@@ -198,7 +281,7 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
             hasMore: nextOffset !== undefined,
             complete: nextOffset === undefined,
             ...(nextOffset !== undefined
-              ? { nextCursor: encodeCursor(nextOffset, paramsHash(r, params)) }
+              ? { nextCursor: encodeCursor(nextOffset, paramsHash(r, parsed.params)) }
               : {}),
           },
         }

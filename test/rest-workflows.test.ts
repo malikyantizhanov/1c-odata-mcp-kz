@@ -2,7 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FileOperationStore,
   MemoryOperationStore,
@@ -194,7 +194,14 @@ function suite(kind: "memory" | "file"): void {
       expect(body(state)).toMatchObject({ status: "applied", kind: "tool", result: { id: p.plannedId } });
     });
 
-    it("результат совпадает с прямым MCP-вызовом quick_invoice на тех же данных", async () => {
+    it("результат совпадает с прямым MCP-вызовом quick_invoice на тех же данных", async ({
+      onTestFinished,
+    }) => {
+      // Оба пути добавляют к дате счёта текущее время, вплоть до секунды.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       const rest = setup();
       const p = body(await rest.preview());
       await rest.confirm(p.operationId);

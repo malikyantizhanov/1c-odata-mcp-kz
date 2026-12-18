@@ -352,6 +352,8 @@ export function parseParams(r: ResourceDef, raw: RawQuery): ParsedParams {
     }
     const { spec } = hit;
     const text = asText(spec.name, rawValue);
+    if (!text && spec.name === "subconto")
+      throw invalid(spec.name, "Укажите непустое значение субконто — GUID, БИН/ИИН или наименование.");
     if (text === "") continue;
     const value = normalize(spec, aliasValue(spec, key, text));
     if (Object.hasOwn(params, spec.name) && params[spec.name] !== value)

@@ -5,7 +5,7 @@ import { InputError } from "../errors.js";
 import { CHART_CANDIDATES } from "../odata/accounting.js";
 import { ODataError } from "../odata/errors.js";
 import { checkNewCatalogName } from "../odata/catalog-names.js";
-import { fetchAll } from "../odata/pagination.js";
+import { fetchAll, fetchMatches } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, odataGuid } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
@@ -58,24 +58,30 @@ export function subcontoKinds(conn: Connection): Promise<Map<string, SubcontoKin
       (s) => s.startsWith("ChartOfCharacteristicTypes_") && s.includes("Субконто"),
     );
     for (const set of sets) {
-      let rows: ODataEntity[];
-      try {
-        rows = (
-          await fetchAll(conn.client, set, { select: ["Ref_Key", "Description", "ValueType"] }, 200, 2000)
-        ).rows;
-      } catch {
-        try {
-          rows = (await fetchAll(conn.client, set, { select: ["Ref_Key", "Description"] }, 200, 2000)).rows;
-        } catch {
-          continue;
-        }
-      }
+      const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
+      const fields = ["Ref_Key", "Description", "PredefinedDataName", "DeletionMark", "IsFolder"];
+      const select = fields.filter((f) => props.has(f) || f === "Ref_Key");
+      const read = (columns: string[]) =>
+        fetchMatches(
+          conn.client,
+          set,
+          { select: columns, filter: "", required: ["Ref_Key"] },
+          conn.behavior.pageSize,
+        );
+      const rows = props.has("ValueType")
+        ? await read([...select, "ValueType"]).catch((error: unknown) => {
+            if (!(error instanceof ODataError) || !(error.kind === "bad_request" || error.deterministic))
+              throw error;
+            return read(select);
+          })
+        : await read(select);
       for (const r of rows) {
+        if (r.DeletionMark === true || r.IsFolder === true) continue;
         const vt = r["ValueType"] as { Types?: unknown } | undefined;
         const rawTypes = Array.isArray(vt?.Types) ? vt!.Types.map(String) : [];
         out.set(String(r["Ref_Key"]).toLowerCase(), {
           ref: String(r["Ref_Key"]),
-          name: String(r["Description"] ?? ""),
+          name: String(r["Description"] || r["PredefinedDataName"] || ""),
           rawTypes,
           types: rawTypes.map((t) => odataTypeOf(t).entity),
         });

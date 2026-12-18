@@ -78,7 +78,6 @@ const SEARCH_DOCUMENTS: ToolGrammar = {
     entity_set: "entitySet",
     документ: "entitySet",
     вид: "entitySet",
-    counterparty: "counterpartyRef",
     counterpartyid: "counterpartyRef",
     counterpartykey: "counterpartyRef",
     counterparty_ref: "counterpartyRef",

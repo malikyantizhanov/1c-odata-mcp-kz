@@ -1394,9 +1394,15 @@
             "type": "string",
             "maxLength": 50
           },
+          "counterparty": {
+            "description": "Контрагент: Ref_Key (GUID), БИН/ИИН (12 цифр) или наименование",
+            "type": "string",
+            "minLength": 1
+          },
           "counterpartyRef": {
-            "description": "Ref_Key контрагента для фильтра",
-            "type": "string"
+            "description": "Синоним counterparty: Ref_Key (GUID), БИН/ИИН или наименование",
+            "type": "string",
+            "minLength": 1
           },
           "postedOnly": {
             "default": false,
@@ -1532,6 +1538,107 @@
           "note": {
             "type": "string"
           },
+          "appliedFilters": {
+            "type": "object",
+            "properties": {
+              "counterparty": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "bin": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              "organization": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "bin": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              "period": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "posted": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string",
+                    "const": "any"
+                  }
+                ]
+              },
+              "deleted": {
+                "type": "boolean",
+                "const": false
+              },
+              "number": {
+                "type": "string"
+              },
+              "numbers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "query": {
+                "type": "string"
+              },
+              "minAmount": {
+                "type": "number"
+              },
+              "maxAmount": {
+                "type": "number"
+              },
+              "purposeContains": {
+                "type": "string"
+              },
+              "commentContains": {
+                "type": "string"
+              },
+              "operationKind": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "posted"
+            ],
+            "additionalProperties": false
+          },
           "counterpartyFilter": {
             "type": "string"
           },
@@ -1545,7 +1652,8 @@
         "required": [
           "rows",
           "count",
-          "truncated"
+          "truncated",
+          "appliedFilters"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#",
         "additionalProperties": {}
@@ -1994,9 +2102,14 @@
             "exclusiveMinimum": 0,
             "maximum": 1000
           },
+          "subconto": {
+            "description": "Ref_Key (GUID) субконто в любом слоте счёта. Включает byAnalytics.",
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+          },
           "byAnalytics": {
             "default": false,
-            "description": "true — добавить разбивку по аналитике счёта (субконто 1–2: сотрудник, контрагент, вид налога) с названиями и чистым сальдо по каждой строке. Нужна, чтобы ответить по конкретному сотруднику или контрагенту, и обязательна, когда в ответе «красное» сальдо: итог может скрывать долг одному и переплату другому.",
+            "description": "true — добавить разбивку по аналитике счёта (субконто: сотрудник, контрагент, вид налога) с названиями и чистым сальдо по каждой строке. Нужна, чтобы ответить по конкретному сотруднику или контрагенту, и обязательна, когда в ответе «красное» сальдо: итог может скрывать долг одному и переплату другому.",
             "type": "boolean"
           },
           "currency": {

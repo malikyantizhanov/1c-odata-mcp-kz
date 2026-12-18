@@ -3,7 +3,8 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { REGISTERS } from "../config/mapping.js";
-import { resolveAccounts } from "../odata/accounting.js";
+import { guidValue } from "../odata/guid.js";
+import { dimensionFields, resolveAccounts } from "../odata/accounting.js";
 import { requireEntity } from "../odata/publication.js";
 import { fetchAll } from "../odata/pagination.js";
 import { resolveOrganization } from "../odata/orgs.js";
@@ -22,7 +23,6 @@ const MAX_RECORDS = 20000;
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const round2 = (n: number): number => Math.round(n * 100) / 100;
-const sideFields = (side: "Dr" | "Cr"): string[] => [1, 2, 3].map((i) => `ExtDimension${side}${i}`);
 
 export interface AccountCardRow {
   date: string;
@@ -95,7 +95,7 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
   const org = p.org ? p.org.replace(/[{}]/g, "").toLowerCase() : "";
 
   const hasSub = (r: ODataEntity, side: "Dr" | "Cr"): boolean =>
-    !sub || sideFields(side).some((f) => str(r[f]).toLowerCase() === sub);
+    !sub || dimensionFields(r, side).some((f) => guidValue(r[f]) === sub);
   const byDoc = new Map<string, AccountCardRow & { period: string }>();
   // Последний документ по каждому значению субконто: все его проводки по счёту — суммами по Дт и Кт отдельно.
   // У валютного платежа под одним документом и списание, и курсовая разница (прод 13.11.2026, Ю-Агро: ордер на
@@ -117,9 +117,9 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
     const amount = Number(r["Сумма"] ?? 0);
     const cur = Number(r[`ВалютнаяСумма${side}`] ?? 0);
     const doc = str(r["Recorder"]);
-    for (const f of sideFields(side)) {
-      const v = str(r[f]).toLowerCase();
-      if (!GUID_RE.test(v) || v === EMPTY) continue;
+    for (const f of dimensionFields(r, side)) {
+      const v = guidValue(r[f]);
+      if (!v || v === EMPTY) continue;
       const a: SubAcc = bySub.get(v) ?? {
         period: "",
         documentRef: "",

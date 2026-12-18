@@ -37,6 +37,14 @@ export async function inventoryPrefixes(conn: Connection): Promise<readonly stri
   return ACCOUNT_PREFIX.inventory;
 }
 
+/** Поля значений субконто виртуальной таблицы, без парных полей типа и независимо от числа слотов. */
+export function dimensionFields(row: ODataEntity, side: "Dr" | "Cr" | "" = ""): string[] {
+  const prefix = "ExtDimension" + side;
+  return Object.keys(row)
+    .filter((key) => key.startsWith(prefix) && /^\d+$/.test(key.slice(prefix.length)))
+    .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)));
+}
+
 export interface Account {
   key: string;
   code: string;
@@ -47,16 +55,21 @@ export interface Account {
 export async function resolveAccounts(conn: Connection, prefixes: readonly string[]): Promise<Account[]> {
   const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов «Типовой»");
   const filter = or(...prefixes.map((p) => `startswith(Code, ${odataString(p)})`));
+  const props = (await conn.getMetadata?.())?.entities.get(chart)?.properties;
+  const select = ["Ref_Key", "Code", "Description"];
+  if (props?.some((p) => p.name === "DeletionMark")) select.push("DeletionMark");
   const { rows } = await fetchAllForAggregation(conn, chart, {
     filter,
-    select: ["Ref_Key", "Code", "Description"],
+    select,
     orderby: "Code",
   });
-  return rows.map((r) => ({
-    key: String(r["Ref_Key"] ?? ""),
-    code: String(r["Code"] ?? ""),
-    description: String(r["Description"] ?? ""),
-  }));
+  return rows
+    .filter((r) => r.DeletionMark !== true)
+    .map((r) => ({
+      key: String(r["Ref_Key"] ?? ""),
+      code: String(r["Code"] ?? ""),
+      description: String(r["Description"] ?? ""),
+    }));
 }
 
 /**

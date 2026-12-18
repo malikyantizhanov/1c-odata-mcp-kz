@@ -323,13 +323,30 @@ export const counterpartyHistoryResultSchema = z
   })
   .passthrough();
 
-/** search_documents: спред truncatedList + опциональная заметка о клиентском фильтре контрагента. */
+const appliedReferenceSchema = z.object({ id: z.string(), name: z.string(), bin: z.string().optional() });
+
+/** search_documents: фактические отборы, включая фильтры на стороне коннектора. */
 export const searchDocumentsResultSchema = z
   .object({
     rows: z.array(documentSummarySchema),
     count: z.number(),
     truncated: z.boolean(),
     note: z.string().optional(),
+    appliedFilters: z.object({
+      counterparty: appliedReferenceSchema.optional(),
+      organization: appliedReferenceSchema.optional(),
+      period: z.object({ from: z.string().optional(), to: z.string().optional() }).optional(),
+      posted: z.union([z.boolean(), z.literal("any")]),
+      deleted: z.literal(false).optional(),
+      number: z.string().optional(),
+      numbers: z.array(z.string()).optional(),
+      query: z.string().optional(),
+      minAmount: z.number().optional(),
+      maxAmount: z.number().optional(),
+      purposeContains: z.string().optional(),
+      commentContains: z.string().optional(),
+      operationKind: z.string().optional(),
+    }),
     counterpartyFilter: z.string().optional(),
     unsupportedFilters: z.array(z.string()).optional(),
   })

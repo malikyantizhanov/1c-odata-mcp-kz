@@ -6,6 +6,7 @@ import { and, cmp, odataGuid } from "../odata/query.js";
 import { CATALOGS, DOC_FIELDS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
 import {
   balanceByAccounts,
+  dimensionFields,
   resolveAccounts,
   receivablePrefixes,
   inventoryPrefixes,
@@ -24,6 +25,7 @@ import {
   type Account,
   type PostingsSource,
 } from "../odata/accounting.js";
+import { guidValue } from "../odata/guid.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { collectDocuments, emptyMeta, addMeta, type ScanMeta } from "../odata/aggregate.js";
 import {
@@ -709,11 +711,17 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           .max(1000)
           .default(100)
           .describe("Число строк аналитики при byAnalytics=true."),
+        subconto: z
+          .string()
+          .trim()
+          .regex(GUID_RE)
+          .optional()
+          .describe("Ref_Key (GUID) субконто в любом слоте счёта. Включает byAnalytics."),
         byAnalytics: z
           .boolean()
           .default(false)
           .describe(
-            "true — добавить разбивку по аналитике счёта (субконто 1–2: сотрудник, контрагент, вид налога) " +
+            "true — добавить разбивку по аналитике счёта (субконто: сотрудник, контрагент, вид налога) " +
               "с названиями и чистым сальдо по каждой строке. Нужна, чтобы ответить по конкретному сотруднику " +
               "или контрагенту, и обязательна, когда в ответе «красное» сальдо: итог может скрывать долг одному " +
               "и переплату другому.",
@@ -727,7 +735,18 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
       },
       outputSchema: getAccountTurnoverResultSchema,
     },
-    ({ database, organization, account, from, to, byAnalytics, currency, offset = 0, limit = 100 }) =>
+    ({
+      database,
+      organization,
+      account,
+      from,
+      to,
+      byAnalytics,
+      subconto,
+      currency,
+      offset = 0,
+      limit = 100,
+    }) =>
       guard("read.accounting.get_account_turnover", async () => {
         const t0 = Date.now();
         if (from > to) return fail(`Период задан наоборот: from (${from}) позже to (${to}).`);
@@ -756,13 +775,16 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         if (currency) {
           curRef = await currencyByCode(conn, currency);
         }
-        const scoped = curRef
-          ? rows.filter((r) => String(r["Валюта_Key"] ?? "").toLowerCase() === curRef!.ref.toLowerCase())
-          : rows;
+        // Отбор до всех свёрток, разрешения имён и нарезки страниц. Одна строка учитывается один раз.
+        const sub = subconto?.toLowerCase();
+        const scoped = rows.filter(
+          (r) =>
+            (!curRef || String(r["Валюта_Key"] ?? "").toLowerCase() === curRef.ref.toLowerCase()) &&
+            (!sub || dimensionFields(r).some((field) => guidValue(r[field]) === sub)),
+        );
         const agg = aggregateAccountTurnover(scoped, accounts);
-        const analytics = byAnalytics
-          ? await turnoverAnalytics(conn, scoped, accounts, offset, limit)
-          : undefined;
+        const analytics =
+          byAnalytics || sub ? await turnoverAnalytics(conn, scoped, accounts, offset, limit) : undefined;
         const curGroups = aggregateByCurrency(scoped);
         const curNames = curGroups.length
           ? await resolveNames(
@@ -974,7 +996,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
 }
 
 /**
- * Разбивка ОСВ по аналитике (субконто 1–2) с названиями: кто именно должен и кому должны.
+ * Разбивка ОСВ по аналитике (все субконто) с названиями: кто именно должен и кому должны.
  * Итог по счёту может гасить долг одному сотруднику переплатой другому — здесь они видны раздельно.
  */
 async function turnoverAnalytics(
@@ -991,15 +1013,16 @@ async function turnoverAnalytics(
     { account: string; dims: Array<{ ref: string; type: string }>; sums: TurnoverCents }
   >();
   for (const r of rows) {
-    const dims = [1, 2]
-      .map((i) => ({
-        ref: String(r[`ExtDimension${i}`] ?? ""),
-        type: String(r[`ExtDimension${i}_Type`] ?? ""),
+    const dims = dimensionFields(r)
+      .map((field) => ({
+        field,
+        ref: String(r[field] ?? ""),
+        type: String(r[`${field}_Type`] ?? ""),
       }))
       .filter((d) => d.ref !== "" && d.ref !== EMPTY_GUID);
     const accountKey = String(r["Account_Key"] ?? "");
     const account = codes.get(accountKey) ?? accountKey;
-    const key = account + "|" + dims.map((d) => d.ref).join("|");
+    const key = JSON.stringify([account, dims]);
     const g = groups.get(key) ?? { account, dims, sums: zeroTurnover() };
     g.sums.openingDr += toCents(r[f.openingDr]);
     g.sums.openingCr += toCents(r[f.openingCr]);

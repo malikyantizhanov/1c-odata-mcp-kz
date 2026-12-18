@@ -56,9 +56,9 @@ describe("search_documents: синонимы и неизвестные пара�
     });
     expect(r.isError).toBeFalsy();
     expect(amounts(r)).toEqual([200]);
+    expect(sc(r).appliedFilters).toMatchObject({ counterparty: { id: BUYER } });
     const warnings = sc(r)["warnings"] as Array<{ code: string; param: string; to: string }>;
     expect(warnings.map((w) => [w.param, w.to])).toEqual([
-      ["counterparty", "counterpartyRef"],
       ["amount", "minAmount+maxAmount"],
       ["dateFrom", "from"],
       ["dateTo", "to"],

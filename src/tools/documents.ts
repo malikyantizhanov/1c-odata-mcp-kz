@@ -1,7 +1,7 @@
 import { readableDocument } from "./readable.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { ServerContext } from "../context.js";
+import type { Connection, ServerContext } from "../context.js";
 import { ok, guard, withTruncationNote, databaseField, organizationField } from "./_shared.js";
 import { KEY_FILTER_BATCH } from "../odata/pagination.js";
 import { and, or, cmp, contains, odataGuid, buildQuery } from "../odata/query.js";
@@ -13,12 +13,29 @@ import { ensurePublished } from "../odata/publication.js";
 import type { DocumentSummary } from "../types/domain.js";
 import type { ODataEntity } from "../types/odata.js";
 import { searchDocumentsResultSchema, odataEntitySchema } from "../schemas/output.js";
-import { ProblemError } from "../errors.js";
+import { activeReferences, type ActiveReference } from "../odata/active-reference.js";
+import { EMPTY_GUID, guidValue } from "../odata/guid.js";
+import { InputError, ProblemError } from "../errors.js";
 import { ODataError } from "../odata/errors.js";
 import { locateRef } from "../odata/locate-ref.js";
 import { parseSort } from "../odata/arg-grammar.js";
 import { noteCallWarning } from "./call-log.js";
 import { DOCUMENT_SORTS } from "../core/registry/common.js";
+
+async function documentCounterparty(conn: Connection, value: string): Promise<ActiveReference> {
+  const set = resolveEntity(CATALOGS.counterparties, await conn.available());
+  const guid = guidValue(value);
+  if (!set && guid && guid !== EMPTY_GUID) return { id: guid, name: guid };
+  const hits = set ? await activeReferences(conn, set, value) : [];
+  if (!hits.length) throw new InputError(`Контрагент «${value}» не найден среди активных контрагентов.`);
+  if (hits.length > 1) {
+    const list = hits.map(({ name, bin, id }) => `${name} — ${bin ? `БИН ${bin}, ` : ""}Ref_Key ${id}`);
+    throw new InputError(
+      `Найдено несколько контрагентов по «${value}». Укажите Ref_Key:\n${list.join("\n")}`,
+    );
+  }
+  return hits[0]!;
+}
 
 function toSummary(r: ODataEntity, set: string): DocumentSummary {
   return {
@@ -67,7 +84,18 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           .optional()
           .describe("Список номеров с теми же правилами совпадения, до 20 за запрос"),
         query: z.string().max(50).optional().describe("Подстрока номера документа"),
-        counterpartyRef: z.string().optional().describe("Ref_Key контрагента для фильтра"),
+        counterparty: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe("Контрагент: Ref_Key (GUID), БИН/ИИН (12 цифр) или наименование"),
+        counterpartyRef: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe("Синоним counterparty: Ref_Key (GUID), БИН/ИИН или наименование"),
         postedOnly: z.boolean().default(false).describe("Только проведённые документы"),
         posted: z
           .union([z.boolean(), z.enum(["true", "false", "any"])])
@@ -124,6 +152,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
       number,
       numbers,
       query,
+      counterparty,
       counterpartyRef,
       postedOnly,
       posted,
@@ -140,7 +169,21 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
       guard("read.document.search_documents", async () => {
         const conn = ctx.db(database);
         ensurePublished(await conn.available(), entitySet);
-        const orgKey = organization ? (await resolveOrganization(conn, organization)).ref : undefined;
+        if (counterparty !== undefined && counterpartyRef !== undefined && counterparty !== counterpartyRef)
+          throw new ProblemError({
+            code: "conflicting_params",
+            param: "counterparty",
+            what: "counterparty и counterpartyRef заданы по-разному. Оставьте один параметр.",
+          });
+        const org = organization ? await resolveOrganization(conn, organization) : undefined;
+        const appliedFilters: Record<string, unknown> = {
+          ...(org
+            ? { organization: { id: org.ref, name: org.name, ...(org.inn ? { bin: org.inn } : {}) } }
+            : {}),
+          ...(from || to ? { period: { ...(from ? { from } : {}), ...(to ? { to } : {}) } } : {}),
+          ...(minAmount !== undefined ? { minAmount } : {}),
+          ...(maxAmount !== undefined ? { maxAmount } : {}),
+        };
         // поля шапки этого вида: отборы, доп. поля и $select — только по существующим (иначе 1С ответит 400/500)
         const props = new Set(
           ((await conn.getMetadata()).entities.get(entitySet)?.properties ?? []).map((p) => p.name),
@@ -168,6 +211,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             notes.push(`В этом виде документа нет поля ${field} — отбор по нему не применён.`);
             return undefined;
           }
+          appliedFilters[param] = value.trim();
           return how === "contains"
             ? contains(field, value.trim())
             : cmp(field, "eq", `'${value.trim().replace(/'/g, "''")}'`);
@@ -184,17 +228,20 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         let cpServer: string | undefined;
         let cpClientRef: string | undefined;
         let cpNote: string | undefined;
-        if (counterpartyRef) {
-          const meta = await conn.getMetadata();
-          const props = new Set((meta.entities.get(entitySet)?.properties ?? []).map((p) => p.name));
-          if (props.has(DOC_FIELDS.counterparty)) {
-            cpServer = cmp(DOC_FIELDS.counterparty, "eq", odataGuid(counterpartyRef));
-          } else if (props.has("Контрагент")) {
-            cpClientRef = counterpartyRef.replace(/[{}]/g, "").trim().toLowerCase();
-            cpNote =
-              "Контрагент в этом документе хранится полиморфно — фильтр применён на стороне коннектора.";
+        const cpQuery = counterparty ?? counterpartyRef;
+        if (cpQuery !== undefined) {
+          if (props.has(DOC_FIELDS.counterparty) || props.has("Контрагент")) {
+            const cp = await documentCounterparty(conn, cpQuery);
+            appliedFilters.counterparty = cp;
+            if (props.has(DOC_FIELDS.counterparty)) {
+              cpServer = cmp(DOC_FIELDS.counterparty, "eq", odataGuid(cp.id));
+            } else {
+              cpClientRef = cp.id;
+              cpNote =
+                "Контрагент в этом документе хранится полиморфно — фильтр применён на стороне коннектора.";
+            }
           } else {
-            notApplied("counterpartyRef", "Контрагент");
+            notApplied(counterparty !== undefined ? "counterparty" : "counterpartyRef", "Контрагент");
             cpNote = "В этом типе документа нет поля контрагента — фильтр по контрагенту проигнорирован.";
           }
         }
@@ -203,6 +250,9 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         // с учётом префиксов и ведущих нулей (как sameDocNumber): сервер даёт кандидатов, точный отбор — на коннекторе.
         const requested = [...new Set(numbers ?? [])];
         const numberWanted = number?.trim();
+        if (numberWanted) appliedFilters.number = numberWanted;
+        if (requested.length) appliedFilters.numbers = requested;
+        if (query?.trim()) appliedFilters.query = query.trim();
         const numberNeedle = (value: string) => contains(DOC_FIELDS.number, value.replace(/^0+(?=\d+$)/, ""));
         const numberServer = and(
           numberWanted ? numberNeedle(numberWanted) : undefined,
@@ -222,6 +272,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             allowedValues: ["true", "false", "any"],
           });
         const postedWanted = postedOnly ? true : postedFlag;
+        appliedFilters.posted = postedWanted ?? "any";
         // Сортировка — whitelist реестра ядра (§4 плана, DOCUMENT_SORTS); тай-брейк по ссылке, страницы стабильны.
         const sortFields = Object.fromEntries(
           DOCUMENT_SORTS.filter(
@@ -248,11 +299,13 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
               ),
             ]
           : undefined;
+        const excludeDeleted = props.has(DOC_FIELDS.deletionMark);
+        if (excludeDeleted) appliedFilters.deleted = false;
         const filter = and(
-          importReceipts ? "DeletionMark eq false" : undefined,
+          excludeDeleted ? "DeletionMark eq false" : undefined,
           from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
           to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
-          orgKey ? cmp(DOC_FIELDS.organization, "eq", odataGuid(orgKey)) : undefined,
+          org ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.ref)) : undefined,
           cpServer,
           numberServer,
           postedWanted !== undefined ? cmp(DOC_FIELDS.posted, "eq", String(postedWanted)) : undefined,
@@ -271,16 +324,14 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           }
         }
 
+        if (opWanted) appliedFilters.operationKind = opWanted;
         const clientFiltered = cpClientRef || numberWanted || requested.length || opWanted;
         const scanLimit = clientFiltered ? conn.behavior.maxRows : limit;
         const matches = (row: ODataEntity) => {
           const number = String(row[DOC_FIELDS.number] ?? "");
           return (
-            (!cpClientRef ||
-              String(row["Контрагент"] ?? "")
-                .replace(/[{}]/g, "")
-                .trim()
-                .toLowerCase() === cpClientRef) &&
+            row[DOC_FIELDS.deletionMark] !== true &&
+            (!cpClientRef || guidValue(row["Контрагент"]) === cpClientRef) &&
             (!opWanted || row["ВидОперации"] === opWanted) &&
             (!numberWanted || sameDocNumber(number, numberWanted)) &&
             (!requested.length || requested.some((n) => sameDocNumber(number, n)))
@@ -354,6 +405,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         const result = withTruncationNote(items, hasMore, limit);
         return ok({
           ...result,
+          appliedFilters,
           ...(hasMore && Number.isSafeInteger(offset + consumed) ? { nextOffset: offset + consumed } : {}),
           ...(hasMore && !Number.isSafeInteger(offset + consumed)
             ? { note: "Достигнут предел смещения поиска. Сузьте период или отбор, чтобы продолжить." }

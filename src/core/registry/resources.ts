@@ -1032,6 +1032,13 @@ const param = (
   ...extra,
 });
 const RP = {
+  subconto: param(
+    "subconto",
+    "string",
+    "subconto",
+    "Субконто счёта (контрагент, сотрудник и др.) — Ref_Key (GUID), БИН/ИИН (12 цифр) или наименование",
+    ["counterparty", "контрагент", "субконто"],
+  ),
   organization: param(
     "organization",
     "string",
@@ -1115,10 +1122,14 @@ const REPORTS: ResourceDef[] = [
       RP.from(false, "Период с (YYYY-MM-DD, включительно); без параметра — 1 января текущего года"),
       RP.to(false, "Период по (YYYY-MM-DD, включительно); без параметра — сегодня"),
       RP.organization,
-      param("byAnalytics", "boolean", "byAnalytics", "Разбивка по аналитике (субконто 1–2)", [
-        "analytics",
-        "поаналитике",
-      ]),
+      RP.subconto,
+      param(
+        "byAnalytics",
+        "boolean",
+        "byAnalytics",
+        "Разбивка по аналитике (при subconto включается автоматически)",
+        ["analytics", "поаналитике"],
+      ),
       param("currency", "string", "currency", "Только строки в этой валюте (840 или USD)", ["валюта"]),
       RP.limit("Строк аналитики на страницу при byAnalytics=true"),
       RP.cursor,
@@ -1138,10 +1149,7 @@ const REPORTS: ResourceDef[] = [
       ),
       RP.from(),
       RP.to(),
-      param("subconto", "ref", "subconto", "Значение субконто (контрагент, сотрудник…): id", [
-        "counterparty",
-        "субконто",
-      ]),
+      RP.subconto,
       RP.organization,
       RP.limit("Сколько последних документов вернуть"),
     ],

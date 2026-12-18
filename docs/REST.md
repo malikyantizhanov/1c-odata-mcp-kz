@@ -336,6 +336,14 @@ problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (�
 инструмента. Ошибка инструмента — тот же `code` в problem+json. Инструменты зовутся тем же MCP-сервером в памяти
 процесса (`src/rest/tool-caller.ts`: только `read.*`, своя строка журнала вызовов на каждый).
 
+**Отбор по субконто.** В `trial-balance` и `account-card` параметр `subconto` (также `counterparty`,
+`контрагент`, `субконто`) принимает GUID, БИН/ИИН из 12 цифр или название. Например,
+`GET /v1/reports/trial-balance?account=1210&counterparty=123456789012`. Справочники определяются по видам
+субконто счёта и субсчетов. При нескольких совпадениях ответ `422 ambiguous_reference` содержит варианты
+в `allowedValues`, при отсутствии совпадений возвращается `422 not_found`. Выбранная запись видна в
+`appliedFilters.subconto` (id, name и доступный bin). Такой отбор автоматически включает `byAnalytics` в ОСВ.
+Итоги `totals` охватывают все отобранные строки, независимо от страницы.
+
 **Дебиторка и кредиторка** (`src/core/settlements.ts`, правило §11 п.2): `/v1/reports/debtors` — долг 1210 и
 авансы полученные 3510 **отдельными блоками** (`includeAdvances`, по умолчанию `true`), `/v1/reports/creditors` —
 3310 и авансы выданные 1610. Аванс не уменьшает долг ни в итогах (`totals: {debts, advances}` — без «сальдо после
@@ -2184,6 +2192,7 @@ Confirm (бэкенд, `X-Confirm-Token`): `POST /v1/operations/{operationId}/co
 | <a id="calculated_by_1c"></a>`calculated_by_1c` | 422 | Суммы расчётной части зарплаты пишет только 1С | Расчёт — onec-calc «Рассчитать» в rag-buh |
 | <a id="organization_required"></a>`organization_required` | 422 | В базе несколько организаций, а `X-Organization` нет | Заголовок `X-Organization` из `candidates` |
 | <a id="ambiguous_reference"></a>`ambiguous_reference` | 422 | Название ссылки подходит к нескольким объектам | Передать id из `candidates` |
+| <a id="not_found"></a>`not_found` | 422 | Субконто счёта не найдено среди активных элементов | Уточнить счёт, название, БИН/ИИН или GUID |
 | <a id="ref_not_found"></a>`ref_not_found` | 422 | Ссылка (id, БИН, название) не найдена | Проверить значение, найти через список ресурса |
 | <a id="not_published"></a>`not_published` | 424 | Объект 1С не опубликован в составе OData этой базы | Добавить объект в состав OData (по просьбе владельца) |
 | <a id="database_read_only"></a>`database_read_only` | 403 | `READ_ONLY=true` или `writable:false` у подключения | Включает администратор коннектора / бэкенд |

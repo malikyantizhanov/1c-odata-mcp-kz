@@ -36,6 +36,7 @@ const TITLES: Readonly<Record<string, string>> = {
   calculated_by_1c: "Суммы рассчитывает 1С",
   organization_required: "Не указана организация",
   ambiguous_reference: "Неоднозначная ссылка",
+  not_found: "Значение не найдено",
   ref_not_found: "Ссылка не найдена",
   not_published: "Объект не опубликован в OData",
   database_read_only: "База только для чтения",

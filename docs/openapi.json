@@ -54451,7 +54451,7 @@
             "$ref": "#/components/parameters/q_to_tixvan"
           },
           {
-            "$ref": "#/components/parameters/q_subconto_qkzaof"
+            "$ref": "#/components/parameters/q_subconto_wwbpz"
           },
           {
             "$ref": "#/components/parameters/q_organization_11xgp3r"
@@ -55822,7 +55822,10 @@
             "$ref": "#/components/parameters/q_organization_11xgp3r"
           },
           {
-            "$ref": "#/components/parameters/q_byAnalytics_17c9i7p"
+            "$ref": "#/components/parameters/q_subconto_wwbpz"
+          },
+          {
+            "$ref": "#/components/parameters/q_byAnalytics_x3ea0d"
           },
           {
             "$ref": "#/components/parameters/q_currency_z0fs7q"
@@ -58607,11 +58610,11 @@
           "type": "string"
         }
       },
-      "q_byAnalytics_17c9i7p": {
+      "q_byAnalytics_x3ea0d": {
         "name": "byAnalytics",
         "in": "query",
         "required": false,
-        "description": "Разбивка по аналитике (субконто 1–2). Синонимы (принимаются с предупреждением): analytics, поаналитике",
+        "description": "Разбивка по аналитике (при subconto включается автоматически). Синонимы (принимаются с предупреждением): analytics, поаналитике",
         "schema": {
           "type": "boolean"
         }
@@ -59771,14 +59774,13 @@
           "default": "active"
         }
       },
-      "q_subconto_qkzaof": {
+      "q_subconto_wwbpz": {
         "name": "subconto",
         "in": "query",
         "required": false,
-        "description": "Значение субконто (контрагент, сотрудник…): id. Синонимы (принимаются с предупреждением): counterparty, субконто",
+        "description": "Субконто счёта (контрагент, сотрудник и др.) — Ref_Key (GUID), БИН/ИИН (12 цифр) или наименование. Синонимы (принимаются с предупреждением): counterparty, контрагент, субконто",
         "schema": {
-          "type": "string",
-          "description": "GUID"
+          "type": "string"
         }
       },
       "q_targetWarehouse_10mwwqf": {

@@ -17,6 +17,10 @@
       }
     ],
     "count": 1,
-    "truncated": false
+    "truncated": false,
+    "appliedFilters": {
+      "posted": "any",
+      "deleted": false
+    }
   }
 }

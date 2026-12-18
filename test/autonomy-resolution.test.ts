@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { dispatch } from "../src/rest/router.js";
-import { baseStore, BIN, BUYER, fake1C, id } from "./support/fake-1c.js";
+import {
+  baseStore,
+  BIN,
+  BUYER,
+  CONTRACT,
+  ORG,
+  SERVICE,
+  SERVICE_NAME,
+  fake1C,
+  id,
+} from "./support/fake-1c.js";
 
 const counterparties = "Catalog_Контрагенты";
 
@@ -83,6 +93,70 @@ describe("REST prepare entity discovery", () => {
     expect(twoIds.status).toBe(422);
     expect(twoIds.body).toMatchObject({ code: "invalid_value", field: "findEntity" });
     expect(f.gets.filter((path) => path.startsWith(counterparties))).toHaveLength(0);
+    expect(f.posts).toHaveLength(0);
+  });
+  it("distinguishes active nomenclature items from folders and deleted entries", async () => {
+    const store = baseStore();
+    store.Catalog_Номенклатура!.push(
+      {
+        ...store.Catalog_Номенклатура![0],
+        Ref_Key: id(431),
+        DeletionMark: true,
+      },
+      {
+        ...store.Catalog_Номенклатура![0],
+        Ref_Key: id(432),
+        IsFolder: true,
+      },
+    );
+    const f = fake1C({ store });
+    const find = (findEntity: string) =>
+      dispatch(
+        { channel: "http", conn: f.conn },
+        {
+          method: "POST",
+          path: "/v1/prepare",
+          body: { target: "items", findEntity },
+        },
+      );
+    expect((await find(SERVICE_NAME)).body).toMatchObject({
+      resolution: { status: "resolved", entity: { id: SERVICE, kind: "service" } },
+    });
+    for (const ref of [id(431), id(432)])
+      expect((await find(ref)).body).toMatchObject({ resolution: { status: "not_found" } });
+  });
+
+  it("requires and checks both active contract scope links", async () => {
+    const store = baseStore();
+    const contracts = store.Catalog_ДоговорыКонтрагентов!;
+    contracts.push(
+      { ...contracts[0], Ref_Key: id(441), Организация_Key: id(442) },
+      { ...contracts[0], Ref_Key: id(443), Owner_Key: id(444) },
+      { ...contracts[0], Ref_Key: id(445), DeletionMark: true },
+    );
+    const f = fake1C({ store });
+    const find = (findEntity: string, owner = BUYER, organization = ORG) =>
+      dispatch(
+        { channel: "http", conn: f.conn },
+        {
+          method: "POST",
+          path: "/v1/prepare",
+          body: { target: "contracts", findEntity, owner, organization },
+        },
+      );
+    expect((await find("Договор б/н")).body).toMatchObject({
+      resolution: { status: "resolved", entity: { id: CONTRACT } },
+    });
+    for (const ref of [id(441), id(443), id(445)])
+      expect((await find(ref)).body).toMatchObject({ resolution: { status: "not_found" } });
+    expect((await find("Договор б/н", "владелец")).body).toMatchObject({
+      code: "invalid_value",
+      field: "owner",
+    });
+    expect((await find("Договор б/н", BUYER, "организация")).body).toMatchObject({
+      code: "invalid_value",
+      field: "organization",
+    });
     expect(f.posts).toHaveLength(0);
   });
 });

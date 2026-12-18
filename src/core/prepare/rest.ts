@@ -8,7 +8,7 @@ import { guidValue, EMPTY_GUID } from "../../odata/guid.js";
 import { TRANSFER_BASIS } from "../../tools/payroll-write.js";
 import { CATALOG_FIELDS, DOCUMENT_FIELDS } from "../registry/common.js";
 import { nomenclatureBatch } from "./candidates.js";
-import { findCounterparty } from "./resolve.js";
+import { findCatalogEntity } from "./resolve.js";
 import {
   getResource,
   type ResourceDef,
@@ -39,13 +39,14 @@ export const prepareRequest = z
     date: z.iso.date().optional(),
     draft: z.record(z.string(), z.unknown()).default({}),
     limit: z.number().int().min(1).max(10).default(7),
+    owner: z.string().trim().min(1).optional(),
     findEntity: z
       .string()
       .trim()
       .min(1)
       .max(300)
       .optional()
-      .describe("БИН/ИИН, название или ссылка контрагента, только поиск"),
+      .describe("Название или ссылка элемента справочника, для контрагента также БИН/ИИН. Только поиск."),
   })
   .strict();
 type Row = Record<string, unknown>;
@@ -157,20 +158,26 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   const requested = input.target ?? input.documentType;
   if (!requested) throw invalid("Укажите вид документа или справочник.");
   if (input.findEntity !== undefined) {
+    const resource = requested.replace(/^\/?v1\/catalogs\//, "");
     if (
-      !["counterparties", "/v1/catalogs/counterparties"].includes(requested) ||
+      (resource !== "counterparties" && resource !== "items" && resource !== "contracts") ||
       action !== "create" ||
       input.id ||
       Object.keys(draft).length
     )
       throw new ProblemError({
         code: "invalid_value",
-        status: 422,
         param: "findEntity",
-        what: "Для поиска контрагента укажите counterparties и отдельное поисковое значение.",
+        what: "Для отдельного поиска выберите справочник контрагентов, номенклатуры или договоров.",
       });
-    return findCounterparty(conn, input.findEntity, limit);
+    return findCatalogEntity(conn, resource, input.findEntity, limit, input.owner, input.organization);
   }
+  if (input.owner !== undefined)
+    throw new ProblemError({
+      code: "invalid_value",
+      param: "owner",
+      what: "Отдельный владелец указывается только при поиске договора.",
+    });
   const raw = requested
     .trim()
     .replace(/\s+/gu, " ")

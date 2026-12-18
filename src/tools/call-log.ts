@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { logger } from "../logger.js";
 import { canonicalJson, sanitize } from "../redact.js";
@@ -148,6 +150,173 @@ export function argsHash(args: Record<string, unknown> | undefined): string {
     .slice(0, 16);
 }
 
+const WRITE_LOG_MAX_BYTES = 20 * 1024 * 1024;
+const WRITE_LOG_BACKUPS = 3;
+
+export type WriteOutcome = "ok" | "discrepancy" | "unknown" | "error";
+
+function firstString(...values: unknown[]): string | undefined {
+  for (const v of values) {
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return undefined;
+}
+
+function firstNumber(...values: unknown[]): number | undefined {
+  for (const v of values) {
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+  }
+  return undefined;
+}
+
+function firstBoolean(...values: unknown[]): boolean | undefined {
+  for (const v of values) {
+    if (typeof v === "boolean") return v;
+  }
+  return undefined;
+}
+
+function extractWriteFacts(
+  args: Record<string, unknown>,
+  data: Record<string, unknown> | undefined,
+  isError: boolean,
+): Record<string, unknown> {
+  const doc =
+    data?.document && typeof data.document === "object" && !Array.isArray(data.document)
+      ? (data.document as Record<string, unknown>)
+      : undefined;
+  const entitySet = firstString(
+    data?.entitySet,
+    args.entitySet,
+    doc?.entitySet,
+    typeof data?.willCreate === "string" &&
+      (data.willCreate.startsWith("Document_") || data.willCreate.startsWith("Catalog_"))
+      ? data.willCreate
+      : undefined,
+  );
+  const ref = firstString(
+    data?.ref,
+    data?.Ref_Key,
+    data?.savedRef,
+    data?.targetRef,
+    data?.id,
+    doc?.Ref_Key,
+    doc?.ref,
+    args.ref,
+  );
+  const number = firstString(
+    data?.number,
+    data?.Number,
+    data?.code,
+    data?.Code,
+    data?.sntNumber,
+    doc?.Number,
+    doc?.Code,
+  );
+  const dateRaw = firstString(data?.date, data?.Date, doc?.Date, args.date);
+  const date = dateRaw ? dateRaw.slice(0, 19) : undefined;
+  const total = firstNumber(data?.total, data?.СуммаДокумента, doc?.СуммаДокумента);
+  const posted = firstBoolean(data?.posted, data?.Posted, doc?.Posted);
+  const created = firstBoolean(data?.created);
+  const updated = firstBoolean(data?.updated);
+  const deleted = firstBoolean(data?.deleted, data?.deletionMark, data?.DeletionMark);
+  const replayed = data?.replayed === true ? true : undefined;
+  const existing = data?.existing === true ? true : undefined;
+  const rawDiffs = Array.isArray(data?.differingFields) ? data.differingFields : undefined;
+  const differingFields = rawDiffs?.length
+    ? rawDiffs
+        .map((f) =>
+          typeof f === "string"
+            ? f
+            : f && typeof f === "object" && typeof (f as { field?: unknown }).field === "string"
+              ? (f as { field: string }).field
+              : undefined,
+        )
+        .filter((f): f is string => Boolean(f))
+        .slice(0, 25)
+    : undefined;
+  const problem =
+    typeof data?.problem === "string" && data.problem.trim()
+      ? (sanitize(data.problem.trim(), { maxString: 300 }) as string)
+      : undefined;
+  const rawOutcome = typeof data?.outcome === "string" ? data.outcome : undefined;
+  const writeOutcome: WriteOutcome =
+    isError || rawOutcome === "failed" || data?.notApplied === true
+      ? "error"
+      : rawOutcome === "outcome_unknown" || data?.unknown === true
+        ? "unknown"
+        : rawOutcome === "creation_conflict" ||
+            rawOutcome === "applied_with_conflict" ||
+            Boolean(differingFields?.length) ||
+            Boolean(problem)
+          ? "discrepancy"
+          : "ok";
+
+  return {
+    writeOutcome,
+    ...(entitySet ? { entitySet: sanitize(entitySet, { maxString: 120 }) } : {}),
+    ...(ref ? { ref: sanitize(ref.replace(/[{}]/g, ""), { maxString: 64 }) } : {}),
+    ...(number ? { number: sanitize(number, { maxString: 64 }) } : {}),
+    ...(date ? { date } : {}),
+    ...(total !== undefined ? { total } : {}),
+    ...(posted !== undefined ? { posted } : {}),
+    ...(created !== undefined ? { created } : {}),
+    ...(updated !== undefined ? { updated } : {}),
+    ...(deleted !== undefined ? { deleted } : {}),
+    ...(replayed ? { replayed: true } : {}),
+    ...(existing ? { existing: true } : {}),
+    ...(differingFields?.length ? { differingFields } : {}),
+    ...(problem ? { problem } : {}),
+  };
+}
+
+function appendWriteLogFile(record: Record<string, unknown>): void {
+  const file = process.env.ODATA_WRITE_LOG_FILE?.trim();
+  if (!file) return;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    let size = 0;
+    try {
+      size = statSync(file).size;
+    } catch {
+      size = 0;
+    }
+    if (size >= WRITE_LOG_MAX_BYTES) {
+      for (let i = WRITE_LOG_BACKUPS - 1; i >= 1; i -= 1) {
+        try {
+          renameSync(`${file}.${i}`, `${file}.${i + 1}`);
+        } catch {
+          // предыдущего архива может не быть
+        }
+      }
+      try {
+        renameSync(file, `${file}.1`);
+      } catch {
+        // гонка ротации безопасна
+      }
+    }
+    appendFileSync(
+      file,
+      JSON.stringify({ time: new Date().toISOString(), event: "connector_write", ...record }) + "\n",
+      "utf8",
+    );
+  } catch {
+    // запись файла журнала никогда не роняет операцию 1С
+  }
+}
+
+/** Отдельная структурированная запись в лог коннектора о результате реальной записи (успех и ошибки). */
+export function emitConnectorWrite(record: Record<string, unknown> & { writeOutcome: WriteOutcome }): void {
+  if (!toolLogEnabled()) return;
+  try {
+    if (record.writeOutcome === "ok") logger.info(record, "connector write");
+    else logger.warn(record, "connector write");
+    appendWriteLogFile(record);
+  } catch {
+    // журнал не должен ломать вызов
+  }
+}
+
 /** Строка журнала по итогам вызова (экспорт — для тестов). */
 export function callLogLine(
   rec: Pick<
@@ -174,7 +343,9 @@ export function callLogLine(
     [...rec.databases][0] ?? (typeof args.database === "string" && args.database ? args.database : undefined);
   const mode = argsMode();
   const write = rec.tool.startsWith("write.");
+  const confirmedWrite = write && (args.confirm === true || rec.tool === "write.operation.status");
   const operationId = data?.operationId ?? args.operationId;
+  const writeFacts = write ? extractWriteFacts(args, data, isError) : undefined;
   return {
     tool: rec.tool,
     traceId: rec.traceId,
@@ -186,8 +357,9 @@ export function callLogLine(
       : {}),
     durationMs: Math.round(rec.durationMs),
     outcome: isError ? "error" : "ok",
-    ...(write ? { mode: args.confirm === true ? "confirm" : "preview" } : {}),
+    ...(write ? { mode: confirmedWrite ? "confirm" : "preview" } : {}),
     ...(typeof operationId === "string" ? { operationId } : {}),
+    ...(writeFacts ?? {}),
     ...(error
       ? {
           errorCode: error.code,
@@ -210,8 +382,18 @@ function emit(rec: CallRecord, result: CallToolResult | undefined): void {
   if (!toolLogEnabled()) return;
   try {
     const line = callLogLine({ ...rec, durationMs: performance.now() - rec.started }, result);
-    if (line.outcome === "error") logger.warn(line, "tool call");
+    const nonOkWrite =
+      line.mode === "confirm" && typeof line.writeOutcome === "string" && line.writeOutcome !== "ok";
+    if (line.outcome === "error" || nonOkWrite) logger.warn(line, "tool call");
     else logger.info(line, "tool call");
+    if (line.mode === "confirm" && typeof line.writeOutcome === "string") {
+      const { args: _args, argKeys: _argKeys, ...summary } = line;
+      emitConnectorWrite({
+        transport: "mcp",
+        ...summary,
+        writeOutcome: line.writeOutcome as WriteOutcome,
+      });
+    }
   } catch {
     // журнал не должен ломать вызов
   }

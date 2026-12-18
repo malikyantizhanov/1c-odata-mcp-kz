@@ -3,7 +3,8 @@ import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import { logger } from "../logger.js";
 import { isLostWriteResponse, ODataError, UncertainWrite } from "../odata/errors.js";
-import type { CallWarning } from "../tools/call-log.js";
+import { sanitize } from "../redact.js";
+import { emitConnectorWrite, type CallWarning, type WriteOutcome } from "../tools/call-log.js";
 import { uuidV1 } from "../odata/uuid-v1.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { entityTag, WriteReview } from "../odata/write-verification.js";
@@ -1356,6 +1357,7 @@ async function executeAttachment(ctx: OperationsContext, op: Operation): Promise
 }
 
 async function execute(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
+  const started = performance.now();
   const core: CoreContext = { conn: ctx.conn, organizationHeader: ctx.organizationHeader };
   if (op.plan.kind === "tool") await executeTool(ctx, op, retry);
   else
@@ -1388,19 +1390,63 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
         op.status = !refused && unknownOutcome(e) ? "outcome_unknown" : "failed";
       }
     }
+  const durationMs = Math.round(performance.now() - started);
+  const ref = op.result?.id ?? op.plannedId ?? op.plan.id;
   logger.info(
     {
       operationId: op.id,
       resource: op.plan.resource,
+      ...(op.plan.entitySet ? { entitySet: op.plan.entitySet } : {}),
       kind: op.plan.kind,
       status: op.status,
       attempts: op.attempts,
+      durationMs,
+      ...(ref ? { ref } : {}),
+      ...(typeof op.result?.posted === "boolean" ? { posted: op.result.posted } : {}),
+      ...(typeof op.result?.deleted === "boolean" ? { deleted: op.result.deleted } : {}),
       ...(op.problem ? { errorCode: op.problem.code } : {}),
       base: op.database,
       traceId: ctx.traceId,
     },
     "rest operation",
   );
+  if (op.plan.kind !== "tool") {
+    const writeOutcome: WriteOutcome =
+      op.status === "failed"
+        ? "error"
+        : op.status === "outcome_unknown"
+          ? "unknown"
+          : op.status === "applied_with_conflict" ||
+              op.status === "incomplete" ||
+              Boolean(op.result?.instruction)
+            ? "discrepancy"
+            : "ok";
+    emitConnectorWrite({
+      transport: "rest",
+      operationId: op.id,
+      resource: op.plan.resource,
+      ...(op.plan.entitySet ? { entitySet: op.plan.entitySet } : {}),
+      kind: op.plan.kind,
+      status: op.status,
+      writeOutcome,
+      outcome: writeOutcome === "error" ? "error" : "ok",
+      attempts: op.attempts,
+      durationMs,
+      ...(ref ? { ref } : {}),
+      ...(typeof op.result?.posted === "boolean" ? { posted: op.result.posted } : {}),
+      ...(typeof op.result?.deleted === "boolean" ? { deleted: op.result.deleted } : {}),
+      ...(op.reconciled ? { reconciled: true } : {}),
+      ...(op.result?.instruction ? { problem: sanitize(op.result.instruction, { maxString: 300 }) } : {}),
+      ...(op.problem
+        ? {
+            errorCode: op.problem.code,
+            errorMessage: sanitize(op.problem.detail ?? op.problem.title, { maxString: 300 }),
+          }
+        : {}),
+      database: op.database,
+      ...(ctx.traceId ? { traceId: ctx.traceId } : {}),
+    });
+  }
   // Исход неизвестен — отдельная строка для разбора (DECISIONS2 #10): что сверить, по какой ссылке. Без тел.
   if (op.status === "outcome_unknown")
     logger.warn(

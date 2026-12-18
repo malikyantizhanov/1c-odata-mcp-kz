@@ -1,7 +1,10 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../src/logger.js";
 import { canonicalJson, REDACTED, sanitize } from "../src/redact.js";
-import { argsHash } from "../src/tools/call-log.js";
+import { argsHash, withToolCall } from "../src/tools/call-log.js";
 import { fail, guard, ok } from "../src/tools/_shared.js";
 import { InputError } from "../src/errors.js";
 import { baseStore, fake1C, id } from "./support/fake-1c.js";
@@ -24,6 +27,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   delete process.env.ODATA_TOOL_LOG;
   delete process.env.ODATA_TOOL_LOG_ARGS;
+  delete process.env.ODATA_WRITE_LOG_FILE;
 });
 
 describe("санитизация аргументов", () => {
@@ -160,5 +164,121 @@ describe("журнал вызовов", () => {
     process.env.ODATA_TOOL_LOG = "off";
     await f.call("read.document.search_documents", { entitySet: "Document_РеализацияТоваровУслуг" });
     expect(lines).toHaveLength(1);
+  });
+
+  it("подтверждённая запись: пишет отдельную строку 'connector write' и JSONL-файл на успех, расхождение и ошибку", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "onec-write-log-"));
+    const logFile = join(dir, "writes.jsonl");
+    process.env.ODATA_WRITE_LOG_FILE = logFile;
+    const writes: Array<{ level: "info" | "warn"; line: Line }> = [];
+    vi.spyOn(logger, "info").mockImplementation(((obj: unknown, msg?: unknown) => {
+      if (msg === "connector write") writes.push({ level: "info", line: obj as Line });
+    }) as never);
+    vi.spyOn(logger, "warn").mockImplementation(((obj: unknown, msg?: unknown) => {
+      if (msg === "connector write") writes.push({ level: "warn", line: obj as Line });
+    }) as never);
+
+    try {
+      // 1. Успешная запись
+      await withToolCall(
+        "write.document.create_document",
+        {
+          entitySet: "Document_СчетНаОплатуПокупателю",
+          confirm: true,
+          operationId: id(101),
+          password: "secret-password",
+        },
+        async () =>
+          ok({
+            created: true,
+            entitySet: "Document_СчетНаОплатуПокупателю",
+            ref: id(505),
+            number: "00000000505",
+            date: "2026-12-18T10:00:00",
+            total: 200100,
+            posted: false,
+            operationId: id(101),
+          }),
+      );
+
+      // 2. Запись с расхождением (creation_conflict)
+      await withToolCall(
+        "write.document.create_document",
+        { entitySet: "Document_СчетФактураПолученный", confirm: true, operationId: id(102) },
+        async () =>
+          ok({
+            outcome: "creation_conflict",
+            targetRef: id(506),
+            differingFields: ["Товары[1].Цена"],
+            operationId: id(102),
+          }),
+      );
+
+      // 3. Ошибка записи
+      await withToolCall(
+        "write.document.post_document",
+        { entitySet: "Document_ПоступлениеТоваровУслуг", ref: id(507), post: true, confirm: true },
+        async () => fail("Недостаточно товара на складе"),
+      );
+
+      // 4. Предпросмотр (confirm: false) НЕ пишет в журнал реальных записей 'connector write'
+      await withToolCall(
+        "write.document.create_document",
+        { entitySet: "Document_СчетНаОплатуПокупателю", confirm: false },
+        async () => ok({ dryRun: true, ready: true, operationId: id(103) }),
+      );
+
+      expect(writes).toHaveLength(3);
+      expect(writes[0]).toMatchObject({
+        level: "info",
+        line: {
+          transport: "mcp",
+          tool: "write.document.create_document",
+          mode: "confirm",
+          writeOutcome: "ok",
+          entitySet: "Document_СчетНаОплатуПокупателю",
+          ref: id(505),
+          number: "00000000505",
+          total: 200100,
+          posted: false,
+          created: true,
+          operationId: id(101),
+        },
+      });
+      expect(writes[1]).toMatchObject({
+        level: "warn",
+        line: {
+          transport: "mcp",
+          tool: "write.document.create_document",
+          writeOutcome: "discrepancy",
+          entitySet: "Document_СчетФактураПолученный",
+          ref: id(506),
+          differingFields: ["Товары[1].Цена"],
+        },
+      });
+      expect(writes[2]).toMatchObject({
+        level: "warn",
+        line: {
+          transport: "mcp",
+          tool: "write.document.post_document",
+          writeOutcome: "error",
+          outcome: "error",
+          entitySet: "Document_ПоступлениеТоваровУслуг",
+          ref: id(507),
+          errorCode: "tool_error",
+        },
+      });
+
+      const rawJsonl = readFileSync(logFile, "utf8");
+      expect(rawJsonl).not.toContain("secret-password");
+      const persisted = rawJsonl
+        .trim()
+        .split("\n")
+        .map((row) => JSON.parse(row) as Line);
+      expect(persisted).toHaveLength(3);
+      expect(persisted.map((p) => p.writeOutcome)).toEqual(["ok", "discrepancy", "error"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

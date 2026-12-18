@@ -4,7 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ServerContext, type Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import { createServer } from "../mcp/server.js";
-import type { ToolCaller } from "../core/reports.js";
+import { withTaxReport, type ToolCaller } from "../core/reports.js";
 import { REST_TOOL_WRITES } from "../core/workflows.js";
 
 /**
@@ -52,7 +52,10 @@ function caller(
 }
 
 export function connectionToolCaller(conn: Connection): ToolCaller {
-  return caller(readers, conn, (name) => name.startsWith("read."));
+  return withTaxReport(
+    conn,
+    caller(readers, conn, (name) => name.startsWith("read.")),
+  );
 }
 
 const WRITES: ReadonlySet<string> = new Set(REST_TOOL_WRITES);

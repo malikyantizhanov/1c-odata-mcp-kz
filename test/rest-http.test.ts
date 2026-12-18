@@ -129,6 +129,18 @@ describe("REST /v1 в общем HTTP-режиме", () => {
     expect((await fetch(`${url}/v1`, { headers: { Authorization: "Bearer nope" } })).status).toBe(401);
   });
 
+  it("POST /v1/prepare работает с заголовком подключения без разрешения на запись", async () => {
+    const res = await fetch(url + "/v1/prepare", {
+      method: "POST",
+      headers: { ...CONN, "Content-Type": "application/json" },
+      body: JSON.stringify({ target: "items", draft: { name: "Стол" } }),
+    });
+    expect(await res.json()).toMatchObject({
+      ready: true,
+      writeWith: { rest: { method: "POST", path: "/v1/workflows/create-item" } },
+    });
+    expect(res.status).toBe(200);
+  });
   it("индекс без подключения; данные без X-OneC-Connection — 400", async () => {
     const index = await fetch(`${url}/v1`, { headers: AUTH });
     expect(index.status).toBe(200);

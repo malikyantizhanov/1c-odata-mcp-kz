@@ -1180,54 +1180,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
       title: "Черновик СНТ на ввоз по поступлению «Импорт»",
       description:
         "СНТ на ввоз из РФ по проведённому поступлению. Масса брутто каждой строки в кг обязательна. Только запись черновика. При дубле сообщает номер. comparisonRef позволяет заново рассчитать существующую СНТ только для сравнения, по истории до неё.",
-      inputSchema: {
-        database: databaseField,
-        basisRef: guid.describe("Ref_Key поступления «Импорт»"),
-        answers: sntAnswers,
-        organizationRef: guid.optional().describe("Выбранная организация поступления"),
-        inspectExisting: z
-          .boolean()
-          .optional()
-          .describe("Вернуть фактическое состояние цепочки в предпросмотре"),
-        invoiceNumber: z.string().trim().min(1).optional(),
-        invoiceDate: dateField("Дата исходной ТОРГ-12").optional(),
-        expectedReceipt: z
-          .string()
-          .regex(/^[a-f0-9]{64}$/)
-          .optional()
-          .describe("Отпечаток поступления из согласованного предпросмотра"),
-        matchedReceiptRef: guid
-          .optional()
-          .describe("Проверенное бухгалтером поступление без номера исходной накладной"),
-        previousDelivery: previousDeliverySchema
-          .optional()
-          .describe("Адрес и склад из предыдущей согласованной карточки для сверки изменения адреса"),
-        warehouseSampleRef: guid.optional().describe("СНТ с подтверждённым адресом и виртуальным складом"),
-        weights: z.array(weightSchema).optional(),
-        lineDecisions: z
-          .array(decisionSchema)
-          .optional()
-          .describe("Раздел или признак происхождения по номерам строк, явно уточнённые бухгалтером"),
-        invoiceLines: z
-          .array(invoiceLineSchema)
-          .optional()
-          .describe("Строки ТОРГ-12 для сверки с поступлением по артикулу, количеству, цене и сумме"),
-        invoiceTotal: z.number().positive().optional().describe("Напечатанный итог ТОРГ-12 в RUB"),
-        date: dateField("Дата оформления и отгрузки, по умолчанию сегодня").optional(),
-        supplierInn: z
-          .string()
-          .regex(/^(?:\d{10}|\d{12})$/)
-          .optional(),
-        supplierName: z
-          .string()
-          .trim()
-          .min(1)
-          .optional()
-          .describe("Поставщик ТОРГ-12 для сверки, когда ИНН не указан"),
-        contractNumber: z.string().trim().min(1).optional().describe("Номер контракта по ТОРГ-12 для сверки"),
-        comparisonRef: guid.optional().describe("СНТ для контрольного предпросмотра"),
-        confirm: confirmField,
-      },
+      inputSchema: sntCreateImportDraftInput,
       outputSchema: createResultSchema,
     },
     (input) =>
@@ -1587,35 +1540,7 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
       title: "Указать входящую СНТ в поступлении и перепровести",
       description:
         "Сверяет основание СНТ, берёт НомерСНТ и дату из записанного документа, обновляет поступление и проверяет проведение.",
-      inputSchema: {
-        database: databaseField,
-        basisRef: guid.describe("Ref_Key поступления"),
-        previousDelivery: previousDeliverySchema
-          .optional()
-          .describe("Предыдущие согласованные реквизиты склада при подтверждении нового адреса"),
-        sntRef: guid.describe("Ref_Key записанной СНТ"),
-        expectedReceipt: z
-          .string()
-          .regex(/^[a-f0-9]{64}$/)
-          .optional(),
-        expectedReceiptVersion: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Версия поступления из согласованного предпросмотра"),
-        expectedSntVersion: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Версия записанной СНТ из согласованного предпросмотра"),
-        expectedSnt: z
-          .string()
-          .regex(/^[a-f0-9]{64}$/)
-          .optional(),
-        invoiceNumber: z.string().trim().min(1).optional().describe("Номер сверенной ТОРГ-12"),
-        invoiceDate: dateField("Дата сверенной ТОРГ-12").optional(),
-        confirm: confirmField,
-      },
+      inputSchema: sntLinkImportReceiptInput,
       outputSchema: patchResultSchema,
     },
     (a) =>
@@ -1876,3 +1801,79 @@ export function registerSntImportTools(server: McpServer, ctx: ServerContext) {
       }),
   );
 }
+
+export const sntCreateImportDraftInput = {
+  database: databaseField,
+  basisRef: guid.describe("Ref_Key поступления «Импорт»"),
+  answers: sntAnswers,
+  organizationRef: guid.optional().describe("Выбранная организация поступления"),
+  inspectExisting: z.boolean().optional().describe("Вернуть фактическое состояние цепочки в предпросмотре"),
+  invoiceNumber: z.string().trim().min(1).optional(),
+  invoiceDate: dateField("Дата исходной ТОРГ-12").optional(),
+  expectedReceipt: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional()
+    .describe("Отпечаток поступления из согласованного предпросмотра"),
+  matchedReceiptRef: guid
+    .optional()
+    .describe("Проверенное бухгалтером поступление без номера исходной накладной"),
+  previousDelivery: previousDeliverySchema
+    .optional()
+    .describe("Адрес и склад из предыдущей согласованной карточки для сверки изменения адреса"),
+  warehouseSampleRef: guid.optional().describe("СНТ с подтверждённым адресом и виртуальным складом"),
+  weights: z.array(weightSchema).optional(),
+  lineDecisions: z
+    .array(decisionSchema)
+    .optional()
+    .describe("Раздел или признак происхождения по номерам строк, явно уточнённые бухгалтером"),
+  invoiceLines: z
+    .array(invoiceLineSchema)
+    .optional()
+    .describe("Строки ТОРГ-12 для сверки с поступлением по артикулу, количеству, цене и сумме"),
+  invoiceTotal: z.number().positive().optional().describe("Напечатанный итог ТОРГ-12 в RUB"),
+  date: dateField("Дата оформления и отгрузки, по умолчанию сегодня").optional(),
+  supplierInn: z
+    .string()
+    .regex(/^(?:\d{10}|\d{12})$/)
+    .optional(),
+  supplierName: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe("Поставщик ТОРГ-12 для сверки, когда ИНН не указан"),
+  contractNumber: z.string().trim().min(1).optional().describe("Номер контракта по ТОРГ-12 для сверки"),
+  comparisonRef: guid.optional().describe("СНТ для контрольного предпросмотра"),
+  confirm: confirmField,
+};
+
+export const sntLinkImportReceiptInput = {
+  database: databaseField,
+  basisRef: guid.describe("Ref_Key поступления"),
+  previousDelivery: previousDeliverySchema
+    .optional()
+    .describe("Предыдущие согласованные реквизиты склада при подтверждении нового адреса"),
+  sntRef: guid.describe("Ref_Key записанной СНТ"),
+  expectedReceipt: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  expectedReceiptVersion: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Версия поступления из согласованного предпросмотра"),
+  expectedSntVersion: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Версия записанной СНТ из согласованного предпросмотра"),
+  expectedSnt: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  invoiceNumber: z.string().trim().min(1).optional().describe("Номер сверенной ТОРГ-12"),
+  invoiceDate: dateField("Дата сверенной ТОРГ-12").optional(),
+  confirm: confirmField,
+};

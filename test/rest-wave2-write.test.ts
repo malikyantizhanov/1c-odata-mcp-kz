@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор JSON-ответов REST в проверках */
+import { toolWriteCaller } from "../src/rest/tool-caller.js";
 import { describe, expect, it } from "vitest";
 import { MemoryOperationStore } from "../src/core/operation-store.js";
 import { writeToolsFor } from "../src/core/operations.js";
@@ -93,6 +94,7 @@ function setup(opts: { store?: Store; writeTools?: string[] } = {}) {
   const ctx: RestContext = {
     conn: f.conn,
     channel: "http",
+    callWriteTool: toolWriteCaller(f.conn),
     confirm: BACKEND,
     operations,
     ...(opts.writeTools ? { writeTools: new Set(opts.writeTools) } : {}),
@@ -254,12 +256,11 @@ describe("PLAN2 PR 7: запись уровня A второй волны", () =
     expect((await confirm(body(security).operationId)).status).toBe(403);
   });
 
-  it("действие copy у документа уровня A — 501 с useTool (PR 10 не делается), calculate нет", async () => {
+  it("действие copy у документа уровня A — предпросмотр, calculate нет", async () => {
     const { call, apply } = setup();
     const { done } = await apply("POST", "/v1/documents/goods-transfers", { body: DOCS[0].body });
     const copy = await call("POST", `/v1/documents/goods-transfers/${body(done).id}/actions/copy`);
-    expect(copy.status).toBe(501);
-    expect(body(copy)).toMatchObject({ code: "not_implemented" });
+    expect(copy.status, JSON.stringify(copy.body)).toBe(202);
     const calc = await call("POST", `/v1/documents/goods-transfers/${body(done).id}/actions/calculate`);
     expect(body(calc)).toMatchObject({ status: 404, code: "action_unknown" });
   });

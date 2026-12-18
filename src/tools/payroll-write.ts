@@ -188,30 +188,7 @@ export function registerPayrollWriteTools(server: McpServer, ctx: ServerContext)
         "responsibleRef — ответственный (иначе 1С поставит пользователя OData). По умолчанию предпросмотр; создание — " +
         "confirm=true с operationId после согласия. Провести — write.document.post_document; выплата — РКО/ПП. " +
         'Пример: {"period":"2026-09","paymentMethod":"cash"}.',
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        period: z.string().describe("Месяц начисления зарплаты: YYYY-MM"),
-        date: dateField("Дата ведомости (по умолчанию — сейчас)").optional(),
-        paymentMethod: z
-          .enum(["cash", "bank"])
-          .default("cash")
-          .describe("cash — через кассу (ЧерезКассу), bank — через банк (ЧерезБанк)"),
-        personRefs: z
-          .array(z.string())
-          .optional()
-          .describe("Только эти физлица (Ref_Key); без него — все с остатком"),
-        responsibleRef: z
-          .string()
-          .optional()
-          .describe("Ref_Key пользователя-ответственного (Catalog_Пользователи)"),
-        comment: z.string().max(500).optional().describe("Комментарий"),
-        allowDuplicate: z
-          .boolean()
-          .optional()
-          .describe("true — создать, даже если ведомость за месяц по ним уже есть"),
-        confirm: confirmField,
-      },
+      inputSchema: payrollCreatePayrollStatementInput,
       outputSchema: createResultSchema,
     },
     (a) =>
@@ -308,47 +285,7 @@ export function registerPayrollWriteTools(server: McpServer, ctx: ServerContext)
         "опубликованных регистрах не уменьшает (проверено для ЕП). Перечисление за месяц по тем же физлицам уже " +
         "есть — отказ (allowDuplicate=true). По умолчанию предпросмотр; создание — confirm=true с operationId. " +
         'Пример: {"fund":"ep","period":"2026-09"}.',
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        fund: z
-          .enum(["opv", "so", "ep"])
-          .describe("opv — пенсионные взносы, so — СО и ОСМС, ep — единый платёж"),
-        kind: z
-          .enum(["opv", "opvr", "oppv", "so", "vosms", "oosms", "ep"])
-          .optional()
-          .describe(
-            "Вид взноса: для opv — opv/opvr/oppv (по умолчанию opv), для so — so/vosms/oosms (по умолчанию so)",
-          ),
-        period: z
-          .string()
-          .optional()
-          .describe("Месяц налогового периода YYYY-MM (с basisRef — по умолчанию его период)"),
-        basisRef: z
-          .string()
-          .optional()
-          .describe(
-            "Ref_Key проведённого расчёта (удержания — opv/vosms, СН/СО — so/opvr/oppv/oosms, ЕП — ep): строки из него",
-          ),
-        counterpartyRef: z
-          .string()
-          .optional()
-          .describe(
-            "Получатель (контрагент-фонд); без него — из последнего проведённого перечисления того же вида",
-          ),
-        date: dateField("Дата документа (по умолчанию — сейчас)").optional(),
-        personRefs: z.array(z.string()).optional().describe("Только эти физлица (Ref_Key)"),
-        responsibleRef: z
-          .string()
-          .optional()
-          .describe("Ref_Key пользователя-ответственного (Catalog_Пользователи)"),
-        comment: z.string().max(500).optional().describe("Комментарий"),
-        allowDuplicate: z
-          .boolean()
-          .optional()
-          .describe("true — создать, даже если перечисление за месяц по ним уже есть"),
-        confirm: confirmField,
-      },
+      inputSchema: payrollCreateFundTransferInput,
       outputSchema: createResultSchema,
     },
     (a) =>
@@ -421,7 +358,7 @@ export function registerPayrollWriteTools(server: McpServer, ctx: ServerContext)
         const owed = [...sums.entries()].filter(([, c]) => c > 0);
         if (!owed.length)
           throw new InputError(
-            `Нечего перечислять по ${fund.title} за ${monthLabel(month)}: ${source} — сумма 0 или переплата. Проверьте read.payroll.get_fund_debts.`,
+            `Нечего перечислять по ${fund.title} за ${monthLabel(month)}: сумма 0 или переплата. Проверьте задолженность перед фондом.`,
           );
         await duplicateGuard(
           conn,
@@ -518,3 +455,68 @@ export function registerPayrollWriteTools(server: McpServer, ctx: ServerContext)
       }),
   );
 }
+
+export const payrollCreatePayrollStatementInput = {
+  database: databaseField,
+  organization: organizationField,
+  period: z.string().describe("Месяц начисления зарплаты: YYYY-MM"),
+  date: dateField("Дата ведомости (по умолчанию — сейчас)").optional(),
+  paymentMethod: z
+    .enum(["cash", "bank"])
+    .default("cash")
+    .describe("cash — через кассу (ЧерезКассу), bank — через банк (ЧерезБанк)"),
+  personRefs: z
+    .array(z.string())
+    .optional()
+    .describe("Только эти физлица (Ref_Key); без него — все с остатком"),
+  responsibleRef: z
+    .string()
+    .optional()
+    .describe("Ref_Key пользователя-ответственного (Catalog_Пользователи)"),
+  comment: z.string().max(500).optional().describe("Комментарий"),
+  allowDuplicate: z
+    .boolean()
+    .optional()
+    .describe("true — создать, даже если ведомость за месяц по ним уже есть"),
+  confirm: confirmField,
+};
+
+export const payrollCreateFundTransferInput = {
+  database: databaseField,
+  organization: organizationField,
+  fund: z.enum(["opv", "so", "ep"]).describe("opv — пенсионные взносы, so — СО и ОСМС, ep — единый платёж"),
+  kind: z
+    .enum(["opv", "opvr", "oppv", "so", "vosms", "oosms", "ep"])
+    .optional()
+    .describe(
+      "Вид взноса: для opv — opv/opvr/oppv (по умолчанию opv), для so — so/vosms/oosms (по умолчанию so)",
+    ),
+  period: z
+    .string()
+    .optional()
+    .describe("Месяц налогового периода YYYY-MM (с basisRef — по умолчанию его период)"),
+  basisRef: z
+    .string()
+    .optional()
+    .describe(
+      "Ref_Key проведённого расчёта (удержания — opv/vosms, СН/СО — so/opvr/oppv/oosms, ЕП — ep): строки из него",
+    ),
+  counterpartyRef: z
+    .string()
+    .optional()
+    .describe(
+      "Получатель (контрагент-фонд); без него — из последнего проведённого перечисления того же вида",
+    ),
+  date: dateField("Дата документа (по умолчанию — сейчас)").optional(),
+  personRefs: z.array(z.string()).optional().describe("Только эти физлица (Ref_Key)"),
+  responsibleRef: z
+    .string()
+    .optional()
+    .describe("Ref_Key пользователя-ответственного (Catalog_Пользователи)"),
+  comment: z.string().max(500).optional().describe("Комментарий"),
+  allowDuplicate: z
+    .boolean()
+    .optional()
+    .describe("true — создать, даже если перечисление за месяц по ним уже есть"),
+  confirm: confirmField,
+};

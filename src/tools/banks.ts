@@ -24,17 +24,7 @@ export function registerBankTools(server: McpServer, ctx: ServerContext): void {
         "Существующий БИК, включая помеченный на удаление банк, блокирует создание дубля. " +
         "Предпросмотр по умолчанию; после согласия повторите те же аргументы с confirm=true и operationId. " +
         "После создания используйте write.counterparty.create_bank_account для счёта владельца.",
-      inputSchema: {
-        database: databaseField,
-        name: z.string().trim().min(1).max(150).describe("Проверенное наименование банка"),
-        bik: z
-          .string()
-          .trim()
-          .toUpperCase()
-          .regex(/^[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?$/, "БИК должен содержать 8 или 11 символов SWIFT")
-          .describe("Проверенный БИК банка (например IRTYKZKA); пробелы по краям и регистр нормализуются"),
-        confirm: confirmField,
-      },
+      inputSchema: catalogCreateBankInput,
       outputSchema: createResultSchema,
     },
     ({ database, name, bik, confirm }) =>
@@ -89,3 +79,15 @@ export function registerBankTools(server: McpServer, ctx: ServerContext): void {
       }),
   );
 }
+
+export const catalogCreateBankInput = {
+  database: databaseField,
+  name: z.string().trim().min(1).max(150).describe("Проверенное наименование банка"),
+  bik: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?$/, "БИК должен содержать 8 или 11 символов SWIFT")
+    .describe("Проверенный БИК банка (например IRTYKZKA); пробелы по краям и регистр нормализуются"),
+  confirm: confirmField,
+};

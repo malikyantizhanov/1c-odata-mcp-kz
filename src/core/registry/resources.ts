@@ -1279,6 +1279,9 @@ const REPORTS: ResourceDef[] = [
       RP.groupBy(["operation", "month", "counterparty", "cashflowItem", "total"], "operation"),
     ],
   }),
+  report("taxes-paid", "Уплаченные налоги", ["read.analytics.get_taxes_paid"], {
+    filters: [RP.from(), RP.to(), RP.organization],
+  }),
   report("cashflow", "Движение денег", ["read.analytics.get_cashflow"], {
     filters: [RP.from(), RP.to(), RP.organization],
   }),
@@ -1688,6 +1691,49 @@ const PAYROLL: ResourceDef[] = [
 const workflow = (name: string, title: string, tools: readonly string[], opts: Opts = {}) =>
   wrapped("workflow", "workflows", name, title, tools, opts);
 const WORKFLOWS: ResourceDef[] = [
+  workflow("create-bank", "Создать банк в справочнике", ["write.catalog.create_bank"]),
+  workflow("create-security", "Создать ценную бумагу", ["write.catalog.create_security"]),
+  workflow("esf-draft", "Черновик исходящего ЭСФ по счёту-фактуре / реализации", ["write.esf.create_draft"]),
+  workflow("avr-draft", "Черновик исходящего ЭАВР по реализации услуг", ["write.avr.create_draft"]),
+  workflow("operation-entries", "Записать проводки ручной операции", [
+    "write.accounting.set_operation_entries",
+  ]),
+  workflow("vacation-accrual", "Начисление отпускных (документ без расчёта)", [
+    "write.payroll.create_vacation_accrual",
+  ]),
+  workflow("payroll-statement", "Ведомость «Зарплата к выплате» из остатка 1С", [
+    "write.payroll.create_payroll_statement",
+  ]),
+  workflow("fund-transfer", "Перечисление в фонды (ОПВ / СО / ЕП) из остатка или расчёта 1С", [
+    "write.payroll.create_fund_transfer",
+  ]),
+  workflow("snt-draft", "Черновик исходящей СНТ по реализации", ["write.snt.create_draft"]),
+  workflow("snt-import-draft", "Черновик СНТ на ввоз по поступлению «Импорт»", [
+    "write.snt.create_import_draft",
+  ]),
+  workflow("tax-invoice", "Счёт-фактура выданный на основании реализации (Казахстан)", [
+    "write.sales.tax_invoice_from_sale",
+  ]),
+  workflow("vat-offset-notice", "Черновик извещения об отнесении в зачёт НДС по входящим ЭСФ квартала", [
+    "write.vat.create_offset_notice_draft",
+  ]),
+  workflow("power-of-attorney", "Создать доверенность на получение ТМЦ", [
+    "write.document.create_power_of_attorney",
+  ]),
+  workflow("create-kitting", "Создать комплектацию / разукомплектацию номенклатуры", [
+    "write.warehouse.create_kitting",
+  ]),
+  workflow("create-counterparty", "Создать контрагента", ["write.counterparty.create_counterparty"]),
+  workflow("create-item", "Создать номенклатуру", ["write.catalog.create_nomenclature"]),
+  workflow("create-contract", "Создать договор", ["write.catalog.create_contract"]),
+  workflow("invoice-by-reference", "Создать счёт покупателю", ["write.sales.create_invoice"]),
+  workflow("create-bank-account", "Создать банковский счёт (контрагент или организация)", [
+    "write.counterparty.create_bank_account",
+  ]),
+  workflow("create-contact-person", "Создать контактное лицо (директор и т.п.)", [
+    "write.counterparty.create_contact_person",
+  ]),
+
   workflow("quick-invoice", "Счёт на оплату за один вызов", ["write.sales.quick_invoice"], {
     prod: { read: 0, write: 104 },
   }),

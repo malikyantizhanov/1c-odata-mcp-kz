@@ -475,19 +475,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         "регистру АктуальныеЭАВР), ЭАВР не отправлен в ИС и не отозван; суммы и даты — предупреждения. " +
         "Предпросмотр «было → станет» по умолчанию; после согласия передайте confirm=true и operationId предпросмотра. Кандидатов " +
         "подбирает read.esf.find_avr_basis.",
-      inputSchema: {
-        database: databaseField,
-        avrRef: GUID.describe("Ref_Key ЭАВР"),
-        basisRef: GUID.describe("Ref_Key документа-основания (поступление/реализация)"),
-        contractRef: GUID.optional().describe("Ref_Key договора контрагента (Договор_Key)"),
-        contractFromBasis: z.boolean().optional().describe("Взять договор из документа-основания"),
-        withoutContract: z.boolean().optional().describe("Отметить «Без договора» (Договор_Key очищается)"),
-        replaceExisting: z
-          .boolean()
-          .default(false)
-          .describe("Заменить уже заданное другое основание (по умолчанию отказ)"),
-        confirm: confirmField,
-      },
+      inputSchema: avrSetBasisInput,
       outputSchema: resultSchema,
     },
     ({
@@ -755,39 +743,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         "подбирает read.esf.find_esf_invoice. goods — сопоставить строки «Товары» ЭСФ с номенклатурой 1С (поле «Товар», " +
         "как делает бухгалтер в форме ЭСФ): только пустые или уже с той же номенклатурой; строка с другой номенклатурой — " +
         "отказ, ничего не меняется.",
-      inputSchema: {
-        database: databaseField,
-        esfRef: GUID.describe("Ref_Key ЭСФ"),
-        invoiceRef: GUID.describe("Ref_Key счёта-фактуры (полученный/выданный по направлению ЭСФ)"),
-        contractRef: GUID.optional().describe("Ref_Key договора контрагента (ДоговорПоставки_Key)"),
-        contractFromInvoice: z
-          .boolean()
-          .optional()
-          .describe("Взять договор из счёта-фактуры (ДоговорКонтрагента_Key)"),
-        replaceExisting: z
-          .boolean()
-          .default(false)
-          .describe("Заменить уже привязанную другую счёт-фактуру (по умолчанию отказ)"),
-        repost: z
-          .boolean()
-          .default(false)
-          .describe(
-            "Для проведённого ЭСФ: отменить проведение → записать связь → провести заново (по умолчанию отказ)",
-          ),
-        goods: z
-          .array(
-            z.object({
-              line: z.number().int().positive().describe("Номер строки «Товары» ЭСФ (LineNumber, с 1)"),
-              nomenclatureRef: GUID.describe("Ref_Key номенклатуры (Catalog_Номенклатура)"),
-            }),
-          )
-          .max(500)
-          .optional()
-          .describe(
-            "Номенклатура строк ЭСФ (поле «Товар»): только пустые строки или уже с той же номенклатурой",
-          ),
-        confirm: confirmField,
-      },
+      inputSchema: esfLinkInvoiceInput,
       outputSchema: resultSchema,
     },
     ({
@@ -1076,3 +1032,49 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
       }),
   );
 }
+
+export const avrSetBasisInput = {
+  database: databaseField,
+  avrRef: GUID.describe("Ref_Key ЭАВР"),
+  basisRef: GUID.describe("Ref_Key документа-основания (поступление/реализация)"),
+  contractRef: GUID.optional().describe("Ref_Key договора контрагента (Договор_Key)"),
+  contractFromBasis: z.boolean().optional().describe("Взять договор из документа-основания"),
+  withoutContract: z.boolean().optional().describe("Отметить «Без договора» (Договор_Key очищается)"),
+  replaceExisting: z
+    .boolean()
+    .default(false)
+    .describe("Заменить уже заданное другое основание (по умолчанию отказ)"),
+  confirm: confirmField,
+};
+
+export const esfLinkInvoiceInput = {
+  database: databaseField,
+  esfRef: GUID.describe("Ref_Key ЭСФ"),
+  invoiceRef: GUID.describe("Ref_Key счёта-фактуры (полученный/выданный по направлению ЭСФ)"),
+  contractRef: GUID.optional().describe("Ref_Key договора контрагента (ДоговорПоставки_Key)"),
+  contractFromInvoice: z
+    .boolean()
+    .optional()
+    .describe("Взять договор из счёта-фактуры (ДоговорКонтрагента_Key)"),
+  replaceExisting: z
+    .boolean()
+    .default(false)
+    .describe("Заменить уже привязанную другую счёт-фактуру (по умолчанию отказ)"),
+  repost: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Для проведённого ЭСФ: отменить проведение → записать связь → провести заново (по умолчанию отказ)",
+    ),
+  goods: z
+    .array(
+      z.object({
+        line: z.number().int().positive().describe("Номер строки «Товары» ЭСФ (LineNumber, с 1)"),
+        nomenclatureRef: GUID.describe("Ref_Key номенклатуры (Catalog_Номенклатура)"),
+      }),
+    )
+    .max(500)
+    .optional()
+    .describe("Номенклатура строк ЭСФ (поле «Товар»): только пустые строки или уже с той же номенклатурой"),
+  confirm: confirmField,
+};

@@ -293,7 +293,7 @@ exec npx -y "github:malikyantizhanov/1c-odata-mcp-kz#$SHA"
 
 ## Инструменты
 
-108 инструментов (57 чтение/аналитика + 47 записей + 2 служебных `meta.*` + 2 шлюза REST `onec.*`). У инструментов 1С есть необязательный параметр **`database`** (какая база 1С — см. `read.system.list_databases`); у аналитических — ещё и **`organization`** (фильтр по юрлицу — см. `read.system.list_organizations`).
+109 инструментов (57 чтение/аналитика + 47 записей + 2 служебных `meta.*` + 3 шлюза REST `onec.*`). У инструментов 1С есть необязательный параметр **`database`** (какая база 1С — см. `read.system.list_databases`); у аналитических — ещё и **`organization`** (фильтр по юрлицу — см. `read.system.list_organizations`).
 
 **Служебные (имена и схемы не меняются между версиями):**
 
@@ -309,6 +309,7 @@ exec npx -y "github:malikyantizhanov/1c-odata-mcp-kz#$SHA"
 | Инструмент | Что делает |
 |---|---|
 | `onec.request` | Запрос к REST `/v1` тем же маршрутизатором, что HTTP: `method`, `path` (`/v1/documents/sales`, `/v1/reports/debtors`…), `query`, `body`; `database`, `organization` (как заголовок `X-Organization`). Ответ — HTTP-статус и JSON: список — `totals`, `page` (`complete`, `nextCursor`), `appliedFilters`, `warnings`, `data`; ошибка — problem+json (`code`, `detail`, `allowedValues`). Запись (`POST`/`PUT`/`PATCH`/`DELETE`, `actions/post|unpost|restore`; `ifMatch`, `idempotencyKey`) — только предпросмотр: `202` и `operationId` с карточкой; подтвердить запись через шлюз нельзя никогда — это делает бэкенд по нажатию пользователя |
+| `onec.prepare` | Подбирает реквизиты и строки из базы без записи. Передайте `target` и `draft`, уточните `questions`, затем используйте `writeWith.rest` для предпросмотра. |
 | `onec.schema` | Самоописание `/v1`: без `path` — группы; группа — её ресурсы (`published`/`planned` для этой базы); ресурс или имя 1С/русское — поля, фильтры, сортировки, действия |
 
 **Чтение и аналитика:**
@@ -567,7 +568,7 @@ src/
 
 - **`+` vs `%20` в OData 1С.** 1С не декодирует `+` в пробел внутри `$filter` (отвечает 400), поэтому query-string собирается через `encodeURIComponent` (пробел → `%20`), а не `URLSearchParams`.
 - **Логи и stderr.** `stdout` занят JSON-RPC, поэтому логи идут в `stderr` — но только в терминале. Под MCP-клиентом (когда `stdin` — pipe) логи пишутся в файл `<tmpdir>/1c-odata-mcp/server.log`, чтобы не сломать клиентов, трактующих любой вывод в `stderr` как фатальную ошибку. Вернуть логи в `stderr`: `MCP_LOG_STDERR=1`.
-- **Типизированные ответы.** У всех 108 инструментов объявлен `outputSchema` — клиенты, поддерживающие `structuredContent` (не только текстовый JSON), могут типизировать ответ, не парсить текст.
+- **Типизированные ответы.** У всех 109 инструментов объявлен `outputSchema` — клиенты, поддерживающие `structuredContent` (не только текстовый JSON), могут типизировать ответ, не парсить текст.
 - **Имена инструментов.** Трёхсегментный `dot-notation`: `<read|write>.<категория>.<имя>` (напр. `read.analytics.get_debtors`, `write.sales.quick_sale`) — группирует инструменты по категории и сразу видно, чтение это или запись.
 
 ---

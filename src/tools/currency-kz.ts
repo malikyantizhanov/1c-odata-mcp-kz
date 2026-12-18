@@ -76,11 +76,17 @@ export async function resolveCurrency(conn: Connection, query: string): Promise<
     KGS: "417",
   };
   const rows = (await currencyRows(conn)).filter((r) => !r.DeletionMark);
-  const codes = [q.toUpperCase(), numeric[q.toUpperCase()]].filter(Boolean);
+  const names = new Intl.DisplayNames("ru", { type: "currency" });
+  const normalized = q.toLowerCase().replace(/\s+/g, " ");
+  const iso = /^(?:казахстанский тенге|тенге|₸)$/.test(normalized)
+    ? "KZT"
+    : Object.keys(numeric).find((code) => names.of(code)?.toLowerCase() === normalized) ?? q.toUpperCase();
+  const codes = [iso, numeric[iso]].filter(Boolean);
   const matches = rows.filter(
     (r) =>
       (GUID_RE.test(q) && low(r.Ref_Key) === low(q)) ||
       codes.includes(str(r.Code).toUpperCase()) ||
+      str(r.Description).toUpperCase() === iso ||
       str(r.Description).toLowerCase() === q.toLowerCase(),
   );
   if (matches.length > 1) throw new InputError(`Неоднозначная валюта «${q}». Укажите ссылку карточки 1С.`);

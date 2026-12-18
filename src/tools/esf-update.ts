@@ -421,39 +421,7 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
         "ОчередьОтправкиЭСФ, ИсторияЭСФ, АктуальныеЭСФ), помечен на удаление, номер занят. Проведённый черновик — " +
         "только с repost=true (отмена проведения → запись → проведение). Предпросмотр «было → станет» по умолчанию; " +
         "запись — confirm=true с operationId из предпросмотра после согласия бухгалтера.",
-      inputSchema: {
-        database: databaseField,
-        esfRef: GUID.describe("Ref_Key ЭСФ (исходящий черновик)"),
-        number: esfNumberField.optional().describe("Новый номер ЭСФ (номер учётной системы)"),
-        assignNumber: z
-          .boolean()
-          .default(false)
-          .describe("Поставить следующий номер по нумератору ЭСФ (если номер пуст; с number не сочетается)"),
-        refreshParties: z
-          .boolean()
-          .default(false)
-          .describe(
-            "Перезаполнить поставщика, получателя (и для товаров — грузоотправителя/грузополучателя) из карточек",
-          ),
-        supplier: partyEdit.optional().describe("Поля строки «Поставщики» вручную (поверх refreshParties)"),
-        recipient: partyEdit.optional().describe("Поля строки «Получатели» вручную (поверх refreshParties)"),
-        shipFromAddress: z.string().optional().describe("Адрес отправки (грузоотправитель)"),
-        deliveryAddress: z.string().optional().describe("Адрес доставки (грузополучатель)"),
-        header: z
-          .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
-          .optional()
-          .describe(
-            `Реквизиты шапки: ${EDITABLE_HEADER.join(", ")}. Даты — 'YYYY-MM-DD' или 'YYYY-MM-DDTHH:MM:SS'.`,
-          ),
-        lines: z.array(lineEdit).optional().describe("Правки строк «Товары» по номеру строки"),
-        repost: z
-          .boolean()
-          .default(false)
-          .describe(
-            "Проведённый черновик: отменить проведение → записать → провести заново (по умолчанию отказ)",
-          ),
-        confirm: confirmField,
-      },
+      inputSchema: esfUpdateDraftInput,
       outputSchema: resultSchema,
     },
     (args) =>
@@ -775,3 +743,35 @@ export function registerEsfUpdateTools(server: McpServer, ctx: ServerContext): v
       }),
   );
 }
+
+export const esfUpdateDraftInput = {
+  database: databaseField,
+  esfRef: GUID.describe("Ref_Key ЭСФ (исходящий черновик)"),
+  number: esfNumberField.optional().describe("Новый номер ЭСФ (номер учётной системы)"),
+  assignNumber: z
+    .boolean()
+    .default(false)
+    .describe("Поставить следующий номер по нумератору ЭСФ (если номер пуст; с number не сочетается)"),
+  refreshParties: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Перезаполнить поставщика, получателя (и для товаров — грузоотправителя/грузополучателя) из карточек",
+    ),
+  supplier: partyEdit.optional().describe("Поля строки «Поставщики» вручную (поверх refreshParties)"),
+  recipient: partyEdit.optional().describe("Поля строки «Получатели» вручную (поверх refreshParties)"),
+  shipFromAddress: z.string().optional().describe("Адрес отправки (грузоотправитель)"),
+  deliveryAddress: z.string().optional().describe("Адрес доставки (грузополучатель)"),
+  header: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+    .optional()
+    .describe(
+      `Реквизиты шапки: ${EDITABLE_HEADER.join(", ")}. Даты — 'YYYY-MM-DD' или 'YYYY-MM-DDTHH:MM:SS'.`,
+    ),
+  lines: z.array(lineEdit).optional().describe("Правки строк «Товары» по номеру строки"),
+  repost: z
+    .boolean()
+    .default(false)
+    .describe("Проведённый черновик: отменить проведение → записать → провести заново (по умолчанию отказ)"),
+  confirm: confirmField,
+};

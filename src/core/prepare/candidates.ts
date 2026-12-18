@@ -356,7 +356,7 @@ export async function contractCandidates(
         guid: toHit(r).guid,
         name: str(r["Description"]),
         note:
-          `«${text}»` +
+          (guidValue(text) ? "Выбранный договор" : `«${text}»`) +
           (hit.wrongKind ? `: вид «${contractKindText(str(r["ВидДоговора"]))}», а нужен «${kindText}»` : "") +
           (contractActiveOn(r, opts.date) ? "" : `; не действует на ${opts.date}`),
         candidates: [],
@@ -416,7 +416,7 @@ export async function contractCandidates(
 
 /** Организация без исключений: guid, БИН/ИИН или название; не задана — единственная в базе. */
 export async function organizationCandidates(conn: Connection, text: string | undefined): Promise<FieldPick> {
-  const all = await listOrganizations(conn);
+  const all = await listOrganizations(conn, true);
   const toHit = (o: { ref: string; name: string; inn?: string | undefined }, score = 1): Hit => ({
     guid: String(guidValue(o.ref) ?? o.ref),
     name: o.name,

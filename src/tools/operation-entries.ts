@@ -256,21 +256,7 @@ export function registerOperationEntriesTools(server: McpServer, ctx: ServerCont
         "subcontoToFill (в предпросмотре и после записи): скажи это бухгалтеру до записи и после неё. Проводки, у " +
         "которых аналитика уже заполнена, заменить нельзя. После записи набор перечитывается; не совпал — откат. " +
         "СуммаОперации шапки приводится к сумме проводок.",
-      inputSchema: {
-        database: databaseField,
-        documentRef: z
-          .string()
-          .regex(GUID_RE, "Ref_Key — GUID")
-          .describe("Ref_Key ручной операции (Document_ОперацияБух)"),
-        entries: z.array(entrySchema).min(1).max(200).describe("Проводки"),
-        period: dateField("Дата проводок (по умолчанию — дата документа)").optional(),
-        replaceExisting: z.boolean().default(false).describe("Заменить уже записанные проводки документа"),
-        updateOperationAmount: z
-          .boolean()
-          .default(true)
-          .describe("Привести СуммаОперации шапки к сумме проводок"),
-        confirm: confirmField,
-      },
+      inputSchema: accountingSetOperationEntriesInput,
       outputSchema: z
         .object({
           ...writeReportFields,
@@ -790,3 +776,16 @@ export function registerOperationEntriesTools(server: McpServer, ctx: ServerCont
       }),
   );
 }
+
+export const accountingSetOperationEntriesInput = {
+  database: databaseField,
+  documentRef: z
+    .string()
+    .regex(GUID_RE, "Ref_Key — GUID")
+    .describe("Ref_Key ручной операции (Document_ОперацияБух)"),
+  entries: z.array(entrySchema).min(1).max(200).describe("Проводки"),
+  period: dateField("Дата проводок (по умолчанию — дата документа)").optional(),
+  replaceExisting: z.boolean().default(false).describe("Заменить уже записанные проводки документа"),
+  updateOperationAmount: z.boolean().default(true).describe("Привести СуммаОперации шапки к сумме проводок"),
+  confirm: confirmField,
+};

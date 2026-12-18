@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { prepareRequest } from "../core/prepare/rest.js";
 import {
   GROUPS,
   RESOURCES,
@@ -286,15 +288,13 @@ function workflowPath(r: ResourceDef): Record<string, Json> {
 function toolActionPaths(r: ResourceDef): Record<string, Json> {
   const out: Record<string, Json> = {};
   for (const a of r.actions) {
-    const def = a.collection ? workflowOf(r.name, a.name) : undefined;
+    const def = workflowOf(r.name, a.name);
     if (def)
-      out[`${resourcePath(r)}/actions/${a.name}`] = {
-        post: toolOperation(
-          def,
-          opId("action", r.group, r.name, a.name),
-          [r.group],
-          `${r.title}: ${a.title}`,
-        ),
+      out[`${resourcePath(r)}${a.collection ? "" : "/{id}"}/actions/${a.name}`] = {
+        post: {
+          ...toolOperation(def, opId("action", r.group, r.name, a.name), [r.group], `${r.title}: ${a.title}`),
+          parameters: a.collection ? WRITE_HEADERS : [...WRITE_HEADERS, pathParam("id", ID_DESCRIPTION)],
+        },
       };
   }
   return out;
@@ -712,15 +712,68 @@ function entriesPath(params: ParamRegistry, r: ResourceDef): Record<string, Json
 }
 
 const SCHEMAS: Json = {
+  PrepareRequest: {
+    ...z.toJSONSchema(prepareRequest, { io: "input" }),
+    anyOf: [{ required: ["target"] }, { required: ["documentType"] }],
+  },
+  PrepareResponse: {
+    type: "object",
+    required: [
+      "ready",
+      "nextStep",
+      "target",
+      "fields",
+      "lines",
+      "candidates",
+      "known",
+      "questions",
+      "actions",
+      "notes",
+      "elapsedMs",
+      "organization",
+      "date",
+    ],
+    properties: {
+      ready: { type: "boolean" },
+      nextStep: { enum: ["write_preview", "ask_user", "create_missing"] },
+      target: {
+        type: "object",
+        required: ["kind", "resource", "group", "path", "entitySet", "title", "action"],
+      },
+      organization: { type: ["object", "null"] },
+      date: { type: "string", format: "date" },
+      fields: {
+        type: "array",
+        items: { type: "object", required: ["field", "type", "label", "required", "status"] },
+      },
+      lines: { type: "array", items: { type: "object" } },
+      known: { type: "object", additionalProperties: { type: "string" } },
+      candidates: { type: "object", additionalProperties: { type: "array", items: { type: "object" } } },
+      questions: { type: "array", items: { type: "object", required: ["field", "label", "text"] } },
+      actions: { type: "array", items: { type: "object" } },
+      notes: { type: "array", items: { type: "string" } },
+      elapsedMs: { type: "number" },
+      writeWith: {
+        type: "object",
+        required: ["tool", "rest", "args"],
+        properties: {
+          tool: { type: "string" },
+          args: { type: "object" },
+          rest: { type: "object", required: ["method", "path", "body"] },
+        },
+      },
+    },
+  },
   Problem: {
     type: "object",
     description: "RFC 9457 problem+json с расширениями (план §5).",
-    required: ["type", "status", "code", "title", "detail"],
+    required: ["type", "status", "code", "title", "detail", "userMessage"],
     properties: {
       type: { type: "string" },
       status: { type: "integer" },
       code: { type: "string" },
       title: { type: "string" },
+      userMessage: { type: "string" },
       detail: { type: "string" },
       field: { type: "string" },
       allowedValues: { type: "array", items: { type: "string" } },
@@ -1099,6 +1152,16 @@ export function buildOpenApi(): Json {
         tags: ["meta"],
         summary: "Этот документ OpenAPI 3.1",
         responses: { "200": json({ type: "object" }) },
+      },
+    },
+    "/v1/prepare": {
+      post: {
+        operationId: "prepare",
+        tags: ["meta"],
+        summary: "Подготовить данные без записи",
+        parameters: HEADERS,
+        requestBody: { required: true, content: { "application/json": { schema: ref("PrepareRequest") } } },
+        responses: { "200": json(ref("PrepareResponse")), ...ERRORS },
       },
     },
     "/v1/resolve": {

@@ -223,7 +223,7 @@ export function matches(row: Row, filter: string | undefined): boolean {
 export type FakeEntityMeta = {
   entitySet?: string | undefined;
   class?: string | undefined;
-  properties: Array<{ name: string; type?: string }>;
+  properties: Array<{ name: string; type?: string; nullable?: boolean }>;
   navigations?: Array<{ name: string; toType: string; collection: boolean }>;
 };
 

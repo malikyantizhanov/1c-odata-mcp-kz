@@ -15,21 +15,30 @@ const orgSet = (conn: Connection): Promise<string> =>
   requireEntity(conn, CATALOGS.organizations, "Справочник «Организации»");
 
 /** Все организации (юрлица) базы. */
-export async function listOrganizations(conn: Connection): Promise<Organization[]> {
+export async function listOrganizations(conn: Connection, activeOnly = false): Promise<Organization[]> {
   const set = await orgSet(conn);
   const fields = await catalogFields(conn, set);
+  const filter =
+    activeOnly &&
+    (await conn.getMetadata()).entities.get(set)?.properties.some((p) => p.name === "DeletionMark");
   const { rows } = await fetchAll(
     conn.client,
     set,
-    { select: [fields.ref, fields.name, fields.inn].filter(Boolean), orderby: "Description" },
+    {
+      select: [fields.ref, fields.name, fields.inn, ...(filter ? ["DeletionMark"] : [])].filter(Boolean),
+      orderby: "Description",
+      ...(filter ? { filter: "DeletionMark eq false" } : {}),
+    },
     conn.behavior.pageSize,
     conn.behavior.maxRows,
   );
-  return rows.map((r) => ({
-    ref: String(r["Ref_Key"] ?? ""),
-    name: String(r["Description"] ?? ""),
-    inn: r[fields.inn] ? String(r[fields.inn]) : undefined,
-  }));
+  return rows
+    .filter((r) => !activeOnly || r.DeletionMark !== true)
+    .map((r) => ({
+      ref: String(r["Ref_Key"] ?? ""),
+      name: String(r["Description"] ?? ""),
+      inn: r[fields.inn] ? String(r[fields.inn]) : undefined,
+    }));
 }
 
 const GUID_RE = /^\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?$/i;

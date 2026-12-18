@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор JSON-ответов REST в проверках */
+import { toolWriteCaller } from "../src/rest/tool-caller.js";
 import { describe, expect, it, vi } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { dispatch, type RestContext, type RestResponse } from "../src/rest/router.js";
@@ -145,6 +146,7 @@ function setup(
   const ctx = (extra: Partial<RestContext> = {}): RestContext => ({
     conn: f.conn,
     channel: "http",
+    callWriteTool: toolWriteCaller(f.conn),
     callTool: async (name, args) => {
       calls.push({ name, args });
       return (
@@ -371,7 +373,7 @@ describe("REST /v1: методы и границы записи", () => {
     return dispatch(ctx(extra), { method, path });
   };
 
-  it("не-GET на отчёты, регистры, проводки — 405 с Allow; запись без тела — 400; действие-инструмент вне объёма — 501", async () => {
+  it("не-GET на отчёты, регистры, проводки — 405 с Allow; запись без тела — 400; копирование по ссылке", async () => {
     const report = await call("POST", "/v1/reports/debtors");
     expect(report.status).toBe(405);
     expect(report.headers.Allow).toBe("GET");
@@ -383,9 +385,8 @@ describe("REST /v1: методы и границы записи", () => {
     const create = await call("POST", "/v1/documents/sales");
     expect(create.status).toBe(400);
     expect(body(create)).toMatchObject({ code: "malformed_request" });
-    const workflow = await call("POST", `/v1/documents/sales/${id(9)}/actions/copy`);
-    expect(workflow.status).toBe(501);
-    expect(body(workflow)).toMatchObject({ code: "not_implemented" });
+    const workflow = await call("POST", `/v1/documents/sales/${DOC.posted}/actions/copy`);
+    expect(workflow.status, JSON.stringify(workflow.body)).toBe(202);
     const readOnly = await call("PATCH", `/v1/catalogs/vat-rates/${id(9)}`);
     expect(readOnly.status).toBe(405);
     const calc = await call("POST", `/v1/payroll/accruals/${id(800)}/actions/calculate`);

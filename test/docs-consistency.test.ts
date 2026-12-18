@@ -35,11 +35,14 @@ const metas = names.filter((n) => n.startsWith("meta.")).length;
 const gateways = names.filter((n) => n.startsWith("onec.")).length;
 
 describe("документация совпадает с кодом", () => {
-  it("каждый инструмент — read.*, write.*, служебный meta.* или шлюз REST onec.* (по два, имена неизменны)", () => {
+  it("каждый инструмент — read.*, write.*, служебный meta.* или шлюз REST onec.*", () => {
     expect(reads + writes + metas + gateways).toBe(names.length);
     expect(names.filter((n) => n.startsWith("meta."))).toEqual(["meta.call_tool", "meta.list_tools"]);
-    // DECISIONS #2: два инструмента шлюза REST /v1 — onec.request и onec.schema.
-    expect(names.filter((n) => n.startsWith("onec."))).toEqual(["onec.request", "onec.schema"]);
+    expect(names.filter((n) => n.startsWith("onec."))).toEqual([
+      "onec.prepare",
+      "onec.request",
+      "onec.schema",
+    ]);
   });
 
   it("manifest.json: тот же состав инструментов, что регистрирует сервер", () => {

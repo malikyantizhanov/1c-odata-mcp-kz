@@ -445,18 +445,7 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
       title: "Черновик исходящей СНТ по реализации",
       description:
         "Создаёт черновик исходящей СНТ по реализации. Валюта, единицы, коэффициенты, количества, суммы и НДС — из текущей реализации. Реквизиты берет из подходящей СНТ покупателя и карточек 1С. При отсутствии образца или значения возвращает questions с вариантами и возможностью своего ответа (answers). Сверяет уже существующую СНТ. Подписание и отправка выполняются в 1С. Для записи требуется согласованный предпросмотр и operationId.",
-      inputSchema: {
-        database: databaseField,
-        answers: sntAnswers,
-        edits: saleChanges,
-        basisRef: GUID.describe("Ref_Key реализации товаров и услуг"),
-        sampleRef: GUID.describe(
-          "Ref_Key СНТ-образца (по умолчанию — последняя СНТ этому покупателю)",
-        ).optional(),
-        date: dateField("Дата СНТ (по умолчанию — сегодня)").optional(),
-        shipmentDate: dateField("Дата отгрузки (по умолчанию — дата реализации)").optional(),
-        confirm: confirmField,
-      },
+      inputSchema: sntCreateDraftInput,
       outputSchema: createResultSchema,
     },
     (a) =>
@@ -1033,3 +1022,14 @@ export function registerSntCreateTools(server: McpServer, ctx: ServerContext): v
       }),
   );
 }
+
+export const sntCreateDraftInput = {
+  database: databaseField,
+  answers: sntAnswers,
+  edits: saleChanges,
+  basisRef: GUID.describe("Ref_Key реализации товаров и услуг"),
+  sampleRef: GUID.describe("Ref_Key СНТ-образца (по умолчанию — последняя СНТ этому покупателю)").optional(),
+  date: dateField("Дата СНТ (по умолчанию — сегодня)").optional(),
+  shipmentDate: dateField("Дата отгрузки (по умолчанию — дата реализации)").optional(),
+  confirm: confirmField,
+};

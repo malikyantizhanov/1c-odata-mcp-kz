@@ -329,6 +329,10 @@ describe("договор и организация", () => {
       expect.objectContaining({ guid: id(33), number: "12/2026", date: "2026-02-01", kind: "СПокупателем" }),
       expect.objectContaining({ guid: id(32), number: "15/23", date: "2023-05-01", kind: "Прочее" }),
     ]);
+    expect(await contractCandidates(f.conn, { ...base2, text: id(32) })).toMatchObject({
+      status: "probable",
+      note: "Выбранный договор: вид «Прочее», а нужен «С покупателем»",
+    });
     // Единственное совпадение чужого вида — probable (подставлено, но с вопросом).
     expect(await contractCandidates(f.conn, { ...base2, text: "№ 15/23" })).toMatchObject({
       status: "probable",

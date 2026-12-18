@@ -313,6 +313,15 @@ describe("e-docs: status / direction / totals", () => {
   });
 });
 
+it("поля REST в списке документов разрешаются через метаданные, неизвестное поле не игнорируется", async () => {
+  const { ctx } = setup();
+  const page = await listResource(ctx, "sales", { fields: "number,date,amount,counterparty,posted" });
+  expect(page.data[0]).toHaveProperty("amount");
+  await expect(listResource(ctx, "sales", { fields: "unknownHeader" })).rejects.toMatchObject({
+    problem: { code: "unknown_field" },
+  });
+});
+
 describe("get", () => {
   it("414 на длинном $select: тот же объект, скрытые поля и строки не выходят за проекцию", async () => {
     const { ctx } = setup();

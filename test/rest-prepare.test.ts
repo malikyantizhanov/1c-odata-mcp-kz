@@ -12,7 +12,7 @@ function fixture({ warehouses = false, invoice = false } = {}) {
   const store = baseStore();
   if (invoice) {
     store.Document_СчетНаОплатуПокупателю = [{
-      Ref_Key: id(901), Number: "125", Date: "2026-10-10T00:00:00", Posted: false,
+      Ref_Key: id(901), СуммаДокумента: 140, Комментарий: "Заявка 39", Number: "125", Date: "2026-10-10T00:00:00", Posted: false,
       DeletionMark: false, Организация_Key: ORG, Контрагент_Key: BUYER,
       Услуги: [1, 2].map((n) => ({ LineNumber: n, Содержание: "Аренда", Сумма: 70, СкрытоеПоле: "omit" })),
     }];
@@ -76,6 +76,18 @@ describe("Подготовка REST", () => {
     expect(p.candidates.currency).toEqual([expect.objectContaining({ guid: KZT })]);
     expect(Object.values(p.candidates).every((hits) => hits.length > 0)).toBe(true);
     expect(p.questions).not.toContainEqual(expect.objectContaining({ field: "currency" }));
+  });
+  it("проверяет похожие счета того же покупателя до уточнения договора", async () => {
+    const { prepare } = fixture({ invoice: true });
+    const draft = { buyer: BIN, lines: [{ name: SERVICE_NAME, quantity: 2, price: 70 }] };
+    const input = { target: "quick-invoice", date: "2026-10-10", draft };
+    const p = await prepare(input);
+    expect(p, JSON.stringify(p)).toMatchObject({
+      possibleDuplicates: [{ number: "125", amount: 140, posted: false, comment: "Заявка 39" }],
+    });
+    expect(await prepare({ ...input, date: "2026-10-11" })).not.toHaveProperty("possibleDuplicates");
+    expect(await prepare({ ...input, draft: { ...draft, lines: [{ name: SERVICE_NAME, price: 1 }] } }))
+      .not.toHaveProperty("possibleDuplicates");
   });
   it("частичные изменения не заменяют таблицу, текущие строки ограничены", async () => {
     const { prepare } = fixture({ invoice: true });

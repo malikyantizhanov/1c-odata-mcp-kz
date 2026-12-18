@@ -15,7 +15,7 @@ import {
   resourcePath,
   resourceForEntitySet,
 } from "../registry/index.js";
-import { getResourceItem } from "../engine.js";
+import { getResourceItem, listResource } from "../engine.js";
 import { describeResource } from "../describe.js";
 import { workflowOf, workflowArgs, workflowBodySchema, workflowPath } from "../workflows.js";
 import { aliasFor, keyOf, normalizeWorkflow } from "../normalize-workflow.js";
@@ -233,10 +233,15 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   };
   let writeWith: Row | undefined;
   let currentLines: Row | undefined;
+  let possibleDuplicates: Row[] = [];
   const finish = (missing = false) => ({
     ready: !!writeWith,
     nextStep: writeWith ? "write_preview" : missing ? "create_missing" : "ask_user",
     target,
+    ...(possibleDuplicates.length ? {
+      possibleDuplicates,
+      duplicateHint: "Сверьте комментарий и строки с заявкой. Совпадение даты, суммы и покупателя не доказывает дубль. Уточните выбор до подготовки ещё одного счёта.",
+    } : {}),
     questions,
     ...(currentLines ? { currentLines } : {}),
     writeWith,
@@ -363,6 +368,27 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       })),
     );
     notes.push(...old.notes.map((n) => humanError(n, "")).filter(Boolean));
+    // An unresolved contract must not hide an existing invoice for the same job.
+    if (def.resource === "quick-invoice" && lookup.org && lookup.party && old.lines.length &&
+        old.lines.every((line) => typeof line.price === "number" && Number.isFinite(line.price))) {
+      const total = old.lines.reduce((sum, line) => sum + Math.round(line.quantity * line.price! * 100), 0);
+      try {
+        const page = await listResource({ conn }, r.name, {
+          from: date, to: date, organization: lookup.org, counterparty: lookup.party, limit: 50, totals: false,
+        });
+        possibleDuplicates = page.data.filter((doc) =>
+          doc.deleted === false && doc.id && doc.amount != null &&
+          row(doc.organization).id === lookup.org && row(doc.counterparty).id === lookup.party &&
+          String(doc.date).slice(0, 10) === date && Math.round(Number(doc.amount) * 100) === total,
+        ).slice(0, limit).map(({ id, number, amount, posted, comment, contract, currency }) => ({
+          id, number, amount, posted, comment: textOf(comment).slice(0, 240), contract, currency,
+        }));
+        if (!page.page.complete || page.warnings.length)
+          notes.push("Поиск похожих счетов неполный. Проверьте остальные страницы и отбор.");
+      } catch {
+        notes.push("Не удалось сверить похожие счета за день. Отсутствие дублей не подтверждено.");
+      }
+    }
     if (old.ready && old.writeWith) {
       const args = workflowArgs(def, old.writeWith.args);
       writeWith = { tool: def.tool, args, rest: { method: "POST", path: workflowPath(def), body: args } };

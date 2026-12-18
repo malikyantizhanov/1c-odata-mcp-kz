@@ -37,6 +37,37 @@ it.each([payment, "Document_ПлатежноеПоручениеИсходяще
   (set) => expect(verifyCreated(set, ref, header, saved([line])).ok).toBe(true),
 );
 
+const vatKeys = ["СтавкаНДС_Key", "СтавкаНалогаНДС_Key"];
+const { СтавкаНДС_Key: emptyVat, ...lineWithoutVat } = line;
+const vatRef = id(170);
+
+it.each(vatKeys)("допускает выбранную 1С ставку %s только в нулевой строке с верными ссылками", (key) => {
+  const row = { ...lineWithoutVat, [key]: vatRef };
+  expect(verifyCreated(payment, ref, header, saved([row])).ok).toBe(true);
+  for (const change of [{ СуммаНДС: "0.01" }, { СтатьяДДС_Key: id(171) }, { [key]: "Без НДС" }]) {
+    expect(() => verifyCreated(payment, ref, header, saved([{ ...row, ...change }]))).toThrow(WriteReview);
+  }
+});
+
+it.each(vatKeys)("сверяет переданную в шапке %s с обоими именами ставки в строке", (headerKey) => {
+  const command = { ...header, [headerKey]: vatRef };
+  const check = (row: Record<string, unknown>) =>
+    verifyCreated(payment, ref, command, { ...saved([row]), ...command });
+  expect(() => check(lineWithoutVat)).toThrow(WriteReview);
+  for (const rowKey of vatKeys) {
+    expect(check({ ...lineWithoutVat, [rowKey]: "{" + vatRef + "}" }).ok).toBe(true);
+    for (const value of [id(171), emptyVat, "StandardODATA.Undefined"])
+      expect(() => check({ ...lineWithoutVat, [rowKey]: value })).toThrow(WriteReview);
+    const cleared = { ...header, [headerKey]: null };
+    expect(() =>
+      verifyCreated(payment, ref, cleared, {
+        ...saved([{ ...lineWithoutVat, [rowKey]: vatRef }]),
+        ...cleared,
+      }),
+    ).toThrow(WriteReview);
+  }
+});
+
 it.each([
   { СуммаПлатежа: 10 },
   { СуммаВзаиморасчетов: -1 },

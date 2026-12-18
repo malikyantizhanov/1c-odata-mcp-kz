@@ -12,12 +12,14 @@ function minorUnits(value: unknown): bigint | undefined {
 }
 
 // Варианты имени одного реквизита в шапке и строках. Счета авансов и НУ имеют отдельные роли.
+const vatRateNames = ["СтавкаНДС", "СтавкаНалогаНДС"];
+const vatRateKeys = vatRateNames.map((name) => name + "_Key");
 const paymentReferenceAliases = [
   ["СчетУчетаРасчетов", "СчетУчетаРасчетовСКонтрагентом", "СчетУчетаРасчетовСКонтрагентомБУ"],
   ["СчетУчетаРасчетовПоАвансам", "СчетУчетаРасчетовПоАвансамБУ"],
   ["Договор", "ДоговорКонтрагента"],
   ["СтатьяДДС", "СтатьяДвиженияДенежныхСредств"],
-  ["СтавкаНДС", "СтавкаНалогаНДС"],
+  vatRateNames,
 ];
 
 function mirrorsHeaderReference(command: Row, row: Row, name: string, value: unknown): boolean {
@@ -50,12 +52,23 @@ function isAutomaticPaymentRow(command: Row, actual: Row, rows: unknown[]): bool
   // По неполной строке нельзя подтвердить, что суммы нулевые.
   if (!["СуммаПлатежа", "СуммаВзаиморасчетов", "СуммаНДС"].every((name) => Object.hasOwn(row, name)))
     return false;
+  const sentVatFields = [...vatRateKeys, ...vatRateNames].filter((name) => Object.hasOwn(command, name));
+  if (sentVatFields.length && ![...vatRateKeys, ...vatRateNames].some((name) => Object.hasOwn(row, name)))
+    return false;
   return Object.entries(row).every(([name, value]) => {
     if (name === "Ref_Key") return isEmptyReferenceValue(value) || sameRef(actual.Ref_Key, value);
     if (name.startsWith("Сумма") || name.startsWith("Кратность")) {
       if (typeof value !== "number" && typeof value !== "string") return false;
       const units = minorUnits(value);
       return units === 0n || (name.startsWith("Кратность") && units === 100n);
+    }
+    // В строке с нулевым НДС 1С может сама выбрать ставку «Без НДС».
+    if (vatRateKeys.includes(name) || (sentVatFields.length && vatRateNames.includes(name))) {
+      const empty = (v: unknown) => isEmptyReferenceValue(v) || v === "StandardODATA.Undefined";
+      if (!sentVatFields.length) return empty(value) || isGuid(value);
+      return sentVatFields.every(
+        (field) => sameRef(value, command[field]) || (empty(value) && empty(command[field])),
+      );
     }
     if (name.endsWith("_Key") || Object.hasOwn(row, name + "_Type") || isGuid(value))
       return mirrorsHeaderReference(command, row, name, value);

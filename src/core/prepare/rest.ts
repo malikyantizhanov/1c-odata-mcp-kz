@@ -8,6 +8,7 @@ import { guidValue, EMPTY_GUID } from "../../odata/guid.js";
 import { TRANSFER_BASIS } from "../../tools/payroll-write.js";
 import { CATALOG_FIELDS, DOCUMENT_FIELDS } from "../registry/common.js";
 import { nomenclatureBatch } from "./candidates.js";
+import { findCounterparty } from "./resolve.js";
 import {
   getResource,
   type ResourceDef,
@@ -38,6 +39,13 @@ export const prepareRequest = z
     date: z.iso.date().optional(),
     draft: z.record(z.string(), z.unknown()).default({}),
     limit: z.number().int().min(1).max(10).default(7),
+    findEntity: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .optional()
+      .describe("БИН/ИИН, название или ссылка контрагента, только поиск"),
   })
   .strict();
 type Row = Record<string, unknown>;
@@ -130,8 +138,15 @@ const invalid = (what: string) => new ProblemError({ code: "invalid_value", what
 export function prepareRest(conn: Connection, body: unknown, header?: string) {
   return withReadOnlyCall("onec.prepare", async () => {
     const parsed = prepareRequest.safeParse(body);
-    if (!parsed.success)
+    if (!parsed.success) {
+      if (parsed.error.issues.some((issue) => issue.path[0] === "findEntity"))
+        throw new ProblemError({
+          code: "invalid_value",
+          param: "findEntity",
+          what: "Значение для поиска должно быть строкой от 1 до 300 символов.",
+        });
       throw invalid("Проверьте вид документа, действие, дату и количество вариантов от 1 до 10.");
+    }
     const { value } = await withReadScope(conn.client, () => prepare(conn, parsed.data, header));
     return value;
   });
@@ -141,6 +156,21 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   const { action, limit, draft } = input;
   const requested = input.target ?? input.documentType;
   if (!requested) throw invalid("Укажите вид документа или справочник.");
+  if (input.findEntity !== undefined) {
+    if (
+      !["counterparties", "/v1/catalogs/counterparties"].includes(requested) ||
+      action !== "create" ||
+      input.id ||
+      Object.keys(draft).length
+    )
+      throw new ProblemError({
+        code: "invalid_value",
+        status: 422,
+        param: "findEntity",
+        what: "Для поиска контрагента укажите counterparties и отдельное поисковое значение.",
+      });
+    return findCounterparty(conn, input.findEntity, limit);
+  }
   const raw = requested
     .trim()
     .replace(/\s+/gu, " ")

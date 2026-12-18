@@ -77,6 +77,8 @@ export interface CatalogCandidatesOptions {
   scan?: number;
   /** Шаг «точное название» уже выполнен пакетом (catalogExactBatch) и ничего не дал. */
   skipExact?: boolean;
+  /** Поиск для отдельного разрешения ссылок должен различать отказ чтения и пустую выдачу. */
+  propagateLookupErrors?: boolean;
 }
 
 /** Для буквального сравнения: регистр, ё/е, кавычки и пробелы не важны. */
@@ -305,7 +307,7 @@ export async function catalogCandidates(
       filter: live || undefined,
       limit,
     }).catch((e: unknown) => {
-      if (e instanceof InputError) throw e;
+      if (opts.propagateLookupErrors || e instanceof InputError) throw e;
       return [];
     });
   const direct = (await fuzzy(text)).map((h) => hit(h.row, h.score));

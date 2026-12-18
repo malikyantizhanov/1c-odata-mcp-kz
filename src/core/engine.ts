@@ -1056,9 +1056,16 @@ async function readEntity(ctx: CoreContext, t: Target, id: string, select?: stri
   }
   const guid = requireGuid(id);
   try {
-    return await ctx.conn.client.getEntity(
-      `${t.entitySet}(guid'${guid}')${buildQuery(select ? { select } : {})}`,
-    );
+    const path = `${t.entitySet}(guid'${guid}')`;
+    try {
+      return await ctx.conn.client.getEntity(path + buildQuery(select ? { select } : {}));
+    } catch (error) {
+      // Широкие шапки с кириллицей могут превысить лимит URI прокси. Повторяем только
+      // GET одного объекта по тому же ключу, применяя исходную проекцию до преобразования.
+      if (!(error instanceof ODataError && error.status === 414 && select?.length)) throw error;
+      const row = await ctx.conn.client.getEntity(path + buildQuery({}));
+      return Object.fromEntries(select.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]));
+    }
   } catch (e) {
     if (e instanceof ODataError && e.kind === "not_found") throw await notFound(ctx, t, guid);
     throw e;

@@ -55,6 +55,11 @@ const aliases: Record<string, string> = {
   services_sale: "quick-sale",
   goods_sale: "quick-sale",
   services_receipt: "services-receipt",
+  "счет покупателю": "quick-invoice",
+  "счет на оплату покупателю": "quick-invoice",
+  "счет от поставщика": "supplier-invoice",
+  "платежное поручение исходящее": "payment-orders-outgoing",
+  "перечисление в фонды": "fund-transfer",
   "счет на оплату": "quick-invoice",
   "акт выполненных работ": "quick-sale",
   "поступление товаров": "purchases",
@@ -136,6 +141,8 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   const requested = input.target ?? input.documentType;
   if (!requested) throw invalid("Укажите вид документа или справочник.");
   const raw = requested
+    .trim()
+    .replace(/\s+/gu, " ")
     .toLowerCase()
     .replaceAll("ё", "е")
     .replace(/^\/?v1\//, "");
@@ -166,7 +173,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     resolveResource(name, { allowFuzzy: false })?.resource ??
     getResource(aliases[prepareDocSpec(requested)?.kind ?? ""] ?? "") ??
     custom;
-  if (!first) throw invalid("Вид документа или справочник не найден.");
+  if (!first)
+    throw invalid(
+      "Вид документа или справочник не найден. Уточните ресурс в /v1/schema/documents или /v1/schema/catalogs. " +
+        "Для счёта покупателю — quick-invoice, поставщика — supplier-invoice, перечисления в фонды — fund-transfer.",
+    );
   const dest = first.kind === "workflow" ? workflowOf(first.name)?.target : first.name;
   const r = getResource(dest ?? "") ?? custom;
   if (!r || !["document", "catalog"].includes(r.kind)) throw invalid("Выберите документ или справочник.");
@@ -224,15 +235,19 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     ready: !!writeWith,
     nextStep: writeWith ? "write_preview" : missing ? "create_missing" : "ask_user",
     target,
+    questions,
+    writeWith,
+    // Put the decision first: clients may truncate long field lists. Use only published filters.
+    ...(info.entitySet && r.methods.includes("list")
+      ? { lookup: { path: target.path, filters: info.filters.filter((filter) => filter.applicable).map((filter) => filter.name) } }
+      : {}),
     date,
     organization,
     fields,
     lines,
     candidates: Object.fromEntries(Object.entries(candidates).filter(([, hits]) => hits.length)),
     known,
-    questions,
     actions,
-    writeWith,
     notes: [...new Set(notes)],
     elapsedMs: Math.round(performance.now() - started),
   });

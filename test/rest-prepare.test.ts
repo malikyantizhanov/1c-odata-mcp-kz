@@ -63,6 +63,14 @@ describe("Подготовка REST", () => {
     expect(Object.values(p.candidates).every((hits) => hits.length > 0)).toBe(true);
     expect(p.questions).not.toContainEqual(expect.objectContaining({ field: "currency" }));
   });
+  it("подготовка сразу отдаёт путь поиска и фильтры до объёмного описания полей", async () => {
+    const { prepare } = fixture();
+    const p = await prepare({ target: "  Счёт   покупателю ", draft: { buyer: BIN } });
+    expect(p).toMatchObject({
+      lookup: { path: "/v1/documents/customer-invoices", filters: expect.arrayContaining(["number"]) },
+    });
+    expect(Object.keys(p).indexOf("questions")).toBeLessThan(Object.keys(p).indexOf("fields"));
+  });
   it("счёт по БИН, подбор позиций и предпросмотр", async () => {
     const { prepare, ctx, f } = fixture();
     const original = f.conn.available.bind(f.conn);

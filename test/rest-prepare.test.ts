@@ -8,8 +8,15 @@ import { inReadOnlyCall } from "../src/odata/read-only-scope.js";
 import { MemoryOperationStore } from "../src/core/operation-store.js";
 
 const payment = "Document_ПлатежноеПоручениеИсходящее";
-function fixture({ warehouses = false } = {}) {
+function fixture({ warehouses = false, invoice = false } = {}) {
   const store = baseStore();
+  if (invoice) {
+    store.Document_СчетНаОплатуПокупателю = [{
+      Ref_Key: id(901), СуммаДокумента: 140, Комментарий: "Заявка 39", Number: "125", Date: "2026-10-10T00:00:00", Posted: false,
+      DeletionMark: false, Организация_Key: ORG, Контрагент_Key: BUYER,
+      Услуги: [1, 2].map((n) => ({ LineNumber: n, Содержание: "Аренда", Сумма: 70, СкрытоеПоле: "omit" })),
+    }];
+  }
   if (warehouses)
     store.Catalog_Склады = [
       { Ref_Key: id(70), Description: "Основной", IsFolder: false, DeletionMark: false },
@@ -28,7 +35,14 @@ function fixture({ warehouses = false } = {}) {
     },
   ];
   store[payment]!.push({ ...store[payment]![0]!, Ref_Key: id(81), DeletionMark: true });
-  const f = fake1C({ store, printOnCreate: false });
+  const set = "Document_СчетНаОплатуПокупателю";
+  const f = fake1C({
+    store, printOnCreate: false,
+    ...(invoice ? { entities: { [set]: {
+      properties: Object.keys(store[set]![0]!).map((name) =>
+        name === "Услуги" ? { name, type: "Collection(StandardODATA." + set + "_Услуги_RowType)" } : { name }),
+    } } } : {}),
+  });
   const ctx = {
     channel: "http" as const,
     conn: f.conn,
@@ -62,6 +76,38 @@ describe("Подготовка REST", () => {
     expect(p.candidates.currency).toEqual([expect.objectContaining({ guid: KZT })]);
     expect(Object.values(p.candidates).every((hits) => hits.length > 0)).toBe(true);
     expect(p.questions).not.toContainEqual(expect.objectContaining({ field: "currency" }));
+  });
+  it("проверяет похожие счета того же покупателя до уточнения договора", async () => {
+    const { prepare } = fixture({ invoice: true });
+    const draft = { buyer: BIN, lines: [{ name: SERVICE_NAME, quantity: 2, price: 70 }] };
+    const input = { target: "quick-invoice", date: "2026-10-10", draft };
+    const p = await prepare(input);
+    expect(p, JSON.stringify(p)).toMatchObject({
+      possibleDuplicates: [{ number: "125", amount: 140, posted: false, comment: "Заявка 39" }],
+    });
+    expect(await prepare({ ...input, date: "2026-10-11" })).not.toHaveProperty("possibleDuplicates");
+    expect(await prepare({ ...input, draft: { ...draft, lines: [{ name: SERVICE_NAME, price: 1 }] } }))
+      .not.toHaveProperty("possibleDuplicates");
+  });
+  it("частичные изменения не заменяют таблицу, текущие строки ограничены", async () => {
+    const { prepare } = fixture({ invoice: true });
+    const result = await prepare({
+      target: "customer-invoices", action: "patch", id: id(901), limit: 1,
+      draft: { line_updates: [{ line: 1, text: "Аренда" }] },
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({
+      ready: false, currentLines: { Услуги: { partial: true, count: 2, rows: [{ Содержание: "Аренда" }] } },
+    });
+    expect(result.writeWith).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain("omit");
+  });
+  it("подготовка сразу отдаёт путь поиска и фильтры до объёмного описания полей", async () => {
+    const { prepare } = fixture();
+    const p = await prepare({ target: "  Счёт   покупателю ", draft: { buyer: BIN } });
+    expect(p).toMatchObject({
+      lookup: { path: "/v1/documents/customer-invoices", filters: expect.arrayContaining(["number"]) },
+    });
+    expect(Object.keys(p).indexOf("questions")).toBeLessThan(Object.keys(p).indexOf("fields"));
   });
   it("счёт по БИН, подбор позиций и предпросмотр", async () => {
     const { prepare, ctx, f } = fixture();

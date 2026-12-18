@@ -15,6 +15,7 @@ import {
   resourcePath,
   resourceForEntitySet,
 } from "../registry/index.js";
+import { getResourceItem, listResource } from "../engine.js";
 import { describeResource } from "../describe.js";
 import { workflowOf, workflowArgs, workflowBodySchema, workflowPath } from "../workflows.js";
 import { aliasFor, keyOf, normalizeWorkflow } from "../normalize-workflow.js";
@@ -55,6 +56,11 @@ const aliases: Record<string, string> = {
   services_sale: "quick-sale",
   goods_sale: "quick-sale",
   services_receipt: "services-receipt",
+  "счет покупателю": "quick-invoice",
+  "счет на оплату покупателю": "quick-invoice",
+  "счет от поставщика": "supplier-invoice",
+  "платежное поручение исходящее": "payment-orders-outgoing",
+  "перечисление в фонды": "fund-transfer",
   "счет на оплату": "quick-invoice",
   "акт выполненных работ": "quick-sale",
   "поступление товаров": "purchases",
@@ -136,6 +142,8 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   const requested = input.target ?? input.documentType;
   if (!requested) throw invalid("Укажите вид документа или справочник.");
   const raw = requested
+    .trim()
+    .replace(/\s+/gu, " ")
     .toLowerCase()
     .replaceAll("ё", "е")
     .replace(/^\/?v1\//, "");
@@ -166,7 +174,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     resolveResource(name, { allowFuzzy: false })?.resource ??
     getResource(aliases[prepareDocSpec(requested)?.kind ?? ""] ?? "") ??
     custom;
-  if (!first) throw invalid("Вид документа или справочник не найден.");
+  if (!first)
+    throw invalid(
+      "Вид документа или справочник не найден. Уточните ресурс в /v1/schema/documents или /v1/schema/catalogs. " +
+        "Для счёта покупателю — quick-invoice, поставщика — supplier-invoice, перечисления в фонды — fund-transfer.",
+    );
   const dest = first.kind === "workflow" ? workflowOf(first.name)?.target : first.name;
   const r = getResource(dest ?? "") ?? custom;
   if (!r || !["document", "catalog"].includes(r.kind)) throw invalid("Выберите документ или справочник.");
@@ -220,19 +232,30 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     });
   };
   let writeWith: Row | undefined;
+  let currentLines: Row | undefined;
+  let possibleDuplicates: Row[] = [];
   const finish = (missing = false) => ({
     ready: !!writeWith,
     nextStep: writeWith ? "write_preview" : missing ? "create_missing" : "ask_user",
     target,
+    ...(possibleDuplicates.length ? {
+      possibleDuplicates,
+      duplicateHint: "Сверьте комментарий и строки с заявкой. Совпадение даты, суммы и покупателя не доказывает дубль. Уточните выбор до подготовки ещё одного счёта.",
+    } : {}),
+    questions,
+    ...(currentLines ? { currentLines } : {}),
+    writeWith,
+    // Put the decision first: clients may truncate long field lists. Use only published filters.
+    ...(info.entitySet && r.methods.includes("list")
+      ? { lookup: { path: target.path, filters: info.filters.filter((filter) => filter.applicable).map((filter) => filter.name) } }
+      : {}),
     date,
     organization,
     fields,
     lines,
     candidates: Object.fromEntries(Object.entries(candidates).filter(([, hits]) => hits.length)),
     known,
-    questions,
     actions,
-    writeWith,
     notes: [...new Set(notes)],
     elapsedMs: Math.round(performance.now() - started),
   });
@@ -345,6 +368,27 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       })),
     );
     notes.push(...old.notes.map((n) => humanError(n, "")).filter(Boolean));
+    // An unresolved contract must not hide an existing invoice for the same job.
+    if (def.resource === "quick-invoice" && lookup.org && lookup.party && old.lines.length &&
+        old.lines.every((line) => typeof line.price === "number" && Number.isFinite(line.price))) {
+      const total = old.lines.reduce((sum, line) => sum + Math.round(line.quantity * line.price! * 100), 0);
+      try {
+        const page = await listResource({ conn }, r.name, {
+          from: date, to: date, organization: lookup.org, counterparty: lookup.party, limit: 50, totals: false,
+        });
+        possibleDuplicates = page.data.filter((doc) =>
+          doc.deleted === false && doc.id && doc.amount != null &&
+          row(doc.organization).id === lookup.org && row(doc.counterparty).id === lookup.party &&
+          String(doc.date).slice(0, 10) === date && Math.round(Number(doc.amount) * 100) === total,
+        ).slice(0, limit).map(({ id, number, amount, posted, comment, contract, currency }) => ({
+          id, number, amount, posted, comment: textOf(comment).slice(0, 240), contract, currency,
+        }));
+        if (!page.page.complete || page.warnings.length)
+          notes.push("Поиск похожих счетов неполный. Проверьте остальные страницы и отбор.");
+      } catch {
+        notes.push("Не удалось сверить похожие счета за день. Отсутствие дублей не подтверждено.");
+      }
+    }
     if (old.ready && old.writeWith) {
       const args = workflowArgs(def, old.writeWith.args);
       writeWith = { tool: def.tool, args, rest: { method: "POST", path: workflowPath(def), body: args } };
@@ -430,6 +474,42 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       preview("write.document.post_document", { entitySet: set, ref: id, post: action === "post" }, {});
     }
     return finish();
+  }
+  if (action === "patch" && r.kind === "document" && id) {
+    // A partial change list is not a replacement table. Never guess which section to overwrite.
+    const inputTables = { ...row(draft.tables), ...draft };
+    const unknown = Object.entries(inputTables).some(
+      ([key, value]) =>
+        Array.isArray(value) &&
+        !info.tables.some((t) => t.name === key || (key === "goods" && t.name === "Товары") ||
+          (key === "services" && t.name === "Услуги")),
+    );
+    if (unknown) {
+      const sections = info.tables.map((t) => t.name);
+      ask("tables", "Строки документа", "Сначала сравните текущие строки. Для замены укажите точный раздел и все строки, включая неизменённые.");
+      if (sections.length && r.methods.includes("get") && getResource(r.name)) {
+        const result = await getResourceItem({ conn, organizationHeader: header }, r.name, id, {
+          fields: ["Ref_Key"], expand: "tables",
+        });
+        currentLines = {};
+        for (const section of sections) {
+          const items = row(result.data.tables)[section];
+          if (!Array.isArray(items)) continue;
+          const count = row(result.data.tablesTruncated)[section] ?? items.length;
+          const sample = items.slice(0, limit);
+          currentLines[section] = {
+            path: base + "/" + id + "/lines/" + section,
+            count,
+            partial: count !== sample.length,
+            rows: sample.map((item) => Object.fromEntries(
+              Object.entries(row(item)).filter(([k]) =>
+                ["LineNumber", "Содержание", "Наименование", "Количество", "Цена", "Сумма", "СуммаНДС"].includes(k)),
+            )),
+          };
+        }
+      }
+      return finish();
+    }
   }
   const patch = action === "patch" ? workflowOf(r.name, "patch") : undefined;
   if (patch && Object.keys(draft).some((k) => Object.hasOwn(patch.input, k) && k !== "ref")) {

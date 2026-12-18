@@ -727,7 +727,18 @@ function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | u
     const f = onecFieldOf(spec, t.props);
     return f ? [f, ...(f.endsWith("_Key") || !t.props.has(`${f}_Type`) ? [] : [`${f}_Type`])] : [];
   });
-  const bad = q.fields.filter((n) => !t.props.has(n) || collections.has(n));
+  // Accept the same public field names that GET returns. A missing field must still fail closed.
+  const projected = q.fields.map((name) => {
+    if (t.props.has(name)) return name;
+    const field = t.r.fields.find((spec) => spec.name === name);
+    if (field) return onecFieldOf(field, t.props) ?? name;
+    if (name === "purpose" || name === "paymentCode") {
+      const filter = t.r.filters.find((spec) => spec.name === name);
+      return firstPresent(filter?.onec, t.props) ?? name;
+    }
+    return name;
+  });
+  const bad = projected.filter((n) => !t.props.has(n) || collections.has(n));
   if (bad.length)
     throw new ProblemError({
       code: "unknown_field",
@@ -737,7 +748,7 @@ function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | u
       allowedValues: [...t.props].filter((p) => !collections.has(p) && !p.endsWith("_Type")),
       status: 422,
     });
-  return [...new Set(["Ref_Key", ...base, ...q.fields, ...extra])].filter((f) => t.props.has(f));
+  return [...new Set(["Ref_Key", ...base, ...projected, ...extra])].filter((f) => t.props.has(f));
 }
 
 /** GET коллекции (план §3–§4): 200 и [] при пустом результате, курсор продолжения, appliedFilters, warnings. */
@@ -1056,9 +1067,16 @@ async function readEntity(ctx: CoreContext, t: Target, id: string, select?: stri
   }
   const guid = requireGuid(id);
   try {
-    return await ctx.conn.client.getEntity(
-      `${t.entitySet}(guid'${guid}')${buildQuery(select ? { select } : {})}`,
-    );
+    const path = `${t.entitySet}(guid'${guid}')`;
+    try {
+      return await ctx.conn.client.getEntity(path + buildQuery(select ? { select } : {}));
+    } catch (error) {
+      // Широкие шапки с кириллицей могут превысить лимит URI прокси. Повторяем только
+      // GET одного объекта по тому же ключу, применяя исходную проекцию до преобразования.
+      if (!(error instanceof ODataError && error.status === 414 && select?.length)) throw error;
+      const row = await ctx.conn.client.getEntity(path + buildQuery({}));
+      return Object.fromEntries(select.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]));
+    }
   } catch (e) {
     if (e instanceof ODataError && e.kind === "not_found") throw await notFound(ctx, t, guid);
     throw e;

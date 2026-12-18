@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   executePlan,
   getResourceItem,
@@ -313,7 +313,37 @@ describe("e-docs: status / direction / totals", () => {
   });
 });
 
+it("поля REST в списке документов разрешаются через метаданные, неизвестное поле не игнорируется", async () => {
+  const { ctx } = setup();
+  const page = await listResource(ctx, "sales", { fields: "number,date,amount,counterparty,posted" });
+  expect(page.data[0]).toHaveProperty("amount");
+  await expect(listResource(ctx, "sales", { fields: "unknownHeader" })).rejects.toMatchObject({
+    problem: { code: "unknown_field" },
+  });
+});
+
 describe("get", () => {
+  it("414 на длинном $select: тот же объект, скрытые поля и строки не выходят за проекцию", async () => {
+    const { ctx } = setup();
+    const get = vi.spyOn(ctx.conn.client, "getEntity").mockRejectedValueOnce(
+      new ODataError({ kind: "unknown", status: 414, message: "URI too long" }),
+    );
+    const result = await getResourceItem(ctx, "sales", DOC.draft, { fields: ["Number"] });
+    expect(get.mock.calls[0]![0]).toContain("$select=");
+    expect(get.mock.calls[1]![0]).toBe(`${SALES}(guid'${DOC.draft}')?$format=json`);
+    expect(result.data).toMatchObject({ id: DOC.draft, number: "2" });
+    expect(result.data).not.toHaveProperty("amount");
+    expect(result.data).not.toHaveProperty("tables");
+  });
+
+  it("не расширяет запрос при отказе в доступе", async () => {
+    const { ctx } = setup();
+    const error = new ODataError({ kind: "auth", status: 403, message: "Нет доступа" });
+    const get = vi.spyOn(ctx.conn.client, "getEntity").mockRejectedValueOnce(error);
+    await expect(getResourceItem(ctx, "sales", DOC.draft)).rejects.toBe(error);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
   it("шапка без табличных частей, ссылки на части; expand — строки; ETag", async () => {
     const { ctx } = setup();
     const res = await getResourceItem(ctx, "sales", DOC.draft);

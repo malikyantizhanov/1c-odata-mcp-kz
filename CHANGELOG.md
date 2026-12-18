@@ -5,7 +5,15 @@
 
 ## [Не выпущено]
 
+- Подготовка счёта учитывает похожие счета за день. При частичной правке строк проверяется полнота таблицы.
+- REST сверяет имена полей с метаданными и возвращает применимые фильтры.
+- При ответе 414 на чтение объекта по ключу коннектор повторяет запрос без длинного списка полей и отбирает нужные поля локально.
+
 ## [0.7.64] — 2026-12-18
+
+## [0.7.63] — 2026-12-18
+
+- Расширена подготовка документов через `/v1/prepare`.
 
 ## [0.7.62] — 2026-12-18
 
@@ -1463,7 +1471,8 @@ POST-тестом (create → read → mark) на реальной базе — 
 - npm-пакет с запуском через `npx 1c-odata-mcp`.
 
 [Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.64...HEAD
-[0.7.64]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.62...v0.7.64
+[0.7.64]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.63...v0.7.64
+[0.7.63]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.62...v0.7.63
 [0.7.62]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.61...v0.7.62
 [0.7.61]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.60...v0.7.61
 [0.7.60]: https://github.com/evilbruce666/1c-odata-mcp/compare/v0.7.59...v0.7.60

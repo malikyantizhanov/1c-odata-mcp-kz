@@ -1075,7 +1075,9 @@ async function readEntity(ctx: CoreContext, t: Target, id: string, select?: stri
       // GET одного объекта по тому же ключу, применяя исходную проекцию до преобразования.
       if (!(error instanceof ODataError && error.status === 414 && select?.length)) throw error;
       const row = await ctx.conn.client.getEntity(path + buildQuery({}));
-      return Object.fromEntries(select.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]));
+      return Object.fromEntries(
+        select.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]),
+      );
     }
   } catch (e) {
     if (e instanceof ODataError && e.kind === "not_found") throw await notFound(ctx, t, guid);

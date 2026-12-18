@@ -325,9 +325,9 @@ it("поля REST в списке документов разрешаются ч
 describe("get", () => {
   it("414 на длинном $select: тот же объект, скрытые поля и строки не выходят за проекцию", async () => {
     const { ctx } = setup();
-    const get = vi.spyOn(ctx.conn.client, "getEntity").mockRejectedValueOnce(
-      new ODataError({ kind: "unknown", status: 414, message: "URI too long" }),
-    );
+    const get = vi
+      .spyOn(ctx.conn.client, "getEntity")
+      .mockRejectedValueOnce(new ODataError({ kind: "unknown", status: 414, message: "URI too long" }));
     const result = await getResourceItem(ctx, "sales", DOC.draft, { fields: ["Number"] });
     expect(get.mock.calls[0]![0]).toContain("$select=");
     expect(get.mock.calls[1]![0]).toBe(`${SALES}(guid'${DOC.draft}')?$format=json`);

@@ -238,16 +238,24 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     ready: !!writeWith,
     nextStep: writeWith ? "write_preview" : missing ? "create_missing" : "ask_user",
     target,
-    ...(possibleDuplicates.length ? {
-      possibleDuplicates,
-      duplicateHint: "Сверьте комментарий и строки с заявкой. Совпадение даты, суммы и покупателя не доказывает дубль. Уточните выбор до подготовки ещё одного счёта.",
-    } : {}),
+    ...(possibleDuplicates.length
+      ? {
+          possibleDuplicates,
+          duplicateHint:
+            "Сверьте комментарий и строки с заявкой. Совпадение даты, суммы и покупателя не доказывает дубль. Уточните выбор до подготовки ещё одного счёта.",
+        }
+      : {}),
     questions,
     ...(currentLines ? { currentLines } : {}),
     writeWith,
     // Put the decision first: clients may truncate long field lists. Use only published filters.
     ...(info.entitySet && r.methods.includes("list")
-      ? { lookup: { path: target.path, filters: info.filters.filter((filter) => filter.applicable).map((filter) => filter.name) } }
+      ? {
+          lookup: {
+            path: target.path,
+            filters: info.filters.filter((filter) => filter.applicable).map((filter) => filter.name),
+          },
+        }
       : {}),
     date,
     organization,
@@ -359,7 +367,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       const field = q.field.replace(/^services\[/, "lines[");
       const label = humanLabel(field.split(".").at(-1)!);
       const note = fields.find((f) => f.field === field)?.note;
-      ask(field, label, humanError(q.text, typeof note === "string" ? note : "Уточните поле «" + label + "»."));
+      ask(
+        field,
+        label,
+        humanError(q.text, typeof note === "string" ? note : "Уточните поле «" + label + "»."),
+      );
     }
     actions.push(
       ...(old.actions ?? []).map((a) => ({
@@ -369,20 +381,44 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     );
     notes.push(...old.notes.map((n) => humanError(n, "")).filter(Boolean));
     // An unresolved contract must not hide an existing invoice for the same job.
-    if (def.resource === "quick-invoice" && lookup.org && lookup.party && old.lines.length &&
-        old.lines.every((line) => typeof line.price === "number" && Number.isFinite(line.price))) {
+    if (
+      def.resource === "quick-invoice" &&
+      lookup.org &&
+      lookup.party &&
+      old.lines.length &&
+      old.lines.every((line) => typeof line.price === "number" && Number.isFinite(line.price))
+    ) {
       const total = old.lines.reduce((sum, line) => sum + Math.round(line.quantity * line.price! * 100), 0);
       try {
         const page = await listResource({ conn }, r.name, {
-          from: date, to: date, organization: lookup.org, counterparty: lookup.party, limit: 50, totals: false,
+          from: date,
+          to: date,
+          organization: lookup.org,
+          counterparty: lookup.party,
+          limit: 50,
+          totals: false,
         });
-        possibleDuplicates = page.data.filter((doc) =>
-          doc.deleted === false && doc.id && doc.amount != null &&
-          row(doc.organization).id === lookup.org && row(doc.counterparty).id === lookup.party &&
-          String(doc.date).slice(0, 10) === date && Math.round(Number(doc.amount) * 100) === total,
-        ).slice(0, limit).map(({ id, number, amount, posted, comment, contract, currency }) => ({
-          id, number, amount, posted, comment: textOf(comment).slice(0, 240), contract, currency,
-        }));
+        possibleDuplicates = page.data
+          .filter(
+            (doc) =>
+              doc.deleted === false &&
+              doc.id &&
+              doc.amount != null &&
+              row(doc.organization).id === lookup.org &&
+              row(doc.counterparty).id === lookup.party &&
+              String(doc.date).slice(0, 10) === date &&
+              Math.round(Number(doc.amount) * 100) === total,
+          )
+          .slice(0, limit)
+          .map(({ id, number, amount, posted, comment, contract, currency }) => ({
+            id,
+            number,
+            amount,
+            posted,
+            comment: textOf(comment).slice(0, 240),
+            contract,
+            currency,
+          }));
         if (!page.page.complete || page.warnings.length)
           notes.push("Поиск похожих счетов неполный. Проверьте остальные страницы и отбор.");
       } catch {
@@ -481,15 +517,24 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     const unknown = Object.entries(inputTables).some(
       ([key, value]) =>
         Array.isArray(value) &&
-        !info.tables.some((t) => t.name === key || (key === "goods" && t.name === "Товары") ||
-          (key === "services" && t.name === "Услуги")),
+        !info.tables.some(
+          (t) =>
+            t.name === key ||
+            (key === "goods" && t.name === "Товары") ||
+            (key === "services" && t.name === "Услуги"),
+        ),
     );
     if (unknown) {
       const sections = info.tables.map((t) => t.name);
-      ask("tables", "Строки документа", "Сначала сравните текущие строки. Для замены укажите точный раздел и все строки, включая неизменённые.");
+      ask(
+        "tables",
+        "Строки документа",
+        "Сначала сравните текущие строки. Для замены укажите точный раздел и все строки, включая неизменённые.",
+      );
       if (sections.length && r.methods.includes("get") && getResource(r.name)) {
         const result = await getResourceItem({ conn, organizationHeader: header }, r.name, id, {
-          fields: ["Ref_Key"], expand: "tables",
+          fields: ["Ref_Key"],
+          expand: "tables",
         });
         currentLines = {};
         for (const section of sections) {
@@ -501,10 +546,21 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
             path: base + "/" + id + "/lines/" + section,
             count,
             partial: count !== sample.length,
-            rows: sample.map((item) => Object.fromEntries(
-              Object.entries(row(item)).filter(([k]) =>
-                ["LineNumber", "Содержание", "Наименование", "Количество", "Цена", "Сумма", "СуммаНДС"].includes(k)),
-            )),
+            rows: sample.map((item) =>
+              Object.fromEntries(
+                Object.entries(row(item)).filter(([k]) =>
+                  [
+                    "LineNumber",
+                    "Содержание",
+                    "Наименование",
+                    "Количество",
+                    "Цена",
+                    "Сумма",
+                    "СуммаНДС",
+                  ].includes(k),
+                ),
+              ),
+            ),
           };
         }
       }

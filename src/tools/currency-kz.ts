@@ -80,7 +80,7 @@ export async function resolveCurrency(conn: Connection, query: string): Promise<
   const normalized = q.toLowerCase().replace(/\s+/g, " ");
   const iso = /^(?:казахстанский тенге|тенге|₸)$/.test(normalized)
     ? "KZT"
-    : Object.keys(numeric).find((code) => names.of(code)?.toLowerCase() === normalized) ?? q.toUpperCase();
+    : (Object.keys(numeric).find((code) => names.of(code)?.toLowerCase() === normalized) ?? q.toUpperCase());
   const codes = [iso, numeric[iso]].filter(Boolean);
   const matches = rows.filter(
     (r) =>

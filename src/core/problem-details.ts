@@ -1,3 +1,4 @@
+import { humanError } from "./human-errors.js";
 import { ODataError } from "../odata/errors.js";
 import { problemOf } from "../tools/problem.js";
 
@@ -12,6 +13,7 @@ export interface ProblemDetails {
   code: string;
   title: string;
   detail: string;
+  userMessage: string;
   [extension: string]: unknown;
 }
 
@@ -110,6 +112,7 @@ export function problemDetails(e: unknown, traceId?: string): ProblemDetails {
     ...(p.suggestion !== undefined ? { suggestion: p.suggestion } : {}),
     ...(p.useTool ? { useTool: p.useTool } : {}),
     ...(p.details ?? {}),
+    userMessage: humanError(e instanceof ODataError ? e.message : p.what, humanError(TITLES[p.code] ?? "")),
     ...(e instanceof ODataError
       ? { onec: { ...(e.status ? { status: e.status } : {}), message: e.message } }
       : {}),

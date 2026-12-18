@@ -28,6 +28,8 @@ import {
   type OperationsContext,
   type WriteRequest,
 } from "../core/operations.js";
+import { prepareRest } from "../core/prepare/rest.js";
+import { itemActions } from "../core/workflow-inputs.js";
 import { workflowOf } from "../core/workflows.js";
 import type { OperationStore } from "../core/operation-store.js";
 import { problemDetails } from "../core/problem-details.js";
@@ -56,7 +58,7 @@ import { buildOpenApi } from "./openapi.js";
  * MCP-инструмент (волна 2, PR 3–5), вложения POST …/{id}/attachments (волна 2, PR 9) — только предпросмотр (202,
  * operationId, src/core/operations.ts); записывает POST /v1/operations/{id}/confirm — только с токеном бэкенда
  * (DECISIONS #3), через шлюз — никогда. Ресурсы «только чтение» — 405 с Allow и подсказкой; записи, которые REST пока
- * не выполняет (прочие действия-инструменты: copy, move, create-folder…), — 501 с useTool.
+ * не выполняет самостоятельно (например, расчёт зарплаты), обслуживаются внешними приложениями.
  */
 
 export interface RestContext {
@@ -280,6 +282,11 @@ async function route(ctx: RestContext, req: RestRequest): Promise<RestResponse> 
   if (!segs.length) return get(() => ok(apiIndex()));
   const [head, ...tail] = segs;
   switch (head) {
+    case "prepare":
+      if (tail.length) throw notFound("У подготовки нет подресурсов.");
+      if (method !== "POST") throw notAllowed(["POST"], "Для подготовки нужен POST.");
+      noParams(req);
+      return ok(await prepareRest(requireConn(ctx), req.body, ctx.organizationHeader));
     case "openapi.json":
       return get(() => ok(buildOpenApi()));
     case "resolve":
@@ -367,7 +374,7 @@ async function groupRoute(
     case "workflow":
       if (sub.length) throw notFound(`У ${resourcePath(r)} нет подресурсов.`);
       if (method !== "POST") throw notAllowed(["POST"], `${resourcePath(r)} — сценарий записи: только POST.`);
-      return workflow(ctx, req, r, warnings);
+      return toolAction(ctx, req, r, undefined, warnings);
     case "accounting-entries":
       if (sub.length) throw notFound(`У ${resourcePath(r)} нет подресурсов.`);
       if (method !== "GET" && method !== "HEAD") throw methodNotAllowed(r, writeMethod(method));
@@ -384,7 +391,7 @@ function resourceInGroup(
   name: string,
   method: string,
 ): { r: ResourceDef; warnings: CallWarning[] } {
-  const direct = getResource(name);
+  const direct = getResource(group === "workflows" && name === "kitting" ? "create-kitting" : name);
   if (direct?.group === group) return { r: direct, warnings: [] };
   let hit: { r: ResourceDef; warnings: CallWarning[] } | undefined;
   try {
@@ -415,41 +422,6 @@ const HTTP_TO_METHOD: Record<string, Method> = {
 };
 const writeMethod = (method: string): Method => HTTP_TO_METHOD[method] ?? "create";
 
-/** Запись, которую REST пока не выполняет (сценарии, вложения, действия-инструменты): 501 с инструментом. */
-function writeLater(r: ResourceDef, method: string, what?: string): ProblemError {
-  const tool = r.tools?.find((t) => t.startsWith("write."));
-  return new ProblemError({
-    code: "not_implemented",
-    what: `${method} ${resourcePath(r)}: ${what ?? "через REST /v1 пока не выполняется"}.`,
-    hint: "Сейчас — MCP-инструментом write.* с предпросмотром и согласием пользователя.",
-    useTool:
-      tool ??
-      (r.kind === "document"
-        ? method === "POST"
-          ? "write.document.create_document"
-          : "write.document.update_document"
-        : r.kind === "catalog"
-          ? "write.entity.update_entity"
-          : "write.operation.status"),
-    status: 501,
-  });
-}
-
-/**
- * Сценарий (PLAN2 PR 3–4): тело — аргументы MCP-инструмента (имена — как у инструмента) → его предпросмотр → операция
- * вида tool (202) или 200 needs_input без операции. Записывает только confirm токеном бэкенда. Ещё не подключённые
- * сценарии — 501 с useTool.
- */
-async function workflow(
-  ctx: RestContext,
-  req: RestRequest,
-  r: ResourceDef,
-  warnings: CallWarning[],
-): Promise<RestResponse> {
-  if (!workflowOf(r.name)) throw writeLater(r, "POST");
-  return toolAction(ctx, req, r, undefined, warnings);
-}
-
 /** Сценарий или действие на коллекции через MCP-инструмент (PLAN2 PR 3–5): тело — аргументы инструмента. */
 async function toolAction(
   ctx: RestContext,
@@ -459,12 +431,24 @@ async function toolAction(
   warnings: CallWarning[],
 ): Promise<RestResponse> {
   noParams(req);
+  const body = req.body ?? (action ? {} : undefined);
+  if (!body || typeof body !== "object" || Array.isArray(body))
+    throw new ProblemError({ code: "malformed_request", what: "Ожидаются поля объекта.", status: 400 });
+  const bound = { ...body } as Record<string, unknown>;
+  if (action) {
+    const key = itemActions[action === "patch" ? "patch:" + r.name : action]?.[1];
+    if (key) bound[key] = segmentsOf(req.path).at(action === "patch" ? -1 : -3);
+    if (["copy", "move", "create-folder"].includes(action)) {
+      const available = await requireConn(ctx).available();
+      bound.entitySet = r.onecNames.find((n) => available.has(n)) ?? r.onecNames[0];
+    }
+  }
   const res = await previewTool(opsCtx(ctx), {
     resource: r.name,
     ...(action ? { action } : {}),
-    body: req.body,
+    body: bound,
     idempotencyKey: req.headers?.idempotencyKey,
-    method: "POST",
+    method: req.method,
     path: req.path,
     warnings,
   });
@@ -502,7 +486,7 @@ async function entityRoute(
     if (method !== "POST") throw notAllowed(["POST"], "Действия вызываются методом POST.");
     // Действие-инструмент (copy-import-item, PLAN2 PR 5) — механизм сценариев: предпросмотр → операция tool.
     if (workflowOf(r.name, action.name)) return toolAction(ctx, req, r, action.name, warnings);
-    throw writeLater(r, "POST", `действие «${action.title}» через REST пока не выполняется`);
+    throw notFound("Неизвестное действие.");
   }
   const id = sub[0]!;
   if (sub.length === 1) {
@@ -523,6 +507,16 @@ async function entityRoute(
         res.etag ? { ETag: res.etag } : {},
       );
     }
+    if (
+      method === "PATCH" &&
+      workflowOf(r.name, "patch") &&
+      !req.headers?.ifMatch &&
+      Object.keys(queryOf(req)).length === 0 &&
+      Object.keys(req.body ?? {}).some(
+        (k) => k !== "ref" && Object.hasOwn(workflowOf(r.name, "patch")!.input, k),
+      )
+    )
+      return toolAction(ctx, req, r, "patch", warnings);
     const m = writeMethod(method);
     if (method !== "POST" && r.methods.includes(m))
       return writePreview(
@@ -553,9 +547,25 @@ async function entityRoute(
         param: "action",
         status: 501,
       });
+    if (workflowOf(r.name, action.name)) return toolAction(ctx, req, r, action.name, warnings);
     if (action.via === "connector")
       return writePreview(ctx, req, r, { kind: "action", id, action: action.name }, warnings);
-    throw writeLater(r, "POST", `действие «${action.title}» через REST пока не выполняется`);
+    if (action.name === "create-based-on") {
+      const route =
+        r.name === "customer-invoices"
+          ? ["quick-sale", "basis"]
+          : r.name === "purchases"
+            ? ["snt-import-draft", "basisRef"]
+            : ["tax-invoice", "sale"];
+      return toolAction(
+        ctx,
+        { ...req, body: { ...(req.body as Record<string, unknown>), [route[1]!]: id } },
+        getResource(route[0]!)!,
+        undefined,
+        warnings,
+      );
+    }
+    throw notFound("Неизвестное действие.");
   }
   const subs = subresourcesOf(r);
   if (!subs.includes(kind!))

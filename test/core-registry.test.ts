@@ -478,6 +478,8 @@ describe("реестр ресурсов /v1", () => {
       RESOURCES.flatMap((r) => [...(r.tools ?? []), ...r.actions.map((a) => a.via.replace(/^tool:/, ""))]),
     );
     for (const t of PROD_TOOLS) expect(referenced.has(t), t).toBe(true);
+    // Отчёт Казахстана зарегистрирован только во внутреннем вызывающем REST.
+    referenced.delete("read.analytics.get_taxes_paid");
     for (const t of referenced) if (/^(read|write)\./.test(t)) expect(tools.has(t), t).toBe(true);
   });
 

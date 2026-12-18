@@ -364,12 +364,7 @@ export function registerChartTools(server: McpServer, ctx: ServerContext): void 
         "созданием ищет дубль по наименованию (без учёта регистра) и коду; найден — отказ с Ref_Key существующего. " +
         "Ценная бумага — вид субконто счетов финансовых инвестиций (1110, 1150, 2010, 2050 и т.п.). " +
         "По умолчанию предпросмотр (dry-run); создание — при confirm=true после согласия бухгалтера.",
-      inputSchema: {
-        database: databaseField,
-        name: z.string().trim().min(1).max(150).describe("Наименование ценной бумаги"),
-        code: z.string().trim().max(20).optional().describe("Код (по умолчанию присвоит 1С)"),
-        confirm: confirmField,
-      },
+      inputSchema: catalogCreateSecurityInput,
       outputSchema: createResultSchema,
     },
     ({ database, name, code, confirm }) =>
@@ -408,3 +403,10 @@ export async function refExists(conn: Connection, entity: string, ref: string): 
     throw e;
   }
 }
+
+export const catalogCreateSecurityInput = {
+  database: databaseField,
+  name: z.string().trim().min(1).max(150).describe("Наименование ценной бумаги"),
+  code: z.string().trim().max(20).optional().describe("Код (по умолчанию присвоит 1С)"),
+  confirm: confirmField,
+};

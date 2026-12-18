@@ -51,7 +51,11 @@ export const getResource = (name: string): ResourceDef | undefined => BY_NAME.ge
 
 /** Канонический путь ресурса: `/v1/{группа}/{ресурс}`; у операций — `/v1/operations`. */
 export const resourcePath = (r: ResourceDef): string =>
-  r.group === r.name ? `/v1/${r.group}` : `/v1/${r.group}/${r.name}`;
+  r.name === "create-kitting"
+    ? "/v1/workflows/kitting"
+    : r.group === r.name
+      ? `/v1/${r.group}`
+      : `/v1/${r.group}/${r.name}`;
 
 /** Тип ссылки в ответе: путь ресурса без `/v1/` («catalogs/counterparties»). */
 export const resourceType = (r: ResourceDef): string => resourcePath(r).slice("/v1/".length);

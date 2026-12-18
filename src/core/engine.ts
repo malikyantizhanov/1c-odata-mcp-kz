@@ -1238,6 +1238,8 @@ export interface ToolCallPlan {
   name: string;
   /** Аргументы предпросмотра как есть (без confirm, operationId, database). */
   args: Record<string, unknown>;
+  /** Правки без собственного журнала MCP сверяют повторный снимок перед единственной отправкой. */
+  previewHash?: string;
   /** operationId предпросмотра инструмента: confirm идёт с ним, повтор досверяется по нему. */
   operationId: string;
   /** Шаги групповой записи инструмента по порядку: имя шага и назначенный в предпросмотре Ref_Key. */

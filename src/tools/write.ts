@@ -1679,21 +1679,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Создаёт нового контрагента в справочнике. ПО УМОЛЧАНИЮ это предпросмотр (dry-run) — " +
         "сначала покажите пользователю, что будет создано, и только после явного согласия " +
         "вызовите повторно с confirm=true. Запись идёт в боевую базу, поэтому без подтверждения не создавайте.",
-      inputSchema: {
-        database: databaseField,
-        name: z.string().min(1).describe("Наименование контрагента (Description)"),
-        inn: z.string().optional().describe("БИН/ИИН — 12 цифр"),
-        kbe: z.string().optional().describe("КБЕ — код бенефициара, две цифры (только Казахстан, напр. 17)"),
-        fullName: z.string().optional().describe("Полное наименование"),
-        legalType: z
-          .enum(["ЮридическоеЛицо", "ФизическоеЛицо"])
-          .optional()
-          .describe("Юридическое или физическое лицо"),
-        phone: z.string().optional().describe("Телефон (в контактную информацию)"),
-        email: z.string().optional().describe("Email (в контактную информацию)"),
-        address: z.string().optional().describe("Адрес текстом (в контактную информацию, юр. адрес)"),
-        confirm: confirmField,
-      },
+      inputSchema: counterpartyCreateCounterpartyInput,
       outputSchema: createResultSchema,
     },
     ({ database, name, inn, kbe, fullName, legalType, phone, email, address, confirm }) =>
@@ -1794,18 +1780,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Можно указать артикул, папку (folder — имя группы или Ref_Key) и пометить услугой (isService). " +
         "Запись идёт в боевую базу. Есть ли похожие и что предложить — read.document.prepare_document (варианты " +
         "ссылок); после создания вызовите его снова.",
-      inputSchema: {
-        database: databaseField,
-        name: z.string().min(1).describe("Наименование номенклатуры (Description)"),
-        fullName: z.string().optional().describe("Полное наименование"),
-        article: z.string().optional().describe("Артикул"),
-        folder: z.string().optional().describe("Папка/группа — имя или Ref_Key (для размещения в группе)"),
-        isService: z
-          .boolean()
-          .default(false)
-          .describe("true — услуга (Услуга=true, вид «Услуга»), false — товар"),
-        confirm: confirmField,
-      },
+      inputSchema: catalogCreateNomenclatureInput,
       outputSchema: createResultSchema,
     },
     ({ database, name, fullName, article, folder, isService, confirm }) =>
@@ -1844,26 +1819,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Номер по умолчанию «б/н», дата — сегодня. counterpartyRef — read.counterparty.find_counterparty. Сначала " +
         "проверьте, нет ли уже договора: read.catalog.list_catalog (entitySet=Catalog_ДоговорыКонтрагентов, " +
         "owner=<Ref_Key контрагента>) — дубль «б/н» потом путает подбор. По умолчанию предпросмотр (dry-run); создание — при confirm=true.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        counterpartyRef: z.string().describe("Ref_Key контрагента (владелец договора)"),
-        kind: z
-          .enum(CONTRACT_KINDS)
-          .describe("Вид договора — ОБЯЗАТЕЛЬНО спросить у пользователя, не выбирать самому"),
-        number: z.string().optional().describe("Номер договора (по умолчанию «б/н»)"),
-        date: z.string().optional().describe("Дата договора YYYY-MM-DD (по умолчанию сегодня)"),
-        name: z.string().optional().describe("Наименование договора (по умолчанию «Договор <номер>»)"),
-        currency: z
-          .string()
-          .optional()
-          .describe("Валюта взаиморасчётов — код (напр. 398/840) или название (KZT/USD)"),
-        priceType: z
-          .string()
-          .optional()
-          .describe("Тип цен — название или код (из справочника Типы цен номенклатуры)"),
-        confirm: confirmField,
-      },
+      inputSchema: catalogCreateContractInput,
       outputSchema: createResultSchema,
     },
     ({ database, organization, counterpartyRef, kind, number, date, name, currency, priceType, confirm }) =>
@@ -1909,18 +1865,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Для услуг задавайте content в строке — это «Содержание», именно оно печатается в счёте. " +
         "По умолчанию предпросмотр (dry-run); создание — при confirm=true. " +
         "Контрагент и (опц.) договор — по Ref_Key; позиции — по Ref_Key номенклатуры.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        counterpartyRef: z.string().describe("Ref_Key контрагента-покупателя"),
-        contractRef: z.string().optional().describe("Ref_Key договора (необязательно)"),
-        date: z.string().optional().describe("Дата документа YYYY-MM-DD (по умолчанию сегодня)"),
-        sumIncludesVat: z.boolean().default(true).describe("Сумма включает НДС"),
-        orgBankAccount: orgBankAccountField,
-        // Счёт на оплату проводок не делает — счета учёта в его строках не нужны.
-        lines: z.array(invoiceLine).min(1).describe("Позиции счёта"),
-        confirm: confirmField,
-      },
+      inputSchema: salesCreateInvoiceInput,
       outputSchema: createResultSchema,
     },
     ({
@@ -2264,18 +2209,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       description:
         "Изменяет реквизиты контрагента по Ref_Key (наименование, БИН/ИИН, КБЕ, полное имя). " +
         "По умолчанию предпросмотр (dry-run); применение — при confirm=true. Указывайте только меняемые поля.",
-      inputSchema: {
-        database: databaseField,
-        ref: z.string().describe("Ref_Key контрагента"),
-        name: z.string().optional().describe("Новое наименование (Description)"),
-        inn: z.string().optional().describe("БИН/ИИН — 12 цифр"),
-        kbe: z.string().optional().describe("КБЕ — код бенефициара, две цифры (только Казахстан, напр. 17)"),
-        fullName: z.string().optional().describe("Полное наименование"),
-        phone: z.string().optional().describe("Телефон (контактная информация)"),
-        email: z.string().optional().describe("Email (контактная информация)"),
-        address: z.string().optional().describe("Адрес текстом (юр. адрес)"),
-        confirm: confirmField,
-      },
+      inputSchema: counterpartyUpdateCounterpartyInput,
       outputSchema: patchResultSchema,
     },
     ({ database, ref, name, inn, kbe, fullName, phone, email, address, confirm }) =>
@@ -2309,14 +2243,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       description:
         "Изменяет реквизиты номенклатуры по Ref_Key (наименование/полное имя/артикул). " +
         "По умолчанию предпросмотр (dry-run); применение — при confirm=true. Указывайте только меняемые поля.",
-      inputSchema: {
-        database: databaseField,
-        ref: z.string().describe("Ref_Key номенклатуры"),
-        name: z.string().optional().describe("Новое наименование (Description)"),
-        fullName: z.string().optional().describe("Полное наименование"),
-        article: z.string().optional().describe("Артикул"),
-        confirm: confirmField,
-      },
+      inputSchema: catalogUpdateNomenclatureInput,
       outputSchema: patchResultSchema,
     },
     ({ database, ref, name, fullName, article, confirm }) =>
@@ -2428,43 +2355,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "(ключ Date — дата копии). У ручной операции (Document_ОперацияБух) проводки НЕ копируются — после копии " +
         "запишите их write.accounting.set_operation_entries (documentRef — ref копии). " +
         "По умолчанию dry-run; запись — при confirm=true.",
-      inputSchema: {
-        database: databaseField,
-        entitySet: z
-          .string()
-          .describe(
-            "Имя документа, напр. Document_СчетНаОплатуПокупателю (префикс Document_ можно опустить)",
-          ),
-        ref: z.string().describe("Ref_Key документа-образца (GUID)"),
-        date: z.string().optional().describe("Дата копии YYYY-MM-DD (по умолчанию сегодня)"),
-        fields: z
-          .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-          .optional()
-          .describe(
-            'Реквизиты шапки, которые надо изменить: { техническоеИмя: значение }, напр. {"Комментарий":"..."}',
-          ),
-        lines: z
-          .array(
-            z.object({
-              lineNumber: z.number().int().positive().describe("Номер строки (с 1)"),
-              fields: z
-                .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-                .describe(
-                  'Поля строки: { техническоеИмя: значение }, напр. {"Количество":4.3,"Сумма":10750,"Содержание":"..."}',
-                ),
-            }),
-          )
-          .optional()
-          .describe("Правки строк табличной части по номеру (остальные строки копируются как есть)"),
-        changes: z
-          .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-          .optional()
-          .describe(
-            'Правки копии одним объектом: {"Date":"ГГГГ-ММ-ДД", техническоеИмя: значение} — Date идёт в дату, ' +
-              "остальное — в реквизиты шапки (как fields; fields важнее)",
-          ),
-        confirm: confirmField,
-      },
+      inputSchema: documentCopyDocumentInput,
       outputSchema: createResultSchema,
     },
     ({ database, entitySet, ref, date, fields, lines, changes, confirm }) =>
@@ -2523,22 +2414,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Можно сделать счёт основным (ОсновнойБанковскийСчет_Key у владельца). " +
         "По умолчанию dry-run; создание — при confirm=true. " +
         "Валюта: код/название; в казахстанской базе без указания — тенге (398).",
-      inputSchema: {
-        database: databaseField,
-        ownerRef: z.string().describe("Ref_Key владельца счёта (контрагент или организация)"),
-        ownerKind: z
-          .enum(["counterparty", "organization"])
-          .default("counterparty")
-          .describe(
-            "Тип владельца: counterparty (Catalog_Контрагенты) или organization (Catalog_Организации)",
-          ),
-        accountNumber: z.string().min(1).describe("Номер расчётного счёта"),
-        bik: z.string().min(1).describe("БИК банка (ищется в справочнике «Банки»)"),
-        currency: z.string().optional().describe("Валюта (код/название; по умолчанию 398/KZT)"),
-        label: z.string().optional().describe("Наименование счёта (по умолчанию — номер счёта)"),
-        makeMain: z.boolean().default(false).describe("Сделать основным банковским счётом владельца"),
-        confirm: confirmField,
-      },
+      inputSchema: counterpartyCreateBankAccountInput,
       outputSchema: createResultSchema,
     },
     ({ database, ownerRef, ownerKind, accountNumber: rawNumber, bik, currency, label, makeMain, confirm }) =>
@@ -2614,16 +2490,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       description:
         "Заводит контактное лицо контрагента (директор, бухгалтер, менеджер): ФИО + должность. " +
         "Можно сделать основным контактным лицом. По умолчанию dry-run; создание — при confirm=true.",
-      inputSchema: {
-        database: databaseField,
-        ownerRef: z.string().describe("Ref_Key контрагента"),
-        name: z.string().min(1).describe("ФИО (наименование контактного лица)"),
-        lastName: z.string().optional().describe("Фамилия"),
-        firstName: z.string().optional().describe("Имя"),
-        position: z.string().optional().describe("Должность (напр. «Директор»)"),
-        makeMain: z.boolean().default(false).describe("Сделать основным контактным лицом контрагента"),
-        confirm: confirmField,
-      },
+      inputSchema: counterpartyCreateContactPersonInput,
       outputSchema: createResultSchema,
     },
     ({ database, ownerRef, name, lastName, firstName, position, makeMain, confirm }) =>
@@ -2668,16 +2535,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Создаёт папку/группу в иерархическом справочнике 1С (по умолчанию — Контрагенты). " +
         "Опционально вкладывает в родительскую папку (parent — имя папки или Ref_Key). " +
         "В 1С «папки» = группы справочника; отдельных тегов в типовой Бухгалтерии нет. dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        entitySet: z
-          .string()
-          .default("Catalog_Контрагенты")
-          .describe("Иерархический справочник (по умолчанию Catalog_Контрагенты)"),
-        name: z.string().min(1).describe("Название папки"),
-        parent: z.string().optional().describe("Родительская папка — имя или Ref_Key (для вложенности)"),
-        confirm: confirmField,
-      },
+      inputSchema: entityCreateFolderInput,
       outputSchema: createResultSchema,
     },
     ({ database, entitySet, name, parent, confirm }) =>
@@ -2707,16 +2565,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       description:
         "Перемещает элемент справочника (напр. контрагента) в папку/группу — задаёт родителя (Parent_Key). " +
         "folder — имя папки или Ref_Key. По умолчанию справочник Контрагенты. dry-run/confirm.",
-      inputSchema: {
-        database: databaseField,
-        entitySet: z
-          .string()
-          .default("Catalog_Контрагенты")
-          .describe("Справочник (по умолчанию Catalog_Контрагенты)"),
-        ref: z.string().describe("Ref_Key перемещаемого элемента"),
-        folder: z.string().describe("Папка назначения — имя или Ref_Key"),
-        confirm: confirmField,
-      },
+      inputSchema: entityMoveToFolderInput,
       outputSchema: patchResultSchema,
     },
     ({ database, entitySet, ref, folder, confirm }) =>
@@ -2728,3 +2577,169 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       }),
   );
 }
+
+export const counterpartyCreateCounterpartyInput = {
+  database: databaseField,
+  name: z.string().min(1).describe("Наименование контрагента (Description)"),
+  inn: z.string().optional().describe("БИН/ИИН — 12 цифр"),
+  kbe: z.string().optional().describe("КБЕ — код бенефициара, две цифры (только Казахстан, напр. 17)"),
+  fullName: z.string().optional().describe("Полное наименование"),
+  legalType: z
+    .enum(["ЮридическоеЛицо", "ФизическоеЛицо"])
+    .optional()
+    .describe("Юридическое или физическое лицо"),
+  phone: z.string().optional().describe("Телефон (в контактную информацию)"),
+  email: z.string().optional().describe("Email (в контактную информацию)"),
+  address: z.string().optional().describe("Адрес текстом (в контактную информацию, юр. адрес)"),
+  confirm: confirmField,
+};
+
+export const catalogCreateNomenclatureInput = {
+  database: databaseField,
+  name: z.string().min(1).describe("Наименование номенклатуры (Description)"),
+  fullName: z.string().optional().describe("Полное наименование"),
+  article: z.string().optional().describe("Артикул"),
+  folder: z.string().optional().describe("Папка/группа — имя или Ref_Key (для размещения в группе)"),
+  isService: z.boolean().default(false).describe("true — услуга (Услуга=true, вид «Услуга»), false — товар"),
+  confirm: confirmField,
+};
+
+export const catalogCreateContractInput = {
+  database: databaseField,
+  organization: organizationField,
+  counterpartyRef: z.string().describe("Ref_Key контрагента (владелец договора)"),
+  kind: z
+    .enum(CONTRACT_KINDS)
+    .describe("Вид договора — ОБЯЗАТЕЛЬНО спросить у пользователя, не выбирать самому"),
+  number: z.string().optional().describe("Номер договора (по умолчанию «б/н»)"),
+  date: z.string().optional().describe("Дата договора YYYY-MM-DD (по умолчанию сегодня)"),
+  name: z.string().optional().describe("Наименование договора (по умолчанию «Договор <номер>»)"),
+  currency: z
+    .string()
+    .optional()
+    .describe("Валюта взаиморасчётов — код (напр. 398/840) или название (KZT/USD)"),
+  priceType: z
+    .string()
+    .optional()
+    .describe("Тип цен — название или код (из справочника Типы цен номенклатуры)"),
+  confirm: confirmField,
+};
+
+export const salesCreateInvoiceInput = {
+  database: databaseField,
+  organization: organizationField,
+  counterpartyRef: z.string().describe("Ref_Key контрагента-покупателя"),
+  contractRef: z.string().optional().describe("Ref_Key договора (необязательно)"),
+  date: z.string().optional().describe("Дата документа YYYY-MM-DD (по умолчанию сегодня)"),
+  sumIncludesVat: z.boolean().default(true).describe("Сумма включает НДС"),
+  orgBankAccount: orgBankAccountField,
+  // Счёт на оплату проводок не делает — счета учёта в его строках не нужны.
+  lines: z.array(invoiceLine).min(1).describe("Позиции счёта"),
+  confirm: confirmField,
+};
+
+export const counterpartyUpdateCounterpartyInput = {
+  database: databaseField,
+  ref: z.string().describe("Ref_Key контрагента"),
+  name: z.string().optional().describe("Новое наименование (Description)"),
+  inn: z.string().optional().describe("БИН/ИИН — 12 цифр"),
+  kbe: z.string().optional().describe("КБЕ — код бенефициара, две цифры (только Казахстан, напр. 17)"),
+  fullName: z.string().optional().describe("Полное наименование"),
+  phone: z.string().optional().describe("Телефон (контактная информация)"),
+  email: z.string().optional().describe("Email (контактная информация)"),
+  address: z.string().optional().describe("Адрес текстом (юр. адрес)"),
+  confirm: confirmField,
+};
+
+export const catalogUpdateNomenclatureInput = {
+  database: databaseField,
+  ref: z.string().describe("Ref_Key номенклатуры"),
+  name: z.string().optional().describe("Новое наименование (Description)"),
+  fullName: z.string().optional().describe("Полное наименование"),
+  article: z.string().optional().describe("Артикул"),
+  confirm: confirmField,
+};
+
+export const documentCopyDocumentInput = {
+  database: databaseField,
+  entitySet: z
+    .string()
+    .describe("Имя документа, напр. Document_СчетНаОплатуПокупателю (префикс Document_ можно опустить)"),
+  ref: z.string().describe("Ref_Key документа-образца (GUID)"),
+  date: z.string().optional().describe("Дата копии YYYY-MM-DD (по умолчанию сегодня)"),
+  fields: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+    .optional()
+    .describe(
+      'Реквизиты шапки, которые надо изменить: { техническоеИмя: значение }, напр. {"Комментарий":"..."}',
+    ),
+  lines: z
+    .array(
+      z.object({
+        lineNumber: z.number().int().positive().describe("Номер строки (с 1)"),
+        fields: z
+          .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+          .describe(
+            'Поля строки: { техническоеИмя: значение }, напр. {"Количество":4.3,"Сумма":10750,"Содержание":"..."}',
+          ),
+      }),
+    )
+    .optional()
+    .describe("Правки строк табличной части по номеру (остальные строки копируются как есть)"),
+  changes: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+    .optional()
+    .describe(
+      'Правки копии одним объектом: {"Date":"ГГГГ-ММ-ДД", техническоеИмя: значение} — Date идёт в дату, ' +
+        "остальное — в реквизиты шапки (как fields; fields важнее)",
+    ),
+  confirm: confirmField,
+};
+
+export const counterpartyCreateBankAccountInput = {
+  database: databaseField,
+  ownerRef: z.string().describe("Ref_Key владельца счёта (контрагент или организация)"),
+  ownerKind: z
+    .enum(["counterparty", "organization"])
+    .default("counterparty")
+    .describe("Тип владельца: counterparty (Catalog_Контрагенты) или organization (Catalog_Организации)"),
+  accountNumber: z.string().min(1).describe("Номер расчётного счёта"),
+  bik: z.string().min(1).describe("БИК банка (ищется в справочнике «Банки»)"),
+  currency: z.string().optional().describe("Валюта (код/название; по умолчанию 398/KZT)"),
+  label: z.string().optional().describe("Наименование счёта (по умолчанию — номер счёта)"),
+  makeMain: z.boolean().default(false).describe("Сделать основным банковским счётом владельца"),
+  confirm: confirmField,
+};
+
+export const counterpartyCreateContactPersonInput = {
+  database: databaseField,
+  ownerRef: z.string().describe("Ref_Key контрагента"),
+  name: z.string().min(1).describe("ФИО (наименование контактного лица)"),
+  lastName: z.string().optional().describe("Фамилия"),
+  firstName: z.string().optional().describe("Имя"),
+  position: z.string().optional().describe("Должность (напр. «Директор»)"),
+  makeMain: z.boolean().default(false).describe("Сделать основным контактным лицом контрагента"),
+  confirm: confirmField,
+};
+
+export const entityCreateFolderInput = {
+  database: databaseField,
+  entitySet: z
+    .string()
+    .default("Catalog_Контрагенты")
+    .describe("Иерархический справочник (по умолчанию Catalog_Контрагенты)"),
+  name: z.string().min(1).describe("Название папки"),
+  parent: z.string().optional().describe("Родительская папка — имя или Ref_Key (для вложенности)"),
+  confirm: confirmField,
+};
+
+export const entityMoveToFolderInput = {
+  database: databaseField,
+  entitySet: z
+    .string()
+    .default("Catalog_Контрагенты")
+    .describe("Справочник (по умолчанию Catalog_Контрагенты)"),
+  ref: z.string().describe("Ref_Key перемещаемого элемента"),
+  folder: z.string().describe("Папка назначения — имя или Ref_Key"),
+  confirm: confirmField,
+};

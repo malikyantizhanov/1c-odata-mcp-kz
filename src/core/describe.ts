@@ -231,8 +231,9 @@ interface SchemaField {
  * `GET /v1/schema/{resource}`: общие поля, фильтры, сортировки, действия, печатные формы и — если передано
  * подключение и объект опубликован — все реквизиты и табличные части объекта этой базы.
  */
-export async function describeResource(name: string, conn?: Connection) {
-  const { r, warnings } = requireResource(name, { write: false });
+export async function describeResource(name: string | ResourceDef, conn?: Connection) {
+  const { r, warnings } =
+    typeof name === "string" ? requireResource(name, { write: false }) : { r: name, warnings: [] };
   const available = conn ? await conn.available() : undefined;
   const published = available ? publishedEntitySet(r, available) : undefined;
   const meta = published && conn ? (await conn.getMetadata()).entities : undefined;

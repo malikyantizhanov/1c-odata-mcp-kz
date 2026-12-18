@@ -564,22 +564,7 @@ export function registerPoaKittingTools(server: McpServer, ctx: ServerContext): 
         "write.document.update_power_of_attorney. Пример: " +
         '{"personRef":"<GUID>","validUntil":"2026-10-31","counterpartyRef":"<GUID>","byDocument":"Счёт № 15 от 01.10.2026",' +
         '"lines":[{"name":"Бумага А4","quantity":10}]}.',
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        date: dateField("Дата доверенности (по умолчанию — сейчас)").optional(),
-        personRef: poaHeaderArgs.personRef,
-        validUntil: poaHeaderArgs.validUntil,
-        counterpartyRef: poaHeaderArgs.counterpartyRef.optional(),
-        contractRef: poaHeaderArgs.contractRef.optional(),
-        receiveFrom: poaHeaderArgs.receiveFrom.optional(),
-        byDocument: poaHeaderArgs.byDocument.optional(),
-        basisRef: poaHeaderArgs.basisRef.optional(),
-        comment: poaHeaderArgs.comment.optional(),
-        fields: extraFields,
-        lines: z.array(poaLine).min(1).describe("Строки «Товары» — что получить"),
-        confirm: confirmField,
-      },
+      inputSchema: documentCreatePowerOfAttorneyInput,
       outputSchema: createResultSchema,
     },
     (a) =>
@@ -611,21 +596,7 @@ export function registerPoaKittingTools(server: McpServer, ctx: ServerContext): 
         "Меняет доверенность из write.document.create_power_of_attorney: срок, физлицо, контрагента, «по документу», " +
         "ТМЦ. Передавайте только то, что меняется; lines заменяют табличную часть «Товары» целиком. Помеченную на " +
         "удаление доверенность не меняет. По умолчанию предпросмотр; применение — confirm=true после согласия пользователя.",
-      inputSchema: {
-        database: databaseField,
-        ref: z.string().describe("Ref_Key доверенности (GUID)"),
-        personRef: poaHeaderArgs.personRef.optional(),
-        validUntil: poaHeaderArgs.validUntil.optional(),
-        counterpartyRef: poaHeaderArgs.counterpartyRef.optional(),
-        contractRef: poaHeaderArgs.contractRef.optional(),
-        receiveFrom: poaHeaderArgs.receiveFrom.optional(),
-        byDocument: poaHeaderArgs.byDocument.optional(),
-        basisRef: poaHeaderArgs.basisRef.optional(),
-        comment: poaHeaderArgs.comment.optional(),
-        fields: extraFields,
-        lines: z.array(poaLine).min(1).optional().describe("Новые строки «Товары» — заменяют все"),
-        confirm: confirmField,
-      },
+      inputSchema: documentUpdatePowerOfAttorneyInput,
       outputSchema: patchResultSchema,
     },
     (a) =>
@@ -679,27 +650,7 @@ export function registerPoaKittingTools(server: McpServer, ctx: ServerContext): 
         "Предпросмотр (confirm=false) по умолчанию; создание — confirm=true после согласия пользователя. Пример: " +
         '{"operation":"Комплектация","warehouseRef":"<GUID>","nomenclatureRef":"<GUID комплекта>","quantity":5,' +
         '"account":"1330","components":[{"nomenclatureRef":"<GUID>","quantity":10,"account":"1330"}]}.',
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        date: dateField("Дата документа (по умолчанию — сейчас)").optional(),
-        operation: kitHeaderArgs.operation.default("Комплектация"),
-        warehouseRef: kitHeaderArgs.warehouseRef,
-        nomenclatureRef: kitHeaderArgs.nomenclatureRef,
-        quantity: kitHeaderArgs.quantity,
-        unitRef: kitHeaderArgs.unitRef.optional(),
-        coefficient: kitHeaderArgs.coefficient.optional(),
-        account: kitHeaderArgs.account.optional(),
-        taxAccount: kitHeaderArgs.taxAccount.optional(),
-        comment: kitHeaderArgs.comment.optional(),
-        fields: extraFields,
-        sampleRef: z
-          .string()
-          .optional()
-          .describe("Ref_Key проведённой комплектации — взять недостающие счета и настройки учёта"),
-        components: z.array(kitComponent).min(1).describe("Строки «Комплектующие»"),
-        confirm: confirmField,
-      },
+      inputSchema: warehouseCreateKittingInput,
       outputSchema: createResultSchema,
     },
     (a) =>
@@ -744,26 +695,7 @@ export function registerPoaKittingTools(server: McpServer, ctx: ServerContext): 
         "счета, комплектующие (components заменяют табличную часть «Комплектующие» целиком). Проведённый документ не " +
         "меняется — сначала write.document.post_document post=false. По умолчанию предпросмотр; применение — " +
         "confirm=true после согласия пользователя.",
-      inputSchema: {
-        database: databaseField,
-        ref: z.string().describe("Ref_Key комплектации (GUID)"),
-        operation: kitHeaderArgs.operation.optional(),
-        warehouseRef: kitHeaderArgs.warehouseRef.optional(),
-        nomenclatureRef: kitHeaderArgs.nomenclatureRef.optional(),
-        quantity: kitHeaderArgs.quantity.optional(),
-        unitRef: kitHeaderArgs.unitRef.optional(),
-        coefficient: kitHeaderArgs.coefficient.optional(),
-        account: kitHeaderArgs.account.optional(),
-        taxAccount: kitHeaderArgs.taxAccount.optional(),
-        comment: kitHeaderArgs.comment.optional(),
-        fields: extraFields,
-        components: z
-          .array(kitComponent)
-          .min(1)
-          .optional()
-          .describe("Новые строки «Комплектующие» — заменяют все"),
-        confirm: confirmField,
-      },
+      inputSchema: warehouseUpdateKittingInput,
       outputSchema: patchResultSchema,
     },
     (a) =>
@@ -807,3 +739,75 @@ export function registerPoaKittingTools(server: McpServer, ctx: ServerContext): 
       }),
   );
 }
+
+export const documentCreatePowerOfAttorneyInput = {
+  database: databaseField,
+  organization: organizationField,
+  date: dateField("Дата доверенности (по умолчанию — сейчас)").optional(),
+  personRef: poaHeaderArgs.personRef,
+  validUntil: poaHeaderArgs.validUntil,
+  counterpartyRef: poaHeaderArgs.counterpartyRef.optional(),
+  contractRef: poaHeaderArgs.contractRef.optional(),
+  receiveFrom: poaHeaderArgs.receiveFrom.optional(),
+  byDocument: poaHeaderArgs.byDocument.optional(),
+  basisRef: poaHeaderArgs.basisRef.optional(),
+  comment: poaHeaderArgs.comment.optional(),
+  fields: extraFields,
+  lines: z.array(poaLine).min(1).describe("Строки «Товары» — что получить"),
+  confirm: confirmField,
+};
+
+export const documentUpdatePowerOfAttorneyInput = {
+  database: databaseField,
+  ref: z.string().describe("Ref_Key доверенности (GUID)"),
+  personRef: poaHeaderArgs.personRef.optional(),
+  validUntil: poaHeaderArgs.validUntil.optional(),
+  counterpartyRef: poaHeaderArgs.counterpartyRef.optional(),
+  contractRef: poaHeaderArgs.contractRef.optional(),
+  receiveFrom: poaHeaderArgs.receiveFrom.optional(),
+  byDocument: poaHeaderArgs.byDocument.optional(),
+  basisRef: poaHeaderArgs.basisRef.optional(),
+  comment: poaHeaderArgs.comment.optional(),
+  fields: extraFields,
+  lines: z.array(poaLine).min(1).optional().describe("Новые строки «Товары» — заменяют все"),
+  confirm: confirmField,
+};
+
+export const warehouseCreateKittingInput = {
+  database: databaseField,
+  organization: organizationField,
+  date: dateField("Дата документа (по умолчанию — сейчас)").optional(),
+  operation: kitHeaderArgs.operation.default("Комплектация"),
+  warehouseRef: kitHeaderArgs.warehouseRef,
+  nomenclatureRef: kitHeaderArgs.nomenclatureRef,
+  quantity: kitHeaderArgs.quantity,
+  unitRef: kitHeaderArgs.unitRef.optional(),
+  coefficient: kitHeaderArgs.coefficient.optional(),
+  account: kitHeaderArgs.account.optional(),
+  taxAccount: kitHeaderArgs.taxAccount.optional(),
+  comment: kitHeaderArgs.comment.optional(),
+  fields: extraFields,
+  sampleRef: z
+    .string()
+    .optional()
+    .describe("Ref_Key проведённой комплектации — взять недостающие счета и настройки учёта"),
+  components: z.array(kitComponent).min(1).describe("Строки «Комплектующие»"),
+  confirm: confirmField,
+};
+
+export const warehouseUpdateKittingInput = {
+  database: databaseField,
+  ref: z.string().describe("Ref_Key комплектации (GUID)"),
+  operation: kitHeaderArgs.operation.optional(),
+  warehouseRef: kitHeaderArgs.warehouseRef.optional(),
+  nomenclatureRef: kitHeaderArgs.nomenclatureRef.optional(),
+  quantity: kitHeaderArgs.quantity.optional(),
+  unitRef: kitHeaderArgs.unitRef.optional(),
+  coefficient: kitHeaderArgs.coefficient.optional(),
+  account: kitHeaderArgs.account.optional(),
+  taxAccount: kitHeaderArgs.taxAccount.optional(),
+  comment: kitHeaderArgs.comment.optional(),
+  fields: extraFields,
+  components: z.array(kitComponent).min(1).optional().describe("Новые строки «Комплектующие» — заменяют все"),
+  confirm: confirmField,
+};

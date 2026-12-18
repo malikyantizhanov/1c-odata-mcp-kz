@@ -385,29 +385,7 @@ export function registerVatNoticeDraftTools(server: McpServer, ctx: ServerContex
         "документ не проводится. Подпись, отправка в ИС ЭСФ и проведение — в 1С. Предпросмотр по умолчанию: шапка, " +
         "строки, детализация, итоги, пропущенные ЭСФ с причиной; создание — confirm=true с operationId после " +
         "согласия бухгалтера.",
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        quarter: z.string().max(20).describe("Квартал отнесения в зачёт «ГГГГ/К», напр. «2026/2»"),
-        counterpartyRef: GUID.optional().describe("Ref_Key поставщика — только его ЭСФ"),
-        esfRefs: z
-          .array(GUID)
-          .min(1)
-          .max(500)
-          .optional()
-          .describe("Ref_Key входящих ЭСФ — только они (каждый должен быть «не отнесён» в этом квартале)"),
-        date: dateField("Дата извещения (по умолчанию — сегодня)").optional(),
-        number: z
-          .string()
-          .trim()
-          .min(1)
-          .max(20)
-          .regex(/^\S*\d$/, "Номер — цифры (допускается префикс без пробелов)")
-          .optional()
-          .describe("Номер документа; по умолчанию — следующий за год"),
-        comment: z.string().max(500).optional().describe("Комментарий в документе"),
-        confirm: confirmField,
-      },
+      inputSchema: vatCreateOffsetNoticeDraftInput,
       outputSchema: createResultSchema,
     },
     ({ database, organization, quarter, counterpartyRef, esfRefs, date, number, comment, confirm = false }) =>
@@ -637,3 +615,27 @@ export function registerVatNoticeDraftTools(server: McpServer, ctx: ServerContex
       }),
   );
 }
+
+export const vatCreateOffsetNoticeDraftInput = {
+  database: databaseField,
+  organization: organizationField,
+  quarter: z.string().max(20).describe("Квартал отнесения в зачёт «ГГГГ/К», напр. «2026/2»"),
+  counterpartyRef: GUID.optional().describe("Ref_Key поставщика — только его ЭСФ"),
+  esfRefs: z
+    .array(GUID)
+    .min(1)
+    .max(500)
+    .optional()
+    .describe("Ref_Key входящих ЭСФ — только они (каждый должен быть «не отнесён» в этом квартале)"),
+  date: dateField("Дата извещения (по умолчанию — сегодня)").optional(),
+  number: z
+    .string()
+    .trim()
+    .min(1)
+    .max(20)
+    .regex(/^\S*\d$/, "Номер — цифры (допускается префикс без пробелов)")
+    .optional()
+    .describe("Номер документа; по умолчанию — следующий за год"),
+  comment: z.string().max(500).optional().describe("Комментарий в документе"),
+  confirm: confirmField,
+};

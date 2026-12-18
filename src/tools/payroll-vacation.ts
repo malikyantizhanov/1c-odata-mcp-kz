@@ -390,61 +390,7 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
         "начисленным тому же сотруднику, — отказ (allowDuplicate=true — всё равно). По умолчанию предпросмотр; " +
         "создание — confirm=true с operationId после согласия. Посмотреть — read.payroll.get_vacations. " +
         'Пример: {"employees":[{"employee":"Касымова","startDate":"2026-12-01","endDate":"2026-12-24"}]}.',
-      inputSchema: {
-        database: databaseField,
-        organization: organizationField,
-        employees: z
-          .array(
-            z.object({
-              employee: z
-                .string()
-                .describe("Ref_Key сотрудника (Catalog_СотрудникиОрганизаций) или часть ФИО"),
-              startDate: dateField("Первый день отпуска"),
-              endDate: dateField("Последний день отпуска"),
-            }),
-          )
-          .min(1)
-          .max(50)
-          .describe("Сотрудники и периоды отпуска"),
-        kind: z
-          .enum(["vacation", "compensation", "dismissal"])
-          .default("vacation")
-          .describe(
-            "vacation — оплата отпуска, compensation — компенсация отпуска, dismissal — компенсация при увольнении",
-          ),
-        calculationTypeRef: z
-          .string()
-          .optional()
-          .describe(
-            "Ref_Key своего вида расчёта по среднему для отпуска (ChartOfCalculationTypes_ОсновныеНачисленияОрганизаций)",
-          ),
-        period: z
-          .string()
-          .optional()
-          .describe(
-            "Месяц начисления (ПериодРегистрации) YYYY-MM; по умолчанию — месяц начала первого отпуска",
-          ),
-        date: dateField("Дата документа (по умолчанию — сейчас)").optional(),
-        reflection: z
-          .string()
-          .trim()
-          .min(1)
-          .max(200)
-          .optional()
-          .describe(
-            "Способ отражения зарплаты в учёте (Catalog_СпособыОтраженияЗарплатыВРеглУчете): Ref_Key или наименование; по умолчанию — как в последнем проведённом начислении зарплаты организации",
-          ),
-        responsibleRef: z
-          .string()
-          .optional()
-          .describe("Ref_Key пользователя-ответственного (Catalog_Пользователи)"),
-        comment: z.string().max(500).optional().describe("Комментарий"),
-        allowDuplicate: z
-          .boolean()
-          .optional()
-          .describe("true — создать, даже если у сотрудника уже есть отпуск на эти даты"),
-        confirm: confirmField,
-      },
+      inputSchema: payrollCreateVacationAccrualInput,
       outputSchema: createResultSchema,
     },
     (a) =>
@@ -656,3 +602,55 @@ export function registerPayrollVacationTools(server: McpServer, ctx: ServerConte
       }),
   );
 }
+
+export const payrollCreateVacationAccrualInput = {
+  database: databaseField,
+  organization: organizationField,
+  employees: z
+    .array(
+      z.object({
+        employee: z.string().describe("Ref_Key сотрудника (Catalog_СотрудникиОрганизаций) или часть ФИО"),
+        startDate: dateField("Первый день отпуска"),
+        endDate: dateField("Последний день отпуска"),
+      }),
+    )
+    .min(1)
+    .max(50)
+    .describe("Сотрудники и периоды отпуска"),
+  kind: z
+    .enum(["vacation", "compensation", "dismissal"])
+    .default("vacation")
+    .describe(
+      "vacation — оплата отпуска, compensation — компенсация отпуска, dismissal — компенсация при увольнении",
+    ),
+  calculationTypeRef: z
+    .string()
+    .optional()
+    .describe(
+      "Ref_Key своего вида расчёта по среднему для отпуска (ChartOfCalculationTypes_ОсновныеНачисленияОрганизаций)",
+    ),
+  period: z
+    .string()
+    .optional()
+    .describe("Месяц начисления (ПериодРегистрации) YYYY-MM; по умолчанию — месяц начала первого отпуска"),
+  date: dateField("Дата документа (по умолчанию — сейчас)").optional(),
+  reflection: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe(
+      "Способ отражения зарплаты в учёте (Catalog_СпособыОтраженияЗарплатыВРеглУчете): Ref_Key или наименование; по умолчанию — как в последнем проведённом начислении зарплаты организации",
+    ),
+  responsibleRef: z
+    .string()
+    .optional()
+    .describe("Ref_Key пользователя-ответственного (Catalog_Пользователи)"),
+  comment: z.string().max(500).optional().describe("Комментарий"),
+  allowDuplicate: z
+    .boolean()
+    .optional()
+    .describe("true — создать, даже если у сотрудника уже есть отпуск на эти даты"),
+  confirm: confirmField,
+};

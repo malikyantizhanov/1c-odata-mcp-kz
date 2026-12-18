@@ -1,3 +1,4 @@
+import type { Connection } from "../context.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ProblemError, type Problem } from "../errors.js";
 import type { CallWarning } from "../tools/call-log.js";
@@ -15,7 +16,9 @@ import {
   type ResourceDef,
 } from "./registry/index.js";
 import { settlementsReport } from "./settlements.js";
-import { CATALOGS, resolveEntity } from "../config/mapping.js";
+import { collectDocuments } from "../odata/aggregate.js";
+import { and, cmp, odataGuid } from "../odata/query.js";
+import { DOCUMENTS, CATALOGS, resolveEntity } from "../config/mapping.js";
 import { activeReferences, type ActiveReference } from "../odata/active-reference.js";
 import { EMPTY_GUID, guidValue } from "../odata/guid.js";
 import { nameKey } from "../odata/name-match.js";
@@ -372,5 +375,61 @@ async function runNative(
     warnings: [],
     source: { native: "settlements" },
     data,
+  };
+}
+
+/** Внутренний метод REST. В публичном каталоге MCP старый инструмент отсутствует. */
+export function withTaxReport(conn: Connection, call: ToolCaller): ToolCaller {
+  return async (name, args) => {
+    if (name !== "read.analytics.get_taxes_paid") return call(name, args);
+    const from = String(args.from),
+      to = String(args.to);
+    if (from > to)
+      throw new ProblemError({
+        code: "invalid_value",
+        what: "Дата начала позже даты окончания.",
+        status: 422,
+      });
+    const org = args.organization
+      ? await requestOrganization(conn, { explicit: String(args.organization), required: true })
+      : undefined;
+    const meta = await conn.getMetadata();
+    const totals = new Map<string, number>();
+    let sources = 0;
+    for (const set of [...DOCUMENTS.bankOut, ...DOCUMENTS.cashOut]) {
+      const props = new Set(meta.entities.get(set)?.properties.map((p) => p.name));
+      if (!props.has("ВидОперации") || !props.has("СуммаДокумента")) continue;
+      sources++;
+      const fields = ["ВидНалога_Key", "КодБК", "Оплачено", "ВидОперации", "СуммаДокумента", "Date"].filter(
+        (k) => props.has(k),
+      );
+      const { rows } = await collectDocuments(conn, set, {
+        dateField: "Date",
+        from,
+        to,
+        select: fields,
+        baseFilter: and(
+          "Posted eq true",
+          "DeletionMark eq false",
+          org?.organization ? cmp("Организация_Key", "eq", odataGuid(org.organization.ref)) : undefined,
+        ),
+      });
+      for (const row of rows) {
+        if (row.Оплачено === false || row.ВидОперации !== "ПеречислениеНалога") continue;
+        const key = String(row.КодБК || row.ВидНалога_Key || "Без разбивки");
+        totals.set(key, (totals.get(key) ?? 0) + Math.round(Number(row.СуммаДокумента) * 100));
+      }
+    }
+    if (!sources)
+      throw new ProblemError({
+        code: "not_published",
+        what: "В базе недоступны данные о налоговых платежах.",
+        status: 424,
+      });
+    const byTax = Object.fromEntries([...totals].map(([k, v]) => [k, v / 100]));
+    return {
+      content: [],
+      structuredContent: { from, to, total: [...totals.values()].reduce((a, b) => a + b, 0) / 100, byTax },
+    };
   };
 }

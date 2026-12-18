@@ -256,15 +256,7 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
         "Чего нет в карточках — в предупреждениях; поправить черновик до отправки — write.esf.update_draft. " +
         "Подписание и отправка в ИС ЭСФ — только в 1С. Предпросмотр по умолчанию; создание — confirm=true с " +
         "operationId после согласия бухгалтера.",
-      inputSchema: {
-        database: databaseField,
-        basisRef: GUID.describe("Ref_Key счёта-фактуры выданного или реализации товаров и услуг"),
-        date: dateField("Дата ЭСФ (по умолчанию — сегодня)").optional(),
-        number: esfNumberField
-          .optional()
-          .describe("Номер ЭСФ вручную (по умолчанию — следующий по нумератору ЭСФ, как в форме 1С)"),
-        confirm: confirmField,
-      },
+      inputSchema: esfCreateDraftInput,
       outputSchema: createResultSchema,
     },
     ({ database, basisRef, date, number, confirm }) =>
@@ -501,12 +493,7 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
         "подписи) не заполняет, не проводит. Отказ, если по реализации уже есть ЭАВР, она помечена на удаление или в " +
         "ней нет услуг. Подписание и отправка — только в 1С. Предпросмотр по умолчанию; создание — confirm=true с " +
         "operationId после согласия бухгалтера.",
-      inputSchema: {
-        database: databaseField,
-        basisRef: GUID.describe("Ref_Key реализации товаров и услуг"),
-        date: dateField("Дата ЭАВР (по умолчанию — сегодня)").optional(),
-        confirm: confirmField,
-      },
+      inputSchema: avrCreateDraftInput,
       outputSchema: createResultSchema,
     },
     ({ database, basisRef, date, confirm }) =>
@@ -662,3 +649,20 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
       }),
   );
 }
+
+export const esfCreateDraftInput = {
+  database: databaseField,
+  basisRef: GUID.describe("Ref_Key счёта-фактуры выданного или реализации товаров и услуг"),
+  date: dateField("Дата ЭСФ (по умолчанию — сегодня)").optional(),
+  number: esfNumberField
+    .optional()
+    .describe("Номер ЭСФ вручную (по умолчанию — следующий по нумератору ЭСФ, как в форме 1С)"),
+  confirm: confirmField,
+};
+
+export const avrCreateDraftInput = {
+  database: databaseField,
+  basisRef: GUID.describe("Ref_Key реализации товаров и услуг"),
+  date: dateField("Дата ЭАВР (по умолчанию — сегодня)").optional(),
+  confirm: confirmField,
+};

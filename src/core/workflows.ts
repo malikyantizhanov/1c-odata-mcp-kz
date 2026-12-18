@@ -21,7 +21,10 @@ import {
   supplierInvoiceInput,
 } from "../tools/supplier-invoice.js";
 import type { ToolCallPlan, WriteResult, WriteStep } from "./engine.js";
-import { getResource, resourcePath } from "./registry/index.js";
+import { humanError } from "./human-errors.js";
+import { inputs, targets, itemActions } from "./workflow-inputs.js";
+import { normalizeWorkflow } from "./normalize-workflow.js";
+import { RESOURCES, getResource, resourcePath } from "./registry/index.js";
 import { listOrganizations } from "../odata/orgs.js";
 import { toolProblem } from "./reports.js";
 
@@ -170,7 +173,59 @@ const ORGANIZATION_VALUES: WorkflowFieldValues = {
 /** НДС строки инструмент считает по ставке (как форма 1С): коннектор его не пересчитывает — пометка (DECISIONS2 #4). */
 export const VAT_NOTE = "НДС строки рассчитан по ставке так же, как в форме 1С — проверьте.";
 
+function simpleWorkflow(
+  resource: string,
+  target: string,
+  tool: string,
+  title: string,
+  action?: string,
+): WorkflowDef {
+  const input = inputs[tool]!;
+  return {
+    resource,
+    target,
+    tool,
+    title,
+    input,
+    ...(action ? { action } : {}),
+    ...("organization" in input
+      ? { organizationArg: "organization", fieldValues: { organization: ORGANIZATION_VALUES } }
+      : {}),
+    normalize: (body) => normalizeWorkflow(input, body),
+    forbidden: SERVER_FIELDS,
+    stepResource: () => target,
+    singleStep: target,
+    createTitle: title,
+    ...(resource === "tax-invoice" ? { resultKey: "taxInvoice" } : {}),
+    printForms: [],
+    duplicateRule: "совпадают основные реквизиты",
+    notes: [],
+  };
+}
+
+const extraWorkflows = Object.entries(targets).map(([name, target]) => {
+  const r = getResource(name)!;
+  return simpleWorkflow(name, target, r.tools![0]!, r.title);
+});
+for (const r of RESOURCES) {
+  for (const a of r.actions) {
+    if (!a.via.startsWith("tool:") || !inputs[a.via.slice(5)]) continue;
+    extraWorkflows.push(
+      simpleWorkflow(
+        r.name,
+        a.name === "link-import-receipt" ? "purchases" : r.name,
+        a.via.slice(5),
+        a.title,
+        a.name,
+      ),
+    );
+  }
+  const patch = itemActions["patch:" + r.name];
+  if (patch) extraWorkflows.push(simpleWorkflow(r.name, r.name, patch[0], "Изменить " + r.title, "patch"));
+}
+
 export const WORKFLOWS: readonly WorkflowDef[] = [
+  ...extraWorkflows,
   {
     resource: "quick-invoice",
     tool: QUICK_INVOICE_TOOL,
@@ -539,13 +594,18 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
 
 /** Сценарий /v1/workflows/{resource} или действие на коллекции ресурса (`action`). */
 export function workflowOf(resource: string, action?: string): WorkflowDef | undefined {
+  if (resource === "kitting" && !action) resource = "create-kitting";
   return WORKFLOWS.find((w) => w.resource === resource && w.action === action);
 }
 
 /** Путь запроса сценария или действия. */
 export function workflowPath(def: WorkflowDef): string {
   const base = resourcePath(getResource(def.resource)!);
-  return def.action ? `${base}/actions/${def.action}` : base;
+  return def.action === "patch"
+    ? base + "/{id}"
+    : def.action
+      ? `${base}${itemActions[def.action] ? "/{id}" : ""}/actions/${def.action}`
+      : base;
 }
 
 /** Новые артикулы импорта: needs_input с действием copy-import-item на каждый (тело — из pendingItems инструмента). */
@@ -729,6 +789,14 @@ export function workflowBodySchema(def: WorkflowDef): Record<string, unknown> {
     org.description =
       "Организация: id, БИН/ИИН или наименование. Нет — заголовок X-Organization, затем единственная организация базы; несколько — 422 organization_required (DECISIONS #7).";
   const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  // Путь действия уже задаёт тип объекта и его ссылку.
+  if (def.action) {
+    const id = itemActions[def.action === "patch" ? "patch:" + def.resource : def.action]?.[1];
+    delete props.entitySet;
+    if (id) delete props[id];
+    if (Array.isArray(schema.required))
+      schema.required = schema.required.filter((k) => Object.hasOwn(props, k));
+  }
   for (const [key, v] of Object.entries(def.fieldValues ?? {})) {
     // «lines[].nomenclature» — свойство элемента массива lines.
     const [list, item] = key.split("[].");
@@ -1021,21 +1089,31 @@ export interface ToolCard {
 }
 
 /** Карточка предпросмотра: шаги «договор / номенклатура / документ», сводка, возможные дубли, пометки. */
+export function isEditing(def: Pick<WorkflowDef, "resource" | "action">) {
+  return (
+    def.resource === "operation-entries" ||
+    !!(def.action && itemActions[def.action] && def.action !== "copy") ||
+    def.action === "patch"
+  );
+}
 export function toolCard(def: WorkflowDef, sc: Record<string, unknown>, planned: ToolStep[]): ToolCard {
   // Список шагов инструмента; не список (строка, имя набора) — один шаг с заголовком сценария.
-  const titles = Array.isArray(sc.willCreate)
-    ? strings(sc.willCreate)
-    : sc.willCreate
-      ? [def.createTitle ?? String(sc.willCreate)]
-      : [];
+  const editing = isEditing(def);
+  const titles = editing
+    ? [def.title]
+    : Array.isArray(sc.willCreate)
+      ? strings(sc.willCreate)
+      : sc.willCreate
+        ? [def.createTitle ?? String(sc.willCreate)]
+        : [];
   const named = planned.length === titles.length ? planned : titles.map(() => ({}) as ToolStep);
   const steps: Array<WriteStep & { plannedId?: string }> = titles.map((title, i) => {
     const step = named[i]!;
     const target = step.name ? def.stepResource(step.name) : undefined;
     const r = target ? getResource(target) : undefined;
     return {
-      op: "create",
-      method: "POST",
+      op: editing ? "patch" : "create",
+      method: editing ? "PATCH" : "POST",
       path: r ? resourcePath(r) : resourcePath(getResource(def.resource)!),
       title,
       ...(step.plannedId ? { plannedId: step.plannedId } : {}),
@@ -1054,10 +1132,14 @@ export function toolCard(def: WorkflowDef, sc: Record<string, unknown>, planned:
         ]
       : []),
   ];
-  const notes = [...def.notes, ...strings(sc.notes)];
+  const notes = [...def.notes, ...strings(sc.notes)].map((n) =>
+    inputs[def.tool] ? humanError(n, "Проверьте реквизиты перед подтверждением.") : n,
+  );
   const doc = named.find((s) => s.name && def.stepResource(s.name) === def.target);
   return {
-    title: `${def.title}: создать${getResource(def.target)!.kind === "document" ? " (без проведения)" : ""}`,
+    title: editing
+      ? def.title
+      : `${def.title}: создать${getResource(def.target)!.kind === "document" ? " (без проведения)" : ""}`,
     steps,
     planned: named,
     plannedId: doc?.plannedId,
@@ -1204,7 +1286,8 @@ export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallTo
     typeof sc.ref === "string" &&
     !!plannedDoc &&
     sc.ref.toLowerCase() === plannedDoc.toLowerCase();
-  if (result.isError || (sc.created !== true && !existingOwn)) {
+  const updated = isEditing(def) && sc.updated === true;
+  if (result.isError || (sc.created !== true && !existingOwn && !updated)) {
     // Сначала — «запись могла дойти»: черновик ЭДВС уже записан, а карточка изменилась (needsNewCard + incomplete),
     // ручная сверка (manualReview) — это не «в 1С ничего не ушло».
     if (
@@ -1258,7 +1341,17 @@ export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallTo
           .filter((k) => sc[k] !== undefined)
           .map((k) => [k, sc[k]]),
       );
-  const id = typeof doc.ref === "string" ? doc.ref : undefined;
+  const ref =
+    doc.ref ??
+    (updated
+      ? plan.args.basisRef && def.action === "link-import-receipt"
+        ? plan.args.basisRef
+        : plan.args[
+            itemActions[def.action === "patch" ? "patch:" + def.resource : (def.action ?? "")]?.[1] ??
+              "documentRef"
+          ]
+      : undefined);
+  const id = typeof ref === "string" ? ref : undefined;
   if (!id)
     return {
       status: "outcome_unknown",
@@ -1287,7 +1380,7 @@ export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallTo
       id,
       posted: doc.posted === true,
       steps: (plan.steps.length ? plan.steps : [{}]).map(() => ({
-        op: "create" as const,
+        op: updated ? ("patch" as const) : ("create" as const),
         status: "done" as const,
       })),
       data: {

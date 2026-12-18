@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { maxUploadBytesFrom } from "../core/attachments.js";
 import { apiIndex, describeResource, groupIndex } from "../core/describe.js";
+import { withTaxReport } from "../core/reports.js";
 import { GROUPS } from "../core/registry/index.js";
 import { dispatch, problemResponse, type RestResponse } from "../rest/router.js";
 import { databaseField, READ_HINTS } from "./_shared.js";
@@ -11,8 +12,8 @@ import { noteCallError } from "./call-log.js";
 import { callRegisteredTool } from "./gateway.js";
 
 /**
- * MCP-шлюз к REST /v1 (DECISIONS #2): агент зовёт тот же маршрутизатор, что HTTP-режим, двумя инструментами —
- * onec.request(method, path, query, body) и onec.schema(path). Подключение — параметр database (как у остальных
+ * MCP-шлюз к REST /v1 (DECISIONS #2): агент зовёт тот же маршрутизатор, что HTTP-режим, тремя инструментами —
+ * onec.request(method, path, query, body) , onec.schema(path) и onec.prepare(target, draft). Подключение — параметр database (как у остальных
  * инструментов), организация по умолчанию — organization (как заголовок X-Organization).
  *
  * Подтвердить запись через шлюз нельзя никогда (DECISIONS #3): POST /v1/operations/{id}/confirm отсюда — 403.
@@ -20,6 +21,8 @@ import { callRegisteredTool } from "./gateway.js";
  * по нажатию пользователя. Белый список записи командного режима (ODATA_HTTP_WRITE_TOOLS) действует и здесь.
  */
 
+import { prepareRequest } from "../core/prepare/rest.js";
+export const ONEC_PREPARE = "onec.prepare";
 export const ONEC_REQUEST = "onec.request";
 export const ONEC_SCHEMA = "onec.schema";
 
@@ -78,7 +81,7 @@ function toToolResult(out: RestResponse): CallToolResult {
       body: out.body,
       error: {
         code: p.code,
-        what: p.detail,
+        what: p.userMessage ?? p.detail,
         status: out.status,
         ...(Array.isArray(p.allowedValues) ? { allowedValues: p.allowedValues } : {}),
         ...(p.useTool ? { useTool: p.useTool } : {}),
@@ -93,6 +96,24 @@ function toToolResult(out: RestResponse): CallToolResult {
 const queryValue = z.union([z.string(), z.number(), z.boolean(), z.array(z.union([z.string(), z.number()]))]);
 
 export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, register: Register): void {
+  register(
+    ONEC_PREPARE,
+    {
+      title: "Подготовить документ или элемент справочника",
+      description:
+        "Подбор значений из базы без записи. Укажите target (например invoice, sales, payroll, items) и draft. Уточните questions у бухгалтера. Если ready, передайте writeWith.rest в onec.request для предпросмотра.",
+      inputSchema: { ...prepareRequest.shape, database: databaseField },
+      outputSchema: z.object({ status: z.number() }).passthrough(),
+      annotations: { ...READ_HINTS, title: "Подготовить документ" },
+    },
+    async ({ database, ...body }) =>
+      toToolResult(
+        await dispatch(
+          { channel: "gateway", conn: connOf(ctx, database) },
+          { method: "POST", path: "/v1/prepare", body },
+        ),
+      ),
+  );
   register(
     ONEC_REQUEST,
     {
@@ -170,8 +191,11 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
         {
           conn,
           organizationHeader: typeof args.organization === "string" ? args.organization : undefined,
-          callTool: (name, toolArgs) =>
-            callRegisteredTool(server, name, { ...toolArgs, ...(database ? { database } : {}) }, extra),
+          callTool: conn
+            ? withTaxReport(conn, (name, toolArgs) =>
+                callRegisteredTool(server, name, { ...toolArgs, ...(database ? { database } : {}) }, extra),
+              )
+            : undefined,
           // Сценарии (PLAN2 PR 3): через шлюз — только предпросмотр (confirm шлюзу запрещён маршрутизатором).
           // Отдельный пишущий вызывающий (только REST_TOOL_WRITES); импорт ленивый — tool-caller сам создаёт MCP-сервер.
           callWriteTool: conn

@@ -63,6 +63,7 @@ import {
   uncertainProblem,
   workflowArgs,
   workflowOf,
+  isEditing,
   workflowPath,
   type ToolOutcome,
   type WorkflowDef,
@@ -498,8 +499,31 @@ function writeCaller(ctx: OperationsContext): ToolCaller {
  * 200 needs_input без операции (DECISIONS2 #5). Тот же запрос (Idempotency-Key или отпечаток за 10 минут) — прежняя
  * операция, инструмент повторно не вызывается.
  */
+// Эти инструменты меняют существующий объект и не назначают идентификатор предпросмотра MCP.
+const directEdits = new Set([
+  "write.counterparty.update_counterparty",
+  "write.catalog.update_nomenclature",
+  "write.document.update_power_of_attorney",
+  "write.warehouse.update_kitting",
+  "write.entity.move_to_folder",
+  "write.snt.link_import_receipt",
+  "write.accounting.set_operation_entries",
+]);
+function editHash(tool: string, sc: Record<string, unknown>) {
+  return fingerprintWriteInput(tool, { ...sc, elapsedMs: undefined });
+}
+function workflowTarget(def: WorkflowDef, args: Record<string, unknown>): WorkflowDef {
+  if (def.resource !== "fund-transfer") return def;
+  const target = (
+    { opv: "pension-transfers", so: "social-transfers", ep: "single-payment-transfers" } as Record<
+      string,
+      string
+    >
+  )[String(args.fund)];
+  return target ? { ...def, target, stepResource: () => target } : def;
+}
 export async function previewTool(ctx: OperationsContext, req: ToolRequest): Promise<OpResponse> {
-  const def = workflowOf(req.resource, req.action);
+  let def = workflowOf(req.resource, req.action);
   const r = getResource(req.resource)!;
   if (!def)
     throw new ProblemError({
@@ -515,6 +539,7 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
   // Синонимы полей тела (сценарий с нормализацией) — предупреждениями в карточку и ответ.
   const normalized: CallWarning[] = [];
   const args = workflowArgs(def, req.body, normalized);
+  def = workflowTarget(def, args);
   if (normalized.length) req = { ...req, warnings: [...(req.warnings ?? []), ...normalized] };
   const fingerprint = fingerprintWriteInput("rest:tool", {
     connKey,
@@ -574,27 +599,39 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
   const asked = needsInput(def, sc);
   if (asked) return answer(asked);
   const toolOperationId = typeof sc.operationId === "string" ? sc.operationId : "";
-  if (!toolOperationId)
+  const previewHash =
+    !toolOperationId && directEdits.has(def.tool) && sc.dryRun === true ? editHash(def.tool, sc) : undefined;
+  if (!toolOperationId && !previewHash)
     throw new ProblemError({
       code: "internal_error",
       what: `${def.tool} не вернул operationId предпросмотра — подтверждать нечего.`,
       status: 502,
     });
-  const c = toolCard(def, sc, await plannedSteps(ctx.conn, def, toolOperationId));
+  const c = toolCard(
+    def,
+    sc,
+    previewHash ? [{ name: def.target }] : await plannedSteps(ctx.conn, def, toolOperationId),
+  );
   const tools = [def.tool];
   const block = writeBlock(ctx, tools);
   const plan: WritePlan = {
     kind: "tool",
     resource: def.resource,
     ...(def.action ? { action: def.action } : {}),
-    path: workflowPath(def),
+    path: req.path || workflowPath(def),
     entitySet: "",
     steps: c.steps,
     writable: !block,
     warnings: [...(req.warnings ?? []), ...c.warnings],
     notes: orgNote ? [...c.notes, orgNote] : c.notes,
     // Confirm зовёт инструмент записи с теми же аргументами, что у предпросмотра (у ЭДВС — с планом подготовки).
-    tool: { name: def.tool, args: toolArgs, operationId: toolOperationId, steps: c.planned },
+    tool: {
+      name: def.tool,
+      args: toolArgs,
+      operationId: toolOperationId,
+      ...(previewHash ? { previewHash } : {}),
+      steps: c.planned,
+    },
   };
   const target = getResource(def.target)!;
   const now = store.now();
@@ -1192,6 +1229,20 @@ async function runTool(
   plan: NonNullable<WritePlan["tool"]>,
   retry: boolean,
 ): Promise<ToolOutcome> {
+  if (plan.previewHash) {
+    if (retry)
+      return {
+        status: "outcome_unknown",
+        problem: uncertainProblem("Сверьте изменения в базе. Повторная отправка отключена."),
+      };
+    const check = await call(plan.name, { ...plan.args, confirm: false });
+    if (check.isError || editHash(plan.name, check.structuredContent ?? {}) !== plan.previewHash)
+      return {
+        status: "failed",
+        problem: staleProblem(def, "Данные изменились. Подготовьте новую карточку."),
+      };
+    return toolOutcome(def, plan, await call(plan.name, { ...plan.args, confirm: true }));
+  }
   if (retry) {
     const status = await call("write.operation.status", { operationId: plan.operationId });
     const sc = (status.structuredContent ?? {}) as Record<string, unknown>;
@@ -1252,8 +1303,9 @@ async function runTool(
 }
 
 async function executeTool(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
-  const def = workflowOf(op.plan.resource, op.plan.action);
   const plan = op.plan.tool;
+  const baseDef = workflowOf(op.plan.resource, op.plan.action);
+  const def = baseDef && plan ? workflowTarget(baseDef, plan.args) : baseDef;
   let outcome: ToolOutcome;
   if (!def || !plan || !ctx.callWriteTool)
     // До вызова инструмента: в 1С ничего не ушло.
@@ -1598,7 +1650,9 @@ function confirmResponse(op: Operation, replayed: boolean): OpResponse {
   // Сценарий создаёт документ (и при нужде договор, номенклатуру): 201 и Location документа, как у создания;
   // вложение — 201 и Location файла (…/{id}/attachments/{fileId}).
   const created =
-    (op.plan.kind === "create" || op.plan.kind === "tool" || op.plan.kind === "attachment") &&
+    (op.plan.kind === "create" ||
+      (op.plan.kind === "tool" && !isEditing(op.plan)) ||
+      op.plan.kind === "attachment") &&
     op.status === "applied";
   return {
     status: created ? 201 : 200,

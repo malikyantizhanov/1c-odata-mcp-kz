@@ -433,7 +433,8 @@ describe("REST PR 5: реестр, схема, OpenAPI", () => {
       expect.arrayContaining([RECEIPT_TOOL, COPY_TOOL, KIT_TOOL, PREPARE, STATUS]),
     );
     const f = importBase();
-    await expect(toolWriteCaller(f.conn)("write.snt.create_import_draft", {})).rejects.toThrow(
+    expect(REST_TOOL_WRITES).toContain("write.snt.create_import_draft");
+    await expect(toolWriteCaller(f.conn)("write.unregistered", {})).rejects.toThrow(
       /недоступен сценариям REST/,
     );
   });

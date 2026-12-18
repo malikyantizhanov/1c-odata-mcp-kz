@@ -9,6 +9,7 @@ import {
   type OperationStore,
 } from "../src/core/operation-store.js";
 import type { ToolCaller } from "../src/core/reports.js";
+import { KZ_WRITE_TOOLS } from "../src/tools/write-kz.js";
 import { REST_TOOL_WRITES, VAT_NOTE } from "../src/core/workflows.js";
 import { dispatch, type RestContext, type RestRequest, type RestResponse } from "../src/rest/router.js";
 import { buildOpenApi } from "../src/rest/openapi.js";
@@ -488,13 +489,12 @@ function suite(kind: "memory" | "file"): void {
       expect(f.posts).toEqual([]);
     });
 
-    it("действия-инструменты вне объёма (copy документа, PR 10) — 501 с useTool; GET сценария — 405", async () => {
-      const { call } = setup();
-      const later = await call("POST", `/v1/documents/sales/${id(30)}/actions/copy`, { body: {} });
-      expect(later.status).toBe(501);
-      expect(body(later)).toMatchObject({
-        code: "not_implemented",
-        useTool: expect.stringMatching(/^write\./),
+    it("copy документа передаёт ссылку из пути; GET сценария — 405", async () => {
+      const { call, calls } = setup();
+      await call("POST", `/v1/documents/sales/${id(30)}/actions/copy`, { body: {} });
+      expect(calls[0]).toMatchObject({
+        name: "write.document.copy_document",
+        args: { ref: id(30), entitySet: "Document_РеализацияТоваровУслуг" },
       });
       const get = await call("GET", PATH);
       expect(get.status).toBe(405);
@@ -533,17 +533,18 @@ describe("REST /v1/workflows: безопасность и самоописани
   it("пишущий вызывающий: только REST_TOOL_WRITES; прочие инструменты (запись и чтение) — отказ до вызова", async () => {
     expect([...REST_TOOL_WRITES].sort()).toEqual(
       [
-        QUICK,
-        "write.sales.quick_sale",
-        "write.counterparty.quick_reconciliation",
-        "write.purchase.create_services_receipt",
-        "write.purchase.create_import_receipt",
-        "write.catalog.copy_import_item",
         "read.warehouse.prepare_kitting_edvs",
-        "write.warehouse.create_kitting_edvs",
-        "write.payroll.create_payroll_accrual",
-        "write.purchase.create_supplier_invoice",
-        "write.operation.status",
+        ...KZ_WRITE_TOOLS.filter(
+          (t) =>
+            ![
+              "write.document.create_document",
+              "write.document.update_document",
+              "write.document.update_document_lines",
+              "write.document.post_document",
+              "write.entity.mark_for_deletion",
+              "write.entity.update_entity",
+            ].includes(t),
+        ),
       ].sort(),
     );
     const f = fake1C({ printOnCreate: false });

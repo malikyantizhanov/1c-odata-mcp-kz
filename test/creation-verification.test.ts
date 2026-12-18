@@ -1,0 +1,104 @@
+import { expect, it } from "vitest";
+import { EMPTY_GUID } from "../src/odata/guid.js";
+import { verifyCreated, WriteReview } from "../src/odata/write-verification.js";
+import { id } from "./support/fake-1c.js";
+
+const ref = id(161);
+const payment = "Document_ПлатежноеПоручениеВходящее";
+const header = {
+  СуммаДокумента: 4555,
+  ДоговорКонтрагента_Key: id(162),
+  СчетУчетаРасчетовСКонтрагентомБУ_Key: id(163),
+  СчетУчетаРасчетовСКонтрагентомНУ_Key: id(164),
+  СтатьяДвиженияДенежныхСредств_Key: id(165),
+  Подразделение_Key: id(166),
+};
+const line = {
+  Ref_Key: ref,
+  LineNumber: "1",
+  СуммаПлатежа: "0.00",
+  СуммаВзаиморасчетов: 0,
+  СуммаНДС: "0",
+  КратностьВзаиморасчетов: "1.000",
+  КратностьПлатежа: 0,
+  ДоговорКонтрагента_Key: "{" + header.ДоговорКонтрагента_Key + "}",
+  СчетУчетаРасчетов_Key: header.СчетУчетаРасчетовСКонтрагентомБУ_Key,
+  СтатьяДДС_Key: header.СтатьяДвиженияДенежныхСредств_Key,
+  Подразделение_Key: header.Подразделение_Key,
+  СтавкаНДС_Key: EMPTY_GUID,
+  СчетНаОплату_Key: "StandardODATA.Undefined",
+  Сделка: "",
+  Сделка_Type: "StandardODATA.Undefined",
+};
+const saved = (rows: unknown[]) => ({ ...header, Ref_Key: ref, РасшифровкаПлатежа: rows });
+
+it.each([payment, "Document_ПлатежноеПоручениеИсходящее", "Document_ПлатежныйОрдерСписаниеДенежныхСредств"])(
+  "%s допускает одну автоматически добавленную нулевую строку со ссылками из шапки",
+  (set) => expect(verifyCreated(set, ref, header, saved([line])).ok).toBe(true),
+);
+
+it.each([
+  { СуммаПлатежа: 10 },
+  { СуммаВзаиморасчетов: -1 },
+  { СуммаНДС: "0.0001" },
+  { СуммаКомиссии: 1 },
+  { КратностьВзаиморасчетов: 10 },
+  { СуммаПлатежа: null },
+  { ДоговорКонтрагента_Key: header.Подразделение_Key },
+  { НоваяАналитика_Key: id(167) },
+  { СчетУчетаРасчетов_Key: header.СчетУчетаРасчетовСКонтрагентомНУ_Key },
+  { Сделка: id(168), Сделка_Type: "StandardODATA.Document_Заказ" },
+  { LineNumber: 2 },
+  { Ref_Key: id(169) },
+])("сохраняет конфликт для строки с изменением %j", (change) => {
+  expect(() => verifyCreated(payment, ref, header, saved([{ ...line, ...change }]))).toThrow(
+    expect.objectContaining({
+      report: expect.objectContaining({ differingFields: ["РасшифровкаПлатежа"], actualValues: {} }),
+    }),
+  );
+});
+
+it("проверяет явно отправленную пустую таблицу, несколько строк и другие табличные части", () => {
+  expect(() => verifyCreated(payment, ref, { ...header, РасшифровкаПлатежа: [] }, saved([line]))).toThrow(
+    WriteReview,
+  );
+  expect(() => verifyCreated(payment, ref, header, saved([line, line]))).toThrow(WriteReview);
+  expect(() => verifyCreated(payment, ref, header, { ...saved([]), Услуги: [line] })).toThrow(WriteReview);
+});
+
+it("возвращает реквизиты созданного документа и фактические скаляры при усечении входящего номера", () => {
+  const full = "ACT-123456789012345678901234567890";
+  const short = full.slice(0, 25);
+  const date = "2026-12-18T14:30:00";
+  const command = { НомерВходящегоДокумента: full, Комментарий: "Акт", Услуги: [{ Содержание: "Аренда" }] };
+  const actual = {
+    Ref_Key: ref,
+    Date: date,
+    Number: "000141",
+    Code: "42",
+    Posted: false,
+    НомерВходящегоДокумента: short,
+    Комментарий: null,
+    Услуги: [{ Содержание: "Услуга" }],
+  };
+  expect(() => verifyCreated("Document_ПоступлениеТоваровУслуг", ref, command, actual)).toThrow(
+    expect.objectContaining({
+      report: expect.objectContaining({
+        outcome: "creation_conflict",
+        ref,
+        number: "000141",
+        date,
+        posted: false,
+        differingFields: ["НомерВходящегоДокумента", "Комментарий", "Услуги[1].Содержание"],
+        actualValues: { НомерВходящегоДокумента: short, Комментарий: null },
+      }),
+    }),
+  );
+  expect(() =>
+    verifyCreated("Catalog_Test", ref, { Description: full }, { Ref_Key: ref, Code: "42", Posted: "false" }),
+  ).toThrow(
+    expect.objectContaining({
+      report: expect.objectContaining({ number: "42", posted: undefined, actualValues: {} }),
+    }),
+  );
+});

@@ -69,7 +69,7 @@ const docProps = [
   "СчетУчетаРасчетовПоАвансам_Key",
 ];
 
-function setup() {
+function setup(incomingMaxLength?: number) {
   const store = baseStore();
   const f = (Ref_Key: string, Description: string, extra: Row = {}) => ({
     Ref_Key,
@@ -117,7 +117,13 @@ function setup() {
       ChartOfAccounts_Налоговый: { properties: [{ name: "Ref_Key" }, { name: "Code" }] },
       Document_ПоступлениеТоваровУслуг: {
         properties: [
-          ...docProps.map((name) => ({ name, type: "Edm.String" })),
+          ...docProps.map((name) => ({
+            name,
+            type: "Edm.String",
+            ...(name === "НомерВходящегоДокумента" && incomingMaxLength !== undefined
+              ? { maxLength: incomingMaxLength }
+              : {}),
+          })),
           { name: "Услуги", type: `Collection(${TYPE(ROW)}_RowType)` },
         ],
         navigations: [
@@ -155,6 +161,52 @@ const text = (r: Res) => r.content.map((c) => c.text).join("\n");
 const TOOL = "write.purchase.create_services_receipt";
 
 describe("write.purchase.create_services_receipt", () => {
+  const longNumber = "ACT-2026-12-18-000000000000123";
+  it.each([
+    {
+      max: 12,
+      number: longNumber,
+      comment: "За декабрь",
+      expectedComment: `За декабрь\nВх. док. № ${longNumber}`,
+    },
+    { max: undefined, number: longNumber, comment: undefined, expectedComment: `Вх. док. № ${longNumber}` },
+    {
+      max: undefined,
+      number: longNumber,
+      comment: `Акт ${longNumber} принят`,
+      expectedComment: `Акт ${longNumber} принят`,
+    },
+    { max: 20, number: longNumber, comment: `Акт ${longNumber}`, expectedComment: `Акт ${longNumber}` },
+    { max: undefined, number: "1".repeat(20), comment: undefined, expectedComment: undefined },
+    { max: longNumber.length, number: longNumber, comment: undefined, expectedComment: undefined },
+  ])(
+    "входящий номер $number и комментарий при MaxLength=$max, comment=$comment",
+    async ({ max, number, comment, expectedComment }) => {
+      const { call } = setup(max);
+      const res = await call(TOOL, {
+        ...base,
+        incomingNumber: number,
+        fields: { Комментарий: comment ?? null },
+      });
+      expect(res.isError, text(res)).toBeFalsy();
+      const { payload, notes } = body(res);
+      expect(payload.НомерВходящегоДокумента).toBe(number.slice(0, max));
+      expect(payload.Комментарий ?? undefined).toBe(expectedComment);
+      expect(notes?.some((note) => note.includes(`сокращён до ${max} символов`))).toBe(
+        max !== undefined && number.length > max,
+      );
+    },
+  );
+
+  it("при усечении внутри символа Unicode сохраняет целый символ в комментарии", async () => {
+    const { call } = setup(4);
+    const res = await call(TOOL, { ...base, incomingNumber: "ACT𝟚/10" });
+    expect(body(res).payload).toMatchObject({
+      НомерВходящегоДокумента: "ACT",
+      Комментарий: "Вх. док. № ACT𝟚/10",
+    });
+  });
+
   it("статья затрат и подразделение по названию → субконто БУ с _Type; план ничего не пишет", async () => {
     const { call, posts } = setup();
     const res = (await call(TOOL, {
@@ -331,9 +383,11 @@ describe("write.purchase.create_services_receipt", () => {
   });
 
   it("confirm=true записывает тот же payload", async () => {
-    const { call, posts } = setup();
+    const { call, posts } = setup(25);
     const args = {
       ...base,
+      incomingNumber: longNumber,
+      comment: "За декабрь",
       expenseAccount: "7210",
       costArticle: "Прочие расходы",
       settlementAccount: "3310",
@@ -345,7 +399,11 @@ describe("write.purchase.create_services_receipt", () => {
     expect(res.isError, text(res)).toBeFalsy();
     expect(posts).toHaveLength(1);
     expect(posts[0]!.set).toBe("Document_ПоступлениеТоваровУслуг");
-    expect(posts[0]!.body["Услуги"]).toEqual(plan.Услуги);
+    expect(posts[0]!.body).toMatchObject({
+      Услуги: plan.Услуги,
+      НомерВходящегоДокумента: longNumber.slice(0, 25),
+      Комментарий: `За декабрь\nВх. док. № ${longNumber}`,
+    });
   });
 });
 

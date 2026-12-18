@@ -1,4 +1,5 @@
 import type { ODataEntity as Row } from "../types/odata.js";
+import { isEmptyReferenceValue, isGuid, sameRef } from "./guid.js";
 
 // Расшифровка платежа не определяет сумму кассового или банковского документа.
 const detailSections = ["Товары", "Услуги", "ОсновныеСредства", "НематериальныеАктивы"];
@@ -10,6 +11,58 @@ function minorUnits(value: unknown): bigint | undefined {
   return m ? BigInt(m[1]! + (m[2] ?? "").padEnd(2, "0")) : undefined;
 }
 
+// Варианты имени одного реквизита в шапке и строках. Счета авансов и НУ имеют отдельные роли.
+const paymentReferenceAliases = [
+  ["СчетУчетаРасчетов", "СчетУчетаРасчетовСКонтрагентом", "СчетУчетаРасчетовСКонтрагентомБУ"],
+  ["СчетУчетаРасчетовПоАвансам", "СчетУчетаРасчетовПоАвансамБУ"],
+  ["Договор", "ДоговорКонтрагента"],
+  ["СтатьяДДС", "СтатьяДвиженияДенежныхСредств"],
+  ["СтавкаНДС", "СтавкаНалогаНДС"],
+];
+
+function mirrorsHeaderReference(command: Row, row: Row, name: string, value: unknown): boolean {
+  if (isEmptyReferenceValue(value) || value === "StandardODATA.Undefined") return true;
+  const base = name.replace(/_Key$/, "");
+  const headerNames = (names: string[]) =>
+    names.flatMap((n) => [n + "_Key", n]).filter((n) => Object.hasOwn(command, n));
+  let candidates = headerNames([base]);
+  if (!candidates.length)
+    candidates = headerNames(paymentReferenceAliases.find((g) => g.includes(base)) ?? []);
+  return (
+    candidates.length > 0 &&
+    candidates.every((n) => {
+      const headerType = command[n.replace(/_Key$/, "") + "_Type"];
+      const rowType = row[base + "_Type"];
+      return sameRef(command[n], value) && (!headerType || !rowType || headerType === rowType);
+    })
+  );
+}
+
+function isAutomaticPaymentRow(command: Row, actual: Row, rows: unknown[]): boolean {
+  const row = rows[0] as Row | null;
+  if (
+    rows.length !== 1 ||
+    !row ||
+    typeof row !== "object" ||
+    (row.LineNumber !== 1 && row.LineNumber !== "1")
+  )
+    return false;
+  // По неполной строке нельзя подтвердить, что суммы нулевые.
+  if (!["СуммаПлатежа", "СуммаВзаиморасчетов", "СуммаНДС"].every((name) => Object.hasOwn(row, name)))
+    return false;
+  return Object.entries(row).every(([name, value]) => {
+    if (name === "Ref_Key") return isEmptyReferenceValue(value) || sameRef(actual.Ref_Key, value);
+    if (name.startsWith("Сумма") || name.startsWith("Кратность")) {
+      if (typeof value !== "number" && typeof value !== "string") return false;
+      const units = minorUnits(value);
+      return units === 0n || (name.startsWith("Кратность") && units === 100n);
+    }
+    if (name.endsWith("_Key") || Object.hasOwn(row, name + "_Type") || isGuid(value))
+      return mirrorsHeaderReference(command, row, name, value);
+    return true;
+  });
+}
+
 /** Основание для расчёта всегда одно — строки и режим НДС согласованной команды.
  * На предпросмотре проверяем саму команду, после записи также проверяем вычисленные поля 1С.
  * Переданные реквизиты и состав переданных таблиц дополнительно сверяются целиком. */
@@ -17,7 +70,9 @@ export function documentAmounts(command: Row, actual: Row = command) {
   const differing = new Set<string>();
   for (const name of materialSections) {
     const rows = actual[name];
-    if (!Array.isArray(command[name]) && Array.isArray(rows) && rows.length) differing.add(name);
+    if (Array.isArray(command[name]) || !Array.isArray(rows) || !rows.length) continue;
+    if (name === "РасшифровкаПлатежа" && isAutomaticPaymentRow(command, actual, rows)) continue;
+    differing.add(name);
   }
   let sum = 0n;
   let vat = 0n;

@@ -45,6 +45,8 @@ export interface MetaProperty {
   nullable: boolean;
   /** Число знаков после запятой, если его явно задаёт EDM. */
   scale?: number;
+  /** Максимальная длина значения, если она опубликована в EDM. */
+  maxLength?: number;
 }
 
 /** Навигационное свойство (связь) из $metadata. */

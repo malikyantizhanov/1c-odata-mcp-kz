@@ -35,6 +35,7 @@ interface RawProp {
   "@_Type": string;
   "@_Nullable"?: string;
   "@_Scale"?: string;
+  "@_MaxLength"?: string;
 }
 interface RawNav {
   "@_Name": string;
@@ -109,6 +110,7 @@ export async function loadMetadata(client: ODataClient): Promise<MetadataMap> {
       type: p["@_Type"],
       nullable: p["@_Nullable"] !== "false",
       ...(/^\d+$/.test(p["@_Scale"] ?? "") ? { scale: Number(p["@_Scale"]) } : {}),
+      ...(/^\d+$/.test(p["@_MaxLength"] ?? "") ? { maxLength: Number(p["@_MaxLength"]) } : {}),
     }));
 
     const navigations: MetaNavigation[] = asArray<RawNav>(raw?.NavigationProperty).map((n) => ({

@@ -304,6 +304,10 @@ describe("Календарный день в команде создания", (
       expect(result.structuredContent).toMatchObject({
         outcome: "creation_conflict",
         differingFields: [field],
+        actualValues: { [field]: saved },
+        number: f.store[payment]![0]!.Number,
+        date: f.store[payment]![0]!.Date,
+        posted: false,
       });
     }
     expect(f.posts).toHaveLength(1);

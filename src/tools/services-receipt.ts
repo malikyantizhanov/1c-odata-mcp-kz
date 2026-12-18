@@ -320,6 +320,24 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           СуммаДокумента: total,
           ...(a.fields ?? {}),
         };
+        const incomingNumber = header.НомерВходящегоДокумента;
+        if (typeof incomingNumber === "string") {
+          const maxLength = em.properties.find((p) => p.name === "НомерВходящегоДокумента")?.maxLength;
+          if (incomingNumber.length > (maxLength ?? 20)) {
+            if (maxLength !== undefined) {
+              // Граница длины в UTF-16 может попасть внутрь символа.
+              header.НомерВходящегоДокумента = incomingNumber
+                .slice(0, maxLength)
+                .replace(/[\uD800-\uDBFF]$/, "");
+              notes.push(
+                `Номер входящего документа сокращён до ${maxLength} символов по $metadata. Полный номер сохранён в комментарии.`,
+              );
+            }
+            const comment = String(header.Комментарий ?? "");
+            if (!comment.includes(incomingNumber))
+              header.Комментарий = [comment, `Вх. док. № ${incomingNumber}`].filter(Boolean).join("\n");
+          }
+        }
         const prepared = await prepareDocument(conn, {
           organization: a.organization,
           entitySet: RECEIPT,

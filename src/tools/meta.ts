@@ -232,7 +232,12 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
           entitySet: e.entitySet,
           class: CLASS_LABEL[e.class],
           keys: e.keys,
-          fields: e.properties.map((p) => ({ name: p.name, type: p.type, nullable: p.nullable })),
+          fields: e.properties.map(({ name, type, nullable, maxLength }) => ({
+            name,
+            type,
+            nullable,
+            ...(maxLength !== undefined ? { maxLength } : {}),
+          })),
           relations: navigations.map((n) => n.name),
           navigations: navigations.map((n) => ({
             name: n.name,

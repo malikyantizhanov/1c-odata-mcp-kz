@@ -176,6 +176,9 @@ export interface WriteReport {
   dataVersionAfter?: string;
   reconciled?: boolean;
   differingFields?: string[];
+  actualValues?: Record<string, string | number | boolean | null>;
+  number?: unknown;
+  date?: unknown;
   notVerified?: string[];
   notCompared?: string[];
   comparisonIncomplete?: boolean;
@@ -382,17 +385,29 @@ export function verifyCreated(
     }
   }
   if (actual.DeletionMark === true) changed.add("DeletionMark");
-  if (changed.size)
+  if (changed.size) {
+    const actualValues = Object.fromEntries(
+      Object.entries(actual).filter(
+        (entry): entry is [string, string | number | boolean | null] =>
+          changed.has(entry[0]) &&
+          (entry[1] === null || ["string", "number", "boolean"].includes(typeof entry[1])),
+      ),
+    );
     throw new WriteReview({
       outcome: "creation_conflict",
       entitySet,
       ref,
+      number: actual.Number ?? actual.Code,
+      date: actual.Date,
+      posted: typeof actual.Posted === "boolean" ? actual.Posted : undefined,
+      actualValues,
       differingFields: [...changed],
       ...(notCompared.length ? { notCompared, comparisonIncomplete: true } : {}),
       problem: notCompared.length
         ? "1С вернула не все реквизиты для сверки. Зависимые записи остановлены. Проверьте документ в 1С."
         : "По назначенной ссылке найден объект с другими реквизитами. Зависимые записи остановлены. Сверьте объект в 1С.",
     });
+  }
   return confirmedCreation(command);
 }
 

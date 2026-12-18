@@ -294,7 +294,16 @@ export const describeEntityResultSchema = z
     entitySet: z.string(),
     class: z.string(),
     keys: z.array(z.string()),
-    fields: z.array(z.object({ name: z.string(), type: z.string(), nullable: z.boolean() }).passthrough()),
+    fields: z.array(
+      z
+        .object({
+          name: z.string(),
+          type: z.string(),
+          nullable: z.boolean(),
+          maxLength: z.number().optional(),
+        })
+        .passthrough(),
+    ),
     relations: z.array(z.string()),
     navigations: z.array(
       z.object({ name: z.string(), toType: z.string(), collection: z.boolean() }).passthrough(),

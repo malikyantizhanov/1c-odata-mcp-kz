@@ -8,8 +8,15 @@ import { inReadOnlyCall } from "../src/odata/read-only-scope.js";
 import { MemoryOperationStore } from "../src/core/operation-store.js";
 
 const payment = "Document_ПлатежноеПоручениеИсходящее";
-function fixture({ warehouses = false } = {}) {
+function fixture({ warehouses = false, invoice = false } = {}) {
   const store = baseStore();
+  if (invoice) {
+    store.Document_СчетНаОплатуПокупателю = [{
+      Ref_Key: id(901), Number: "125", Date: "2026-10-10T00:00:00", Posted: false,
+      DeletionMark: false, Организация_Key: ORG, Контрагент_Key: BUYER,
+      Услуги: [1, 2].map((n) => ({ LineNumber: n, Содержание: "Аренда", Сумма: 70, СкрытоеПоле: "omit" })),
+    }];
+  }
   if (warehouses)
     store.Catalog_Склады = [
       { Ref_Key: id(70), Description: "Основной", IsFolder: false, DeletionMark: false },
@@ -28,7 +35,14 @@ function fixture({ warehouses = false } = {}) {
     },
   ];
   store[payment]!.push({ ...store[payment]![0]!, Ref_Key: id(81), DeletionMark: true });
-  const f = fake1C({ store, printOnCreate: false });
+  const set = "Document_СчетНаОплатуПокупателю";
+  const f = fake1C({
+    store, printOnCreate: false,
+    ...(invoice ? { entities: { [set]: {
+      properties: Object.keys(store[set]![0]!).map((name) =>
+        name === "Услуги" ? { name, type: "Collection(StandardODATA." + set + "_Услуги_RowType)" } : { name }),
+    } } } : {}),
+  });
   const ctx = {
     channel: "http" as const,
     conn: f.conn,
@@ -62,6 +76,18 @@ describe("Подготовка REST", () => {
     expect(p.candidates.currency).toEqual([expect.objectContaining({ guid: KZT })]);
     expect(Object.values(p.candidates).every((hits) => hits.length > 0)).toBe(true);
     expect(p.questions).not.toContainEqual(expect.objectContaining({ field: "currency" }));
+  });
+  it("частичные изменения не заменяют таблицу, текущие строки ограничены", async () => {
+    const { prepare } = fixture({ invoice: true });
+    const result = await prepare({
+      target: "customer-invoices", action: "patch", id: id(901), limit: 1,
+      draft: { line_updates: [{ line: 1, text: "Аренда" }] },
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({
+      ready: false, currentLines: { Услуги: { partial: true, count: 2, rows: [{ Содержание: "Аренда" }] } },
+    });
+    expect(result.writeWith).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain("omit");
   });
   it("подготовка сразу отдаёт путь поиска и фильтры до объёмного описания полей", async () => {
     const { prepare } = fixture();

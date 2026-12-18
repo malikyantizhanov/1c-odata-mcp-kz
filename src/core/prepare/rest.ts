@@ -15,6 +15,7 @@ import {
   resourcePath,
   resourceForEntitySet,
 } from "../registry/index.js";
+import { getResourceItem } from "../engine.js";
 import { describeResource } from "../describe.js";
 import { workflowOf, workflowArgs, workflowBodySchema, workflowPath } from "../workflows.js";
 import { aliasFor, keyOf, normalizeWorkflow } from "../normalize-workflow.js";
@@ -231,11 +232,13 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     });
   };
   let writeWith: Row | undefined;
+  let currentLines: Row | undefined;
   const finish = (missing = false) => ({
     ready: !!writeWith,
     nextStep: writeWith ? "write_preview" : missing ? "create_missing" : "ask_user",
     target,
     questions,
+    ...(currentLines ? { currentLines } : {}),
     writeWith,
     // Put the decision first: clients may truncate long field lists. Use only published filters.
     ...(info.entitySet && r.methods.includes("list")
@@ -445,6 +448,42 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       preview("write.document.post_document", { entitySet: set, ref: id, post: action === "post" }, {});
     }
     return finish();
+  }
+  if (action === "patch" && r.kind === "document" && id) {
+    // A partial change list is not a replacement table. Never guess which section to overwrite.
+    const inputTables = { ...row(draft.tables), ...draft };
+    const unknown = Object.entries(inputTables).some(
+      ([key, value]) =>
+        Array.isArray(value) &&
+        !info.tables.some((t) => t.name === key || (key === "goods" && t.name === "Товары") ||
+          (key === "services" && t.name === "Услуги")),
+    );
+    if (unknown) {
+      const sections = info.tables.map((t) => t.name);
+      ask("tables", "Строки документа", "Сначала сравните текущие строки. Для замены укажите точный раздел и все строки, включая неизменённые.");
+      if (sections.length && r.methods.includes("get") && getResource(r.name)) {
+        const result = await getResourceItem({ conn, organizationHeader: header }, r.name, id, {
+          fields: ["Ref_Key"], expand: "tables",
+        });
+        currentLines = {};
+        for (const section of sections) {
+          const items = row(result.data.tables)[section];
+          if (!Array.isArray(items)) continue;
+          const count = row(result.data.tablesTruncated)[section] ?? items.length;
+          const sample = items.slice(0, limit);
+          currentLines[section] = {
+            path: base + "/" + id + "/lines/" + section,
+            count,
+            partial: count !== sample.length,
+            rows: sample.map((item) => Object.fromEntries(
+              Object.entries(row(item)).filter(([k]) =>
+                ["LineNumber", "Содержание", "Наименование", "Количество", "Цена", "Сумма", "СуммаНДС"].includes(k)),
+            )),
+          };
+        }
+      }
+      return finish();
+    }
   }
   const patch = action === "patch" ? workflowOf(r.name, "patch") : undefined;
   if (patch && Object.keys(draft).some((k) => Object.hasOwn(patch.input, k) && k !== "ref")) {

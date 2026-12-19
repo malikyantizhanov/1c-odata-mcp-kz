@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { decode } from "@toon-format/toon";
 import { Duplex, PassThrough } from "node:stream";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -35,6 +36,8 @@ const behavior: Behavior = {
 };
 
 const SALES = "Document_РеализацияТоваровУслуг";
+const FILES = "Catalog_РеализацияТоваровУслугПрисоединенныеФайлы";
+const FILE_CONTENT = Buffer.from("%PDF-1.4\nСинтетический файл\n");
 const ROW = {
   Ref_Key: "00000000-0000-4000-8000-000000000701",
   Number: "00000000002",
@@ -50,9 +53,13 @@ const METADATA = `<?xml version="1.0" encoding="utf-8"?>
 <Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
 <EntityType Name="Catalog_Организации"><Key><PropertyRef Name="Ref_Key"/></Key>${prop("Ref_Key", "Edm.Guid")}${prop("Description")}</EntityType>
 <EntityType Name="${SALES}"><Key><PropertyRef Name="Ref_Key"/></Key>${prop("Ref_Key", "Edm.Guid")}${prop("Number")}${prop("Date", "Edm.DateTime")}${prop("Posted", "Edm.Boolean")}${prop("DeletionMark", "Edm.Boolean")}${prop("СуммаДокумента", "Edm.Decimal")}</EntityType>
+<EntityType Name="${FILES}"><Key><PropertyRef Name="Ref_Key"/></Key>${prop("Ref_Key", "Edm.Guid")}${prop("Description")}</EntityType>
+<EntityType Name="ChartOfAccounts_Типовой"><Key><PropertyRef Name="Ref_Key"/></Key>${prop("Ref_Key", "Edm.Guid")}</EntityType>
 <EntityContainer Name="EnterpriseV8" m:IsDefaultEntityContainer="true">
 <EntitySet Name="Catalog_Организации" EntityType="StandardODATA.Catalog_Организации"/>
 <EntitySet Name="${SALES}" EntityType="StandardODATA.${SALES}"/>
+<EntitySet Name="${FILES}" EntityType="StandardODATA.${FILES}"/>
+<EntitySet Name="ChartOfAccounts_Типовой" EntityType="StandardODATA.ChartOfAccounts_Типовой"/>
 </EntityContainer>
 </Schema>
 </edmx:DataServices>
@@ -93,8 +100,10 @@ afterAll(() => Promise.all([enabled, noConfirm, disabled, smallUpload].map((d) =
 afterEach(() => vi.unstubAllGlobals());
 
 let dispatcher = enabled;
+let sale: Record<string, unknown>;
 beforeEach(() => {
   dispatcher = enabled;
+  sale = ROW;
   calls.length = 0;
   const real = globalThis.fetch;
   vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
@@ -102,7 +111,15 @@ beforeEach(() => {
     if (u.startsWith(url)) return real(input, { ...init, dispatcher } as RequestInit);
     calls.push({ url: u, auth: new Headers(init?.headers).get("authorization") });
     if (u.endsWith("$metadata")) return new Response(METADATA, { status: 200 });
-    const value = decodeURIComponent(u).includes(SALES) ? [ROW] : [];
+    const decoded = decodeURIComponent(u);
+    if (decoded.includes(FILES))
+      return Response.json({
+        Description: "Файл.pdf",
+        Расширение: "pdf",
+        Размер: FILE_CONTENT.length,
+        ФайлХранилище_Base64Data: FILE_CONTENT.toString("base64"),
+      });
+    const value = decoded.includes(SALES) ? [sale] : [];
     return new Response(JSON.stringify({ value }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -112,6 +129,118 @@ beforeEach(() => {
 
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
 const CONN = { ...AUTH, "X-OneC-Connection": header(ALICE) };
+
+describe("REST GET content negotiation", () => {
+  const path = `${url}/v1/documents/sales?from=2026-11-01&to=2026-11-30`;
+  function stableBody(response: Response, body: Record<string, unknown>) {
+    const { asOf, traceId, ...data } = body;
+    expect(asOf).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(traceId).toBe(response.headers.get("x-trace-id"));
+    return data;
+  }
+
+  it("encodes all JSON data exactly, including strings with leading zeros, nested values and Unicode", async () => {
+    const mixed = {
+      строка: "00042",
+      empty: "",
+      nullable: null,
+      items: [
+        null,
+        "",
+        "000001",
+        0,
+        false,
+        true,
+        42.375,
+        -10.01,
+        1e-100,
+        9007199254740991,
+        {},
+        [],
+        "Кириллица\n漢字 💡",
+      ],
+    };
+    sale = { ...ROW, Пример: mixed };
+    const json = await fetch(path, { headers: CONN });
+    const toon = await fetch(path, { headers: { ...CONN, Accept: "text/toon" } });
+    expect(json.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(toon.status).toBe(200);
+    expect(toon.headers.get("content-type")).toBe("text/toon; charset=utf-8");
+    for (const response of [json, toon]) expect(response.headers.get("vary")).toBe("Accept");
+    const expected = await json.json();
+    expect(expected.data[0]).toMatchObject({
+      number: ROW.Number,
+      amount: ROW.СуммаДокумента,
+      posted: true,
+      attributes: { Пример: mixed },
+    });
+    const encoded = await toon.text();
+    expect(Number(toon.headers.get("content-length"))).toBe(Buffer.byteLength(encoded));
+    expect(stableBody(toon, decode(encoded) as Record<string, unknown>)).toStrictEqual(
+      stableBody(json, expected),
+    );
+  });
+
+  it.each([
+    ["*/*", "application/json"],
+    ["text/*", "application/json"],
+    ["text/toon;q=0, text/*;q=1", "application/json"],
+    ["text/toon;q=0.4, application/json;q=0.8", "application/json"],
+    ["text/toon;q=0.9, application/json;q=0.6", "text/toon"],
+    ["text/toon;q=0.9, application/*;q=0.8", "text/toon"],
+    ["text/toon;q=0.5, application/json;q=0, */*;q=1", "text/toon"],
+    ["text/toon;q=bogus", "application/json"],
+  ])("honors Accept: %s", async (accept, type) => {
+    const response = await fetch(`${url}/v1`, { headers: { ...AUTH, Accept: accept } });
+    expect(response.headers.get("content-type")).toBe(`${type}; charset=utf-8`);
+    expect(response.headers.get("vary")).toBe("Accept");
+    await response.text();
+  });
+
+  it("keeps the complete JSON body when TOON cannot represent a JSON string", async () => {
+    sale = { ...ROW, Пример: "\ud800" };
+    const json = await fetch(path, { headers: CONN });
+    const response = await fetch(path, { headers: { ...CONN, Accept: "text/toon" } });
+    expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(response.headers.get("vary")).toBe("Accept");
+    expect(stableBody(response, await response.json())).toStrictEqual(stableBody(json, await json.json()));
+  });
+
+  it("keeps preparation POST, journal GET, the OpenAPI file, HEAD, errors and binary downloads unchanged", async () => {
+    const headers = { ...CONN, Accept: "text/toon" };
+    const prep = await fetch(`${url}/v1/prepare`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ target: "items", draft: { name: "Стол" } }),
+    });
+    expect(prep.status).toBe(200);
+    expect(prep.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    await prep.json();
+    for (const route of ["/v1/operations", "/v1/%6fperations", "/v1/openapi.json"]) {
+      const response = await fetch(url + route, { headers });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");
+      await response.json();
+    }
+    const head = await fetch(path, { method: "HEAD", headers });
+    expect(head.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(await head.text()).toBe("");
+    for (const response of [
+      await fetch(path, { headers: { Accept: "text/toon" } }),
+      await fetch(`${url}/v1/documents/sales?vatRate=16`, { headers }),
+    ]) {
+      expect(response.headers.get("content-type")).toBe("application/problem+json; charset=utf-8");
+      await response.json();
+    }
+    const file = await fetch(
+      `${url}/v1/documents/sales/${ROW.Ref_Key}/attachments/${ROW.Ref_Key}?filesCatalog=${FILES}`,
+      { headers },
+    );
+    expect(file.status, file.ok ? undefined : await file.clone().text()).toBe(200);
+    expect(file.headers.get("content-type")).toBe("application/pdf");
+    expect(Buffer.from(await file.arrayBuffer())).toEqual(FILE_CONTENT);
+  });
+});
 
 describe("REST /v1 в общем HTTP-режиме", () => {
   it("выключен по умолчанию: /v1 — 404, как любой неизвестный путь", async () => {

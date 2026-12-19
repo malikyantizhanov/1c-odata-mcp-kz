@@ -1,5 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isDeepStrictEqual } from "node:util";
+import { decode, encode } from "@toon-format/toon";
 import type { ConnectionConfig } from "../config/env.js";
 import { MAX_ATTACHMENT_BYTES, maxUploadBytesFrom, uploadBodyLimit } from "../core/attachments.js";
 import type { OperationStore } from "../core/operation-store.js";
@@ -69,7 +71,57 @@ const header = (req: IncomingMessage, name: string): string | undefined => {
   return Array.isArray(v) ? v[0] : v;
 };
 
-function send(res: ServerResponse, out: RestResponse, head: boolean): void {
+const TOON = "text/toon";
+const JSON_TYPE = "application/json";
+
+function prefersToon(accept: string | undefined): boolean {
+  let toon = -1;
+  let json = -1;
+  let jsonSpecificity = -1;
+  for (const range of (accept ?? "").split(",")) {
+    const [type, ...params] = range
+      .toLowerCase()
+      .split(";")
+      .map((part) => part.trim());
+    const specificity = type === JSON_TYPE ? 2 : type === "application/*" ? 1 : type === "*/*" ? 0 : -1;
+    if (type !== TOON && specificity < 0) continue;
+    const weights = params.filter((param) => /^q\s*=/.test(param));
+    if (
+      weights.length > 1 ||
+      params.some((param) => !/^(?:q\s*=|charset\s*=\s*(?:utf-8|"utf-8")$)/.test(param))
+    )
+      return false;
+    const weight = weights[0]?.replace(/^q\s*=\s*/, "") ?? "1";
+    if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(weight)) return false;
+    const quality = Number(weight);
+    if (type === TOON) toon = toon < 0 ? quality : Math.min(toon, quality);
+    else if (specificity > jsonSpecificity) {
+      jsonSpecificity = specificity;
+      json = quality;
+    } else if (specificity === jsonSpecificity) json = Math.min(json, quality);
+  }
+  return toon > 0 && toon >= json;
+}
+
+function losslessToon(json: string): string | undefined {
+  try {
+    // Compare with what the JSON client receives, including its normal serialization rules.
+    const value: unknown = JSON.parse(json);
+    const toon = encode(value);
+    return isDeepStrictEqual(value, decode(Buffer.from(toon).toString("utf8"), { strict: true }))
+      ? toon
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function send(
+  res: ServerResponse,
+  out: RestResponse,
+  head: boolean,
+  negotiate?: { accept: string | undefined },
+): void {
   if (res.headersSent) return;
   if (out.binary) {
     const name = out.binary.fileName ?? "file";
@@ -82,8 +134,30 @@ function send(res: ServerResponse, out: RestResponse, head: boolean): void {
     res.end(head ? undefined : out.binary.data);
     return;
   }
-  const body = out.body === undefined ? "" : JSON.stringify(out.body);
-  res.writeHead(out.status, { ...out.headers, "Content-Length": String(Buffer.byteLength(body)) });
+  let body = out.body === undefined ? "" : JSON.stringify(out.body);
+  const headers = { ...out.headers };
+  const contentType = Object.keys(headers).find((key) => key.toLowerCase() === "content-type");
+  if (
+    negotiate &&
+    out.status >= 200 &&
+    out.status < 300 &&
+    body &&
+    contentType &&
+    headers[contentType]?.split(";")[0]?.trim().toLowerCase() === JSON_TYPE
+  ) {
+    const varyKey = Object.keys(headers).find((key) => key.toLowerCase() === "vary") ?? "Vary";
+    const vary = headers[varyKey];
+    if (!vary?.split(",").some((value) => ["accept", "*"].includes(value.trim().toLowerCase())))
+      headers[varyKey] = vary ? `${vary}, Accept` : "Accept";
+    if (prefersToon(negotiate.accept)) {
+      const toon = losslessToon(body);
+      if (toon !== undefined) {
+        body = toon;
+        headers[contentType] = `${TOON}; charset=utf-8`;
+      }
+    }
+  }
+  res.writeHead(out.status, { ...headers, "Content-Length": String(Buffer.byteLength(body)) });
   res.end(head ? undefined : body);
 }
 
@@ -224,7 +298,19 @@ export async function handleRest(
       },
     );
     status = out.status;
-    send(res, out, method === "HEAD");
+    // Operation journals and the explicitly named OpenAPI JSON file keep their formats.
+    const resource =
+      out.status < 300 && method === "GET"
+        ? decodeURIComponent(url.pathname.split("/").filter(Boolean)[1] ?? "")
+        : "";
+    send(
+      res,
+      out,
+      method === "HEAD",
+      method === "GET" && resource !== "operations" && resource !== "openapi.json"
+        ? { accept: header(req, "accept") }
+        : undefined,
+    );
   } catch (e) {
     const out = problemResponse(e, traceId);
     status = out.status;

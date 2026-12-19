@@ -52,6 +52,10 @@ REST `/v1` (`src/rest`) в HTTP-режиме за `ODATA_REST_ENABLED` и MCP-ш
 - Ответ: общие поля на английском (`id, number, date, organization, counterparty, contract, amount, currency, vat,
   posted, deleted`), остальное — реквизиты 1С в `attributes` (DECISIONS #5). На входе — английские имена и
   русские/1С-синонимы; что применено — в `appliedFilters` и `warnings`.
+- HTTP по умолчанию возвращает JSON. Для успешного чтения `GET /v1/...` выберите `Accept: text/toon`. Приоритеты
+  из `Accept` и `q=0` учитываются. Если точное обратное декодирование не удалось, возвращается полный JSON.
+  Выбирайте декодер по `Content-Type`. Формат зависит от `Accept` (`Vary: Accept`). Запросы записи и их журнал,
+  ошибки, загрузка файлов и `/v1/openapi.json` сохраняют свои форматы.
 - Ошибки — `application/problem+json` с `code` (см. §5 плана). В MCP тот же формат лежит в
   `structuredContent.error` (этап 1, см. ниже).
 - Пустой список — `200` и `[]`. Неизвестный фильтр — `422 unknown_filter`. Правка проведённого — `409 document_posted`,

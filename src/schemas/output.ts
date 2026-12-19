@@ -431,6 +431,7 @@ export const getAccountTurnoverResultSchema = z
   .object({
     database: z.string(),
     organization: z.string().optional(),
+    organizationRef: z.string().optional().describe("Ref_Key организации, применённый в отборе ОСВ"),
     account: z.string(),
     period: z.object({ from: z.string(), to: z.string() }),
     openingDebit: z.number(),

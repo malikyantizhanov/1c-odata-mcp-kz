@@ -171,6 +171,27 @@ describe.each(["trial-balance", "account-card"])("REST %s", (report) => {
   );
 });
 
+it("ОСВ REST различает одноимённые организации по фактическому Ref_Key", async () => {
+  const { get, store } = setup();
+  const secondOrg = id(500);
+  const firstOrg = store.Catalog_Организации![0]!;
+  store.Catalog_Организации!.push({ ...firstOrg, Ref_Key: secondOrg });
+  const rows = store[reg + "/BalanceAndTurnovers"]!;
+  rows[1]!.Организация_Key = ORG;
+  rows[2]!.Организация_Key = secondOrg;
+  for (const [organization, closingDebit] of [
+    [ORG, 10.01],
+    [secondOrg, 20.02],
+  ] as const) {
+    const response = await get("trial-balance", { organization });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      appliedFilters: { organization },
+      data: { organization: firstOrg.Description, organizationRef: organization, closingDebit },
+    });
+  }
+});
+
 it("ОСВ: курсор при периоде по умолчанию, итоги по всем страницам, принудительная аналитика", async () => {
   const { get } = setup();
   const params = { контрагент: BIN, limit: 1, byAnalytics: false, from: undefined, to: undefined };

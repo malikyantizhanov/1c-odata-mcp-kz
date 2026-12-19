@@ -803,6 +803,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         return ok({
           database: conn.cfg.name,
           organization: org.name,
+          ...(org.key ? { organizationRef: org.key } : {}),
           account,
           period: { from, to },
           ...turnoverToRub(agg.total),

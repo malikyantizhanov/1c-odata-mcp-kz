@@ -334,6 +334,7 @@ describe("read.accounting.get_account_turnover", () => {
     expect(s).toMatchObject({
       database: "main",
       organization: "ООО Ромашка",
+      organizationRef: ORG,
       account: "60",
       period: { from: "2025-01-01", to: "2025-03-31" },
       openingDebit: 10,
@@ -351,6 +352,15 @@ describe("read.accounting.get_account_turnover", () => {
       "/BalanceAndTurnovers(StartPeriod=datetime'2025-01-01T00:00:00',EndPeriod=datetime'2025-04-01T00:00:00')",
     );
     expect(regCall).toContain(`Организация_Key eq guid'${ORG}'`);
+  });
+
+  it("возвращает ОСВ без ссылки на организацию, когда отбор не задан", async () => {
+    const { ctx, paths } = fakeCtx([row(guid(1), { turnoverDr: 10, closingDr: 10 })]);
+    const r = await callTool(ctx, { account: "60", from: "2025-01-01", to: "2025-01-31" });
+    expect(r.isError).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({ closingDebit: 10 });
+    expect(r.structuredContent).not.toHaveProperty("organizationRef");
+    expect(decodeURIComponent(paths.find((p) => p.startsWith(REG))!)).not.toContain("Организация_Key");
   });
 
   it("неизвестная структура ответа — isError, а не {consistent:true, все суммы 0}", async () => {

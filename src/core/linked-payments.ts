@@ -56,6 +56,7 @@ function result(
       status,
       complete,
       needsChoice: status !== "none",
+      settlementVerified: false,
       explanation,
       ...(basis ? { basis } : {}),
       ...(scope ? { scope } : {}),
@@ -332,7 +333,7 @@ export async function findLinkedPayments(
     return result(
       "found",
       complete,
-      "По этому счёту уже есть связанные платежи. Сверьте каждый платёж и его проведение. Связь может относиться только к части счёта.",
+      "По этому счёту найдены связанные документы. Укажите их номер, сумму и статус. Проведение поручения не подтверждает поступление или списание денег и полную оплату счёта.",
       payments,
       basis,
       scope,

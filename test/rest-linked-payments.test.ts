@@ -120,7 +120,9 @@ it.each([false, true])(
       basis: invoice.Ref_Key,
       counterparty: BUYER,
     });
-    expect(result?.linkedPaymentCheck).toMatchObject({ status: "found", complete: true, needsChoice: true });
+    expect(result?.linkedPaymentCheck).toMatchObject({
+      status: "found", complete: true, needsChoice: true, settlementVerified: false,
+    });
     expect(result?.linkedPayments).toMatchObject([
       {
         id: id(211),

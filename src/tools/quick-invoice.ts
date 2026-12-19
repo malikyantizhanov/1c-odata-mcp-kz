@@ -306,11 +306,9 @@ export async function findDuplicateInvoices(
   q: { buyerRef: string; orgRef: string; date: string; total: number; lineKeys: string[] },
 ): Promise<{ duplicates: DuplicateInvoice[]; notes: string[] }> {
   try {
-    const rows = await buyerCandidates(conn, invoiceSet, q);
-    const sameTotal = rows.filter((r) => Math.abs(Number(r["СуммаДокумента"] ?? 0) - q.total) < 0.005);
-    const live = sameTotal.filter((r) => r["DeletionMark"] !== true);
-    const marked = sameTotal.length - live.length;
-    const other = rows.filter((r) => r["DeletionMark"] !== true).length - live.length;
+    const { rows, marked } = await buyerCandidates(conn, invoiceSet, q);
+    const live = rows.filter((r) => Math.abs(Number(r["СуммаДокумента"] ?? 0) - q.total) < 0.005);
+    const other = rows.length - live.length;
     const wanted = [...q.lineKeys].sort().join("\n");
     const duplicates = live.map((r) => {
       const docLines = [

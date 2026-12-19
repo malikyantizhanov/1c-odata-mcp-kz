@@ -140,6 +140,7 @@ it.each(["same", "keys", "lines", "format", "date-time"])(
     ];
     const source: Row = {
       Ref_Key: ref,
+      DeletionMark: false,
       Number: "0006",
       Date: "2026-10-08T10:11:00",
       Организация_Key: ORG,

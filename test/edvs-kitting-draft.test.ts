@@ -420,7 +420,8 @@ it.each(["Document_РеализацияТоваровУслуг", "Document_Сч
       ИдентификаторСтроки: "sample-line",
       "odata.etag": "sample-row",
     };
-    const store = { [set]: [{ ...service, Date: args.date, Товары: [row] }] };
+    // The source is active. The untrusted service overrides still include DeletionMark=true.
+    const store = { [set]: [{ ...service, DeletionMark: false, Date: args.date, Товары: [row] }] };
     const f = fake1C({ store, honorSelect: true });
     const request = {
       entitySet: set,

@@ -506,3 +506,21 @@ it("retains typed analytics and identifies alternative account dimensions", asyn
   expect(result?.similarPayments[0]?.analytics).not.toContain("Undefined");
   expect(result?.paymentHistory.needsChoice).toBe(true);
 });
+
+it("does not trust a second active-looking representation of a deleted reference", async () => {
+  const same = row(id(715));
+  const { conn } = setup(
+    [setMeta(outgoing)],
+    [
+      same,
+      { ...same, DeletionMark: true },
+      row(id(716), { DeletionMark: undefined }),
+      row(id(717), { deleted: true }),
+      row(id(718), { deletionMark: true }),
+      row(id(720), { Number: "  0073 " }),
+    ],
+  );
+  const found = await paymentHistory(conn, outgoing, source);
+  expect(found?.similarPayments.map((r) => r.id)).toEqual([id(720)]);
+  expect(found?.similarPayments[0]?.number).toBe("  0073 ");
+});

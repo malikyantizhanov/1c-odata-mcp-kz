@@ -1,3 +1,4 @@
+import { activeDocuments } from "../odata/active-documents.js";
 import { guidOf as guid, isGuid, sameRef } from "../odata/guid.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
@@ -487,12 +488,12 @@ async function planReconciliation(conn: Connection, input: QuickInput): Promise<
         cmp("ДатаОкончания", "eq", `datetime'${to}T00:00:00'`),
         cmp("DeletionMark", "eq", "false"),
       ),
-      select: ["Ref_Key", "Number", "Date", "ДоговорКонтрагента_Key"],
+      select: ["Ref_Key", "Number", "Date", "ДоговорКонтрагента_Key", "DeletionMark"],
     },
     conn.behavior.pageSize,
     (a) => sameRef(str(a["ДоговорКонтрагента_Key"]) || EMPTY, contract?.ref ?? EMPTY),
   );
-  const duplicates = existing.map((a) => ({
+  const duplicates = activeDocuments(existing).map((a) => ({
     ref: str(a["Ref_Key"]),
     number: trimNumber(str(a["Number"])),
     date: str(a["Date"]).slice(0, 10),

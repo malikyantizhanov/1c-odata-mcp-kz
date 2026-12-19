@@ -198,6 +198,7 @@ it("для реализации сверяет основание даже за 
   const store = baseStore();
   store[set] = Array.from({ length: 510 }, (_, i) => ({
     Ref_Key: id(5100 + i),
+    DeletionMark: false,
     Date: "2026-10-09T10:30:00",
     Number: String(i),
     Организация_Key: ORG,

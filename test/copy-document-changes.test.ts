@@ -45,6 +45,7 @@ function setup() {
         Ref_Key: SRC,
         Number: "00000000485",
         Date: "2026-11-05T12:00:00",
+        DeletionMark: false,
         Posted: true,
         СуммаДокумента: 1147.05,
         НомерВходящегоДокумента: "309",

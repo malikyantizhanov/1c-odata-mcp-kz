@@ -65,6 +65,61 @@ function fixture(entitySet = sources[0][1] as string, older = sample) {
 
 afterEach(() => vi.restoreAllMocks());
 
+it("excludes conflicting and unverified activity before offering an explicit sample", async () => {
+  const f = fixture();
+  const real = f.conn.client.getCollection.bind(f.conn.client);
+  const collection = vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (path, ...args) => {
+    if (!path.startsWith(sources[0][1])) return real(path, ...args);
+    return {
+      value: [
+        sample,
+        { ...sample, DeletionMark: true },
+        { ...sample, Ref_Key: id(809), DeletionMark: undefined },
+      ],
+    };
+  });
+  const result = await f.prepare({
+    target: sources[0][0],
+    organization: ORG,
+    draft: { buyer: BUYER, amount: 150, ВидОперации: sample.ВидОперации, sampleRef: sample.Ref_Key },
+  });
+  expect(result.body).toMatchObject({
+    ready: false,
+    questions: expect.arrayContaining([expect.objectContaining({ field: "sample" })]),
+  });
+  expect((result.body as { writeWith?: unknown }).writeWith).toBeUndefined();
+  expect(JSON.stringify(result.body)).not.toContain(sample.СчетУчетаРасчетовСКонтрагентомБУ_Key);
+  const sampleQuery = collection.mock.calls.find(([path]) => path.startsWith(sources[0][1]))?.[0] ?? "";
+  const params = new URLSearchParams(sampleQuery.split("?")[1]);
+  expect(params.get("$filter")).toContain("DeletionMark eq false");
+  expect(params.get("$top")).toBeTruthy();
+});
+
+it.each([true, undefined])(
+  "does not prepare a copy when the full source no longer proves activity (%s)",
+  async (deleted) => {
+    const f = fixture();
+    const real = f.conn.client.getEntity.bind(f.conn.client);
+    vi.spyOn(f.conn.client, "getEntity").mockImplementation(async (path, ...args) => {
+      if (path.startsWith(sources[0][1])) return { ...sample, DeletionMark: deleted };
+      return real(path, ...args);
+    });
+    const result = await f.prepare({
+      target: sources[0][0],
+      action: "copy",
+      organization: ORG,
+      id: sample.Ref_Key,
+    });
+    expect(result.body).toMatchObject({
+      ready: false,
+      similarPayments: [],
+      paymentHistory: { status: "insufficient_context" },
+    });
+    expect((result.body as { writeWith?: unknown }).writeWith).toBeUndefined();
+    expect(JSON.stringify(result.body)).not.toContain(sample.Ref_Key);
+  },
+);
+
 it.each(sources)(
   "shows payment history separately from the copy command for %s",
   async (resource, entitySet) => {

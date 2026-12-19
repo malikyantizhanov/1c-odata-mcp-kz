@@ -1,3 +1,4 @@
+import { activeDocuments } from "../odata/active-documents.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -305,12 +306,16 @@ async function postedDocs(
     conn.client,
     set,
     {
-      filter: and(cmp("Организация_Key", "eq", odataGuid(orgRef)), cmp("Posted", "eq", "true")),
+      filter: and(
+        cmp("Организация_Key", "eq", odataGuid(orgRef)),
+        cmp("Posted", "eq", "true"),
+        cmp("DeletionMark", "eq", "false"),
+      ),
       select: selectable(em, ["Ref_Key", "Number", "Date", "DeletionMark", ...tables]),
     },
     conn.behavior.pageSize,
   );
-  return (rows as ODataEntity[]).filter((d) => d["DeletionMark"] !== true);
+  return activeDocuments(rows);
 }
 
 /**

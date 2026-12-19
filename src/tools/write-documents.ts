@@ -1,3 +1,4 @@
+import { activeDocument } from "../odata/active-documents.js";
 import { guidOf, sameReferenceValue, sameRef } from "../odata/guid.js";
 import { checkingPreview } from "../odata/write-operation-context.js";
 import { fromReadable, type Loose, type ReadableContext } from "./readable-write.js";
@@ -330,9 +331,11 @@ export async function prepareDocument(
     if (!/^Document_[\p{L}\p{N}_]+$/u.test(sampleSet))
       throw new InputError(`sampleEntitySet должен быть документом (Document_…), получено: ${sampleSet}.`);
     const sample = await conn.client.getEntity(`${sampleSet}(guid'${sguid}')${buildQuery({})}`);
-    if (sample["DeletionMark"] === true) {
+    if (!activeDocument(sample)) {
       throw new InputError(
-        "Образец помечен на удаление — такие документы не используют. Возьмите другой проведённый документ того же вида.",
+        sample.DeletionMark === true
+          ? "Образец помечен на удаление — такие документы не используют. Возьмите другой проведённый документ того же вида."
+          : "Не удалось подтвердить, что образец не помечен на удаление. Проверьте документ в 1С.",
       );
     }
     const selectedRows: Array<ODataEntity | undefined> = [];
@@ -351,7 +354,7 @@ export async function prepareDocument(
       }
       if (
         source["Posted"] !== true ||
-        source["DeletionMark"] !== false ||
+        !activeDocument(source) ||
         !sameRef(source.Организация_Key, payload.Организация_Key)
       ) {
         throw new InputError("Для затрат нужен проведённый образец той же организации.");

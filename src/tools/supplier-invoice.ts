@@ -1,3 +1,4 @@
+import { activeDocuments } from "../odata/active-documents.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -1953,6 +1954,7 @@ async function findDuplicates(
 ): Promise<Duplicate[]> {
   const select = await selectable(conn, SET, [
     "Ref_Key",
+    "DeletionMark",
     "Number",
     "Date",
     "Posted",
@@ -1975,7 +1977,7 @@ async function findDuplicates(
   );
   const wanted = q.incomingNumber ? numberKey(q.incomingNumber) : "";
   const out: Duplicate[] = [];
-  for (const r of rows) {
+  for (const r of activeDocuments(rows)) {
     const number = str(r["НомерВходящегоДокумента"]);
     const incoming = day(r["ДатаВходящегоДокумента"]);
     const total = Number(r["СуммаДокумента"] ?? 0);

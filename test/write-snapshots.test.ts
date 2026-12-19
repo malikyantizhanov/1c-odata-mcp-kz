@@ -75,6 +75,7 @@ it.each(["version", "delivery", "unchanged"])("источник копии св�
   const entitySet = "Document_СчетНаОплатуПокупателю";
   const source = {
     Ref_Key: id(201),
+    DeletionMark: false,
     Posted: false,
     DataVersion: "AAAAAAAAAAA=",
     ДатаДоставки: "2026-11-10T11:00:00",
@@ -274,3 +275,26 @@ it("параллельные подтверждения сохраняют вр�
   );
   expect(times).toEqual(["2026-12-31T23:59:59", "2027-01-01T00:01:00"]);
 });
+
+it.each([true, undefined, null, "false", 0])(
+  "copies require an explicit active source (%j)",
+  async (marker) => {
+    const entitySet = "Document_СчетНаОплатуПокупателю";
+    const source = { Ref_Key: id(8211), Posted: true, DeletionMark: marker };
+    const f = fake1C({ store: { [entitySet]: [source] } });
+    const result = await f.call("write.document.copy_document", { entitySet, ref: source.Ref_Key });
+    expect(result.isError).toBe(true);
+    // MCP may keep an attempt ID in its failure journal. It cannot authorize a copy.
+    expect(result.structuredContent?.payload).toBeUndefined();
+    if (result.structuredContent?.operationId) {
+      const second = await f.call("write.document.copy_document", {
+        entitySet,
+        ref: source.Ref_Key,
+        confirm: true,
+        operationId: result.structuredContent.operationId,
+      });
+      expect(second.isError).toBe(true);
+    }
+    expect(f.posts).toHaveLength(0);
+  },
+);

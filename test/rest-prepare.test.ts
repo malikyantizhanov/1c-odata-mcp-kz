@@ -1,4 +1,4 @@
-import { expect, it, describe } from "vitest";
+import { expect, it, describe, vi } from "vitest";
 import { dispatch } from "../src/rest/router.js";
 import { connectionToolCaller, toolWriteCaller } from "../src/rest/tool-caller.js";
 import { fake1C, baseStore, BUYER, BIN, ORG, KZT, SERVICE_NAME, id } from "./support/fake-1c.js";
@@ -108,6 +108,32 @@ describe("Подготовка REST", () => {
     expect(
       await prepare({ ...input, draft: { ...draft, lines: [{ name: SERVICE_NAME, price: 1 }] } }),
     ).not.toHaveProperty("possibleDuplicates");
+  });
+  it("не предлагает похожий счёт при противоречивой или неизвестной пометке удаления", async () => {
+    const { f, prepare } = fixture({ invoice: true });
+    const set = "Document_СчетНаОплатуПокупателю";
+    const source = f.store[set]![0]!;
+    const real = f.conn.client.getCollection.bind(f.conn.client);
+    const reads = vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (path, ...args) => {
+      if (!path.startsWith(set)) return real(path, ...args);
+      return {
+        value: [
+          source,
+          { ...source, DeletionMark: true },
+          { ...source, Ref_Key: id(902), DeletionMark: undefined },
+        ],
+      };
+    });
+    const result = await prepare({
+      target: "quick-invoice",
+      date: "2026-10-10",
+      draft: { buyer: BIN, lines: [{ name: SERVICE_NAME, quantity: 2, price: 70 }] },
+    });
+    expect(result).not.toHaveProperty("possibleDuplicates");
+    const query = reads.mock.calls.find(([path]) => path.startsWith(set))?.[0] ?? "";
+    const params = new URLSearchParams(query.split("?")[1]);
+    expect(params.get("$filter")).toContain("DeletionMark eq false");
+    expect(params.get("$top")).toBeTruthy();
   });
   it("частичные изменения не заменяют таблицу, текущие строки ограничены", async () => {
     const { prepare } = fixture({ invoice: true });

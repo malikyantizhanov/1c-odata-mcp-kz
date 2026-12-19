@@ -13,6 +13,7 @@ function source() {
   store[invoice] = [
     {
       Ref_Key: sourceRef,
+      DeletionMark: false,
       Организация_Key: ORG,
       Контрагент_Key: BUYER,
       Number: "00328",

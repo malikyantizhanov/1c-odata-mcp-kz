@@ -4,6 +4,7 @@ import { guidValue, EMPTY_GUID } from "../../odata/guid.js";
 import { and, cmp, odataGuid, odataString } from "../../odata/query.js";
 import { fetchAll } from "../../odata/pagination.js";
 import { getResource } from "../registry/index.js";
+import { activeDocuments } from "../../odata/active-documents.js";
 import {
   catalogPick,
   currencyPick,
@@ -183,7 +184,9 @@ export class Lookups {
       take,
       take,
     );
-    return rows.filter(
+    const candidates =
+      set.startsWith("Document_") || props.has("DeletionMark") ? activeDocuments(rows) : rows;
+    return candidates.filter(
       (r) =>
         r.DeletionMark !== true &&
         r.IsFolder !== true &&

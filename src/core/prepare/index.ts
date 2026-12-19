@@ -12,6 +12,7 @@ import { plural } from "../../print/amount-words.js";
 import { orgBankAccountsWithCurrency } from "../../tools/currency-kz.js";
 import { tengeRef } from "../../tools/write-kz.js";
 import type { ODataEntity } from "../../types/odata.js";
+import { activeDocuments } from "../../odata/active-documents.js";
 import {
   bankAccountPick,
   catalogPick,
@@ -298,12 +299,14 @@ async function recentPosted(
         cmp("DeletionMark", "eq", "false"),
       ),
       orderby: "Date desc",
-      select,
+      select: [...new Set([...select, "DeletionMark", "Posted", "Организация_Key"])],
     },
     top,
     top,
   ).catch(() => ({ rows: [] as ODataEntity[] }));
-  return rows;
+  return activeDocuments(rows).filter(
+    (row) => row.Posted === true && guidValue(row.Организация_Key) === guidValue(org),
+  );
 }
 
 const hasServices = (r: ODataEntity) => Array.isArray(r["Услуги"]) && (r["Услуги"] as unknown[]).length > 0;

@@ -288,7 +288,12 @@ describe("создание по ключу предпросмотра", () => {
   });
 
   it("копирование не обрезает время и продолжение комментария", async () => {
-    const source = { Ref_Key: randomUUID(), Posted: false, Комментарий: "2026-11-10T11:00 первая партия" };
+    const source = {
+      Ref_Key: randomUUID(),
+      DeletionMark: false,
+      Posted: false,
+      Комментарий: "2026-11-10T11:00 первая партия",
+    };
     const f = fake1C({ store: { [document]: [source] } });
     const tool = "write.document.copy_document";
     const args = { entitySet: document, ref: source.Ref_Key };

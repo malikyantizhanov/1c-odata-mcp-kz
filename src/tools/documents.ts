@@ -1,3 +1,4 @@
+import { activeDocument, inactiveRefs } from "../odata/active-documents.js";
 import { readableDocument } from "./readable.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -327,10 +328,12 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         if (opWanted) appliedFilters.operationKind = opWanted;
         const clientFiltered = cpClientRef || numberWanted || requested.length || opWanted;
         const scanLimit = clientFiltered ? conn.behavior.maxRows : limit;
+        const blocked = new Set<string>();
         const matches = (row: ODataEntity) => {
           const number = String(row[DOC_FIELDS.number] ?? "");
           return (
-            row[DOC_FIELDS.deletionMark] !== true &&
+            (excludeDeleted ? activeDocument(row) : row[DOC_FIELDS.deletionMark] !== true) &&
+            !blocked.has(guidValue(row.Ref_Key) ?? "") &&
             (!cpClientRef || guidValue(row["Контрагент"]) === cpClientRef) &&
             (!opWanted || row["ВидОперации"] === opWanted) &&
             (!numberWanted || sameDocNumber(number, numberWanted)) &&
@@ -364,6 +367,13 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             top,
           });
           const batch = (await conn.client.getCollection<ODataEntity>(entitySet + query)).value ?? [];
+          if (excludeDeleted) {
+            for (const id of inactiveRefs(batch)) if (id) blocked.add(id);
+            if (blocked.size) {
+              for (let i = page.length - 1; i >= 0; i--)
+                if (blocked.has(guidValue(page[i]?.Ref_Key) ?? "")) page.splice(i, 1);
+            }
+          }
           for (const row of batch) {
             const match = matches(row);
             if (consumed === scanLimit || (match && page.length === limit)) {

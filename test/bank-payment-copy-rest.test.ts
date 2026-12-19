@@ -49,6 +49,7 @@ function setup(order = orders[0]!, rows = [sourceRow], header: Row = {}, contrac
     {
       Ref_Key: sourceRef,
       Date: "2026-11-03T12:00:00",
+      DeletionMark: false,
       Posted: true,
       Number: "104",
       ВидОперации: order.kind,
@@ -613,5 +614,23 @@ it("не выбирает между двумя разными КБК в одн�
   const result = await f.preview({ fields: { КБК: "101201", КодБК: "101202" } });
   expect(result.status).toBe(422);
   expect(result.body).not.toHaveProperty("operationId");
+  expect(f.posts).toHaveLength(0);
+});
+
+it("rejects a payment marked for deletion as a direct copy source", async () => {
+  const f = setup(orders[0], [sourceRow], { DeletionMark: true });
+  const preview = await f.preview(changes);
+  expect(preview.status).toBe(422);
+  expect(preview.body).not.toHaveProperty("operationId");
+  expect(f.posts).toHaveLength(0);
+});
+
+it("rechecks the deletion mark before confirming a previously prepared bank copy", async () => {
+  const f = setup(orders[0], [sourceRow], { DeletionMark: false });
+  const preview = await f.preview(changes);
+  expect(preview.status).toBe(202);
+  f.store[orders[0]!.set]![0]!.DeletionMark = true;
+  const confirmation = await f.confirm(planOf(preview).operationId);
+  expect(confirmation.status).toBeGreaterThanOrEqual(400);
   expect(f.posts).toHaveLength(0);
 });

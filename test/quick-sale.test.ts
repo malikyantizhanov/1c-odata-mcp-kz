@@ -204,14 +204,15 @@ describe("quick_sale: помощники", () => {
   it("образец: та же организация, не помечен, со счетами в строках; проведённый — в приоритете", () => {
     const row = { СчетДоходовБУ_Key: ACC_INCOME };
     const c = [
-      { Ref_Key: "a", Организация_Key: ORG, Услуги: [row], Posted: false },
+      { Ref_Key: "a", DeletionMark: false, Организация_Key: ORG, Услуги: [row], Posted: false },
       { Ref_Key: "b", Организация_Key: ORG, Услуги: [row], Posted: true, DeletionMark: true },
-      { Ref_Key: "c", Организация_Key: id(77), Услуги: [row], Posted: true },
-      { Ref_Key: "d", Организация_Key: ORG, Услуги: [row], Posted: true },
+      { Ref_Key: "c", DeletionMark: false, Организация_Key: id(77), Услуги: [row], Posted: true },
+      { Ref_Key: "d", DeletionMark: false, Организация_Key: ORG, Услуги: [row], Posted: true },
     ];
     expect(pickSample(c, ORG, "Услуги")?.["Ref_Key"]).toBe("d");
     expect(pickSample(c.slice(0, 3), ORG, "Услуги")?.["Ref_Key"]).toBe("a");
     expect(pickSample(c, ORG, "Товары")).toBeUndefined();
+    expect(pickSample([{ ...c[0]!, DeletionMark: undefined }], ORG, "Услуги")).toBeUndefined();
   });
 });
 

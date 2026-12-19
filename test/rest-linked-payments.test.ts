@@ -55,6 +55,7 @@ function fixture(inbound = false, source = invoice) {
   const raw = f.conn.client.getCollection.bind(f.conn.client);
   const calls: URL[] = [];
   let crowded = false;
+  let contradictory = false;
   vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (path, ...args) => {
     if (!path.startsWith(paymentSet)) return raw(path, ...args);
     const url = new URL(path, "http://synthetic.invalid");
@@ -88,6 +89,12 @@ function fixture(inbound = false, source = invoice) {
         },
         { ...header, Ref_Key: id(215), Number: "Та же сумма", ДокументОснование: id(888) },
         { ...header, Ref_Key: id(216), Number: "Удалён", DeletionMark: true },
+        ...(contradictory
+          ? [
+              { ...header, DeletionMark: true },
+              { ...split, DeletionMark: undefined },
+            ]
+          : []),
       ],
     };
   });
@@ -98,6 +105,9 @@ function fixture(inbound = false, source = invoice) {
     paymentSet,
     crowded: () => {
       crowded = true;
+    },
+    contradictory: () => {
+      contradictory = true;
     },
   };
 }
@@ -146,6 +156,17 @@ it("examines links after the 100th row and marks the bounded scan as incomplete"
     scope: { searchedEntitySets: [paymentSet], examined: 120, maxCandidatesPerSet: 120 },
   });
   expect(calls).toHaveLength(1);
+});
+
+it("does not show linked payments with conflicting or missing deletion marks for the same reference", async () => {
+  const { f, calls, paymentSet, contradictory } = fixture();
+  contradictory();
+  const result = await findLinkedPayments(f.conn, paymentSet, ORG, { basis: invoice.Ref_Key });
+  expect(result).toMatchObject({
+    linkedPayments: [],
+    linkedPaymentCheck: { status: "incomplete", complete: false },
+  });
+  expect(calls[0]?.searchParams.get("$filter")).toContain("DeletionMark eq false");
 });
 
 it.each([

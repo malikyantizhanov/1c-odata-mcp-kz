@@ -30,6 +30,7 @@ import { itemActions } from "../workflow-inputs.js";
 import { KZ_FLOW_BY_SET } from "../../tools/kz-flow.js";
 import { prepareDocumentDraft, prepareDocSpec } from "./index.js";
 import { Lookups, display, fieldKey, refs, textOf } from "./lookups.js";
+import { activeDocuments } from "../../odata/active-documents.js";
 import type { FieldPick } from "./candidates.js";
 
 export const prepareRequest = z
@@ -524,10 +525,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
           to: date,
           organization: lookup.org,
           counterparty: lookup.party,
+          deleted: "exclude",
           limit: 50,
           totals: false,
         });
-        possibleDuplicates = page.data
+        possibleDuplicates = activeDocuments(page.data, true)
           .filter(
             (doc) =>
               doc.deleted === false &&
@@ -617,6 +619,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   const base = target.path;
   let id = input.id;
   let current: Row = {};
+  let verifiedPaymentSource: Row | undefined;
   const readPaymentSource = async (id: string | undefined, owner: string | undefined) => {
     const ref = guidValue(id);
     if (!ref || !owner) return;
@@ -624,7 +627,8 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     if (
       guidValue(source.Ref_Key) === ref &&
       guidValue(source.Организация_Key) === guidValue(owner) &&
-      source.DeletionMark !== true
+      source.DeletionMark === false &&
+      source.deleted !== true
     )
       return source;
   };
@@ -654,6 +658,13 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       organization = await lookup.organization();
     }
     const hit = lookup.hit(current);
+    if (showPaymentHistory) {
+      verifiedPaymentSource = await readPaymentSource(hit.guid, lookup.org).catch(() => undefined);
+      if (!verifiedPaymentSource) {
+        ask("id", r.title, "Выберите документ без пометки удаления в подтверждённой организации.");
+        return finish();
+      }
+    }
     lookup.remember("id", [hit]);
     id = hit.guid;
   }
@@ -678,8 +689,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       preview(copy.tool, args, { ...draft, date });
       if (showPaymentHistory)
         paymentSource = async () => {
-          const source = await readPaymentSource(id, lookup.org);
-          return source && copyPaymentFacts(source, args, date);
+          return verifiedPaymentSource && copyPaymentFacts(verifiedPaymentSource, args, date);
         };
     } else if (action === "delete") {
       preview("write.entity.mark_for_deletion", { entitySet: set, ref: id, mark: true }, {});
@@ -1114,13 +1124,12 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         }
         if (showPaymentHistory && action === "patch")
           paymentSource = async () => {
-            const source = await readPaymentSource(id, lookup.org);
             const changedOrg = mapped.fields.Организация_Key;
             if (
-              source &&
+              verifiedPaymentSource &&
               (!Object.hasOwn(mapped.fields, "Организация_Key") || guidValue(changedOrg) === lookup.org)
             )
-              return { ...source, ...mapped.fields, ...mapped.tables };
+              return { ...verifiedPaymentSource, ...mapped.fields, ...mapped.tables };
           };
         const args: Row = {
           entitySet: set,

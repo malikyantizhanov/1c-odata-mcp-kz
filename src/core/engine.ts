@@ -1,3 +1,4 @@
+import { activeDocument, inactiveRefs } from "../odata/active-documents.js";
 import { createHash } from "node:crypto";
 import type { Connection } from "../context.js";
 import { InputError, ProblemError } from "../errors.js";
@@ -362,6 +363,8 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     if (deleted === "exclude") parts.push(cmp("DeletionMark", "eq", "false"));
     if (deleted === "only") parts.push(cmp("DeletionMark", "eq", "true"));
     applied.deleted = deleted;
+    if (r.kind === "document" && props.has("DeletionMark") && deleted !== "include")
+      select.add("DeletionMark");
   }
   if (r.kind === "catalog" && props.has("IsFolder")) {
     const folders = f.folders ?? "exclude";
@@ -753,6 +756,14 @@ function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | u
   return [...new Set(["Ref_Key", ...base, ...projected, ...extra])].filter((f) => t.props.has(f));
 }
 
+function visibleDocument(t: Target, built: Built, row: ODataEntity) {
+  if (t.r.kind !== "document") return true;
+  if (built.applied.deleted === "only") return row.DeletionMark === true;
+  if (built.applied.deleted === "include") return true;
+  if (t.props.has("DeletionMark") || Object.hasOwn(row, "DeletionMark")) return activeDocument(row);
+  return row.deleted !== true && row.deletionMark !== true;
+}
+
 /** GET коллекции (план §3–§4): 200 и [] при пустом результате, курсор продолжения, appliedFilters, warnings. */
 export async function listResource(ctx: CoreContext, name: string, raw: RawQuery): Promise<ListResult> {
   const { value, warnings } = await collectWarnings(async () => {
@@ -764,6 +775,9 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     const maxRows = ctx.conn.behavior.maxRows;
     const scanLimit = built.client.length ? maxRows : q.limit;
     const rows: ODataEntity[] = [];
+    const blockedRefs = new Set<string | undefined>();
+    const onlyActive =
+      t.r.kind === "document" && built.applied.deleted === "exclude" && t.props.has("DeletionMark");
     // Позиция каждой отданной строки в выборке 1С — чтобы продолжение после обрезки по размеру не теряло строк.
     const positions: number[] = [];
     let consumed = 0;
@@ -778,8 +792,23 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
         top,
       });
       const batch = (await ctx.conn.client.getCollection<ODataEntity>(t.entitySet + query)).value ?? [];
+      if (onlyActive) {
+        const blocked = inactiveRefs(batch);
+        for (const id of blocked) if (id) blockedRefs.add(id);
+        if (blocked.size) {
+          for (let i = rows.length - 1; i >= 0; i--) {
+            if (blockedRefs.has(guidValue(rows[i]?.Ref_Key))) {
+              rows.splice(i, 1);
+              positions.splice(i, 1);
+            }
+          }
+        }
+      }
       for (const row of batch) {
-        const match = built.client.every((fn) => fn(row));
+        const match =
+          !blockedRefs.has(guidValue(row.Ref_Key)) &&
+          visibleDocument(t, built, row) &&
+          built.client.every((fn) => fn(row));
         if (consumed === scanLimit || (match && rows.length === q.limit)) {
           hasMore = true;
           break;
@@ -889,7 +918,16 @@ async function documentTotals(
       TOTALS_SCAN_ROWS + 1,
     );
     if (scanned.rows.length > TOTALS_SCAN_ROWS) return { complete: false };
-    rows = scanned.rows.filter((row) => built.client.every((fn) => fn(row)));
+    const blocked =
+      built.applied.deleted === "exclude" && t.props.has("DeletionMark")
+        ? inactiveRefs(scanned.rows)
+        : new Set<string | undefined>();
+    rows = scanned.rows.filter(
+      (row) =>
+        !blocked.has(guidValue(row.Ref_Key)) &&
+        visibleDocument(t, built, row) &&
+        built.client.every((fn) => fn(row)),
+    );
   }
   if (!amountField) return { count: rows.length, complete: true };
   const byCurrency = new Map<string, { cents: number; count: number }>();
@@ -1097,7 +1135,11 @@ export async function getResourceItem(
   ctx: CoreContext,
   name: string,
   id: string,
-  opts: { fields?: readonly string[] | string | undefined; expand?: string | undefined; paymentContext?: boolean } = {},
+  opts: {
+    fields?: readonly string[] | string | undefined;
+    expand?: string | undefined;
+    paymentContext?: boolean;
+  } = {},
 ): Promise<GetResult> {
   const { value, warnings } = await collectWarnings(async () => {
     const t = await target(ctx, name, "get");
@@ -1141,20 +1183,27 @@ export async function getResourceItem(
     const withHistory = opts.paymentContext && !fields.length && isPaymentHistorySet(t.entitySet);
     // Read any matching keys in table rows with the original GET. Unrequested
     // tables stay out of data and never become edits to the document.
-    const extra = withHistory && select
-      ? [breakdownName, ...specialTables].filter((k) => collections.includes(k) && !select.includes(k))
-      : [];
+    const extra =
+      withHistory && select
+        ? [breakdownName, ...specialTables].filter((k) => collections.includes(k) && !select.includes(k))
+        : [];
     const row = await readEntity(ctx, t, id, extra.length && select ? [...select, ...extra] : select);
-    const visible = extra.length ? Object.fromEntries(Object.entries(row).filter(([k]) => !extra.includes(k))) : row;
+    const visible = extra.length
+      ? Object.fromEntries(Object.entries(row).filter(([k]) => !extra.includes(k)))
+      : row;
     const data = toApi(t.r, visible, t.props, { limitRows: EXPAND_ROWS });
     let comparison: PaymentHistory | undefined;
-    if (withHistory && sameRef(row.Ref_Key, id) && row.DeletionMark === false) {
+    if (withHistory && sameRef(row.Ref_Key, id) && activeDocument(row)) {
       // A header scoped to a different organization must not expose any history.
       let authorized = true;
       if (ctx.organizationHeader?.trim()) {
-        const selected = await requestOrganization(ctx.conn, {header: ctx.organizationHeader, required: true})
-          .catch(() => undefined);
-        authorized = Boolean(selected?.organization && sameRef(selected.organization.ref, row.Организация_Key));
+        const selected = await requestOrganization(ctx.conn, {
+          header: ctx.organizationHeader,
+          required: true,
+        }).catch(() => undefined);
+        authorized = Boolean(
+          selected?.organization && sameRef(selected.organization.ref, row.Организация_Key),
+        );
       }
       if (authorized) comparison = await paymentContext(ctx.conn, t.entitySet, row);
     }

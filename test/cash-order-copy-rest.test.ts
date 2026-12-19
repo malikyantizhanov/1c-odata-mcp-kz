@@ -27,6 +27,7 @@ const sourceHeader = {
   Ref_Key: sourceRef,
   Date: "2026-10-01T12:34:56",
   Number: "00000017",
+  DeletionMark: false,
   Posted: true,
   СуммаДокумента: 110.1,
   СуммаУпр: 17,

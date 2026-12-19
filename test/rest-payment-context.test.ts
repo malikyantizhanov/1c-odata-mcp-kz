@@ -221,3 +221,18 @@ it("reports both active ledger codes with their source locations", async () => {
   ]);
   expect(result.similarPayments[0]?.ledgerExplanation).toMatch(/Шапка.*3120.*Строка 1.*3131/);
 });
+
+it("excludes a marked document from a REST list even when the upstream page ignored the filter", async () => {
+  const f = setup();
+  const original = f.conn.client.getCollection.bind(f.conn.client);
+  const reads = vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string, ...args) => {
+    if (url.startsWith(set)) return { value: [{ ...prior, DeletionMark: true }, doc] };
+    return original(url, ...args);
+  });
+  const response = await f.get(path);
+  expect(response.status).toBe(200);
+  expect(response.body).toMatchObject({ data: [{ id: doc.Ref_Key }], totals: { count: 1 } });
+  expect(decodeURIComponent(String(reads.mock.calls.find(([u]) => u.startsWith(set))?.[0]))).toContain(
+    "DeletionMark eq false",
+  );
+});

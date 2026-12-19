@@ -1,3 +1,4 @@
+import { activeDocuments } from "../odata/active-documents.js";
 import { DOCUMENTS } from "../config/mapping.js";
 import type { Connection } from "../context.js";
 import { assertBankDocumentAmounts } from "../odata/bank-document-amounts.js";
@@ -145,7 +146,7 @@ function record(candidate: Candidate): Row {
   const { row } = fact;
   return {
     id,
-    number: text(row.Number),
+    number: typeof row.Number === "string" ? row.Number : text(row.Number),
     date: text(row.Date),
     amount:
       typeof row.СуммаДокумента === "number" && Number.isFinite(row.СуммаДокумента)
@@ -332,6 +333,8 @@ export async function paymentHistory(
       limitations.push(
         `Для ${set} расшифровка платежа не опубликована. Счета строк и договоры могут быть неизвестны.`,
       );
+    // Check all representations of a reference before accepting any of them.
+    const active = new Set(activeDocuments(page.value.filter((v) => asRow(v) !== undefined)));
     const previous: Candidate[] = [];
     const seen = new Set<string>();
     let rejected = 0;
@@ -352,7 +355,7 @@ export async function paymentHistory(
         ref(doc[fields.account]) !== ownAccountRef ||
         ref(doc.ВалютаДокумента_Key) !== currencyRef ||
         doc.Posted !== true ||
-        doc.DeletionMark !== false
+        !active.has(doc)
       ) {
         rejected++;
         continue;

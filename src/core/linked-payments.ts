@@ -6,6 +6,7 @@ import { EMPTY_GUID, guidValue } from "../odata/guid.js";
 import { fetchByKeys } from "../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
 import type { MetadataMap } from "../types/odata.js";
+import { activeDocuments } from "../odata/active-documents.js";
 
 type Row = Record<string, unknown>;
 const section = "РасшифровкаПлатежа";
@@ -193,12 +194,13 @@ async function paymentsIn(
     )
     .catch(() => undefined);
   if (!Array.isArray(page?.value)) return { payments: [], complete: false, examined: 0 };
-  const rows = page.value.slice(0, scopeLimit);
+  const rows = page.value.slice(0, scopeLimit).map(asRow);
+  const active = new Set(activeDocuments(rows));
   const payments = new Map<string, Payment>();
   let incomplete = false;
-  for (const raw of rows) {
-    const row = asRow(raw);
-    const payment = paymentProjection(row, set, basis, organization, counterparty, breakdown);
+  for (const row of rows) {
+    const payment =
+      active.has(row) && paymentProjection(row, set, basis, organization, counterparty, breakdown);
     if (payment) payments.set(payment.id, payment);
     else if (
       row.DeletionMark !== true &&
@@ -298,7 +300,7 @@ export async function findLinkedPayments(
   if (
     !hit?.row ||
     ref(hit.row.Организация_Key) !== org ||
-    hit.row.DeletionMark !== false ||
+    !activeDocuments([hit.row]).length ||
     !cp ||
     (knownCounterparty && cp !== ref(knownCounterparty)) ||
     requestedParties.some((party) => (ref(party) ?? ref(knownCounterparty)) !== cp)

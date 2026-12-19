@@ -1,3 +1,4 @@
+import { activeDocument, activeDocuments } from "../odata/active-documents.js";
 import { guidOf as guid, isGuid, sameRef } from "../odata/guid.js";
 import { checkingPreview, stageExecution } from "../odata/write-operation-context.js";
 import { withGroupStatus } from "./quick-steps.js";
@@ -200,30 +201,33 @@ async function precedentMode(
   saleSet: string,
 ): Promise<{ mode: "basis" | "tenge"; number: string; date: string } | undefined> {
   try {
-    const { rows } = await fetchAll(
+    const { rows: candidates } = await fetchAll(
       conn.client,
       INVOICE_OUT,
       {
         filter: and(
           cmp("Организация_Key", "eq", odataGuid(orgRef)),
           cmp("Posted", "eq", "true"),
+          cmp("DeletionMark", "eq", "false"),
           cmp("ДокументОснование_Type", "eq", odataString(SALE_TYPE)),
         ),
-        select: ["Ref_Key", "Number", "Date", "ВалютаДокумента_Key", "ДокументОснование"],
+        select: ["Ref_Key", "Number", "Date", "ВалютаДокумента_Key", "ДокументОснование", "DeletionMark"],
         orderby: "Date desc",
       },
       20,
       20,
     );
+    const rows = activeDocuments(candidates);
     const basisRefs = [
       ...new Set(rows.map((r) => refOf(r["ДокументОснование"])).filter((r): r is string => !!r)),
     ];
     if (!basisRefs.length) return undefined;
     const { rows: sales } = await fetchByKeys(conn.client, saleSet, basisRefs, {
-      select: ["Ref_Key", "ВалютаДокумента_Key"],
+      filter: cmp("DeletionMark", "eq", "false"),
+      select: ["Ref_Key", "ВалютаДокумента_Key", "DeletionMark"],
     });
     const saleCurrency = new Map(
-      sales.map((s) => [str(s["Ref_Key"]).toLowerCase(), refOf(s["ВалютаДокумента_Key"])]),
+      activeDocuments(sales).map((s) => [str(s["Ref_Key"]).toLowerCase(), refOf(s["ВалютаДокумента_Key"])]),
     );
     for (const r of rows) {
       const cur = saleCurrency.get(str(r["ДокументОснование"]).toLowerCase());
@@ -255,7 +259,9 @@ export async function planTaxInvoiceFromSale(
   const number = docNumber(str(sale["Number"]));
   const saleDate = str(sale["Date"]).slice(0, 10);
   const label = `Реализация № ${number} от ${ru(saleDate)}`;
-  if (sale["DeletionMark"] === true)
+  if (typeof sale.DeletionMark !== "boolean")
+    throw new InputError("Не удалось проверить пометку на удаление у реализации.");
+  if (!activeDocument(sale))
     throw new InputError(`${label} помечена на удаление — счёт-фактуру по ней не выписывают.`);
   if (sale["Posted"] !== true)
     throw new InputError(
@@ -302,7 +308,10 @@ export async function planTaxInvoiceFromSale(
         // «ДокументОснование» — поле составного типа: с голым guid'…' 1С падает с 500 («Нельзя сравнивать поля
         // неограниченной длины…»), а .catch ниже молча давал «СФ по реализации нет» — дубль не находился
         // (прод 09.11.2026, 18 раз). cast(guid'…', '<вид реализации>') отбирает верно.
-        filter: cmp("ДокументОснование", "eq", `cast(${odataGuid(saleRef)}, '${saleSet}')`),
+        filter: and(
+          cmp("DeletionMark", "eq", "false"),
+          cmp("ДокументОснование", "eq", `cast(${odataGuid(saleRef)}, '${saleSet}')`),
+        ),
         select: ["Ref_Key", "Number", "Date", "Posted", "СуммаДокумента", "DeletionMark"],
       },
       conn.behavior.pageSize,
@@ -458,7 +467,7 @@ export async function planTaxInvoiceFromSale(
       "Не удалось проверить, есть ли уже счёт-фактура по этой реализации — проверьте в 1С до confirm=true.",
     );
   const found = existing ?? [];
-  const live = found.filter((r) => r["DeletionMark"] !== true);
+  const live = activeDocuments(found);
   const duplicates = live.map((r) => ({
     ref: str(r["Ref_Key"]),
     number: docNumber(str(r["Number"])),

@@ -1,3 +1,4 @@
+import { activeDocument, activeDocuments } from "../odata/active-documents.js";
 import { guidOf as guid, isGuid, sameRef } from "../odata/guid.js";
 import { buyerCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
 import { stageExecution } from "../odata/write-operation-context.js";
@@ -297,8 +298,7 @@ export function pickSample(
 ): ODataEntity | undefined {
   const field = table === "Услуги" ? "СчетДоходовБУ_Key" : "СчетУчетаБУ_Key";
   const ok = candidates.filter(
-    (c) =>
-      c["DeletionMark"] !== true && sameRef(c["Организация_Key"], orgRef) && hasAccounts(c[table], field),
+    (c) => activeDocument(c) && sameRef(c["Организация_Key"], orgRef) && hasAccounts(c[table], field),
   );
   return ok.find((c) => c["Posted"] === true) ?? ok[0];
 }
@@ -313,7 +313,7 @@ export async function findDuplicateSales(
   q: { buyerRef: string; orgRef: string; date: string; total: number; basisRef?: string | undefined },
 ): Promise<{ duplicates: DuplicateSale[]; notes: string[] }> {
   try {
-    const rows = await buyerCandidates(conn, saleSet, q, BASIS_TYPE);
+    const { rows, marked } = await buyerCandidates(conn, saleSet, q, BASIS_TYPE);
     const sameBasis = (r: ODataEntity) =>
       !!q.basisRef &&
       sameRef(r["ДокументОснование"], q.basisRef) &&
@@ -321,9 +321,7 @@ export async function findDuplicateSales(
     const sameDay = (r: ODataEntity) => str(r["Date"]).slice(0, 10) === q.date;
     const sameSum = (r: ODataEntity) => Math.abs(Number(r["СуммаДокумента"] ?? 0) - q.total) < 0.005;
     const hits = rows.filter((r) => sameBasis(r) || (sameDay(r) && sameSum(r)));
-    const live = hits.filter((r) => r["DeletionMark"] !== true);
-    const marked = hits.length - live.length;
-    const duplicates: DuplicateSale[] = live.map((r) => ({
+    const duplicates: DuplicateSale[] = hits.map((r) => ({
       number: docNumber(str(r["Number"])),
       date: str(r["Date"]).slice(0, 10),
       ref: str(r["Ref_Key"]),
@@ -347,7 +345,7 @@ export async function findDuplicateSales(
           ". Покажите possibleDuplicates пользователю до confirm=true: «использовать существующую» или «создать ещё».",
       );
     if (marked) notes.push(`Ещё ${marked} похожая(их) реализация(й) помечены на удаление — не учитывались.`);
-    const others = rows.filter((r) => r["DeletionMark"] !== true && sameDay(r) && !hits.includes(r));
+    const others = rows.filter((r) => sameDay(r) && !hits.includes(r));
     if (others.length)
       notes.push(
         `У покупателя за ${q.date} есть ещё реализация(и) на другие суммы/основания: ` +
@@ -498,7 +496,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
     SAMPLE_CANDIDATES,
     SAMPLE_CANDIDATES,
   )
-    .then((r) => r.rows)
+    .then((r) => activeDocuments(r.rows))
     .catch(() => [] as ODataEntity[]);
 
   const nomSet = await requireEntity(conn, CATALOGS.nomenclature, "Справочник «Номенклатура»");
@@ -542,7 +540,9 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       ? guid(input.basis)
       : (await findInvoiceByNumber(conn, input.basis, { date: input.basisDate, year: input.basisYear })).ref;
     const basis = await conn.client.getEntity(`${invoiceSet}(guid'${basisRef}')?$format=json`);
-    if (basis["DeletionMark"] === true)
+    if (typeof basis.DeletionMark !== "boolean")
+      throw new InputError("Не удалось подтвердить, что счёт-основание действует.");
+    if (!activeDocument(basis))
       throw new InputError(
         `Счёт № ${docNumber(str(basis["Number"]))} помечен на удаление — на его основании реализацию не вводят.`,
       );

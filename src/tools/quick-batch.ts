@@ -1,3 +1,4 @@
+import { activeDocument, activeDocuments } from "../odata/active-documents.js";
 import { guidOf } from "../odata/guid.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
@@ -89,7 +90,7 @@ async function visibleRows(conn: Connection, set: string, candidates: ODataEntit
       ref &&
       batch.since &&
       !batch.seen.has(ref) &&
-      row.DeletionMark !== true &&
+      activeDocument(row) &&
       (await conn.client.batchMember(batch.plan.hash, set, ref, batch.since, row))
     ) {
       batch.documents.push({
@@ -113,7 +114,7 @@ async function visibleRows(conn: Connection, set: string, candidates: ODataEntit
 export async function buyerCandidates(
   conn: Connection,
   set: string,
-  q: { buyerRef: string; orgRef: string; date: string; basisRef?: string | undefined },
+  q: { buyerRef: string; orgRef: string; date: string; total: number; basisRef?: string | undefined },
   basisType?: string,
 ) {
   const day = and(
@@ -139,6 +140,8 @@ export async function buyerCandidates(
     conn.client,
     set,
     {
+      // One snapshot also accounts for batch members removed since approval.
+      // Tombstones invalidate the snapshot; they never become match candidates.
       filter: or(buyerDay, basis),
       ...(!batchPlan() && basisType
         ? {
@@ -162,11 +165,28 @@ export async function buyerCandidates(
     if (checkingPreview()) throw new IncompleteDuplicateCheck(set);
     throw e;
   });
-  const rows = await visibleRows(conn, set, candidates);
-  return [...rows].sort(
-    (a, b) =>
-      String(a.Date).localeCompare(String(b.Date)) ||
-      String(a.Number).localeCompare(String(b.Number)) ||
-      guidOf(String(a.Ref_Key)).localeCompare(guidOf(String(b.Ref_Key))),
-  );
+  if (candidates.some((row) => typeof row.DeletionMark !== "boolean"))
+    throw new IncompleteDuplicateCheck(set);
+  const checked = activeDocuments(candidates);
+  if (checked.length + candidates.filter((r) => r.DeletionMark === true).length !== candidates.length)
+    throw new IncompleteDuplicateCheck(set);
+  const visible = await visibleRows(conn, set, candidates);
+  const marked = visible.filter(
+    (r) =>
+      r.DeletionMark === true &&
+      ((String(r.Date).slice(0, 10) === q.date &&
+        Math.abs(Number(r.СуммаДокумента ?? 0) - q.total) < 0.005) ||
+        (q.basisRef &&
+          String(r.ДокументОснование_Type) === basisType &&
+          guidOf(String(r.ДокументОснование)) === guidOf(q.basisRef))),
+  ).length;
+  const rows = visible
+    .filter((row) => activeDocument(row))
+    .sort(
+      (a, b) =>
+        String(a.Date).localeCompare(String(b.Date)) ||
+        String(a.Number).localeCompare(String(b.Number)) ||
+        guidOf(String(a.Ref_Key)).localeCompare(guidOf(String(b.Ref_Key))),
+    );
+  return { rows, marked };
 }

@@ -1,3 +1,4 @@
+import { activeDocument } from "../odata/active-documents.js";
 import { assertBankDocumentAmounts } from "../odata/bank-document-amounts.js";
 import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { sameRef } from "../odata/guid.js";
@@ -2431,6 +2432,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         ensurePublished(await conn.available(), entitySet);
         const guid = ref.replace(/[{}']/g, "");
         const source = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
+        if (!activeDocument(source))
+          throw new InputError(
+            source.DeletionMark === true
+              ? "Документ-образец помечен на удаление. Выберите другой документ."
+              : "Не удалось проверить пометку на удаление у документа-образца. Обновите данные.",
+          );
         const metadata = await conn.getMetadata();
         const copySource = fingerprintWriteInput(entitySet, {
           source: normalizeEntity(entitySet, source, metadata),

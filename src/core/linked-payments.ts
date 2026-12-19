@@ -1,0 +1,346 @@
+import { DOCUMENTS } from "../config/mapping.js";
+import type { Connection } from "../context.js";
+import { minorUnits } from "../odata/document-totals.js";
+import { ODataError } from "../odata/errors.js";
+import { EMPTY_GUID, guidValue } from "../odata/guid.js";
+import { fetchByKeys } from "../odata/pagination.js";
+import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
+import type { MetadataMap } from "../types/odata.js";
+
+type Row = Record<string, unknown>;
+const section = "РасшифровкаПлатежа";
+const rowBasis = "СчетНаОплату_Key";
+const headerBasis = "ДокументОснование";
+const headerType = "ДокументОснование_Type";
+const scopeLimit = 120;
+
+const asRow = (value: unknown): Row =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Row) : {};
+const ref = (value: unknown) => {
+  const valueRef = guidValue(value);
+  return valueRef === EMPTY_GUID ? undefined : valueRef;
+};
+const kindOf = (value: unknown) =>
+  typeof value === "string" ? value.trim().replace(/^StandardODATA\./, "") : undefined;
+
+type Payment = {
+  id: string;
+  entitySet: string;
+  number: string;
+  date: string;
+  amount: number;
+  currencyRef: string;
+  currency?: string;
+  posted: boolean;
+  matchReasons: string[];
+  matchedRowCount: number;
+  matchedAmount?: number;
+};
+type Basis = { id: string; entitySet: string; number: string; date: string };
+type Status = "found" | "none" | "incomplete" | "unverified_basis";
+type SearchScope = { searchedEntitySets: string[]; maxCandidatesPerSet: number; examined: number };
+
+function result(
+  status: Status,
+  complete: boolean,
+  explanation: string,
+  payments: Payment[] = [],
+  basis?: Basis,
+  scope?: SearchScope,
+) {
+  return {
+    linkedPayments: payments,
+    linkedPaymentCheck: {
+      status,
+      complete,
+      needsChoice: status !== "none",
+      explanation,
+      ...(basis ? { basis } : {}),
+      ...(scope ? { scope } : {}),
+    },
+  };
+}
+
+function readBasisInput(input: Row) {
+  const datum = asRow(input.basis);
+  const inputs = [
+    input.basisRef,
+    input[headerBasis],
+    input.ДокументОснование_Key,
+    typeof input.basis === "object" ? (datum.ref ?? datum.id ?? datum.guid) : input.basis,
+  ].filter((value) => value != null && value !== "");
+  const types = [input[headerType], datum.entitySet ?? datum.type].filter(
+    (value) => value != null && value !== "",
+  );
+  const ids = new Set(inputs.map(ref));
+  const invoiceTypes = new Set(types.map(kindOf));
+  const noBasis =
+    inputs.length === 1 &&
+    !types.length &&
+    typeof inputs[0] === "string" &&
+    /^(?:none|без (?:документа[- ])?основания)$/i.test(inputs[0].trim());
+  return {
+    present: !noBasis && (inputs.length > 0 || types.length > 0 || input.basis != null),
+    id: ids.size === 1 ? [...ids][0] : undefined,
+    entity: invoiceTypes.size === 1 ? [...invoiceTypes][0] : undefined,
+    invalid: ids.size !== 1 || ids.has(undefined) || invoiceTypes.size > 1 || invoiceTypes.has(undefined),
+  };
+}
+
+function paymentProjection(
+  row: Row,
+  set: string,
+  basis: Basis,
+  organization: string,
+  counterparty: string,
+  breakdownPublished: boolean,
+): Payment | undefined {
+  const id = ref(row.Ref_Key);
+  if (
+    !id ||
+    ref(row.Организация_Key) !== organization ||
+    ref(row.Контрагент_Key) !== counterparty ||
+    row.DeletionMark !== false ||
+    typeof row.Posted !== "boolean"
+  )
+    return;
+  const header = ref(row[headerBasis]) === basis.id && kindOf(row[headerType]) === basis.entitySet;
+  const rows = row[section];
+  const matching =
+    breakdownPublished && Array.isArray(rows)
+      ? rows.map(asRow).filter((item) => ref(item[rowBasis]) === basis.id)
+      : [];
+  if (!header && !matching.length) return;
+  const amount = minorUnits(row.СуммаДокумента);
+  const currencyRef = ref(row.ВалютаДокумента_Key);
+  if (
+    amount === undefined ||
+    amount < 0n ||
+    !Number.isSafeInteger(Number(amount)) ||
+    !currencyRef ||
+    typeof row.Number !== "string" ||
+    typeof row.Date !== "string"
+  )
+    return;
+  const parts = matching.map((item) => minorUnits(item.СуммаПлатежа));
+  const knownParts =
+    parts.length && parts.every((part) => part !== undefined && part >= 0n)
+      ? parts.reduce<bigint>((sum, part) => sum + (part ?? 0n), 0n)
+      : undefined;
+  return {
+    id,
+    entitySet: set,
+    number: row.Number,
+    date: row.Date,
+    amount: Number(amount) / 100,
+    currencyRef,
+    ...(typeof row.ВалютаДокументаКод === "string" ? { currency: row.ВалютаДокументаКод } : {}),
+    posted: row.Posted,
+    matchReasons: [
+      ...(header ? ["Основание в шапке совпадает по ссылке и виду"] : []),
+      ...(matching.length ? ["Ссылка на счёт совпадает в расшифровке платежа"] : []),
+    ],
+    matchedRowCount: matching.length,
+    ...(knownParts !== undefined && matching.length && knownParts <= amount
+      ? { matchedAmount: Number(knownParts) / 100 }
+      : {}),
+  };
+}
+
+async function paymentsIn(
+  conn: Connection,
+  meta: MetadataMap,
+  set: string,
+  basis: Basis,
+  organization: string,
+  counterparty: string,
+) {
+  const props = new Map(meta.entities.get(set)?.properties.map((p) => [p.name, p.type]));
+  if (!props.size) return { payments: [], complete: false, examined: 0 };
+  const common = [
+    "Ref_Key",
+    "Number",
+    "Date",
+    "Posted",
+    "DeletionMark",
+    "Организация_Key",
+    "Контрагент_Key",
+    "СуммаДокумента",
+    "ВалютаДокумента_Key",
+  ];
+  if (!common.every((name) => props.has(name))) return { payments: [], complete: false, examined: 0 };
+  const header = props.has(headerBasis) && props.has(headerType);
+  const rowType =
+    /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(props.get(section) ?? "")?.[1] ?? `${set}_${section}`;
+  const rowMeta = meta.entities.get(rowType);
+  const breakdown = props.has(section) && (!rowMeta || rowMeta.properties.some((p) => p.name === rowBasis));
+  if (!header && !breakdown) return { payments: [], complete: false, examined: 0 };
+  const scope = and(
+    cmp("Организация_Key", "eq", odataGuid(organization)),
+    cmp("Контрагент_Key", "eq", odataGuid(counterparty)),
+    cmp("DeletionMark", "eq", "false"),
+  );
+  const select = [
+    ...common,
+    ...(header ? [headerBasis, headerType] : []),
+    ...(breakdown ? [section] : []),
+    ...(props.has("ВалютаДокументаКод") ? ["ВалютаДокументаКод"] : []),
+  ];
+  // Typical 1С publications reject composite casts and collection predicates on these resources.
+  const page = await conn.client
+    .getCollection(
+      set + buildQuery({ filter: scope, select, orderby: "Date desc, Ref_Key asc", top: scopeLimit }),
+    )
+    .catch(() => undefined);
+  if (!Array.isArray(page?.value)) return { payments: [], complete: false, examined: 0 };
+  const rows = page.value.slice(0, scopeLimit);
+  const payments = new Map<string, Payment>();
+  let incomplete = false;
+  for (const raw of rows) {
+    const row = asRow(raw);
+    const payment = paymentProjection(row, set, basis, organization, counterparty, breakdown);
+    if (payment) payments.set(payment.id, payment);
+    else if (
+      row.DeletionMark !== true &&
+      ref(row.Организация_Key) === organization &&
+      ref(row.Контрагент_Key) === counterparty &&
+      ((breakdown && !Array.isArray(row[section])) ||
+        (ref(row[headerBasis]) === basis.id && kindOf(row[headerType]) === basis.entitySet) ||
+        (Array.isArray(row[section]) && row[section].some((line) => ref(asRow(line)[rowBasis]) === basis.id)))
+    )
+      incomplete = true;
+  }
+  return {
+    payments: [...payments.values()],
+    complete:
+      !incomplete && page.value.length < scopeLimit && !page["odata.nextLink"] && !page["@odata.nextLink"],
+    examined: rows.length,
+  };
+}
+
+async function addCurrencyCodes(conn: Connection, meta: MetadataMap, payments: Payment[]) {
+  const set = "Catalog_Валюты";
+  const props = new Set(meta.entities.get(set)?.properties.map((p) => p.name));
+  const missing = [
+    ...new Set(payments.filter((payment) => !payment.currency).map((payment) => payment.currencyRef)),
+  ];
+  if (!missing.length || !props.has("Ref_Key") || !props.has("Code")) return;
+  const select = ["Ref_Key", "Code", ...(props.has("DeletionMark") ? ["DeletionMark"] : [])];
+  const loaded = await fetchByKeys(conn.client, set, missing, { select }).catch(() => undefined);
+  if (!loaded || loaded.truncated) return;
+  const codes = new Map(
+    loaded.rows.flatMap((row) =>
+      row.DeletionMark !== true && typeof row.Code === "string"
+        ? [[ref(row.Ref_Key), row.Code] as const]
+        : [],
+    ),
+  );
+  for (const payment of payments) {
+    const code = codes.get(payment.currencyRef);
+    if (!payment.currency && code) payment.currency = code;
+  }
+}
+
+/** A separate read-only check for exact links. Own bank account and amount are never matching criteria. */
+export async function findLinkedPayments(
+  conn: Connection,
+  entitySet: string,
+  organization: string | undefined,
+  input: Row,
+  knownCounterparty?: string,
+) {
+  const requested = readBasisInput(input);
+  if (!requested.present) return;
+  const org = ref(organization);
+  const outgoing = DOCUMENTS.bankOut.some((set) => set === entitySet);
+  const invoiceSets: readonly string[] = outgoing ? DOCUMENTS.supplierInvoice : DOCUMENTS.customerInvoice;
+  // Receipts and sales can be payment bases too. The invoice-specific
+  // duplicate check cannot substitute one object type for another.
+  const deliveries: readonly string[] = outgoing ? DOCUMENTS.purchases : DOCUMENTS.sales;
+  if (!requested.invalid && requested.id && requested.entity && deliveries.includes(requested.entity)) return;
+  if (
+    requested.invalid ||
+    !requested.id ||
+    !org ||
+    (requested.entity && !invoiceSets.includes(requested.entity))
+  )
+    return result("unverified_basis", false, "Уточните ссылку, вид счёта и организацию платежа.");
+  const meta = await conn.getMetadata().catch(() => undefined);
+  if (!meta)
+    return result("unverified_basis", false, "Не удалось прочитать описание счёта в выбранной базе.");
+  const locations = await Promise.allSettled(
+    invoiceSets
+      .filter((set) => meta.entities.has(set) && (!requested.entity || set === requested.entity))
+      .map(async (set) => ({
+        set,
+        row: await conn.client.getEntity(`${set}(${odataGuid(requested.id!)})`).catch((error: unknown) => {
+          if (error instanceof ODataError && error.kind === "not_found") return undefined;
+          throw error;
+        }),
+      })),
+  );
+  if (locations.some((location) => location.status === "rejected"))
+    return result("unverified_basis", false, "Не удалось проверить карточку счёта в выбранной базе.");
+  const hits = locations.flatMap((location) =>
+    location.status === "fulfilled" && ref(location.value.row?.Ref_Key) === requested.id
+      ? [location.value]
+      : [],
+  );
+  const hit = hits.length === 1 ? hits[0] : undefined;
+  const cp = ref(hit?.row?.Контрагент_Key);
+  const requestedParties = [
+    input.counterparty,
+    input.Контрагент_Key,
+    input.counterpartyRef,
+    input.buyer,
+    input.supplier,
+  ].filter((value) => value != null && value !== "");
+  if (
+    !hit?.row ||
+    ref(hit.row.Организация_Key) !== org ||
+    hit.row.DeletionMark !== false ||
+    !cp ||
+    (knownCounterparty && cp !== ref(knownCounterparty)) ||
+    requestedParties.some((party) => (ref(party) ?? ref(knownCounterparty)) !== cp)
+  )
+    return result(
+      "unverified_basis",
+      false,
+      "Не удалось подтвердить точный счёт и контрагента в выбранной организации.",
+    );
+  const basis = {
+    id: requested.id,
+    entitySet: hit.set,
+    number: String(hit.row.Number ?? ""),
+    date: String(hit.row.Date ?? ""),
+  };
+  const sets = (outgoing ? DOCUMENTS.bankOut : DOCUMENTS.bankIn).filter((set) => meta.entities.has(set));
+  const scans = await Promise.all(sets.map((set) => paymentsIn(conn, meta, set, basis, org, cp)));
+  const scope = {
+    searchedEntitySets: sets,
+    maxCandidatesPerSet: scopeLimit,
+    examined: scans.reduce((total, scan) => total + scan.examined, 0),
+  };
+  const payments = scans.flatMap((scan) => scan.payments).sort((a, b) => b.date.localeCompare(a.date));
+  await addCurrencyCodes(conn, meta, payments);
+  const complete = scans.length > 0 && scans.every((scan) => scan.complete);
+  if (payments.length)
+    return result(
+      "found",
+      complete,
+      "По этому счёту уже есть связанные платежи. Сверьте каждый платёж и его проведение. Связь может относиться только к части счёта.",
+      payments,
+      basis,
+      scope,
+    );
+  return complete
+    ? result("none", true, "Точные ссылки на этот счёт в проверенных платежах не найдены.", [], basis, scope)
+    : result(
+        "incomplete",
+        false,
+        "Не удалось полностью проверить связанные платежи. Сверьте их в журнале 1С.",
+        [],
+        basis,
+        scope,
+      );
+}

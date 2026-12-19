@@ -23,6 +23,8 @@ import { sameDocNumber } from "../tools/print.js";
 import { changedSlotAccount } from "../tools/subconto.js";
 import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mapping.js";
 import { requestOrganization } from "./organization.js";
+import { isPaymentHistorySet, paymentContext, type PaymentHistory } from "./payment-context.js";
+import { breakdownName, specialTables } from "./payment-history-similarity.js";
 import {
   COUNTERPARTY_TYPES,
   decodeCursor,
@@ -998,6 +1000,8 @@ export async function attachRefNames(conn: Connection, items: Array<Record<strin
 }
 
 export interface GetResult {
+  /** Read-only comparison, never part of the current document or a write plan. */
+  comparison?: PaymentHistory;
   resource: string;
   path: string;
   entitySet: string;
@@ -1093,7 +1097,7 @@ export async function getResourceItem(
   ctx: CoreContext,
   name: string,
   id: string,
-  opts: { fields?: readonly string[] | string | undefined; expand?: string | undefined } = {},
+  opts: { fields?: readonly string[] | string | undefined; expand?: string | undefined; paymentContext?: boolean } = {},
 ): Promise<GetResult> {
   const { value, warnings } = await collectWarnings(async () => {
     const t = await target(ctx, name, "get");
@@ -1134,8 +1138,26 @@ export async function getResourceItem(
       : fields.length
         ? [...new Set(["Ref_Key", ...fields, ...expand].filter((f) => t.props.has(f)))]
         : [...header, ...expand];
-    const row = await readEntity(ctx, t, id, select);
-    const data = toApi(t.r, row, t.props, { limitRows: EXPAND_ROWS });
+    const withHistory = opts.paymentContext && !fields.length && isPaymentHistorySet(t.entitySet);
+    // Read any matching keys in table rows with the original GET. Unrequested
+    // tables stay out of data and never become edits to the document.
+    const extra = withHistory && select
+      ? [breakdownName, ...specialTables].filter((k) => collections.includes(k) && !select.includes(k))
+      : [];
+    const row = await readEntity(ctx, t, id, extra.length && select ? [...select, ...extra] : select);
+    const visible = extra.length ? Object.fromEntries(Object.entries(row).filter(([k]) => !extra.includes(k))) : row;
+    const data = toApi(t.r, visible, t.props, { limitRows: EXPAND_ROWS });
+    let comparison: PaymentHistory | undefined;
+    if (withHistory && sameRef(row.Ref_Key, id) && row.DeletionMark === false) {
+      // A header scoped to a different organization must not expose any history.
+      let authorized = true;
+      if (ctx.organizationHeader?.trim()) {
+        const selected = await requestOrganization(ctx.conn, {header: ctx.organizationHeader, required: true})
+          .catch(() => undefined);
+        authorized = Boolean(selected?.organization && sameRef(selected.organization.ref, row.Организация_Key));
+      }
+      if (authorized) comparison = await paymentContext(ctx.conn, t.entitySet, row);
+    }
     const notExpanded = collections.filter((c) => !expand.includes(c));
     const rowId = String(guidValue(row.Ref_Key) ?? id);
     if (notExpanded.length && !fields.length)
@@ -1147,6 +1169,7 @@ export async function getResourceItem(
       path: t.path,
       entitySet: t.entitySet,
       ...(etag ? { etag } : {}),
+      ...(comparison ? { comparison } : {}),
       warnings: t.warnings,
       data,
     };

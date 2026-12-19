@@ -150,11 +150,11 @@ describe("Подготовка REST", () => {
     expect(p.writeWith.rest.path).toBe("/v1/workflows/quick-invoice");
     expect((await dispatch(ctx, p.writeWith.rest)).status).toBe(202);
   });
-  it("реквизиты по метаданным, образец без пометки удаления", async () => {
+  it("реквизиты по метаданным, явно выбранный образец без пометки удаления", async () => {
     const { prepare, ctx } = fixture();
     const p = await prepare({
       target: payment,
-      draft: { buyer: BIN, amount: 150, ВидОперации: "ПеречислениеНалога" },
+      draft: { buyer: BIN, amount: 150, ВидОперации: "ПеречислениеНалога", sampleRef: id(80) },
     });
     expect(p.ready, JSON.stringify(p)).toBe(true);
     expect(p.writeWith.args.sampleRef).toBe(id(80));

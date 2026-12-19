@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import { guidValue } from "../odata/guid.js";
+import { isPaymentHistorySet, type PaymentHistory } from "../core/payment-context.js";
 import { locateRef } from "../odata/locate-ref.js";
 import type { CallWarning } from "../tools/call-log.js";
 import {
@@ -494,6 +495,7 @@ async function entityRoute(
       noParams(req, ITEM_PARAMS);
       const q = queryOf(req);
       const res = await getResourceItem(core(ctx), r.name, id, {
+        paymentContext: method === "GET",
         fields: q.fields === undefined ? undefined : String(q.fields),
         expand: q.expand === undefined ? undefined : String(q.expand),
       });
@@ -503,6 +505,7 @@ async function entityRoute(
           path: res.path,
           warnings: [...warnings, ...res.warnings],
           data: res.data,
+          ...res.comparison,
         },
         res.etag ? { ETag: res.etag } : {},
       );
@@ -675,8 +678,26 @@ async function list(
   req: RestRequest,
   warnings: CallWarning[],
 ): Promise<RestResponse> {
-  const res = await listResource(core(ctx), r.name, queryOf(req));
+  const query = queryOf(req);
+  const res = await listResource(core(ctx), r.name, query);
+  // Only a unique point lookup gets history. Broad lists, continuations
+  // and narrow field projections never issue a per-row read.
+  let comparison: PaymentHistory | undefined;
+  const hit = res.data.length === 1 ? res.data[0] : undefined;
+  if (
+    req.method.toUpperCase() === "GET" && isPaymentHistorySet(res.entitySet) && hit &&
+    hit.deleted !== true && res.page.complete && !res.page.hasMore && !query.fields && !query.cursor &&
+    !Number(query.offset) && (query.number || query.id) && typeof hit.id === "string"
+  ) {
+    try {
+      const item = await getResourceItem(core(ctx), r.name, hit.id, {paymentContext: true});
+      if (hit.version === item.data.version && hit.id === item.data.id) comparison = item.comparison;
+    } catch {
+      comparison = {similarPayments: [], paymentHistory: {status: "unavailable", needsChoice: true}};
+    }
+  }
   return ok({
+    ...comparison,
     ...(res.totals ? { totals: res.totals } : {}),
     page: res.page,
     resource: res.resource,

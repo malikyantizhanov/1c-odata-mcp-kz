@@ -1,3 +1,4 @@
+import { assertBankDocumentAmounts } from "./bank-document-amounts.js";
 import { sameRef } from "./guid.js";
 import { notePreviewRead } from "./preview-reads.js";
 import { noteWriteAttempt } from "./write-dispatch.js";
@@ -326,6 +327,12 @@ export class ODataClient {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
     const send = async (refKey: string, command: ODataEntity, entry?: JournalEntry): Promise<ODataEntity> => {
+      try {
+        await assertBankDocumentAmounts(entitySet, command, (path) => this.getEntity(path));
+      } catch (cause) {
+        if (!entry) throw cause;
+        throw new WriteNotSent("Расшифровка платежа не прошла проверку до отправки", { cause });
+      }
       const guard = currentCreateGuard();
       if (guard) {
         try {
@@ -630,6 +637,7 @@ export class ODataClient {
     assertNotReadOnlyCall("prepareCreate");
     // Предпросмотр при выключенной записи ничего не пишет на диск (READ_ONLY=true или база без writable).
     if (this.behavior.readOnly || !this.conn.writable) return;
+    await assertBankDocumentAmounts(entitySet, fields ?? payload, (path) => this.getEntity(path));
     const id = currentWriteOperationId();
     const requestHash = currentWriteRequestHash();
     if (!id || !requestHash)

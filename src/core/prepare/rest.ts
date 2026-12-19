@@ -462,8 +462,30 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         notes.push("Не удалось сверить похожие счета за день. Отсутствие дублей не подтверждено.");
       }
     }
+    const invoiceVatMode = def.resource === "quick-invoice" ? draft.sumIncludesVat : undefined;
+    if (invoiceVatMode !== undefined && typeof invoiceVatMode !== "boolean") {
+      ask(
+        "sumIncludesVat",
+        "НДС включён в цену",
+        "Уточните, включён ли НДС в цену или его нужно начислить сверху.",
+      );
+      return finish();
+    }
+    if (typeof invoiceVatMode === "boolean")
+      fields.push({
+        field: "sumIncludesVat",
+        label: "НДС включён в цену",
+        type: "boolean",
+        status: "found",
+        required: false,
+        value: invoiceVatMode,
+        candidates: [],
+      });
     if (old.ready && old.writeWith) {
-      const args = workflowArgs(def, old.writeWith.args);
+      const args = workflowArgs(def, {
+        ...old.writeWith.args,
+        ...(invoiceVatMode === undefined ? {} : { sumIncludesVat: invoiceVatMode }),
+      });
       writeWith = { tool: def.tool, args, rest: { method: "POST", path: workflowPath(def), body: args } };
     }
     return finish(old.nextStep === "create_missing");

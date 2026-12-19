@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import * as bankAmounts from "../src/odata/bank-document-amounts.js";
+import { newCreateId, withWriteOperation } from "../src/odata/write-operation-context.js";
 import { ODataError } from "../src/odata/errors.js";
-import { baseStore, BUYER, CONTRACT, fake1C, id, ORG, type Row } from "./support/fake-1c.js";
+import { baseStore, BUYER, CONTRACT, fake1C, id, KZT, ORG, type Row } from "./support/fake-1c.js";
 
 const create = "write.document.create_document";
 const payment = "Document_ПлатежноеПоручениеИсходящее";
@@ -32,6 +34,12 @@ function setup(set = payment, sample?: Row, table = section) {
     field("ДатаОплаты", "Edm.DateTime"),
     field("Комментарий"),
     field("СуммаСНДС", "Edm.Decimal"),
+    field("СуммаВзаиморасчетов", "Edm.Decimal"),
+    field("КурсВзаиморасчетов", "Edm.Decimal"),
+    field("КратностьВзаиморасчетов"),
+    field("ВалютаВзаиморасчетов_Key", "Edm.Guid"),
+    field("ВалютаДокумента_Key", "Edm.Guid"),
+    field("ВидОперации"),
     field("Номенклатура_Key", "Edm.Guid"),
     field("БанковскийСчетОрганизации_Key", "Edm.Guid"),
     field("СчетПолучателя_Key", "Edm.Guid"),
@@ -410,6 +418,7 @@ describe("Сверка фактической команды создания", 
       fields: {
         Организация_Key: ORG,
         counterparty: party.Description,
+        СуммаДокумента: 100,
         [accountField + "_Key"]: "1210",
         СубконтоДтБУ2: { name: "налог", type: "ВидыПлатежей" },
       },
@@ -673,4 +682,136 @@ describe("Итоги по строкам, возвращённым 1С", () => {
       notCompared: ["СуммаДокумента"],
     });
   });
+});
+
+describe("Согласованность банковских реквизитов перед созданием", () => {
+  it.each([false, true])(
+    "отклоняет суммы строк, расходящиеся с шапкой (с образцом: %s)",
+    async (useSample) => {
+      const f = setup(payment, { СуммаДокумента: 1100000, [section]: [{ СуммаПлатежа: 1100000 }] });
+      const a = inputs();
+      const blocked = await f.call(create, {
+        ...a,
+        ...(useSample ? { sampleRef } : {}),
+        fields: { ...a.fields, СуммаДокумента: 1000000 },
+        tables: { [section]: [{ СуммаПлатежа: 1100000, СуммаВзаиморасчетов: 0 }] },
+      });
+      expect(blocked.isError).toBe(true);
+      expect(JSON.stringify(blocked.content)).toContain("Сумма платежей в расшифровке расходится");
+      expect(f.posts).toHaveLength(0);
+    },
+  );
+
+  it.each([0, 10])("принимает прочее поступление с технической строкой и суммой %s", async (amount) => {
+    const f = setup("Document_ПлатежноеПоручениеВходящее");
+    const a = inputs("Document_ПлатежноеПоручениеВходящее");
+    const card = await preview(f, {
+      ...a,
+      fields: {
+        ...a.fields,
+        СуммаДокумента: amount,
+        ВидОперации: "ПрочееПоступлениеБезналичныхДенежныхСредств",
+      },
+      tables: { [section]: [{ СуммаПлатежа: 0, СуммаВзаиморасчетов: 0, СуммаНДС: 0 }] },
+    });
+    const saved = await card.confirm();
+    expect(saved.isError, JSON.stringify(saved.content)).toBeFalsy();
+    expect(f.posts).toHaveLength(1);
+  });
+
+  it("считает итоги возврата точно до тиына", async () => {
+    const f = setup();
+    const a = inputs();
+    const card = await preview(f, {
+      ...a,
+      fields: { ...a.fields, СуммаДокумента: "0.30", ВидОперации: "ВозвратДенежныхСредствПокупателю" },
+      tables: { [section]: [{ СуммаПлатежа: "0.10" }, { СуммаПлатежа: "0.20" }] },
+    });
+    expect((await card.confirm()).isError).toBeFalsy();
+    expect(f.posts).toHaveLength(1);
+  });
+
+  it("не принимает отрицательный платеж, даже если общая сумма сходится", async () => {
+    const f = setup();
+    const blocked = await f.call(create, {
+      ...inputs(),
+      tables: { [section]: [{ СуммаПлатежа: 11000 }, { СуммаПлатежа: -1000 }] },
+    });
+    expect(blocked.isError).toBe(true);
+    expect(f.posts).toHaveLength(0);
+  });
+
+  it.each([
+    ["ОплатаПокупателя", KZT, true],
+    ["ОплатаПокупателя", id(795), false],
+    ["ПриобретениеИностраннойВалюты", KZT, false],
+  ] as const)(
+    "проверяет равенство сумм только в сопоставимой валюте для операции %s",
+    async (operation, currency, blocked) => {
+      const entitySet = "Document_ПлатежноеПоручениеВходящее";
+      const f = setup(entitySet);
+      const a = inputs(entitySet);
+      const result = await f.call(create, {
+        ...a,
+        fields: { ...a.fields, СуммаДокумента: 100, ВидОперации: operation, ВалютаДокумента_Key: KZT },
+        tables: {
+          [section]: [{ СуммаПлатежа: 100, СуммаВзаиморасчетов: 50, ВалютаВзаиморасчетов_Key: currency }],
+        },
+      });
+      expect(!!result.isError, JSON.stringify(result.content)).toBe(blocked);
+      if (!blocked) {
+        const saved = await f.call(create, {
+          ...a,
+          fields: { ...a.fields, СуммаДокумента: 100, ВидОперации: operation, ВалютаДокумента_Key: KZT },
+          tables: {
+            [section]: [{ СуммаПлатежа: 100, СуммаВзаиморасчетов: 50, ВалютаВзаиморасчетов_Key: currency }],
+          },
+          confirm: true,
+          operationId: result.structuredContent?.operationId,
+        });
+        expect(saved.isError, JSON.stringify(saved.content)).toBeFalsy();
+        expect(f.posts).toHaveLength(1);
+      }
+    },
+  );
+
+  it("блокирует сохранённую до исправления команду в общем клиенте до POST", async () => {
+    const f = setup();
+    const operationId = newCreateId();
+    const hash = "legacy-payment";
+    const payload = { СуммаДокумента: 1000000, [section]: [{ СуммаПлатежа: 1100000 }] };
+    const legacy = vi.spyOn(bankAmounts, "assertBankDocumentAmounts").mockResolvedValue();
+    await withWriteOperation(operationId, hash, () => f.conn.client.prepareCreate(payment, payload));
+    legacy.mockRestore();
+    await expect(
+      withWriteOperation(operationId, hash, () => f.conn.client.create(payment, payload)),
+    ).rejects.toThrow(/Сумма платежей в расшифровке расходится/);
+    expect(f.posts).toHaveLength(0);
+    await expect(f.conn.client.create(payment, payload)).rejects.toThrow(
+      /Сумма платежей в расшифровке расходится/,
+    );
+    expect(f.posts).toHaveLength(0);
+  });
+});
+
+it("отклоняет нулевые взаиморасчёты при доказанном тенговом поступлении с курсом 1/1", async () => {
+  const entitySet = "Document_ПлатежноеПоручениеВходящее";
+  const f = setup(entitySet);
+  const a = inputs(entitySet);
+  const result = await f.call(create, {
+    ...a,
+    fields: {
+      ...a.fields,
+      ВидОперации: "ПрочееПоступлениеБезналичныхДенежныхСредств",
+      ВалютаДокумента_Key: KZT,
+    },
+    tables: {
+      [section]: [
+        { СуммаПлатежа: 10000, СуммаВзаиморасчетов: 0, КурсВзаиморасчетов: 1, КратностьВзаиморасчетов: "1" },
+      ],
+    },
+  });
+  expect(result.isError, JSON.stringify(result.content)).toBe(true);
+  expect(JSON.stringify(result.content)).toContain("в той же валюте");
+  expect(f.posts).toHaveLength(0);
 });

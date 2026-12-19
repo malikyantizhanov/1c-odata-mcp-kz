@@ -168,6 +168,7 @@ export interface ServerOptions {
    * шлюз meta.call_tool: тот вызывает tools/call того же реестра.
    */
   toolFilter?: ((name: string) => boolean) | undefined;
+  restWorkflow?: boolean;
 }
 
 /** Создаёт MCP-сервер и регистрирует все инструменты (чтение + гейтованная запись). */
@@ -551,7 +552,7 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
   registerBankTools(server, ctx);
   registerDocumentWriteTools(server, ctx);
   registerDocumentPrepareTool(server, ctx);
-  registerQuickInvoiceTool(server, ctx);
+  registerQuickInvoiceTool(server, ctx, opts.restWorkflow);
   registerQuickSaleTool(server, ctx);
   registerTaxInvoiceFromSaleTool(server, ctx);
   registerServicesReceiptTool(server, ctx);

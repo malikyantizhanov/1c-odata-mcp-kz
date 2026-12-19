@@ -1,7 +1,15 @@
+import { assertBankDocumentAmounts } from "../odata/bank-document-amounts.js";
 import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { sameRef } from "../odata/guid.js";
 import { assertContractExists, assertReferenceValues } from "../odata/ref-values.js";
 import { checkingPreview, stageExecution, wrapExecution } from "../odata/write-operation-context.js";
+import {
+  bankCopyAmounts,
+  bankCopyHeader,
+  bankPaymentRows,
+  isBankPaymentCopy,
+  patchBankPaymentRows,
+} from "./bank-copy-amounts.js";
 import { cashCopyAmounts, cashPaymentRows, cashPaymentSection } from "./cash-copy-amounts.js";
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
@@ -51,9 +59,14 @@ import {
   postDocumentResultSchema,
   operationStatusSchema,
 } from "../schemas/output.js";
-import { currentWriteOperationId, fingerprintWriteInput } from "../odata/write-operation-context.js";
+import {
+  currentWriteOperationId,
+  fingerprintWriteInput,
+  previewDate,
+} from "../odata/write-operation-context.js";
 import {
   byLineNumber,
+  commandDifferences,
   type CreationCheck,
   normalizeEntity,
   patchValues,
@@ -336,6 +349,40 @@ export function stripForCopy(entity: Record<string, unknown>): Record<string, un
     out[key] = value;
   }
   return out;
+}
+
+function copyDocumentDate(date: string | undefined, alternatives: unknown[]): string {
+  const clock = previewDate();
+  const normalize = (value: unknown) => {
+    if (typeof value !== "string" || !value.trim())
+      throw new InputError("Укажите дату копии в формате ГГГГ-ММ-ДД.");
+    const raw = value.trim();
+    const parts =
+      /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(raw);
+    return {
+      day: parts?.[1] ?? raw,
+      dateTime: docDate(raw, clock),
+      explicitTime: parts?.slice(2).some((part) => part !== undefined && part !== "00") ?? false,
+    };
+  };
+  const primary = date === undefined ? undefined : normalize(date);
+  if (primary?.explicitTime) return primary.dateTime;
+
+  // Верхний date выбирает день. Полная дата в правках может уточнить время того же дня.
+  const candidates = (
+    primary
+      ? alternatives.filter((value) => typeof value === "string" && value.trim().slice(0, 10) === primary.day)
+      : alternatives.filter((value) => value !== undefined)
+  ).map(normalize);
+  const days = new Set(candidates.map((candidate) => candidate.day));
+  const precise = new Set(
+    candidates.filter((candidate) => candidate.explicitTime).map((candidate) => candidate.dateTime),
+  );
+  if (days.size > 1 || precise.size > 1)
+    throw new InputError("Указаны разные даты копии. Передайте одну дату в поле date.");
+  return (
+    precise.values().next().value ?? primary?.dateTime ?? candidates[0]?.dateTime ?? docDate(undefined, clock)
+  );
 }
 
 /** Переопределение полей одной строки табличной части по её номеру. */
@@ -1026,6 +1073,7 @@ export async function createOrPreview(
   await assertReferenceValues(conn, entitySet, contract.payload);
   payload = await withOperationMarker(conn, entitySet, contract.payload);
   if (!confirm && conn.client.previewCommand) payload = await conn.client.previewCommand(entitySet, payload);
+  await assertBankDocumentAmounts(entitySet, payload, (path) => conn.client.getEntity(path));
   const allNotes = [...(notes ?? []), ...contract.notes];
   const extra = {
     ...(allNotes.length ? { notes: allNotes } : {}),
@@ -2352,7 +2400,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Копия создаётся НЕПРОВЕДЁННОЙ, с новым номером (1С нумерует сама) и датой (по умолчанию сегодня). " +
         "Правки: date — дата; fields — реквизиты шапки техническими именами (как в update_entity); " +
         "lines — правки строк по номеру (напр. количество и содержание). Сумма документа " +
-        "пересчитывается по строкам товаров и услуг, если не задана явно в fields. Для ПКО и РКО с расшифровкой " +
+        "пересчитывается по строкам товаров и услуг, если не задана явно в fields. Для банковских документов, ПКО и РКО с расшифровкой " +
         "платежа lines меняет её строки: СуммаПлатежа и СуммаВзаиморасчетов. " +
         "changes — то же, что date + fields одним объектом " +
         "(ключ Date — дата копии). У ручной операции (Document_ОперацияБух) проводки НЕ копируются — после копии " +
@@ -2363,28 +2411,48 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     },
     ({ database, entitySet, ref, date, fields, lines, changes, confirm }) =>
       guard("write.document.copy_document", async () => {
+        // Синонимы даты — входные поля API, в 1С передаётся только Date.
+        const {
+          Date: changedDate,
+          date: changedDay,
+          Дата: changedLocalDate,
+          ...changedFields
+        } = changes ?? {};
+        const { Date: fieldDate, date: fieldDay, Дата: fieldLocalDate, ...fieldsWithoutDate } = fields ?? {};
+        const copyDate = copyDocumentDate(date, [
+          changedDate,
+          changedDay,
+          changedLocalDate,
+          fieldDate,
+          fieldDay,
+          fieldLocalDate,
+        ]);
         const conn = ctx.db(database);
         ensurePublished(await conn.available(), entitySet);
         const guid = ref.replace(/[{}']/g, "");
         const source = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
+        const metadata = await conn.getMetadata();
         const copySource = fingerprintWriteInput(entitySet, {
-          source: normalizeEntity(entitySet, source, await conn.getMetadata()),
+          source: normalizeEntity(entitySet, source, metadata),
         });
-        // changes — правки одним объектом (так их пишут модели): Date → дата копии, остальное — в реквизиты шапки.
-        // Раньше ключ был неизвестен и молча отбрасывался: копии вставали «сегодня» с суммами образца (прод 17.11.2026).
-        const { Date: changedDate, date: changedDay, ...changedFields } = changes ?? {};
-        const headerOverrides = { ...changedFields, ...fields };
+        const overrides = { ...changedFields, ...fieldsWithoutDate };
+        const bank = isBankPaymentCopy(entitySet);
+        const headerOverrides = bank ? bankCopyHeader(source, overrides) : overrides;
+        const bankRows = bank ? bankPaymentRows(entitySet, source, headerOverrides, lines) : undefined;
         const cashRows = cashPaymentRows(entitySet, source, headerOverrides);
-        if (confirm) {
+        if (confirm && !bank) {
           const command = await conn.client.copyCommand(copySource);
           if (cashRows)
             cashCopyAmounts(source, cashRows, command, { headerOverrides, lines, preview: false });
           return createOrPreview(conn, entitySet, command, true, undefined, { verifiedContract: true });
         }
         const payload = { ...source };
-        const changedWhen = changedDate ?? changedDay;
-        payload["Date"] = docDate(date ?? (typeof changedWhen === "string" ? changedWhen : undefined));
-        if (cashRows?.length && lines?.length) {
+        payload["Date"] = copyDate;
+        if (bankRows?.length) {
+          payload[cashPaymentSection] = patchBankPaymentRows(bankRows, lines);
+        } else if (bank && Array.isArray(source[cashPaymentSection]) && source[cashPaymentSection].length) {
+          delete payload[cashPaymentSection];
+        } else if (cashRows?.length && lines?.length) {
           payload[cashPaymentSection] = applyLineOverrides(byLineNumber(cashRows), lines);
         } else if (lines?.length) {
           const section = pickSection(
@@ -2410,8 +2478,25 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
         const draft = { ...payload, ...headerOverrides };
         if (cashRows) cashCopyAmounts(source, cashRows, draft, { headerOverrides, lines });
-        const copy = stripForCopy(draft);
-        return createOrPreview(conn, entitySet, { ...copy, Posted: false }, false, undefined, { copySource });
+        const bankNotes = bankRows
+          ? await bankCopyAmounts(conn, entitySet, source, bankRows, draft, headerOverrides, lines)
+          : undefined;
+        const copy = { ...stripForCopy(draft), Posted: false };
+        if (confirm) {
+          const command = await conn.client.copyCommand(copySource);
+          const expected = await withOperationMarker(conn, entitySet, { ...copy, Date: command.Date });
+          if (
+            commandDifferences(entitySet, expected, command, metadata).length ||
+            commandDifferences(entitySet, command, expected, metadata).length
+          )
+            throw new InputError(
+              "Суммы или реквизиты согласованной копии банковского документа изменились. Выполните новый предпросмотр.",
+            );
+          return createOrPreview(conn, entitySet, command, true, bankNotes, { verifiedContract: true });
+        }
+        return createOrPreview(conn, entitySet, copy, false, bankNotes, {
+          copySource,
+        });
       }),
   );
 

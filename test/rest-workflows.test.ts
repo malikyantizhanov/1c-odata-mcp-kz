@@ -121,6 +121,55 @@ describe.each(["memory", "file"] as const)("хранилище операций:
 
 function suite(kind: "memory" | "file"): void {
   describe("REST /v1/workflows/quick-invoice", () => {
+    it("carries explicit VAT-on-top pricing from /prepare through the workflow preview", async () => {
+      const store = baseStore();
+      store.Catalog_Организации![0]!.НомерСвидетельстваПоНДС = "0012345";
+      const { f, call, preview } = setup({ store });
+      const preparation = await call("POST", "/v1/prepare", {
+        body: { target: "quick-invoice", draft: { ...input, sumIncludesVat: false } },
+      });
+      expect(preparation.status, JSON.stringify(preparation.body)).toBe(200);
+      expect(body(preparation)).toMatchObject({
+        ready: true,
+        writeWith: { args: { sumIncludesVat: false }, rest: { body: { sumIncludesVat: false } } },
+      });
+      const res = await preview(body(preparation).writeWith.rest.body);
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      expect(body(res).card.summary).toMatchObject({
+        sumIncludesVat: false,
+        totals: { withVat: true, total: 54.52 },
+      });
+      expect(invoicePosts(f)).toEqual([]);
+    });
+
+    it.each([
+      { vatPayer: true, inputMode: undefined, expectedMode: true, total: 10_000 },
+      { vatPayer: true, inputMode: false, expectedMode: false, total: 11_600 },
+      { vatPayer: false, inputMode: true, expectedMode: false, total: 10_000 },
+    ])("returns the prepared invoice VAT flag for $vatPayer / $inputMode", async (scenario) => {
+      const store = baseStore();
+      if (scenario.vatPayer) store.Catalog_Организации![0]!.НомерСвидетельстваПоНДС = "0012345";
+      const { f, preview, confirm } = setup({ store });
+      const res = await preview({
+        ...input,
+        ...(scenario.inputMode === undefined ? {} : { sumIncludesVat: scenario.inputMode }),
+        lines: [{ ...input.lines[0], price: 10_000 }],
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      const draft = body(res);
+      expect(draft.card.summary).toMatchObject({
+        sumIncludesVat: scenario.expectedMode,
+        totals: { withVat: scenario.vatPayer, total: scenario.total },
+      });
+      expect(invoicePosts(f)).toEqual([]);
+      expect((await confirm(draft.operationId)).status).toBe(201);
+      expect(invoicePosts(f)).toHaveLength(1);
+      expect(invoicePosts(f)[0]!.body).toMatchObject({
+        УчитыватьНДС: scenario.vatPayer,
+        СуммаВключаетНДС: scenario.expectedMode,
+      });
+    });
+
     it("предпросмотр → 202 операция tool (в 1С ничего); confirm → 201 и Location счёта; повтор — replayed без второй записи", async () => {
       const { f, calls, preview, confirm, call } = setup();
       const res = await preview();

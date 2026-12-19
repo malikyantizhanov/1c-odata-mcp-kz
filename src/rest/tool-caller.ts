@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ServerContext, type Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
-import { createServer } from "../mcp/server.js";
+import { createServer, type ServerOptions } from "../mcp/server.js";
 import { withTaxReport, type ToolCaller } from "../core/reports.js";
 import { REST_TOOL_WRITES } from "../core/workflows.js";
 
@@ -22,8 +22,8 @@ const writers = new WeakMap<Connection, Promise<Client>>();
 /** Отчёты по большим периодам считаются долго (агрегация с разбиением по месяцам) — запас к таймауту SDK. */
 const CALL_TIMEOUT_MS = 10 * 60_000;
 
-async function connect(conn: Connection, toolFilter: (name: string) => boolean): Promise<Client> {
-  const server = createServer(ServerContext.forConnection(conn), { toolFilter });
+async function connect(conn: Connection, opts: ServerOptions): Promise<Client> {
+  const server = createServer(ServerContext.forConnection(conn), opts);
   const client = new Client({ name: "rest-v1", version: "1" });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -34,12 +34,12 @@ async function connect(conn: Connection, toolFilter: (name: string) => boolean):
 function caller(
   cache: WeakMap<Connection, Promise<Client>>,
   conn: Connection,
-  toolFilter: (name: string) => boolean,
+  opts: ServerOptions,
 ): ToolCaller {
   return async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     let client = cache.get(conn);
     if (!client) {
-      client = connect(conn, toolFilter);
+      client = connect(conn, opts);
       cache.set(conn, client);
       client.catch(() => cache.delete(conn));
     }
@@ -52,17 +52,14 @@ function caller(
 }
 
 export function connectionToolCaller(conn: Connection): ToolCaller {
-  return withTaxReport(
-    conn,
-    caller(readers, conn, (name) => name.startsWith("read.")),
-  );
+  return withTaxReport(conn, caller(readers, conn, { toolFilter: (name) => name.startsWith("read.") }));
 }
 
 const WRITES: ReadonlySet<string> = new Set(REST_TOOL_WRITES);
 
 /** Пишущий вызывающий сценариев: только REST_TOOL_WRITES (и на сервере, и здесь — до вызова). */
 export function toolWriteCaller(conn: Connection): ToolCaller {
-  const call = caller(writers, conn, (name) => WRITES.has(name));
+  const call = caller(writers, conn, { toolFilter: (name) => WRITES.has(name), restWorkflow: true });
   return async (name, args) => {
     if (!WRITES.has(name))
       throw new ProblemError({

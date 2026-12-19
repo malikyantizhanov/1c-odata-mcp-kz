@@ -1227,7 +1227,11 @@ async function finish(
   return result;
 }
 
-export async function quickInvoice(conn: Connection, input: QuickInput): Promise<CallToolResult> {
+export async function quickInvoice(
+  conn: Connection,
+  input: QuickInput,
+  restWorkflow = false,
+): Promise<CallToolResult> {
   const started = Date.now();
   if (!(await isKazakhstan(conn)))
     throw new InputError(
@@ -1308,13 +1312,13 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
     }
   }
   const steps = createSteps(plan, assigned, input);
+  const invoiceStep = steps[steps.length - 1]!;
   if (!blocked && !input.confirm) {
-    const last = steps[steps.length - 1]!;
-    await prepare(last);
+    await prepare(invoiceStep);
     await conn.client.prepareGroup(
       opId,
       requestHash,
-      last.entitySet,
+      invoiceStep.entitySet,
       steps.map((s) => ({ name: s.step, operationId: sub(s.step).id })),
       batchPlan(),
     );
@@ -1398,6 +1402,7 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
     database: conn.cfg.name,
     operationId: opId,
     ...view,
+    ...(restWorkflow ? { sumIncludesVat: invoiceStep.payload.СуммаВключаетНДС } : {}),
     willCreate,
     ...(plan.notes.length ? { notes: plan.notes } : {}),
     note:
@@ -1413,7 +1418,7 @@ export async function quickInvoice(conn: Connection, input: QuickInput): Promise
   });
 }
 
-export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext): void {
+export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext, restWorkflow = false): void {
   server.registerTool(
     QUICK_INVOICE_TOOL,
     {
@@ -1463,7 +1468,7 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext):
           conn,
           QUICK_INVOICE_TOOL,
           input,
-          (current) => quickInvoice(conn, current),
+          (current) => quickInvoice(conn, current, restWorkflow),
           args,
         );
       }),

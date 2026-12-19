@@ -2,6 +2,7 @@ import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { sameRef } from "../odata/guid.js";
 import { assertContractExists, assertReferenceValues } from "../odata/ref-values.js";
 import { checkingPreview, stageExecution, wrapExecution } from "../odata/write-operation-context.js";
+import { cashCopyAmounts, cashPaymentRows, cashPaymentSection } from "./cash-copy-amounts.js";
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
 import { importEntities } from "./import-state.js";
@@ -2351,7 +2352,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Копия создаётся НЕПРОВЕДЁННОЙ, с новым номером (1С нумерует сама) и датой (по умолчанию сегодня). " +
         "Правки: date — дата; fields — реквизиты шапки техническими именами (как в update_entity); " +
         "lines — правки строк по номеру (напр. количество и содержание). Сумма документа " +
-        "пересчитывается по строкам, если не задана явно в fields. changes — то же, что date + fields одним объектом " +
+        "пересчитывается по строкам товаров и услуг, если не задана явно в fields. Для ПКО и РКО с расшифровкой " +
+        "платежа lines меняет её строки: СуммаПлатежа и СуммаВзаиморасчетов. " +
+        "changes — то же, что date + fields одним объектом " +
         "(ключ Date — дата копии). У ручной операции (Document_ОперацияБух) проводки НЕ копируются — после копии " +
         "запишите их write.accounting.set_operation_entries (documentRef — ref копии). " +
         "По умолчанию dry-run; запись — при confirm=true.",
@@ -2367,17 +2370,23 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const copySource = fingerprintWriteInput(entitySet, {
           source: normalizeEntity(entitySet, source, await conn.getMetadata()),
         });
-        if (confirm) {
-          const command = await conn.client.copyCommand(copySource);
-          return createOrPreview(conn, entitySet, command, true, undefined, { verifiedContract: true });
-        }
-        const payload = { ...source };
         // changes — правки одним объектом (так их пишут модели): Date → дата копии, остальное — в реквизиты шапки.
         // Раньше ключ был неизвестен и молча отбрасывался: копии вставали «сегодня» с суммами образца (прод 17.11.2026).
         const { Date: changedDate, date: changedDay, ...changedFields } = changes ?? {};
+        const headerOverrides = { ...changedFields, ...fields };
+        const cashRows = cashPaymentRows(entitySet, source, headerOverrides);
+        if (confirm) {
+          const command = await conn.client.copyCommand(copySource);
+          if (cashRows)
+            cashCopyAmounts(source, cashRows, command, { headerOverrides, lines, preview: false });
+          return createOrPreview(conn, entitySet, command, true, undefined, { verifiedContract: true });
+        }
+        const payload = { ...source };
         const changedWhen = changedDate ?? changedDay;
         payload["Date"] = docDate(date ?? (typeof changedWhen === "string" ? changedWhen : undefined));
-        if (lines?.length) {
+        if (cashRows?.length && lines?.length) {
+          payload[cashPaymentSection] = applyLineOverrides(byLineNumber(cashRows), lines);
+        } else if (lines?.length) {
           const section = pickSection(
             {
               goods: payload["Товары"] as unknown[] | undefined,
@@ -2399,7 +2408,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             );
         }
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
-        const copy = stripForCopy({ ...payload, ...changedFields, ...fields });
+        const draft = { ...payload, ...headerOverrides };
+        if (cashRows) cashCopyAmounts(source, cashRows, draft, { headerOverrides, lines });
+        const copy = stripForCopy(draft);
         return createOrPreview(conn, entitySet, { ...copy, Posted: false }, false, undefined, { copySource });
       }),
   );

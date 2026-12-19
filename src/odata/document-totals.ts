@@ -6,7 +6,7 @@ const detailSections = ["Товары", "Услуги", "ОсновныеСре�
 const materialSections = [...detailSections, "РасшифровкаПлатежа"];
 
 // Суммы строк уже округлены. Складываем их в тиынах без потерь двоичной арифметики.
-function minorUnits(value: unknown): bigint | undefined {
+export function minorUnits(value: unknown): bigint | undefined {
   const m = /^([+-]?\d+)(?:\.(\d{1,2})0*)?$/.exec(String(value));
   return m ? BigInt(m[1]! + (m[2] ?? "").padEnd(2, "0")) : undefined;
 }

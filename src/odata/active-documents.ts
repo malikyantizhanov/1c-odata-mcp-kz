@@ -3,12 +3,29 @@ import { EMPTY_GUID, guidValue } from "./guid.js";
 type Row = Record<string, unknown>;
 
 /** A present unknown or contradictory marker is not evidence of an active record. */
+export function documentDeletion(row: Row, normalized = false): boolean | null {
+  const pending = [row];
+  const seen = new Set<Row>();
+  let verified = (normalized ? row.deleted : row.DeletionMark) === false;
+  while (pending.length) {
+    const part = pending.pop()!;
+    if (seen.has(part)) continue;
+    seen.add(part);
+    for (const key of ["DeletionMark", "deletionMark", "deleted"]) {
+      if (!Object.hasOwn(part, key)) continue;
+      if (part[key] === true) return true;
+      if (part[key] !== false) verified = false;
+    }
+    for (const key of ["document", "fields", "attributes"]) {
+      const child = part[key];
+      if (child && typeof child === "object" && !Array.isArray(child)) pending.push(child as Row);
+    }
+  }
+  return verified ? false : null;
+}
+
 export function activeDocument(row: Row, normalized = false): boolean {
-  const main = normalized ? row.deleted : row.DeletionMark;
-  return (
-    main === false &&
-    ["DeletionMark", "deletionMark", "deleted"].every((k) => !Object.hasOwn(row, k) || row[k] === false)
-  );
+  return documentDeletion(row, normalized) === false;
 }
 
 export function inactiveRefs(rows: Row[], normalized = false): Set<string | undefined> {

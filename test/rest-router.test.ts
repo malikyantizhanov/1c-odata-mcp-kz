@@ -44,6 +44,7 @@ type Calls = Array<{ name: string; args: Record<string, unknown> }>;
 function setup(
   opts: {
     twoOrgs?: boolean;
+    omitDeletionMark?: boolean;
     toolResult?: (name: string, args: Record<string, unknown>) => CallToolResult;
   } = {},
 ) {
@@ -135,7 +136,7 @@ function setup(
   });
   const headerOf = (row: Record<string, unknown>) =>
     Object.keys(row)
-      .filter((k) => !Array.isArray(row[k]))
+      .filter((k) => !Array.isArray(row[k]) && !(opts.omitDeletionMark && k === "DeletionMark"))
       .map((name) => ({ name, ...(name === "Date" ? { type: "Edm.DateTime" } : {}) }));
   const f = fake1C({
     store,
@@ -310,6 +311,7 @@ describe("REST /v1: списки и объекты", () => {
     ]);
     const first = body(await get(`/v1/documents/sales/${DOC.draft}/lines/Товары`, { limit: "2" }));
     expect(first.data).toHaveLength(2);
+    expect(first.parentDocument).toEqual({ id: DOC.draft, deleted: false });
     expect(first.page).toMatchObject({ total: 3, hasMore: true });
     const rest = body(
       await get(`/v1/documents/sales/${DOC.draft}/lines/Товары`, {
@@ -319,7 +321,65 @@ describe("REST /v1: списки и объекты", () => {
     );
     expect(rest.data.map((r: any) => r.LineNumber)).toEqual(["3"]);
     expect(rest.page.complete).toBe(true);
+    expect(rest.parentDocument).toEqual(first.parentDocument);
     expect((await get(`/v1/documents/sales/${DOC.draft}/lines/Услуги`)).status).toBe(404);
+  });
+
+  it("GET строк показывает помеченного родителя, сохраняя исходные строки", async () => {
+    const { f, store, get } = setup();
+    const read = vi.spyOn(f.conn.client, "getEntity");
+    const res = await get(`/v1/documents/sales/${DOC.deleted}/lines/Товары`);
+    expect(res.status).toBe(200);
+    expect(body(res).parentDocument).toEqual({ id: DOC.deleted, deleted: true });
+    expect(body(res).data).toEqual(store[SALES]![2]!.Товары);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(decodeURIComponent(read.mock.calls[0]![0])).toContain("$select=Ref_Key,DeletionMark,Товары");
+  });
+
+  it.each([false, true])("GET строк без поля в метаданных, лишний флаг в ответе %s", async (extra) => {
+    const { f, store, get } = setup({ omitDeletionMark: true });
+    if (!extra) for (const row of store[SALES]!) delete row.DeletionMark;
+    const read = vi.spyOn(f.conn.client, "getEntity");
+    const res = await get(`/v1/documents/sales/${DOC.draft}/lines/Товары`);
+    expect(res.status).toBe(200);
+    expect(body(res).parentDocument).toEqual({ id: DOC.draft, deleted: null });
+    expect(body(res).data).toHaveLength(3);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(decodeURIComponent(read.mock.calls[0]![0])).toContain("$select=Ref_Key,Товары");
+  });
+
+  it.each([
+    ["статус не вернулся", { DeletionMark: undefined }, { id: DOC.draft, deleted: null }],
+    ["флаги конфликтуют", { attributes: { deleted: null } }, { id: DOC.draft, deleted: null }],
+    [
+      "вложенная пометка относится к шапке",
+      { document: { fields: { deletionMark: true } } },
+      {
+        id: DOC.draft,
+        deleted: true,
+      },
+    ],
+    ["ID родителя не совпал", { Ref_Key: DOC.posted }, undefined],
+    [
+      "пометка строки не является пометкой родителя",
+      { Товары: [{ LineNumber: "1", DeletionMark: true }] },
+      {
+        id: DOC.draft,
+        deleted: false,
+      },
+    ],
+  ])("GET строк: %s", async (_label, override, parentDocument) => {
+    const { f, get } = setup();
+    const read = f.conn.client.getEntity.bind(f.conn.client);
+    vi.spyOn(f.conn.client, "getEntity").mockImplementation(async (...args) => ({
+      ...(await read(...args)),
+      ...override,
+    }));
+    const res = await get(`/v1/documents/sales/${DOC.draft}/lines/Товары`);
+    expect(res.status).toBe(200);
+    expect(body(res).id).toBe(DOC.draft);
+    expect(body(res).parentDocument).toEqual(parentDocument);
+    expect(body(res).data[0]).toHaveProperty("LineNumber", "1");
   });
 
   it("ответ режется по ODATA_MAX_RESPONSE_CHARS, продолжение курсором без потерь", async () => {

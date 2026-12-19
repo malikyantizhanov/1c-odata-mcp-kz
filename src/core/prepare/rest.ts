@@ -30,7 +30,8 @@ import { itemActions } from "../workflow-inputs.js";
 import { KZ_FLOW_BY_SET } from "../../tools/kz-flow.js";
 import { prepareDocumentDraft, prepareDocSpec } from "./index.js";
 import { Lookups, display, fieldKey, refs, textOf } from "./lookups.js";
-import { activeDocuments } from "../../odata/active-documents.js";
+import { applyLineAmounts, paymentCopyDraft, sourcePayment } from "../source-payment.js";
+import { activeDocument, activeDocuments } from "../../odata/active-documents.js";
 import type { FieldPick } from "./candidates.js";
 
 export const prepareRequest = z
@@ -143,8 +144,12 @@ const invalid = (what: string) => new ProblemError({ code: "invalid_value", what
 
 function copyPaymentFacts(source: Row, args: Row, date: string): Row | undefined {
   // The copy command's open-ended fields/lines schema does not resolve new references.
-  if (Array.isArray(args.lines) && args.lines.length) return;
   const out: Row = { ...source, Date: date };
+  if (Array.isArray(args.lines) && args.lines.length) {
+    const adjusted = applyLineAmounts(source, args.lines);
+    if (!adjusted) return;
+    out.РасшифровкаПлатежа = adjusted;
+  }
   const edits = { ...row(args.changes), ...row(args.fields) };
   for (const [key, value] of Object.entries(edits)) {
     if (["Date", "date", "Дата", "Комментарий"].includes(key) || value === source[key]) continue;
@@ -298,6 +303,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   let currentLines: Row | undefined;
   let possibleDuplicates: Row[] = [];
   const bankDocument = isPaymentHistorySet(set);
+  let verifiedPaymentSource: Row | undefined;
   const showPaymentHistory = bankDocument && ["create", "patch", "copy"].includes(action);
   let paymentSource: (() => Promise<Row | undefined>) | undefined;
   const paymentFacts = async (): Promise<PaymentHistory | undefined> => {
@@ -375,8 +381,9 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       questions,
       ...(currentLines ? { currentLines } : {}),
       ...(await paymentFacts()),
+      ...(verifiedPaymentSource ? { sourcePayment: sourcePayment(set, verifiedPaymentSource) } : {}),
       ...linked,
-      writeWith,
+      ...(writeWith ? { writeWith } : {}),
       // Put the decision first: clients may truncate long field lists. Use only published filters.
       ...(info.entitySet && r.methods.includes("list")
         ? {
@@ -619,7 +626,6 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   const base = target.path;
   let id = input.id;
   let current: Row = {};
-  let verifiedPaymentSource: Row | undefined;
   const readPaymentSource = async (id: string | undefined, owner: string | undefined) => {
     const ref = guidValue(id);
     if (!ref || !owner) return;
@@ -627,8 +633,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     if (
       guidValue(source.Ref_Key) === ref &&
       guidValue(source.Организация_Key) === guidValue(owner) &&
-      source.DeletionMark === false &&
-      source.deleted !== true
+      activeDocument(source)
     )
       return source;
   };
@@ -685,8 +690,13 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     if (action === "copy") {
       const copy = workflowOf(r.name, "copy");
       if (!copy) throw invalid("Копирование недоступно для этого документа.");
-      const args = workflowArgs(copy, { ...draft, date, entitySet: set, ref: id });
-      preview(copy.tool, args, { ...draft, date });
+      const normalized = verifiedPaymentSource ? paymentCopyDraft(verifiedPaymentSource, draft) : { draft };
+      if ("issue" in normalized) {
+        ask(normalized.field, normalized.field === "lines" ? "Расшифровка платежа" : "Сумма", normalized.issue);
+        return finish();
+      }
+      const args = workflowArgs(copy, { ...normalized.draft, date, entitySet: set, ref: id });
+      preview(copy.tool, args, { ...normalized.draft, date });
       if (showPaymentHistory)
         paymentSource = async () => {
           return verifiedPaymentSource && copyPaymentFacts(verifiedPaymentSource, args, date);
@@ -719,15 +729,21 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         "Сначала сравните текущие строки. Для замены укажите точный раздел и все строки, включая неизменённые.",
       );
       if (sections.length && r.methods.includes("get") && getResource(r.name)) {
-        const result = await getResourceItem({ conn, organizationHeader: header }, r.name, id, {
-          fields: ["Ref_Key"],
-          expand: "tables",
-        });
+        // The verified bank card already has the full breakdown. A second read
+        // could mix revisions and present a row belonging to another snapshot.
+        const detail = verifiedPaymentSource
+          ? { tables: verifiedPaymentSource, tablesTruncated: {} }
+          : (await getResourceItem({ conn, organizationHeader: header }, r.name, id, {
+              fields: ["Ref_Key", "DeletionMark"],
+              expand: "tables",
+            })).data;
+        if (!verifiedPaymentSource && (!activeDocument(detail, true) || guidValue(detail.id) !== guidValue(id)))
+          return finish();
         currentLines = {};
         for (const section of sections) {
-          const items = row(result.data.tables)[section];
+          const items = row(detail.tables)[section];
           if (!Array.isArray(items)) continue;
-          const count = row(result.data.tablesTruncated)[section] ?? items.length;
+          const count = row(detail.tablesTruncated)[section] ?? items.length;
           const sample = items.slice(0, limit);
           currentLines[section] = {
             path: base + "/" + id + "/lines/" + section,
@@ -744,6 +760,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
                     "Цена",
                     "Сумма",
                     "СуммаНДС",
+                    "СчетНаОплату_Key",
+                    "ДоговорКонтрагента_Key",
+                    "СуммаПлатежа",
+                    "СуммаВзаиморасчетов",
                   ].includes(k),
                 ),
               ),

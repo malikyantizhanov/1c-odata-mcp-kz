@@ -236,3 +236,33 @@ it("excludes a marked document from a REST list even when the upstream page igno
     "DeletionMark eq false",
   );
 });
+
+it("keeps the current breakdown distinct from examples for exact number and ID", async () => {
+  const f = setup();
+  for (const res of [await f.get(selected), await f.get(path, { number: "381" })]) {
+    expect(res.body).toMatchObject({
+      sourcePayment: {
+        id: doc.Ref_Key,
+        deleted: false,
+        posted: true,
+        organizationRef: ORG,
+        counterpartyRef: BUYER,
+        number: doc.Number,
+        entitySet: set,
+        lineCount: 1,
+        partial: false,
+        lines: [{ LineNumber: 1, СуммаПлатежа: 75000, СчетУчетаРасчетовСКонтрагентомБУ_Key: id(99) }],
+      },
+      similarPayments: [{ id: prior.Ref_Key, deleted: false }],
+    });
+    expect(res.body).not.toHaveProperty("data.sourcePayment");
+  }
+  for (const res of [
+    await f.get(path, { limit: "1" }),
+    await f.get(selected, { fields: "Number" }),
+    await f.get(path + "/" + id(634)),
+  ]) {
+    expect(res.body).not.toHaveProperty("sourcePayment");
+  }
+  expect(f.posts).toHaveLength(0);
+});

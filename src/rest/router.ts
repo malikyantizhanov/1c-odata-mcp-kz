@@ -686,7 +686,7 @@ async function list(
   const hit = res.data.length === 1 ? res.data[0] : undefined;
   if (
     req.method.toUpperCase() === "GET" && isPaymentHistorySet(res.entitySet) && hit &&
-    hit.deleted !== true && res.page.complete && !res.page.hasMore && !query.fields && !query.cursor &&
+    hit.deleted === false && res.page.complete && !res.page.hasMore && !query.fields && !query.cursor &&
     !Number(query.offset) && (query.number || query.id) && typeof hit.id === "string"
   ) {
     try {
@@ -812,6 +812,7 @@ async function subresource(
         { param: "lineNumber" },
       );
     const res = await listLines(c, r.name, rawId, more[0], queryOf(req));
+    // Keep parentDocument beside the raw table rows when the document read returned it.
     return ok({ ...res, warnings: [...warnings, ...("warnings" in res ? res.warnings : [])] });
   }
   if (kind === "contact-info") {

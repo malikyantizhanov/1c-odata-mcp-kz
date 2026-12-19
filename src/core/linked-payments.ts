@@ -33,6 +33,7 @@ type Payment = {
   currencyRef: string;
   currency?: string;
   posted: boolean;
+  deleted: false;
   matchReasons: string[];
   matchedRowCount: number;
   matchedAmount?: number;
@@ -137,6 +138,7 @@ function paymentProjection(
     currencyRef,
     ...(typeof row.ВалютаДокументаКод === "string" ? { currency: row.ВалютаДокументаКод } : {}),
     posted: row.Posted,
+    deleted: false,
     matchReasons: [
       ...(header ? ["Основание в шапке совпадает по ссылке и виду"] : []),
       ...(matching.length ? ["Ссылка на счёт совпадает в расшифровке платежа"] : []),

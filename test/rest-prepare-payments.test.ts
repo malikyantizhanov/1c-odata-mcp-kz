@@ -330,3 +330,121 @@ it("finds a previous same-organization payment through the real read-only histor
   expect(JSON.stringify((result.body as { writeWith: unknown }).writeWith)).not.toContain(id(100));
   expect(f.posts).toHaveLength(0);
 });
+
+it.each(sources)(
+  "shows the actual source and normalizes unambiguous payment edits for %s",
+  async (target, set) => {
+    const other = {
+      ...sample,
+      [section]: [
+        { LineNumber: 3, СуммаПлатежа: 150, СчетНаОплату_Key: id(34), ДоговорКонтрагента_Key: id(41) },
+      ],
+    };
+    const f = fixture(set, other);
+    const result = await f.prepare({
+      target,
+      action: "copy",
+      id: sample.Ref_Key,
+      organization: ORG,
+      draft: { amount: 260.35, lines: [{ amount: 260.35 }] },
+    });
+    expect(result.status, JSON.stringify(result.body)).toBe(200);
+    expect(result.body).toMatchObject({
+      sourcePayment: {
+        id: sample.Ref_Key,
+        deleted: false,
+        lineCount: 1,
+        partial: false,
+        lines: [
+          { LineNumber: 3, СуммаПлатежа: 150, СчетНаОплату_Key: id(34), ДоговорКонтрагента_Key: id(41) },
+        ],
+      },
+      writeWith: {
+        args: {
+          fields: { СуммаДокумента: 260.35 },
+          lines: [{ lineNumber: 3, fields: { СуммаПлатежа: 260.35 } }],
+        },
+      },
+    });
+    expect(JSON.stringify((result.body as { writeWith: unknown }).writeWith)).not.toContain(id(34));
+    expect(other[section][0]!.СуммаПлатежа).toBe(150);
+    expect(f.posts).toHaveLength(0);
+  },
+);
+
+it("never guesses an ambiguous row or discards conflicting payment overrides", async () => {
+  const f = fixture(sources[0][1], {
+    ...sample,
+    [section]: [
+      { LineNumber: 2, СуммаПлатежа: 70 },
+      { LineNumber: 5, СуммаПлатежа: 80 },
+    ],
+  });
+  for (const draft of [
+    { amount: 300, lines: [{ amount: 300 }] },
+    { amount: 300, fields: { СуммаДокумента: 200 } },
+    { amount: 300, lines: [{ lineNumber: 2, amount: 55, fields: { СуммаПлатежа: 61 } }] },
+    { lines: [{ lineNumber: 4, amount: 50 }] },
+    { amount: null },
+    { amount: 2.456 },
+    { amount: -4 },
+    { amount: [11] },
+  ]) {
+    const result = await f.prepare({
+      target: sources[0][0],
+      action: "copy",
+      id: sample.Ref_Key,
+      organization: ORG,
+      draft,
+    });
+    expect(result.body).not.toHaveProperty("writeWith");
+    expect(result.body).toMatchObject({
+      ready: false,
+      sourcePayment: { lineCount: 2 },
+      questions: [expect.objectContaining({ field: expect.stringMatching(/lines|amount/) })],
+    });
+  }
+});
+
+it("does not take contradictory full records as the source of a payment", async () => {
+  const f = fixture();
+  const real = f.conn.client.getEntity.bind(f.conn.client);
+  vi.spyOn(f.conn.client, "getEntity").mockImplementation(async (path, ...args) => {
+    if (path.startsWith(sources[0][1])) return { ...sample, deletionMark: true };
+    return real(path, ...args);
+  });
+  const r = await f.prepare({
+    target: sources[0][0],
+    action: "patch",
+    id: sample.Ref_Key,
+    organization: ORG,
+    draft: { amount: 7 },
+  });
+  expect(r.body).not.toHaveProperty("sourcePayment");
+  expect(r.body).not.toHaveProperty("writeWith");
+  expect(r.body).toMatchObject({ ready: false, questions: [expect.objectContaining({ field: "id" })] });
+});
+
+it("uses the edited amount for comparison without changing or transferring the source invoice", async () => {
+  const find = vi
+    .spyOn(history, "paymentContext")
+    .mockResolvedValue({ similarPayments: [], paymentHistory: { status: "none", needsChoice: false } });
+  const f = fixture();
+  const args = { target: sources[0][0], action: "copy", id: sample.Ref_Key, organization: ORG };
+  await f.prepare({ ...args, draft: { amount: 400, lines: [{ lineNumber: 1, amount: 400 }] } });
+  expect(find).toHaveBeenCalledWith(
+    f.conn,
+    sources[0][1],
+    expect.objectContaining({
+      СуммаДокумента: 400,
+      [section]: [{ LineNumber: 1, СуммаПлатежа: 400 }],
+    }),
+  );
+  find.mockClear();
+  await f.prepare({
+    ...args,
+    draft: { lines: [{ lineNumber: 1, fields: { ДоговорКонтрагента_Key: id(744) } }] },
+  });
+  expect(find).not.toHaveBeenCalled();
+  expect(f.posts).toHaveLength(0);
+});

@@ -21,6 +21,7 @@ type Row = Record<string, unknown>;
 type Status = "found" | "none" | "insufficient_context" | "unavailable";
 
 export interface PaymentHistory {
+  sourcePayment?: Row;
   similarPayments: Row[];
   paymentHistory: {
     status: Status;
@@ -153,6 +154,7 @@ function record(candidate: Candidate): Row {
         ? row.СуммаДокумента
         : text(row.СуммаДокумента),
     posted: true,
+    deleted: false,
     entitySet,
     operation: fact.operation,
     paymentCode: fact.paymentCode,

@@ -1,4 +1,5 @@
-import { activeDocument, inactiveRefs } from "../odata/active-documents.js";
+import { sourcePayment } from "./source-payment.js";
+import { activeDocument, documentDeletion, inactiveRefs } from "../odata/active-documents.js";
 import { createHash } from "node:crypto";
 import type { Connection } from "../context.js";
 import { InputError, ProblemError } from "../errors.js";
@@ -1193,7 +1194,7 @@ export async function getResourceItem(
       : row;
     const data = toApi(t.r, visible, t.props, { limitRows: EXPAND_ROWS });
     let comparison: PaymentHistory | undefined;
-    if (withHistory && sameRef(row.Ref_Key, id) && activeDocument(row)) {
+    if (withHistory && t.props.has("DeletionMark") && sameRef(row.Ref_Key, id) && activeDocument(row)) {
       // A header scoped to a different organization must not expose any history.
       let authorized = true;
       if (ctx.organizationHeader?.trim()) {
@@ -1205,7 +1206,11 @@ export async function getResourceItem(
           selected?.organization && sameRef(selected.organization.ref, row.Организация_Key),
         );
       }
-      if (authorized) comparison = await paymentContext(ctx.conn, t.entitySet, row);
+      if (authorized) {
+        comparison = await paymentContext(ctx.conn, t.entitySet, row);
+        const current = sourcePayment(t.entitySet, row);
+        if (comparison && current) comparison = { ...comparison, sourcePayment: current };
+      }
     }
     const notExpanded = collections.filter((c) => !expand.includes(c));
     const rowId = String(guidValue(row.Ref_Key) ?? id);
@@ -1231,9 +1236,22 @@ export interface LinesResult {
   path: string;
   id: string;
   table: string;
+  parentDocument?: { id: string; deleted: boolean | null };
   page: { limit: number; hasMore: boolean; complete: boolean; nextCursor?: string; total: number };
   warnings: CallWarning[];
   data: unknown[];
+}
+
+function parentDocumentForLines(
+  row: ODataEntity,
+  requestedId: string,
+  markPublished: boolean,
+): LinesResult["parentDocument"] {
+  const id = guidValue(row.Ref_Key);
+  if (!id || id === EMPTY_GUID || id !== requestedId) return undefined;
+
+  const deleted = documentDeletion(row);
+  return { id, deleted: deleted === false && !markPublished ? null : deleted };
 }
 
 /**
@@ -1289,7 +1307,13 @@ export async function listLines(
     .digest("hex")
     .slice(0, 16);
   const offset = typeof raw.cursor === "string" && raw.cursor ? decodeCursor(raw.cursor, hash) : 0;
-  const row = await readEntity(ctx, t, guid, t.props.size ? ["Ref_Key", table] : undefined);
+  const withParent = t.r.group === "documents";
+  const parentFields = withParent
+    ? ["Ref_Key", "DeletionMark"].filter((key) => t.props.has(key))
+    : ["Ref_Key"];
+  const select = t.props.size ? [...parentFields, table] : undefined;
+  const row = await readEntity(ctx, t, guid, select);
+  const parentDocument = withParent ? parentDocumentForLines(row, guid, t.props.has("DeletionMark")) : undefined;
   const lines = Array.isArray(row[table]) ? (row[table] as unknown[]) : [];
   const hasMore = offset + limit < lines.length;
   return {
@@ -1297,6 +1321,7 @@ export async function listLines(
     path: t.path,
     id: guid,
     table,
+    ...(parentDocument ? { parentDocument } : {}),
     page: {
       limit,
       hasMore,

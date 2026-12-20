@@ -1503,7 +1503,9 @@ export async function quickInvoice(
     database: conn.cfg.name,
     operationId: opId,
     ...view,
-    ...(restWorkflow ? { sumIncludesVat: invoiceStep.payload.СуммаВключаетНДС } : {}),
+    ...(restWorkflow
+      ? { sumIncludesVat: invoiceStep.payload.СуммаВключаетНДС, payload: invoiceStep.payload }
+      : {}),
     willCreate,
     ...(plan.notes.length ? { notes: plan.notes } : {}),
     note:

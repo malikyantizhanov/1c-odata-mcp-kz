@@ -5,10 +5,7 @@ import type { Connection } from "../src/context.js";
 import { describeResource } from "../src/core/describe.js";
 import { loadMetadata } from "../src/odata/metadata.js";
 import type { ODataClient } from "../src/odata/client.js";
-import {
-  isOrganizationPolicySet,
-  organizationPolicy,
-} from "../src/core/prepare/organization-policy.js";
+import { isOrganizationPolicySet, organizationPolicy } from "../src/core/prepare/organization-policy.js";
 import { prepareRest } from "../src/core/prepare/rest.js";
 import type { EntityMeta, MetaProperty } from "../src/types/odata.js";
 import { baseStore, fake1C, id, ORG } from "./support/fake-1c.js";
@@ -29,7 +26,15 @@ type Row = Record<string, unknown>;
 
 function metaFor(entitySet: string, fields: Array<[string, string]>): EntityMeta {
   const properties: MetaProperty[] = fields.map(([name, type]) => ({ name, type, nullable: true }));
-  return { entitySet, properties, entityType: entitySet, class: "informationRegister", shortName: entitySet, keys: [], navigations: [] };
+  return {
+    entitySet,
+    properties,
+    entityType: entitySet,
+    class: "informationRegister",
+    shortName: entitySet,
+    keys: [],
+    navigations: [],
+  };
 }
 
 const TAX_META = metaFor(TAX, [
@@ -76,19 +81,16 @@ const paramsOf = (call: string): URLSearchParams => new URL(call, "http://intern
 
 describe("organizationPolicy: срез двух регистров", () => {
   it("берёт свежий срез своей организации на конец дня: две организации и временные срезы", async () => {
-    const { conn, getCollection, calls } = setupConn(
-      [TAX_META, ACCOUNTING_META],
-      {
-        [TAX]: [
-          taxRow({ Period: "2025-03-01T00:00:00", ОрганизацияЯвляетсяПлательщикомНДС: false }),
-          taxRow(),
-          // Будущий срез — не в счёт; чужая организация — не в счёт.
-          taxRow({ Period: "2027-02-01T00:00:00", ОрганизацияЯвляетсяПлательщикомНДС: false }),
-          taxRow({ Организация_Key: ORG_B, ОрганизацияЯвляетсяПлательщикомНДС: false }),
-        ],
-        [ACCOUNTING]: [accountingRow()],
-      },
-    );
+    const { conn, getCollection, calls } = setupConn([TAX_META, ACCOUNTING_META], {
+      [TAX]: [
+        taxRow({ Period: "2025-03-01T00:00:00", ОрганизацияЯвляетсяПлательщикомНДС: false }),
+        taxRow(),
+        // Будущий срез — не в счёт; чужая организация — не в счёт.
+        taxRow({ Period: "2027-02-01T00:00:00", ОрганизацияЯвляетсяПлательщикомНДС: false }),
+        taxRow({ Организация_Key: ORG_B, ОрганизацияЯвляетсяПлательщикомНДС: false }),
+      ],
+      [ACCOUNTING]: [accountingRow()],
+    });
     const policy = await organizationPolicy(conn, { organization: ORG_A, date: DAY });
     expect(policy).toMatchObject({
       status: "found",
@@ -116,20 +118,19 @@ describe("organizationPolicy: срез двух регистров", () => {
     }
     // TOON без потерь: штатный кодек возвращает то же значение.
     const raw = JSON.parse(JSON.stringify(policy));
-    expect(isDeepStrictEqual(raw, decode(Buffer.from(encode(policy)).toString("utf8"), { strict: true }))).toBe(true);
+    expect(
+      isDeepStrictEqual(raw, decode(Buffer.from(encode(policy)).toString("utf8"), { strict: true })),
+    ).toBe(true);
   });
 
   it("явный конфликт срезов одного периода: значений нет, needsChoice и текст конфликта", async () => {
-    const { conn } = setupConn(
-      [TAX_META, ACCOUNTING_META],
-      {
-        [TAX]: [
-          taxRow({ ОрганизацияЯвляетсяПлательщикомНДС: true }),
-          taxRow({ ОрганизацияЯвляетсяПлательщикомНДС: false, НДСМетодОтнесенияВЗачет: "Пропорциональный" }),
-        ],
-        [ACCOUNTING]: [accountingRow()],
-      },
-    );
+    const { conn } = setupConn([TAX_META, ACCOUNTING_META], {
+      [TAX]: [
+        taxRow({ ОрганизацияЯвляетсяПлательщикомНДС: true }),
+        taxRow({ ОрганизацияЯвляетсяПлательщикомНДС: false, НДСМетодОтнесенияВЗачет: "Пропорциональный" }),
+      ],
+      [ACCOUNTING]: [accountingRow()],
+    });
     const policy = await organizationPolicy(conn, { organization: ORG_A, date: DAY });
     expect(policy).toMatchObject({
       status: "conflict",
@@ -151,7 +152,9 @@ describe("organizationPolicy: срез двух регистров", () => {
     });
     expect(await organizationPolicy(conn, { organization: undefined, date: DAY })).toBeUndefined();
     expect(await organizationPolicy(conn, { organization: ORG_A, date: undefined })).toBeUndefined();
-    expect(await organizationPolicy(conn, { organization: "00000000-0000-0000-0000-000000000000", date: DAY })).toBeUndefined();
+    expect(
+      await organizationPolicy(conn, { organization: "00000000-0000-0000-0000-000000000000", date: DAY }),
+    ).toBeUndefined();
     expect(await organizationPolicy(conn, { organization: ORG_A, date: "16.12.2026" })).toBeUndefined();
     expect(getMetadata).not.toHaveBeenCalled();
     expect(getCollection).not.toHaveBeenCalled();
@@ -181,10 +184,20 @@ describe("organizationPolicy: срез двух регистров", () => {
   });
 
   it("отказ чтения (403): недоступная сторона — unavailable, вторая — как есть", async () => {
-    const both = setupConn([TAX_META, ACCOUNTING_META], { [TAX]: [taxRow()], [ACCOUNTING]: [accountingRow()] }, new Set([TAX, ACCOUNTING]));
-    expect(await organizationPolicy(both.conn, { organization: ORG_A, date: DAY })).toMatchObject({ status: "unavailable" });
+    const both = setupConn(
+      [TAX_META, ACCOUNTING_META],
+      { [TAX]: [taxRow()], [ACCOUNTING]: [accountingRow()] },
+      new Set([TAX, ACCOUNTING]),
+    );
+    expect(await organizationPolicy(both.conn, { organization: ORG_A, date: DAY })).toMatchObject({
+      status: "unavailable",
+    });
 
-    const taxDenied = setupConn([TAX_META, ACCOUNTING_META], { [TAX]: [taxRow()], [ACCOUNTING]: [accountingRow()] }, new Set([TAX]));
+    const taxDenied = setupConn(
+      [TAX_META, ACCOUNTING_META],
+      { [TAX]: [taxRow()], [ACCOUNTING]: [accountingRow()] },
+      new Set([TAX]),
+    );
     const partial = await organizationPolicy(taxDenied.conn, { organization: ORG_A, date: DAY });
     expect(partial).toMatchObject({ status: "found", vatPayer: null, advanceRateIncome: false });
     expect(partial?.incomplete).toEqual(expect.arrayContaining([expect.stringContaining("отклонено")]));
@@ -200,15 +213,17 @@ describe("organizationPolicy: срез двух регистров", () => {
       advanceRateIncome: null,
     });
 
-    const odd = setupConn(
-      [TAX_META, ACCOUNTING_META],
-      {
-        [TAX]: [taxRow({ ОрганизацияЯвляетсяПлательщикомНДС: "да", РежимНалогообложения: 42 })],
-        [ACCOUNTING]: [accountingRow()],
-      },
-    );
+    const odd = setupConn([TAX_META, ACCOUNTING_META], {
+      [TAX]: [taxRow({ ОрганизацияЯвляетсяПлательщикомНДС: "да", РежимНалогообложения: 42 })],
+      [ACCOUNTING]: [accountingRow()],
+    });
     const policy = await organizationPolicy(odd.conn, { organization: ORG_A, date: DAY });
-    expect(policy).toMatchObject({ status: "found", vatPayer: null, taxRegime: null, vatCreditMethod: "Раздельный" });
+    expect(policy).toMatchObject({
+      status: "found",
+      vatPayer: null,
+      taxRegime: null,
+      vatCreditMethod: "Раздельный",
+    });
     expect(policy?.incomplete).toEqual(
       expect.arrayContaining([
         expect.stringContaining("ОрганизацияЯвляетсяПлательщикомНДС"),
@@ -246,15 +261,31 @@ const props = (obj: Record<string, string>) =>
     .map(([k, t]) => '<Property Name="' + k + '" Type="Edm.' + t + '" Nullable="' + (k !== "Ref_Key") + '"/>')
     .join("");
 const xml = () =>
-  "<Edmx><DataServices><Schema Namespace=\"StandardODATA\">" +
-  '<EntityType Name="' + purchases + '"><Key><PropertyRef Name="Ref_Key"/></Key>' +
+  '<Edmx><DataServices><Schema Namespace="StandardODATA">' +
+  '<EntityType Name="' +
+  purchases +
+  '"><Key><PropertyRef Name="Ref_Key"/></Key>' +
   props({ ...base, КурсВзаиморасчетов: "Double", СуммаВключаетНДС: "Boolean" }) +
-  '<Property Name="Услуги" Type="Collection(StandardODATA.' + purchases + '_Услуги_RowType)"/>' +
+  '<Property Name="Услуги" Type="Collection(StandardODATA.' +
+  purchases +
+  '_Услуги_RowType)"/>' +
   "</EntityType>" +
-  '<ComplexType Name="' + purchases + '_Услуги_RowType">' +
-  props({ Ref_Key: "Guid", Номенклатура_Key: "Guid", Количество: "Double", Цена: "Double", Сумма: "Double" }) +
+  '<ComplexType Name="' +
+  purchases +
+  '_Услуги_RowType">' +
+  props({
+    Ref_Key: "Guid",
+    Номенклатура_Key: "Guid",
+    Количество: "Double",
+    Цена: "Double",
+    Сумма: "Double",
+  }) +
   "</ComplexType>" +
-  '<EntityContainer><EntitySet Name="' + purchases + '" EntityType="StandardODATA.' + purchases + '"/></EntityContainer>' +
+  '<EntityContainer><EntitySet Name="' +
+  purchases +
+  '" EntityType="StandardODATA.' +
+  purchases +
+  '"/></EntityContainer>' +
   "</Schema></DataServices></Edmx>";
 
 async function setupPrepare(tax: Row[], accounting: Row[]) {
@@ -310,7 +341,9 @@ describe("prepareRest: organizationPolicy рядом с историей", () =>
     });
     expect(String(policy.note)).toMatch(/не определяет ставку/);
     const raw = JSON.parse(JSON.stringify(policy));
-    expect(isDeepStrictEqual(raw, decode(Buffer.from(encode(policy)).toString("utf8"), { strict: true }))).toBe(true);
+    expect(
+      isDeepStrictEqual(raw, decode(Buffer.from(encode(policy)).toString("utf8"), { strict: true })),
+    ).toBe(true);
     // Справка не утекает в команду записи.
     expect(JSON.stringify(result.writeWith ?? {})).not.toContain("organizationPolicy");
     expect(JSON.stringify(result.writeWith ?? {})).not.toContain("УчетнаяПолитика");
@@ -346,12 +379,19 @@ describe("prepareRest: organizationPolicy рядом с историей", () =>
       date: "2025-01-10",
       draft: {},
     })) as unknown as Record<string, unknown>;
-    expect(result.organizationPolicy).toMatchObject({ status: "none", vatPayer: null, advanceRateIncome: null });
+    expect(result.organizationPolicy).toMatchObject({
+      status: "none",
+      vatPayer: null,
+      advanceRateIncome: null,
+    });
   });
 
   it("выбор каталога: запросов к регистрам нет и блока нет", async () => {
     const f = await setupPrepare([], []);
-    const result = (await prepareRest(f.conn, { target: "counterparties", draft: {} })) as unknown as Record<string, unknown>;
+    const result = (await prepareRest(f.conn, { target: "counterparties", draft: {} })) as unknown as Record<
+      string,
+      unknown
+    >;
     expect(result).not.toHaveProperty("organizationPolicy");
     expect(f.gets.filter((p) => p.includes("УчетнаяПолитика"))).toEqual([]);
   });

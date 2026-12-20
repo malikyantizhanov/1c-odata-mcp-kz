@@ -107,9 +107,7 @@ function setup() {
     }),
     // Неизвестная валюта: у договора нет валюты, курс и сумма не заполнены.
     pay(DOC_NOCUR, "24", {
-      РасшифровкаПлатежа: [
-        { LineNumber: "1", ДоговорКонтрагента_Key: NO_CUR_CONTRACT, СуммаПлатежа: 500 },
-      ],
+      РасшифровкаПлатежа: [{ LineNumber: "1", ДоговорКонтрагента_Key: NO_CUR_CONTRACT, СуммаПлатежа: 500 }],
     }),
     pay(DOC_MANY, "25", { РасшифровкаПлатежа: manyRows }),
   ];
@@ -138,7 +136,11 @@ function setup() {
           { name: "СуммаВзаиморасчетов", type: "Edm.Double" },
         ],
         navigations: [
-          { name: "ДоговорКонтрагента", toType: "StandardODATA.Catalog_ДоговорыКонтрагентов", collection: false },
+          {
+            name: "ДоговорКонтрагента",
+            toType: "StandardODATA.Catalog_ДоговорыКонтрагентов",
+            collection: false,
+          },
         ],
       },
     },
@@ -161,9 +163,13 @@ const notesOf = (p: Record<string, any>) =>
 describe("PATCH-сторож авто-сумм расшифровки", () => {
   it("KZT/KZT: простой PATCH платежа доводит сохранённую авто-сумму", async () => {
     const { call, confirm } = setup();
-    const res = await call("PATCH", `/v1/documents/payment-orders-outgoing/${DOC_KZT}/lines/РасшифровкаПлатежа/1`, {
-      body: { СуммаПлатежа: 2000 },
-    });
+    const res = await call(
+      "PATCH",
+      `/v1/documents/payment-orders-outgoing/${DOC_KZT}/lines/РасшифровкаПлатежа/1`,
+      {
+        body: { СуммаПлатежа: 2000 },
+      },
+    );
     expect(res.status, JSON.stringify(res.body)).toBe(202);
     const p = bodyOf(res);
     expect(p.payload.РасшифровкаПлатежа[0]).toMatchObject({
@@ -178,9 +184,13 @@ describe("PATCH-сторож авто-сумм расшифровки", () => {
 
   it("USD: ложное совпадение сумм молча не переписываем", async () => {
     const { f, store, call, confirm } = setup();
-    const res = await call("PATCH", `/v1/documents/payment-orders-outgoing/${DOC_USD}/lines/РасшифровкаПлатежа/1`, {
-      body: { СуммаПлатежа: 600 },
-    });
+    const res = await call(
+      "PATCH",
+      `/v1/documents/payment-orders-outgoing/${DOC_USD}/lines/РасшифровкаПлатежа/1`,
+      {
+        body: { СуммаПлатежа: 600 },
+      },
+    );
     expect(res.status, JSON.stringify(res.body)).toBe(202);
     const p = bodyOf(res);
     // Чужая валюта: сумма осталась 500, курс не тронут, тенге не приписано.
@@ -199,9 +209,13 @@ describe("PATCH-сторож авто-сумм расшифровки", () => {
 
   it("договор без валюты: сумму за платежом не тянем", async () => {
     const { call } = setup();
-    const res = await call("PATCH", `/v1/documents/payment-orders-outgoing/${DOC_NOCUR}/lines/РасшифровкаПлатежа/1`, {
-      body: { СуммаПлатежа: 700 },
-    });
+    const res = await call(
+      "PATCH",
+      `/v1/documents/payment-orders-outgoing/${DOC_NOCUR}/lines/РасшифровкаПлатежа/1`,
+      {
+        body: { СуммаПлатежа: 700 },
+      },
+    );
     expect(res.status, JSON.stringify(res.body)).toBe(202);
     const p = bodyOf(res);
     expect(p.payload.РасшифровкаПлатежа[0]).toMatchObject({ СуммаПлатежа: 700 });
@@ -224,9 +238,13 @@ describe("PATCH-сторож авто-сумм расшифровки", () => {
 
   it("явно заданная отличающаяся сумма KZT/KZT отклоняется с числами", async () => {
     const { f, call } = setup();
-    const res = await call("PATCH", `/v1/documents/payment-orders-outgoing/${DOC_KZT}/lines/РасшифровкаПлатежа/1`, {
-      body: { СуммаПлатежа: 3000, СуммаВзаиморасчетов: 2500 },
-    });
+    const res = await call(
+      "PATCH",
+      `/v1/documents/payment-orders-outgoing/${DOC_KZT}/lines/РасшифровкаПлатежа/1`,
+      {
+        body: { СуммаПлатежа: 3000, СуммаВзаиморасчетов: 2500 },
+      },
+    );
     expect(res.status).toBe(422);
     expect(bodyOf(res)).toMatchObject({ code: "invalid_input" });
     const text = JSON.stringify(bodyOf(res));
@@ -258,9 +276,7 @@ describe("PATCH-сторож авто-сумм расшифровки", () => {
     const { call, confirm } = setup();
     const rows = Array.from({ length: 11 }, (_, i) => {
       const sum = (i + 1) * 100;
-      return i >= 9
-        ? kztLine(sum, { СуммаПлатежа: sum + 1 })
-        : kztLine(sum);
+      return i >= 9 ? kztLine(sum, { СуммаПлатежа: sum + 1 }) : kztLine(sum);
     });
     const res = await call("PATCH", `/v1/documents/payment-orders-outgoing/${DOC_MANY}`, {
       body: { РасшифровкаПлатежа: rows },

@@ -82,7 +82,11 @@ function setup() {
           { name: "СуммаВзаиморасчетов", type: "Edm.Double" },
         ],
         navigations: [
-          { name: "ДоговорКонтрагента", toType: "StandardODATA.Catalog_ДоговорыКонтрагентов", collection: false },
+          {
+            name: "ДоговорКонтрагента",
+            toType: "StandardODATA.Catalog_ДоговорыКонтрагентов",
+            collection: false,
+          },
         ],
       },
     },
@@ -133,9 +137,13 @@ describe("REST расшифровки: 1/1 и сумма реально уход
 
   it("PATCH lines: авто-сумма KZT/KZT обновляется за новым платежом и уходит в 1С", async () => {
     const { f, store, call, confirm } = setup();
-    const res = await call("PATCH", `/v1/documents/payment-orders-outgoing/${DOC_LINES}/lines/РасшифровкаПлатежа/1`, {
-      body: { СуммаПлатежа: 2000 },
-    });
+    const res = await call(
+      "PATCH",
+      `/v1/documents/payment-orders-outgoing/${DOC_LINES}/lines/РасшифровкаПлатежа/1`,
+      {
+        body: { СуммаПлатежа: 2000 },
+      },
+    );
     expect(res.status, JSON.stringify(res.body)).toBe(202);
     const p = bodyOf(res);
     // Ранее автоматически рассчитанная сумма (1000 = старый платёж) обновилась до 2000, а не заблокировалась.
@@ -159,9 +167,13 @@ describe("REST расшифровки: 1/1 и сумма реально уход
 
   it("PATCH lines: явный курс 500 при KZT/KZT блокируется до записи", async () => {
     const { f, call } = setup();
-    const res = await call("PATCH", `/v1/documents/payment-orders-outgoing/${DOC_LINES}/lines/РасшифровкаПлатежа/1`, {
-      body: { КурсВзаиморасчетов: 500 },
-    });
+    const res = await call(
+      "PATCH",
+      `/v1/documents/payment-orders-outgoing/${DOC_LINES}/lines/РасшифровкаПлатежа/1`,
+      {
+        body: { КурсВзаиморасчетов: 500 },
+      },
+    );
     expect(res.status).toBe(422);
     expect(bodyOf(res)).toMatchObject({ code: "invalid_input" });
     expect(JSON.stringify(bodyOf(res))).toMatch(/KZT→KZT/);
@@ -196,6 +208,6 @@ describe("REST расшифровки: 1/1 и сумма реально уход
     const done = await confirm(p.operationId);
     expect(done.status, JSON.stringify(done.body)).toBe(200);
     expect(f.patches).toHaveLength(1);
-    expect((f.patches[0]!.body.РасшифровкаПлатежа as Array<unknown>)).toHaveLength(1);
+    expect(f.patches[0]!.body.РасшифровкаПлатежа as Array<unknown>).toHaveLength(1);
   });
 });

@@ -73,10 +73,7 @@ function historyFixture(docs: Row[], contracts: Row[] = []) {
     { Ref_Key: USD, Code: "840", Description: "USD" },
     { Ref_Key: EUR, Code: "978", Description: "EUR" },
   ];
-  store.Catalog_ДоговорыКонтрагентов = [
-    ...(store.Catalog_ДоговорыКонтрагентов ?? []),
-    ...contracts,
-  ];
+  store.Catalog_ДоговорыКонтрагентов = [...(store.Catalog_ДоговорыКонтрагентов ?? []), ...contracts];
   store[SALES] = docs;
   return fake1C({ store: store as Store, entities: salesEntities });
 }
@@ -105,10 +102,12 @@ async function run(docs: Row[], fields: Row[], contracts: Row[] = [], source?: R
   lookup.party = BUYER;
   const seen: string[] = [];
   const real = f.conn.client.getCollection.bind(f.conn.client);
-  const spy = vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (path: string, ...rest: unknown[]) => {
-    seen.push(path);
-    return (real as (...a: unknown[]) => Promise<{ value: Row[] }>)(path, ...rest);
-  });
+  const spy = vi
+    .spyOn(f.conn.client, "getCollection")
+    .mockImplementation(async (path: string, ...rest: unknown[]) => {
+      seen.push(path);
+      return (real as (...a: unknown[]) => Promise<{ value: Row[] }>)(path, ...rest);
+    });
   const result = await comparableDocuments(
     f.conn,
     salesSchema() as never,
@@ -124,10 +123,7 @@ async function run(docs: Row[], fields: Row[], contracts: Row[] = [], source?: R
 }
 
 it("mixed currencies are listed for choice, never substituted", async () => {
-  const { result, seen } = await run(
-    [doc({}), doc({ ВалютаДокумента_Key: USD })],
-    orgPartyCurrencyChoice,
-  );
+  const { result, seen } = await run([doc({}), doc({ ВалютаДокумента_Key: USD })], orgPartyCurrencyChoice);
   const history = result!.documentHistory;
   expect(history.status).toBe("insufficient_context");
   expect(history.reason ?? "").toContain("валют");
@@ -167,20 +163,26 @@ it("a currency missing from the catalog is skipped without a label", async () =>
 });
 
 it("an ambiguous party makes no overview trip", async () => {
-  const { result, spy } = await run([], [
-    { field: "organization", status: "found", guid: ORG },
-    { field: "counterparty", status: "choose" },
-    { field: "currency", status: "choose" },
-  ]);
+  const { result, spy } = await run(
+    [],
+    [
+      { field: "organization", status: "found", guid: ORG },
+      { field: "counterparty", status: "choose" },
+      { field: "currency", status: "choose" },
+    ],
+  );
   expect(result!.documentHistory.status).toBe("insufficient_context");
   expect(spy).not.toHaveBeenCalled();
 });
 
 it("no explicit currency request makes no trip", async () => {
-  const { result, spy } = await run([doc({})], [
-    { field: "organization", status: "found", guid: ORG },
-    { field: "counterparty", status: "found", guid: BUYER },
-  ]);
+  const { result, spy } = await run(
+    [doc({})],
+    [
+      { field: "organization", status: "found", guid: ORG },
+      { field: "counterparty", status: "found", guid: BUYER },
+    ],
+  );
   expect(result!.documentHistory.status).toBe("insufficient_context");
   expect(result!.documentHistory.reason ?? "").toContain("валют");
   expect(spy).not.toHaveBeenCalled();

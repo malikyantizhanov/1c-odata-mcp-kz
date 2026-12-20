@@ -89,7 +89,12 @@ const line = (r: { payload: Record<string, unknown> }, n = 0) => (r.payload as a
 describe("KZT→KZT 1/1: явный курс и пропуски", () => {
   it("чинит числовую кратность 0 при явно заданном курсе и добивает отсутствующую сумму", async () => {
     const r = await fill(KZT, [
-      { ДоговорКонтрагента_Key: KZT_CONTRACT, СуммаПлатежа: 20880, КурсВзаиморасчетов: 1, КратностьВзаиморасчетов: 0 },
+      {
+        ДоговорКонтрагента_Key: KZT_CONTRACT,
+        СуммаПлатежа: 20880,
+        КурсВзаиморасчетов: 1,
+        КратностьВзаиморасчетов: 0,
+      },
     ]);
     expect(line(r)).toMatchObject({
       КурсВзаиморасчетов: 1,
@@ -182,11 +187,9 @@ describe("KZT→KZT 1/1: явный курс и пропуски", () => {
   });
 
   it("не подставляет KZT при операции обмена валюты", async () => {
-    const r = await fill(
-      KZT,
-      [{ ДоговорКонтрагента_Key: KZT_CONTRACT, СуммаПлатежа: 500 }],
-      { operation: "ПриобретениеИностраннойВалюты" },
-    );
+    const r = await fill(KZT, [{ ДоговорКонтрагента_Key: KZT_CONTRACT, СуммаПлатежа: 500 }], {
+      operation: "ПриобретениеИностраннойВалюты",
+    });
     expect(line(r).КурсВзаиморасчетов).toBeUndefined();
     expect(r.notes.join(" ")).toMatch(/обмена валюты/);
   });
@@ -211,11 +214,9 @@ describe("KZT→KZT 1/1: явный курс и пропуски", () => {
   });
 
   it("пишет курс строкой, если в метаданных колонка строковая", async () => {
-    const r = await fill(
-      KZT,
-      [{ ДоговорКонтрагента_Key: KZT_CONTRACT, СуммаПлатежа: 100 }],
-      { rateType: "Edm.String" },
-    );
+    const r = await fill(KZT, [{ ДоговорКонтрагента_Key: KZT_CONTRACT, СуммаПлатежа: 100 }], {
+      rateType: "Edm.String",
+    });
     expect(line(r)).toMatchObject({
       КурсВзаиморасчетов: "1",
       КратностьВзаиморасчетов: "1",

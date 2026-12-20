@@ -419,7 +419,12 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   // запись до разрешения (202 с writeBlocked, confirm 403 без POST/PATCH) — как
   // недействительная ссылка. Приоритет — у блоков доступа и недействительных ссылок.
   let rateBlock: { code: string; reason: string } | undefined;
-  if (!block && !refBlock && plan.kind === "create" && plan.warnings?.some((w) => w.code === "rate_differs")) {
+  if (
+    !block &&
+    !refBlock &&
+    plan.kind === "create" &&
+    plan.warnings?.some((w) => w.code === "rate_differs")
+  ) {
     rateBlock = {
       code: "rate_differs",
       reason:
@@ -1258,7 +1263,10 @@ async function confirmClaimed(
     storedBlock !== null && typeof storedBlock === "object"
       ? (storedBlock as { reason?: unknown }).reason
       : undefined;
-  if ((storedCode === "invalid_reference" || storedCode === "rate_differs") && typeof storedReason === "string")
+  if (
+    (storedCode === "invalid_reference" || storedCode === "rate_differs") &&
+    typeof storedReason === "string"
+  )
     throw new ProblemError({
       code: storedCode,
       what: storedReason,
@@ -1286,10 +1294,7 @@ async function confirmClaimed(
     // явная валюта подписанной команды теперь противоречит валюте взаиморасчётов.
     // Подписанную команду не меняем — отказ и новый предпросмотр. Предпросмотр, уже
     // показавший currency_differs, подтверждает осознанно — его не блокируем.
-    if (
-      headerCheck?.mismatch &&
-      !op.plan.warnings?.some((w) => w.code === "currency_differs")
-    )
+    if (headerCheck?.mismatch && !op.plan.warnings?.some((w) => w.code === "currency_differs"))
       throw new ProblemError({
         code: "precondition_failed",
         what: headerCheck.mismatch,

@@ -104,9 +104,7 @@ async function historyCurrencyFromContract(
 ): Promise<string | undefined> {
   if (!contractId || lookup.currencyRef || !lookup.party || !lookup.org) return undefined;
   if (!lookup.available.has("Catalog_ДоговорыКонтрагентов")) return undefined;
-  const card = (await conn.client.getEntity(
-    `Catalog_ДоговорыКонтрагентов(${odataGuid(contractId)})`,
-  )) as Row;
+  const card = (await conn.client.getEntity(`Catalog_ДоговорыКонтрагентов(${odataGuid(contractId)})`)) as Row;
   const row = obj(card);
   const valid = (v: unknown): string | undefined => {
     const id = guidValue(v);
@@ -175,9 +173,7 @@ async function currencyOverviewForChoice(
   const keys = bound.filter((key) => publishedGuid(key));
   if (!keys.length) return undefined;
   const literal =
-    dateType === "Edm.DateTimeOffset"
-      ? `datetimeoffset'${day}T00:00:00+05:00'`
-      : `datetime'${day}T00:00:00'`;
+    dateType === "Edm.DateTimeOffset" ? `datetimeoffset'${day}T00:00:00+05:00'` : `datetime'${day}T00:00:00'`;
   let page;
   try {
     // Путь читаемый (как в documentHistory): реальный клиент нормализует его через
@@ -262,7 +258,9 @@ async function currencyOverviewForChoice(
   let text =
     `Прошлые проведённые документы этой организации и контрагента — только для выбора валюты ` +
     `(проверено ${examined} док.): ` +
-    (labeled.length ? labeled.map((c) => `${c.label}: ${c.documents}`).join("; ") + "." : "активных валют нет.");
+    (labeled.length
+      ? labeled.map((c) => `${c.label}: ${c.documents}`).join("; ") + "."
+      : "активных валют нет.");
   text +=
     labeled.length > 1
       ? " Значения расходятся — валюту выберите явно."
@@ -327,9 +325,12 @@ export async function comparableDocuments(
   );
   let currencyOverview: string | undefined;
   if (currencyAmbiguous) {
-    const proven = await historyCurrencyFromContract(conn, lookup, gid(target.ДоговорКонтрагента_Key), date).catch(
-      () => undefined,
-    );
+    const proven = await historyCurrencyFromContract(
+      conn,
+      lookup,
+      gid(target.ДоговорКонтрагента_Key),
+      date,
+    ).catch(() => undefined);
     if (proven) {
       target.ВалютаДокумента_Key = proven;
     } else if (currencyChoiceRequested && !gid(target.ВалютаДокумента_Key)) {

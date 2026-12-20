@@ -127,14 +127,19 @@ describe("supplier-invoice: явный НДС 0 без ставки на зна�
 
   it("ставка 16% из карточки номенклатуры не перебивает заданный ноль — вопрос с нулевыми вариантами", async () => {
     // «СЛИВКИ KUNDE» в справочнике — со ставкой 16%, но в счёте НДС явно 0.
-    const { f, r } = await customPreview(
-      () => {},
-      {
-        applyVat: true,
-        amountIncludesVat: true,
-        lines: [{ nomenclature: "СЛИВКИ KUNDE СУХИЕ 500ГР ПАК", quantity: 1, price: 11200, amount: 11200, vatAmount: 0 }],
-      },
-    );
+    const { f, r } = await customPreview(() => {}, {
+      applyVat: true,
+      amountIncludesVat: true,
+      lines: [
+        {
+          nomenclature: "СЛИВКИ KUNDE СУХИЕ 500ГР ПАК",
+          quantity: 1,
+          price: 11200,
+          amount: 11200,
+          vatAmount: 0,
+        },
+      ],
+    });
     expect(r.isError, text(r)).toBeFalsy();
     expect(f.posts).toHaveLength(0);
     const sc = r.structuredContent;

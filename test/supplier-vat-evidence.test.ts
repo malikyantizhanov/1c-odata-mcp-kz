@@ -109,10 +109,11 @@ describe("supplier-vat-evidence: ставка строки, кэш и строг
     expect(r1.structuredContent.choices).toHaveLength(1);
     expect(policyGets(one.f)).toBeGreaterThan(0);
 
-    const three = callZero(
-      payerStore([line]),
-      [zeroService("Услуги связи за ноябрь")[0], zeroService("Услуги связи за ноябрь")[0], zeroService("Услуги связи за ноябрь")[0]],
-    );
+    const three = callZero(payerStore([line]), [
+      zeroService("Услуги связи за ноябрь")[0],
+      zeroService("Услуги связи за ноябрь")[0],
+      zeroService("Услуги связи за ноябрь")[0],
+    ]);
     const r3 = (await three.call) as Res;
     expect(r3.isError, text(r3)).toBeFalsy();
     expect(r3.structuredContent.ready).toBe(false);
@@ -143,11 +144,7 @@ describe("supplier-vat-evidence: ставка строки, кэш и строг
   });
 
   it("большинство чужих ставок не перебивает ставку совпавшей строки", async () => {
-    const store = payerStore([
-      otherService(VAT16, 0),
-      otherService(VAT16, 0),
-      questionService(VAT_NONE, 0),
-    ]);
+    const store = payerStore([otherService(VAT16, 0), otherService(VAT16, 0), questionService(VAT_NONE, 0)]);
     const { call } = callZero(store, zeroService("Услуги связи за ноябрь"));
     const r = (await call) as Res;
     expect(r.isError, text(r)).toBeFalsy();
@@ -188,7 +185,9 @@ describe("supplier-vat-evidence: ставка строки, кэш и строг
   });
 
   it("документ в чужой валюте — не подтверждение", async () => {
-    const store = payerStore([{ Содержание: "Услуги связи за ноябрь", СтавкаНДС_Key: VAT_NONE, СуммаНДС: 0 }]);
+    const store = payerStore([
+      { Содержание: "Услуги связи за ноябрь", СтавкаНДС_Key: VAT_NONE, СуммаНДС: 0 },
+    ]);
     store[RECEIPT]![0]!["ВалютаДокумента_Key"] = USD;
     const { call } = callZero(store, zeroService("Услуги связи за ноябрь"));
     const r = (await call) as Res;
@@ -200,7 +199,9 @@ describe("supplier-vat-evidence: ставка строки, кэш и строг
   });
 
   it("неизвестный DeletionMark — не доказательство", async () => {
-    const store = payerStore([{ Содержание: "Услуги связи за ноябрь", СтавкаНДС_Key: VAT_NONE, СуммаНДС: 0 }]);
+    const store = payerStore([
+      { Содержание: "Услуги связи за ноябрь", СтавкаНДС_Key: VAT_NONE, СуммаНДС: 0 },
+    ]);
     delete store[RECEIPT]![0]!["DeletionMark"];
     const { call } = callZero(store, zeroService("Услуги связи за ноябрь"));
     const r = (await call) as Res;
@@ -285,7 +286,9 @@ describe("supplier-vat-evidence: ставка строки, кэш и строг
   });
 
   it("чужой поставщик в истории — не подмешивается", async () => {
-    const store = payerStore([{ Содержание: "Услуги связи за ноябрь", СтавкаНДС_Key: VAT_NONE, СуммаНДС: 0 }]);
+    const store = payerStore([
+      { Содержание: "Услуги связи за ноябрь", СтавкаНДС_Key: VAT_NONE, СуммаНДС: 0 },
+    ]);
     for (const row of store[RECEIPT]!) row["Контрагент_Key"] = id(999);
     const { call } = callZero(store, zeroService("Услуги связи за ноябрь"));
     const r = (await call) as Res;

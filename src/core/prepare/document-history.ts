@@ -827,13 +827,18 @@ function buildCounterpartyEvidence(args: {
   const confirmedVatRate = confirm(vatRates);
   const confirmedAccount = confirm(accounts);
   const mixed =
-    contracts.length > 1 ||
-    vatRates.length > 1 ||
-    accounts.length > 1 ||
-    (included > 0 && excluded > 0);
+    contracts.length > 1 || vatRates.length > 1 || accounts.length > 1 || (included > 0 && excluded > 0);
   const populated = contracts.length + vatRates.length + accounts.length + (included + excluded > 0 ? 1 : 0);
   const status: CounterpartyEvidence["status"] =
-    scoped.length < 2 ? "single" : mixed ? "mixed" : !complete ? "partial" : populated ? "confirmed" : "partial";
+    scoped.length < 2
+      ? "single"
+      : mixed
+        ? "mixed"
+        : !complete
+          ? "partial"
+          : populated
+            ? "confirmed"
+            : "partial";
   const note =
     status === "single"
       ? "Значение встретилось один раз — для автоподстановки недостаточно, нужно подтверждение вторым документом. " +
@@ -1081,20 +1086,22 @@ export async function documentHistory(
   // видно, что область держится на своей организации и стороне.
   const samplePath = (unposted: boolean): string =>
     entitySet +
-    decodeURIComponent(buildQuery({
-      select,
-      filter: and(
-        cmp("Организация_Key", "eq", odataGuid(organizationRef)),
-        ...(pub.currency && currencyRef ? [cmp(pub.currency, "eq", odataGuid(currencyRef))] : []),
-        ...(pub.posted ? [cmp("Posted", "eq", unposted ? "false" : "true")] : []),
-        cmp("DeletionMark", "eq", "false"),
-        cmp("Date", "lt", dateLiteral(before, pub.dateType)),
-        cmp("Date", "ge", dateLiteral(since, pub.dateType)),
-        ...partyFilters,
-      ),
-      orderby: "Date desc",
-      top: perSetLimit,
-    }));
+    decodeURIComponent(
+      buildQuery({
+        select,
+        filter: and(
+          cmp("Организация_Key", "eq", odataGuid(organizationRef)),
+          ...(pub.currency && currencyRef ? [cmp(pub.currency, "eq", odataGuid(currencyRef))] : []),
+          ...(pub.posted ? [cmp("Posted", "eq", unposted ? "false" : "true")] : []),
+          cmp("DeletionMark", "eq", "false"),
+          cmp("Date", "lt", dateLiteral(before, pub.dateType)),
+          cmp("Date", "ge", dateLiteral(since, pub.dateType)),
+          ...partyFilters,
+        ),
+        orderby: "Date desc",
+        top: perSetLimit,
+      }),
+    );
   interface Candidate {
     row: Row;
     fact: Described;

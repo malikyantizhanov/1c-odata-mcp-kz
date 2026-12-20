@@ -42,11 +42,7 @@ function setup() {
     IsFolder: false,
     DeletionMark: false,
   });
-  const pay = (
-    ref: string,
-    no: string,
-    extra: Record<string, unknown> = {},
-  ) => ({
+  const pay = (ref: string, no: string, extra: Record<string, unknown> = {}) => ({
     Ref_Key: ref,
     Number: no,
     Date: "2026-10-07T10:00:00",
@@ -119,21 +115,16 @@ function setup() {
     confirm: BACKEND,
     operations,
   };
-  const call = (
-    method: string,
-    path: string,
-    req: Record<string, unknown> = {},
-  ) => dispatch(ctx, { method, path, ...req });
-  const confirm = (op: string) =>
-    call("POST", `/v1/operations/${op}/confirm`, {});
+  const call = (method: string, path: string, req: Record<string, unknown> = {}) =>
+    dispatch(ctx, { method, path, ...req });
+  const confirm = (op: string) => call("POST", `/v1/operations/${op}/confirm`, {});
   return { f, store, call, confirm };
 }
 
 const bodyOf = (res: { body?: unknown }) => res.body as Record<string, any>;
 const notesOf = (p: Record<string, any>) =>
   [
-    ...(((p.card as Record<string, any> | undefined)?.notes as
-      string[] | undefined) ?? []),
+    ...(((p.card as Record<string, any> | undefined)?.notes as string[] | undefined) ?? []),
     ...((p.notes as string[] | undefined) ?? []),
   ].map(String);
 
@@ -148,60 +139,35 @@ describe("общий метод isTechnicalNoSettlementRow", () => {
   });
 
   it("техническая: ПрочееСписание без доказательств", () => {
-    expect(
-      isTechnicalNoSettlementRow(
-        PP,
-        "ПрочееСписаниеБезналичныхДенежныхСредств",
-        row(),
-        header(),
-      ),
-    ).toBe(true);
+    expect(isTechnicalNoSettlementRow(PP, "ПрочееСписаниеБезналичныхДенежныхСредств", row(), header())).toBe(
+      true,
+    );
   });
 
   it("техническая: ПереводНаДругойСчет без доказательств", () => {
-    expect(
-      isTechnicalNoSettlementRow(PP, "ПереводНаДругойСчет", row(), header()),
-    ).toBe(true);
+    expect(isTechnicalNoSettlementRow(PP, "ПереводНаДругойСчет", row(), header())).toBe(true);
   });
 
   it("техническая: выплата (ПеречислениеНалога) без доказательств", () => {
-    expect(
-      isTechnicalNoSettlementRow(PP, "ПеречислениеНалога", row(), header()),
-    ).toBe(true);
+    expect(isTechnicalNoSettlementRow(PP, "ПеречислениеНалога", row(), header())).toBe(true);
   });
 
   it("не техническая: обязательный расчёт ОплатаПоставщику", () => {
-    expect(
-      isTechnicalNoSettlementRow(PP, "ОплатаПоставщику", row(), header()),
-    ).toBe(false);
+    expect(isTechnicalNoSettlementRow(PP, "ОплатаПоставщику", row(), header())).toBe(false);
   });
 
   it("не техническая: обязательный расчёт ОплатаПокупателя", () => {
     expect(
-      isTechnicalNoSettlementRow(
-        "Document_ПлатежноеПоручениеВходящее",
-        "ОплатаПокупателя",
-        row(),
-        header(),
-      ),
+      isTechnicalNoSettlementRow("Document_ПлатежноеПоручениеВходящее", "ОплатаПокупателя", row(), header()),
     ).toBe(false);
   });
 
   it("не техническая: обмен валюты", () => {
-    expect(
-      isTechnicalNoSettlementRow(
-        PP,
-        "ПриобретениеИностраннойВалюты",
-        row(),
-        header(),
-      ),
-    ).toBe(false);
+    expect(isTechnicalNoSettlementRow(PP, "ПриобретениеИностраннойВалюты", row(), header())).toBe(false);
   });
 
   it("не техническая: нет информации о виде операции", () => {
-    expect(isTechnicalNoSettlementRow(PP, undefined, row(), header())).toBe(
-      false,
-    );
+    expect(isTechnicalNoSettlementRow(PP, undefined, row(), header())).toBe(false);
     expect(isTechnicalNoSettlementRow(PP, "", row(), header())).toBe(false);
   });
 
@@ -229,23 +195,13 @@ describe("общий метод isTechnicalNoSettlementRow", () => {
 
   it("не техническая: валюта взаиморасчётов в строке", () => {
     expect(
-      isTechnicalNoSettlementRow(
-        PP,
-        "ПереводНаДругойСчет",
-        row({ ВалютаВзаиморасчетов_Key: KZT }),
-        header(),
-      ),
+      isTechnicalNoSettlementRow(PP, "ПереводНаДругойСчет", row({ ВалютаВзаиморасчетов_Key: KZT }), header()),
     ).toBe(false);
   });
 
   it("не техническая: счёт на оплату в строке", () => {
     expect(
-      isTechnicalNoSettlementRow(
-        PP,
-        "ПереводНаДругойСчет",
-        row({ СчетНаОплату_Key: id(41) }),
-        header(),
-      ),
+      isTechnicalNoSettlementRow(PP, "ПереводНаДругойСчет", row({ СчетНаОплату_Key: id(41) }), header()),
     ).toBe(false);
   });
 
@@ -312,9 +268,7 @@ describe("REST технических строк расшифровки", () => 
     const done = await confirm(p.operationId);
     expect(done.status, JSON.stringify(done.body)).toBe(201);
     expect(f.posts).toHaveLength(1);
-    const written = (
-      f.posts[0]!.body.РасшифровкаПлатежа as Array<Record<string, unknown>>
-    )[0]!;
+    const written = (f.posts[0]!.body.РасшифровкаПлатежа as Array<Record<string, unknown>>)[0]!;
     expect(written.КурсВзаиморасчетов).toBeUndefined();
     expect(written.СуммаВзаиморасчетов).toBeUndefined();
     expect(store[PP]).toHaveLength(3);
@@ -374,31 +328,25 @@ describe("REST технических строк расшифровки", () => 
     expect(done.status, JSON.stringify(done.body)).toBe(200);
     expect(f.patches).toHaveLength(1);
     expect(store[PP]!.find((r) => r.Ref_Key === DOC_ZERO)).toMatchObject({
-      РасшифровкаПлатежа: [
-        expect.objectContaining({ СуммаПлатежа: 6000, СуммаВзаиморасчетов: 0 }),
-      ],
+      РасшифровкаПлатежа: [expect.objectContaining({ СуммаПлатежа: 6000, СуммаВзаиморасчетов: 0 })],
     });
   });
 
   it("PATCH документа: техническую 1/1 строку с чужой суммой не блокируем", async () => {
     const { f, call, confirm } = setup();
-    const res = await call(
-      "PATCH",
-      `/v1/documents/payment-orders-outgoing/${DOC_REF}`,
-      {
-        body: {
-          РасшифровкаПлатежа: [
-            {
-              LineNumber: "1",
-              СуммаПлатежа: 5000,
-              КурсВзаиморасчетов: 1,
-              КратностьВзаиморасчетов: "1",
-              СуммаВзаиморасчетов: 999,
-            },
-          ],
-        },
+    const res = await call("PATCH", `/v1/documents/payment-orders-outgoing/${DOC_REF}`, {
+      body: {
+        РасшифровкаПлатежа: [
+          {
+            LineNumber: "1",
+            СуммаПлатежа: 5000,
+            КурсВзаиморасчетов: 1,
+            КратностьВзаиморасчетов: "1",
+            СуммаВзаиморасчетов: 999,
+          },
+        ],
       },
-    );
+    });
     expect(res.status, JSON.stringify(res.body)).toBe(202);
     const p = bodyOf(res);
     expect(p.payload.РасшифровкаПлатежа[0]).toMatchObject({
@@ -421,9 +369,7 @@ describe("REST технических строк расшифровки", () => 
         Date: "2026-10-07T10:00:00",
         СуммаДокумента: 5000,
         ВидОперации: "ОплатаПоставщику",
-        РасшифровкаПлатежа: [
-          { ДоговорКонтрагента_Key: KZT_CONTRACT, СуммаПлатежа: 5000 },
-        ],
+        РасшифровкаПлатежа: [{ ДоговорКонтрагента_Key: KZT_CONTRACT, СуммаПлатежа: 5000 }],
       },
     });
     expect(res.status, JSON.stringify(res.body)).toBe(202);
@@ -439,8 +385,7 @@ describe("REST технических строк расшифровки", () => 
 
   it("контроль: обязательная операция без договора — прямой fallback 1/1 без изменений", async () => {
     const { f } = setup();
-    const { fillSettlementRates } =
-      await import("../src/tools/settlement-rate.js");
+    const { fillSettlementRates } = await import("../src/tools/settlement-rate.js");
     const meta = await f.conn.getMetadata();
     const em = {
       entitySet: PP,
@@ -478,9 +423,7 @@ describe("REST технических строк расшифровки", () => 
         Date: "2026-10-07T10:00:00",
         СуммаДокумента: 5000,
         ВидОперации: "ПрочееСписаниеБезналичныхДенежныхСредств",
-        РасшифровкаПлатежа: [
-          { ДоговорКонтрагента_Key: KZT_CONTRACT, СуммаПлатежа: 5000 },
-        ],
+        РасшифровкаПлатежа: [{ ДоговорКонтрагента_Key: KZT_CONTRACT, СуммаПлатежа: 5000 }],
       },
     });
     expect(res.status, JSON.stringify(res.body)).toBe(202);

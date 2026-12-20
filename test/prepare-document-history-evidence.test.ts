@@ -63,7 +63,9 @@ const SALES_META = metaFor(
 );
 
 function setup(metas: EntityMeta[], values: Row[] | { value: Row[]; next: string }) {
-  const page = Array.isArray(values) ? { value: values } : { value: values.value, "@odata.nextLink": values.next };
+  const page = Array.isArray(values)
+    ? { value: values }
+    : { value: values.value, "@odata.nextLink": values.next };
   const getCollection = vi.fn(async (_path: string) => page);
   const getMetadata = vi.fn(async () => ({ entities: new Map(metas.map((m) => [m.entitySet, m])) }));
   const conn = { client: { getCollection }, getMetadata } as unknown as Connection;
@@ -139,10 +141,13 @@ it("поток чужих свежих документов не смешива�
 });
 
 it("два единогласных документа подтверждают договор, ставку и счёт", async () => {
-  const { conn, getCollection } = setup([SALES_META], [
-    doc(90, { СчетДоходовБУ_Key: ACCOUNT, СуммаВключаетНДС: true }),
-    doc(91, { Date: "2026-11-20T12:00:00", СчетДоходовБУ_Key: ACCOUNT, СуммаВключаетНДС: true }),
-  ]);
+  const { conn, getCollection } = setup(
+    [SALES_META],
+    [
+      doc(90, { СчетДоходовБУ_Key: ACCOUNT, СуммаВключаетНДС: true }),
+      doc(91, { Date: "2026-11-20T12:00:00", СчетДоходовБУ_Key: ACCOUNT, СуммаВключаетНДС: true }),
+    ],
+  );
   const result = await documentHistory(conn, SALES, source);
   expect(getCollection).toHaveBeenCalledTimes(1);
   const evidence = evidenceOf(result);
@@ -168,9 +173,10 @@ it("один документ — single без подтверждений, не
 });
 
 it("нет данных именно этого контрагента — явное absent без чужих сведений", async () => {
-  const { conn } = setup([SALES_META], [
-    doc(90, { Контрагент_Key: OTHER, ДоговорКонтрагента_Key: CONTRACT_B, СтавкаНДС_Key: RATE_12 }),
-  ]);
+  const { conn } = setup(
+    [SALES_META],
+    [doc(90, { Контрагент_Key: OTHER, ДоговорКонтрагента_Key: CONTRACT_B, СтавкаНДС_Key: RATE_12 })],
+  );
   const result = await documentHistory(conn, SALES, source);
   const evidence = evidenceOf(result);
   expect(evidence.status).toBe("absent");

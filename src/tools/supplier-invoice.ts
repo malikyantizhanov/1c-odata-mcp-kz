@@ -2292,8 +2292,7 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
     } else if (applyVat) {
       // Явный ноль НДС без ставки: ставка номенклатуры с положительным процентом не должна молча
       // перебивать заданный ноль — это противоречие, его решает бухгалтер выбором из совместимых.
-      const explicitZeroVat =
-        l.vatAmount === 0 && !l.vatRate && (!itemRate || itemRate.percent > 0);
+      const explicitZeroVat = l.vatAmount === 0 && !l.vatRate && (!itemRate || itemRate.percent > 0);
       const significantZeroVat =
         explicitZeroVat &&
         rates.some((r) => r.percent > 0 && round2(vatAt(amount, r.percent, included)) !== 0);
@@ -2302,8 +2301,7 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
         if (compatible.length) {
           // Контекст для бухгалтера: политика организации и прежние документы того же поставщика — только
           // справкой в текст вопроса, варианты и правила не меняются; без доказательств — прежний вопрос.
-          let reason =
-            `В строке ${i + 1} на сумму ${money(amount)} НДС равен нулю. По нулю на такой сумме ставку не определить.`;
+          let reason = `В строке ${i + 1} на сумму ${money(amount)} НДС равен нулю. По нулю на такой сумме ставку не определить.`;
           try {
             const context = await supplierVatContext(
               conn,
@@ -2434,7 +2432,9 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
   // Валюта: заданная, иначе валюта договора, иначе тенге; курс — валюты взаиморасчётов (договора) на дату счёта.
   // Без договора контрактной валюты нет: явная валюта сохраняется, иначе тенге; неизвестную не выдумываем.
   const tenge = await tengeRef(conn);
-  const contractCurrency = contract?.currencyRef ? await currencyByRef(conn, contract.currencyRef) : undefined;
+  const contractCurrency = contract?.currencyRef
+    ? await currencyByRef(conn, contract.currencyRef)
+    : undefined;
   const currency = a.currency
     ? await pickCurrency(conn, a.currency)
     : (contractCurrency ?? (await currencyByRef(conn, tenge)));
@@ -2605,11 +2605,7 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
       `сумма ${money(sum)}, НДС ${applyVat ? `${money(vatSum)} ${included ? "в т.ч." : "сверху"}` : "не учитывается"}, итог ${money(total)} ${currency?.name ?? ""}`.trim() +
       ".",
     "Счёт поставщика создаётся без проведения: проводок он не делает (регистрирует входящий счёт к оплате).",
-    ...(noContractView
-      ? [
-          "Договор не выбран. Счёт будет записан без договора и без проведения.",
-        ]
-      : []),
+    ...(noContractView ? ["Договор не выбран. Счёт будет записан без договора и без проведения."] : []),
   );
 
   if (blockers.length) {

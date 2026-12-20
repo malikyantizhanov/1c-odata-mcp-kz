@@ -1767,8 +1767,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       : "";
     const contractNeeded = !contractScope || needed || contractRequiredForOperation(contractOperation);
     const explicitNoContract =
-      contractScope &&
-      (guidValue(value) === EMPTY_GUID || (contractExplicitEmpty && value === undefined));
+      contractScope && (guidValue(value) === EMPTY_GUID || (contractExplicitEmpty && value === undefined));
     if (!given && (action === "patch" || (!needed && !isRef && !values))) return;
     if (
       !given &&

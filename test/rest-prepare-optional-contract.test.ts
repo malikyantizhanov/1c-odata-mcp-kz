@@ -69,10 +69,7 @@ const payEntities = (extraProps: string[] = []) => ({
 function payFixture(contracts: Row[] = []) {
   const store = baseStore();
   store[PAY] = [];
-  store.Catalog_ДоговорыКонтрагентов = [
-    ...(store.Catalog_ДоговорыКонтрагентов ?? []),
-    ...contracts,
-  ];
+  store.Catalog_ДоговорыКонтрагентов = [...(store.Catalog_ДоговорыКонтрагентов ?? []), ...contracts];
   const f = fake1C({ store: store as Store, entities: payEntities() });
   const prepare = (draft: Record<string, unknown>) =>
     dispatch(
@@ -234,10 +231,7 @@ const salesEntities = {
 
 function historyFixture() {
   const store = baseStore();
-  store.Catalog_Валюты = [
-    ...(store.Catalog_Валюты ?? []),
-    { Ref_Key: USD, Code: "840", Description: "USD" },
-  ];
+  store.Catalog_Валюты = [...(store.Catalog_Валюты ?? []), { Ref_Key: USD, Code: "840", Description: "USD" }];
   store.Catalog_ДоговорыКонтрагентов = [
     contractRow({
       Ref_Key: CTR_SALES,
@@ -335,9 +329,7 @@ it("without a contract an ambiguous currency gives a precise reason, party stays
     {},
     undefined,
   );
-  const history = (
-    result as { documentHistory: { status: string; reason?: string } }
-  ).documentHistory;
+  const history = (result as { documentHistory: { status: string; reason?: string } }).documentHistory;
   expect(history.status).toBe("insufficient_context");
   expect(history.reason ?? "").toContain("валют");
   expect(history.reason ?? "").not.toContain("Нужны организация и дата");

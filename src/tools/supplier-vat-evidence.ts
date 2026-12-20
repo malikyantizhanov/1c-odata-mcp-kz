@@ -207,7 +207,9 @@ async function readPriorSet(
     CURRENCY_KEY,
     ACCOUNT_VAT,
     ...TABLES.filter((t) => cols.has(t)),
-  ].filter((c) => c === "Ref_Key" || c === "Date" || cols.has(c) || TABLES.includes(c as (typeof TABLES)[number]));
+  ].filter(
+    (c) => c === "Ref_Key" || c === "Date" || cols.has(c) || TABLES.includes(c as (typeof TABLES)[number]),
+  );
   const filter = and(
     cmp(ORG_KEY, "eq", odataGuid(org)),
     cmp(PARTY_KEY, "eq", odataGuid(party)),
@@ -215,7 +217,13 @@ async function readPriorSet(
     cols.has("DeletionMark") ? cmp("DeletionMark", "eq", "false") : undefined,
   );
   try {
-    const { rows } = await fetchAll(conn.client, set, { select, filter, orderby: "Date desc" }, 10, perSetLimit);
+    const { rows } = await fetchAll(
+      conn.client,
+      set,
+      { select, filter, orderby: "Date desc" },
+      10,
+      perSetLimit,
+    );
     return rows.map(asRow).filter((r): r is Row => !!r);
   } catch {
     return undefined;
@@ -505,7 +513,9 @@ export async function supplierVatContext(
   // считается по всем документам, а дата в подсказке — явная оговорка.
   const newest = kept.find((d) => d.effective);
   if (!newest) return { status: "none", examined: docs.length };
-  const group = kept.filter((d) => d.day === newest.day && (d.contractRef ?? "") === (newest.contractRef ?? ""));
+  const group = kept.filter(
+    (d) => d.day === newest.day && (d.contractRef ?? "") === (newest.contractRef ?? ""),
+  );
   const known = group.filter((d) => d.effective);
   if (!known.length) return { status: "none", examined: docs.length };
   const labels = new Set(known.map((d) => d.effective as string));
@@ -513,15 +523,13 @@ export async function supplierVatContext(
   const rateName = [...labels][0]!;
   const kinds = [...new Set(group.map((d) => kindName(d.set)))].join(" и ");
   const postedReceipt = group.some((d) => d.set === RECEIPT);
-  const kindText = postedReceipt
-    ? kinds.replace("поступление", "проведённое поступление")
-    : kinds;
+  const kindText = postedReceipt ? kinds.replace("поступление", "проведённое поступление") : kinds;
   let contractText = "";
-  if (contract && newest.contractRef) contractText = sameRef(newest.contractRef, contract) ? "по тому же договору" : "по другому договору";
-  const lineText =
-    group.some((d) => d.lineMatch && d.lineRate === rateName)
-      ? `с ${line.kind === "services" ? "той же услугой" : "тем же товаром"} `
-      : "";
+  if (contract && newest.contractRef)
+    contractText = sameRef(newest.contractRef, contract) ? "по тому же договору" : "по другому договору";
+  const lineText = group.some((d) => d.lineMatch && d.lineRate === rateName)
+    ? `с ${line.kind === "services" ? "той же услугой" : "тем же товаром"} `
+    : "";
 
   const sinceDay = new Date(`${date}T00:00:00Z`).getTime() - halfYearDays * dayMs;
   const since = new Date(sinceDay).toISOString().slice(0, 10);

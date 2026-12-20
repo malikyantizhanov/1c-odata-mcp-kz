@@ -3,17 +3,7 @@ import { MemoryOperationStore } from "../src/core/operation-store.js";
 import { dispatch, type RestContext, type RestResponse } from "../src/rest/router.js";
 import { toolWriteCaller } from "../src/rest/tool-caller.js";
 import { ensureHeaderCurrency } from "../src/tools/header-currency.js";
-import {
-  baseStore,
-  BUYER,
-  CONTRACT,
-  fake1C,
-  id,
-  KZT,
-  ORG,
-  SERVICE,
-  type Store,
-} from "./support/fake-1c.js";
+import { baseStore, BUYER, CONTRACT, fake1C, id, KZT, ORG, SERVICE, type Store } from "./support/fake-1c.js";
 
 /**
  * Граничные проверки общего KZT-механизма шапки (синтетика only).
@@ -49,9 +39,15 @@ const docProps = [
   { name: "СуммаДокумента", type: "Edm.Double" },
 ];
 
-const rowProps = ["Ref_Key", "LineNumber", "Номенклатура_Key", "Содержание", "Количество", "Цена", "Сумма"].map(
-  (name) => ({ name }),
-);
+const rowProps = [
+  "Ref_Key",
+  "LineNumber",
+  "Номенклатура_Key",
+  "Содержание",
+  "Количество",
+  "Цена",
+  "Сумма",
+].map((name) => ({ name }));
 
 function store(): Store {
   const s = baseStore();

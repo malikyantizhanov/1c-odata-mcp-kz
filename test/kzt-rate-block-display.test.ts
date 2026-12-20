@@ -2,16 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MemoryOperationStore } from "../src/core/operation-store.js";
 import { dispatch, type RestContext, type RestResponse } from "../src/rest/router.js";
 import { toolWriteCaller } from "../src/rest/tool-caller.js";
-import {
-  baseStore,
-  BUYER,
-  CONTRACT,
-  fake1C,
-  id,
-  KZT,
-  ORG,
-  SERVICE,
-} from "./support/fake-1c.js";
+import { baseStore, BUYER, CONTRACT, fake1C, id, KZT, ORG, SERVICE } from "./support/fake-1c.js";
 
 const RECEIPT = "Document_ПоступлениеТоваровУслуг";
 const USD = id(80);
@@ -33,9 +24,15 @@ const docProps = [
   { name: "СуммаДокумента", type: "Edm.Double" },
 ];
 
-const rowProps = ["Ref_Key", "LineNumber", "Номенклатура_Key", "Содержание", "Количество", "Цена", "Сумма"].map(
-  (name) => ({ name }),
-);
+const rowProps = [
+  "Ref_Key",
+  "LineNumber",
+  "Номенклатура_Key",
+  "Содержание",
+  "Количество",
+  "Цена",
+  "Сумма",
+].map((name) => ({ name }));
 
 function store() {
   const s = baseStore();
@@ -73,7 +70,8 @@ const entities = () => ({
   [`${RECEIPT}_Услуги`]: { properties: rowProps },
 });
 
-const bodyOf = (res: RestResponse) => res.body as { writable: boolean; operationId: string; writeBlocked?: { code: string; reason: string } };
+const bodyOf = (res: RestResponse) =>
+  res.body as { writable: boolean; operationId: string; writeBlocked?: { code: string; reason: string } };
 const tables = { Услуги: [{ Номенклатура_Key: SERVICE, Количество: 1, Цена: 100, Сумма: 100 }] };
 
 function rest(s: ReturnType<typeof store>) {

@@ -39,12 +39,7 @@ const PERIOD = "Period";
 /** Сколько последних срезов читаем: свежий + сосед для явного конфликта одного периода. */
 const sliceTop = 3;
 
-export type OrganizationPolicyStatus =
-  | "found"
-  | "conflict"
-  | "none"
-  | "insufficient_context"
-  | "unavailable";
+export type OrganizationPolicyStatus = "found" | "conflict" | "none" | "insufficient_context" | "unavailable";
 
 export interface OrganizationPolicy {
   status: OrganizationPolicyStatus;
@@ -171,7 +166,11 @@ export async function organizationPolicy(
   } catch {
     return blank("unavailable", "Учётная политика недоступна: не удалось прочитать публикацию базы.");
   }
-  const taxCols = publishedColumns(meta.entities.get(TAX_SET), [TAX_VAT_PAYER, TAX_REGIME, TAX_CREDIT_METHOD]);
+  const taxCols = publishedColumns(meta.entities.get(TAX_SET), [
+    TAX_VAT_PAYER,
+    TAX_REGIME,
+    TAX_CREDIT_METHOD,
+  ]);
   const accountingCols = publishedColumns(meta.entities.get(ACCOUNTING_SET), [ACCOUNTING_ADVANCE_RATE]);
   if (!taxCols && !accountingCols)
     return blank(
@@ -194,16 +193,24 @@ export async function organizationPolicy(
     }
   };
   // Независимые регистры — параллельно, всё равно не больше двух запросов.
-  const [taxRows, accountingRows] = await Promise.all([read(TAX_SET, taxCols), read(ACCOUNTING_SET, accountingCols)]);
+  const [taxRows, accountingRows] = await Promise.all([
+    read(TAX_SET, taxCols),
+    read(ACCOUNTING_SET, accountingCols),
+  ]);
   if (taxRows === undefined && accountingRows === undefined)
-    return blank("unavailable", "Учётная политика недоступна: не удалось прочитать регистры (нет прав или сбой).");
+    return blank(
+      "unavailable",
+      "Учётная политика недоступна: не удалось прочитать регистры (нет прав или сбой).",
+    );
 
   const incomplete: string[] = [];
   if (!taxCols) incomplete.push(`${TAX_SET}: набор или ключевые колонки не опубликованы`);
   if (!accountingCols) incomplete.push(`${ACCOUNTING_SET}: набор или ключевые колонки не опубликованы`);
   if (taxRows === undefined) incomplete.push(`${TAX_SET}: чтение отклонено`);
   if (accountingRows === undefined) incomplete.push(`${ACCOUNTING_SET}: чтение отклонено`);
-  for (const missing of [TAX_VAT_PAYER, TAX_REGIME, TAX_CREDIT_METHOD].filter((c) => taxCols && !taxCols.has(c)))
+  for (const missing of [TAX_VAT_PAYER, TAX_REGIME, TAX_CREDIT_METHOD].filter(
+    (c) => taxCols && !taxCols.has(c),
+  ))
     incomplete.push(`${TAX_SET}.${missing}: колонка не опубликована`);
   if (accountingCols && !accountingCols.has(ACCOUNTING_ADVANCE_RATE))
     incomplete.push(`${ACCOUNTING_SET}.${ACCOUNTING_ADVANCE_RATE}: колонка не опубликована`);
@@ -214,7 +221,11 @@ export async function organizationPolicy(
   const conflicts: string[] = [];
   const taxConflict = taxCols
     ? conflictingPeriod(tax, (row) =>
-        JSON.stringify([cleanFlag(row[TAX_VAT_PAYER]), cleanText(row[TAX_REGIME]), cleanText(row[TAX_CREDIT_METHOD])]),
+        JSON.stringify([
+          cleanFlag(row[TAX_VAT_PAYER]),
+          cleanText(row[TAX_REGIME]),
+          cleanText(row[TAX_CREDIT_METHOD]),
+        ]),
       )
     : undefined;
   if (taxConflict) conflicts.push(`${TAX_SET} на ${taxConflict}`);
@@ -228,7 +239,8 @@ export async function organizationPolicy(
 
   const vatPayer = taxCols?.has(TAX_VAT_PAYER) && taxRow ? cleanFlag(taxRow[TAX_VAT_PAYER]) : null;
   const taxRegime = taxCols?.has(TAX_REGIME) && taxRow ? cleanText(taxRow[TAX_REGIME]) : null;
-  const vatCreditMethod = taxCols?.has(TAX_CREDIT_METHOD) && taxRow ? cleanText(taxRow[TAX_CREDIT_METHOD]) : null;
+  const vatCreditMethod =
+    taxCols?.has(TAX_CREDIT_METHOD) && taxRow ? cleanText(taxRow[TAX_CREDIT_METHOD]) : null;
   const advanceRateIncome =
     accountingCols?.has(ACCOUNTING_ADVANCE_RATE) && accountingRow
       ? cleanFlag(accountingRow[ACCOUNTING_ADVANCE_RATE])
@@ -253,9 +265,13 @@ export async function organizationPolicy(
 
   // В вывод уходят только разобранные значения выше — исходные строки регистров не копируются.
   if (!taxRow && !accountingRow && !conflicts.length)
-    return blank("none", "Учётная политика организации на эту дату в базе не найдена — ставка и учёт только по документам.", {
-      incomplete,
-    });
+    return blank(
+      "none",
+      "Учётная политика организации на эту дату в базе не найдена — ставка и учёт только по документам.",
+      {
+        incomplete,
+      },
+    );
 
   const pieces: string[] = [];
   if (vatPayer !== null) pieces.push(vatPayer ? "плательщик НДС" : "не плательщик НДС");
@@ -270,16 +286,20 @@ export async function organizationPolicy(
   const guard =
     " Статус плательщика сам по себе не определяет ставку операции и входной НДС — их проверяйте по операции и документам.";
   if (conflicts.length)
-    return blank("conflict", `${base} Конфликт срезов (${conflicts.join(", ")}): значения различаются — уточните политику в 1С.${guard}`, {
-      needsChoice: true,
-      conflict: `Разные записи одного периода: ${conflicts.join(", ")}.`,
-      vatPayer,
-      taxRegime,
-      vatCreditMethod,
-      advanceRateIncome,
-      asOf,
-      incomplete,
-    });
+    return blank(
+      "conflict",
+      `${base} Конфликт срезов (${conflicts.join(", ")}): значения различаются — уточните политику в 1С.${guard}`,
+      {
+        needsChoice: true,
+        conflict: `Разные записи одного периода: ${conflicts.join(", ")}.`,
+        vatPayer,
+        taxRegime,
+        vatCreditMethod,
+        advanceRateIncome,
+        asOf,
+        incomplete,
+      },
+    );
   return blank("found", base + guard, {
     vatPayer,
     taxRegime,

@@ -3,16 +3,7 @@ import { MemoryOperationStore } from "../src/core/operation-store.js";
 import { dispatch, type RestContext, type RestResponse } from "../src/rest/router.js";
 import { toolWriteCaller } from "../src/rest/tool-caller.js";
 import { ensurePurchaseCurrency } from "../src/tools/purchase-currency.js";
-import {
-  baseStore,
-  fake1C,
-  BUYER,
-  CONTRACT,
-  KZT,
-  ORG,
-  SERVICE,
-  id,
-} from "./support/fake-1c.js";
+import { baseStore, fake1C, BUYER, CONTRACT, KZT, ORG, SERVICE, id } from "./support/fake-1c.js";
 
 /**
  * Шапка KZT/KZT: курс 1, кратность 1 (синтетика only).
@@ -45,9 +36,15 @@ const docProps = (t: string) => [
   { name: "СуммаДокумента", type: "Edm.Double" },
 ];
 
-const rowProps = ["Ref_Key", "LineNumber", "Номенклатура_Key", "Содержание", "Количество", "Цена", "Сумма"].map(
-  (name) => ({ name }),
-);
+const rowProps = [
+  "Ref_Key",
+  "LineNumber",
+  "Номенклатура_Key",
+  "Содержание",
+  "Количество",
+  "Цена",
+  "Сумма",
+].map((name) => ({ name }));
 
 function store() {
   const s = baseStore();
@@ -102,7 +99,11 @@ const header = (extra: Record<string, unknown> = {}) => ({
 describe("шапка KZT/KZT: нулевая заглушка перезаполняется 1/1", () => {
   it("Курс=0 и Кратность=0 из образца становятся 1/1 при подтверждённых KZT/KZT", async () => {
     const f = fake();
-    const res = await ensurePurchaseCurrency(f.conn, RECEIPT, header({ КурсВзаиморасчетов: 0, КратностьВзаиморасчетов: 0 }));
+    const res = await ensurePurchaseCurrency(
+      f.conn,
+      RECEIPT,
+      header({ КурсВзаиморасчетов: 0, КратностьВзаиморасчетов: 0 }),
+    );
     expect(res.rateMismatch).toBeUndefined();
     expect(res.payload).toMatchObject({
       ВалютаДокумента_Key: KZT,
@@ -131,14 +132,22 @@ describe("шапка KZT/KZT: явное противоречие даёт пр�
 
   it("явная кратность 100 при курсе 1 — тоже противоречие", async () => {
     const f = fake();
-    const res = await ensurePurchaseCurrency(f.conn, RECEIPT, header({ КурсВзаиморасчетов: 1, КратностьВзаиморасчетов: 100 }));
+    const res = await ensurePurchaseCurrency(
+      f.conn,
+      RECEIPT,
+      header({ КурсВзаиморасчетов: 1, КратностьВзаиморасчетов: 100 }),
+    );
     expect(res.rateMismatch).toMatch(/кратность 1/);
     expect(res.payload["КратностьВзаиморасчетов"]).toBe(100);
   });
 
   it("явные 1/1 — не противоречие, тихо принимаются", async () => {
     const f = fake();
-    const res = await ensurePurchaseCurrency(f.conn, RECEIPT, header({ КурсВзаиморасчетов: 1, КратностьВзаиморасчетов: 1 }));
+    const res = await ensurePurchaseCurrency(
+      f.conn,
+      RECEIPT,
+      header({ КурсВзаиморасчетов: 1, КратностьВзаиморасчетов: 1 }),
+    );
     expect(res.rateMismatch).toBeUndefined();
     expect(res.payload).toMatchObject({ КурсВзаиморасчетов: 1, КратностьВзаиморасчетов: 1 });
   });
@@ -176,7 +185,13 @@ describe("шапка KZT/KZT: явное противоречие даёт пр�
       },
     });
     const operations = new MemoryOperationStore({ now: () => Date.parse("2026-12-16T10:00:00Z") });
-    const ctx: RestContext = { conn: f.conn, channel: "http", callWriteCaller: toolWriteCaller(f.conn), confirm: { configured: true, authorized: true }, operations };
+    const ctx: RestContext = {
+      conn: f.conn,
+      channel: "http",
+      callWriteCaller: toolWriteCaller(f.conn),
+      confirm: { configured: true, authorized: true },
+      operations,
+    };
     const res: RestResponse = await dispatch(ctx, {
       method: "POST",
       path: "/v1/documents/purchases",
@@ -226,7 +241,11 @@ describe("шапка: чужие валюты и неподтверждённы�
 
   it("ошибочная ссылка договора: сквозной проход без rateMismatch", async () => {
     const f = fake();
-    const res = await ensurePurchaseCurrency(f.conn, RECEIPT, header({ ДоговорКонтрагента_Key: BROKEN_REF, КурсВзаиморасчетов: 5 }));
+    const res = await ensurePurchaseCurrency(
+      f.conn,
+      RECEIPT,
+      header({ ДоговорКонтрагента_Key: BROKEN_REF, КурсВзаиморасчетов: 5 }),
+    );
     expect(res.rateMismatch).toBeUndefined();
     expect(res.payload["КурсВзаиморасчетов"]).toBe(5);
   });

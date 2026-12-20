@@ -2,10 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { MemoryOperationStore } from "../src/core/operation-store.js";
 import { dispatch, type RestContext } from "../src/rest/router.js";
-import {
-  isTechnicalNoSettlementRow,
-  isUnprovenDocCurrencyFallback,
-} from "../src/tools/settlement-rate.js";
+import { isTechnicalNoSettlementRow, isUnprovenDocCurrencyFallback } from "../src/tools/settlement-rate.js";
 import { fake1C, id, BUYER, KZT, ORG, type Store } from "./support/fake-1c.js";
 import { usdStore } from "./support/usd-store.js";
 
@@ -130,11 +127,8 @@ function setup() {
     confirm: BACKEND,
     operations,
   };
-  const call = (
-    method: string,
-    path: string,
-    req: Record<string, unknown> = {},
-  ) => dispatch(ctx, { method, path, ...req });
+  const call = (method: string, path: string, req: Record<string, unknown> = {}) =>
+    dispatch(ctx, { method, path, ...req });
   const confirm = (op: string) => call("POST", `/v1/operations/${op}/confirm`, {});
   return { f, store, call, confirm };
 }
@@ -246,14 +240,10 @@ describe("isUnprovenDocCurrencyFallback", () => {
 
   it("обязательные расчёты, пустая операция и обмен — строгий путь", () => {
     expect(isUnprovenDocCurrencyFallback(OUT, "ОплатаПоставщику", row(), header())).toBe(false);
-    expect(
-      isUnprovenDocCurrencyFallback(IN, "ОплатаПокупателя", row(), header()),
-    ).toBe(false);
+    expect(isUnprovenDocCurrencyFallback(IN, "ОплатаПокупателя", row(), header())).toBe(false);
     expect(isUnprovenDocCurrencyFallback(OUT, "", row(), header())).toBe(false);
     expect(isUnprovenDocCurrencyFallback(OUT, undefined, row(), header())).toBe(false);
-    expect(
-      isUnprovenDocCurrencyFallback(OUT, "ПриобретениеИностраннойВалюты", row(), header()),
-    ).toBe(false);
+    expect(isUnprovenDocCurrencyFallback(OUT, "ПриобретениеИностраннойВалюты", row(), header())).toBe(false);
   });
 });
 
@@ -471,9 +461,7 @@ describe("REST: недоказанный fallback не пересчитывае�
     expect(done.status, JSON.stringify(done.body)).toBe(200);
     expect(f.patches).toHaveLength(1);
     expect(store[OUT]!.find((r) => r.Ref_Key === PATCH_DOC)).toMatchObject({
-      РасшифровкаПлатежа: [
-        expect.objectContaining({ СуммаПлатежа: 6000, СуммаВзаиморасчетов: 0 }),
-      ],
+      РасшифровкаПлатежа: [expect.objectContaining({ СуммаПлатежа: 6000, СуммаВзаиморасчетов: 0 })],
     });
   });
 

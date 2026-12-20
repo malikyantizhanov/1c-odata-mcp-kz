@@ -26,10 +26,7 @@ import { TABLES_FROM } from "../odata/vocab.js";
 import { byLineNumber, entityTag } from "../odata/write-verification.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { collectWarnings, type CallWarning } from "../tools/call-log.js";
-import {
-  assertBankDocumentAmounts,
-  isOwnCurrencyExchange,
-} from "../odata/bank-document-amounts.js";
+import { assertBankDocumentAmounts, isOwnCurrencyExchange } from "../odata/bank-document-amounts.js";
 import { ensureHeaderCurrency } from "../tools/header-currency.js";
 import { fillSettlementActiveLines, fillSettlementRates } from "../tools/settlement-rate.js";
 import { codeFilterValues } from "../tools/catalog-read.js";
@@ -1971,9 +1968,9 @@ export async function prepareUpdate(
           for (const table of candidates) {
             const newRows = (mapped.tables[table] ?? []) as Row[];
             if (!newRows.length) continue;
-            const oldRows = (
-              Array.isArray(whole[table]) ? (whole[table] as unknown[]) : []
-            ).filter(isPlainRow) as Row[];
+            const oldRows = (Array.isArray(whole[table]) ? (whole[table] as unknown[]) : []).filter(
+              isPlainRow,
+            ) as Row[];
             const indices = changedRowIndices(oldRows, newRows);
             if (!indices.length) continue;
             if (!indices.some((i) => settlementAmountOf(newRows[i]!) > 0)) continue;
@@ -2063,18 +2060,13 @@ const baseColumn = (k: string) => k.replace(/_(Key|Type)$/, "");
 /** Курс взаиморасчётов в строках расшифровки: общий метод — только изменённые активные строки. */
 const SETTLEMENT_RATE = "КурсВзаиморасчетов";
 
-const settlementAmountOf = (row: Row): number =>
-  Number(row["СуммаПлатежа"] ?? row["Сумма"] ?? 0);
+const settlementAmountOf = (row: Row): number => Number(row["СуммаПлатежа"] ?? row["Сумма"] ?? 0);
 
 const headerOnly = (row: Row): Row =>
   Object.fromEntries(Object.entries(row).filter(([, v]) => !Array.isArray(v)));
 
 /** У части есть колонка курса взаиморасчётов — только такие части доводит общий метод. */
-async function settlementTableHasRate(
-  ctx: CoreContext,
-  entitySet: string,
-  table: string,
-): Promise<boolean> {
+async function settlementTableHasRate(ctx: CoreContext, entitySet: string, table: string): Promise<boolean> {
   const meta = await ctx.conn.getMetadata();
   const em = meta.entities.get(entitySet);
   const type = em?.properties.find((p) => p.name === table)?.type ?? "";
@@ -2461,10 +2453,7 @@ export async function prepareLines(
       if (spec.op === "add") indices = next.length ? [next.length - 1] : [];
       else if (spec.op === "update" && index >= 0) indices = [index];
       else if (spec.op === "replace")
-        indices = changedRowIndices(
-          old.filter(isPlainRow) as Row[],
-          next.filter(isPlainRow) as Row[],
-        );
+        indices = changedRowIndices(old.filter(isPlainRow) as Row[], next.filter(isPlainRow) as Row[]);
       const headerBase = headerOnly(current as Row);
       if (indices.length && !isOwnCurrencyExchange(headerBase["ВидОперации"])) {
         const active = indices.filter((i) => settlementAmountOf(next[i] as Row) > 0);

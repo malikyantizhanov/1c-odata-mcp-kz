@@ -72,7 +72,7 @@ function setup(store: Store) {
     calls.push({ name, args });
     return real(name, args);
   };
-  let now = Date.now();
+  const now = Date.now();
   const operations = new MemoryOperationStore({ now: () => now });
   const call = (
     method: string,
@@ -152,11 +152,13 @@ describe("REST quick-invoice: summary.payload — materialized копия payloa
   it("legacy MCP (restWorkflow=false) payload не отдаёт — только REST", async () => {
     const store = baseStore();
     const f = fake1C({ store });
-    const plan = (await f.quick({
-      buyer: BIN,
-      date: "2026-10-08",
-      lines: [{ name: SERVICE_NAME, quantity: 1, price: 47, kind: "service" }],
-    })).structuredContent as Record<string, any>;
+    const plan = (
+      await f.quick({
+        buyer: BIN,
+        date: "2026-10-08",
+        lines: [{ name: SERVICE_NAME, quantity: 1, price: 47, kind: "service" }],
+      })
+    ).structuredContent as Record<string, any>;
     expect(plan.ready).toBe(true);
     expect(plan).not.toHaveProperty("payload");
     expect(plan).not.toHaveProperty("sumIncludesVat");

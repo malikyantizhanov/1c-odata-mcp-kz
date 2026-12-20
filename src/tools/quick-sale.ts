@@ -21,7 +21,7 @@ import { ownerFieldOf } from "../odata/owner.js";
 import type { ContractAutoSelected } from "../odata/contracts.js";
 import type { CounterpartyMatch } from "../odata/fuzzy.js";
 import { databaseField, dateField, guard, ok, organizationField } from "./_shared.js";
-import { isKazakhstan } from "./write-kz.js";
+import { isKazakhstan, isSpecialNonRkVat } from "./write-kz.js";
 import {
   currencyByRef,
   orgBankAccountsWithCurrency,
@@ -1018,7 +1018,9 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       КурсВзаиморасчетов: p.rate?.rate ?? 1,
       КратностьВзаиморасчетов: p.rate?.multiplier ?? 1,
       УчитыватьНДС: p.withVat,
-      СуммаВключаетНДС: p.withVat && input.sumIncludesVat,
+      // Как у счёта: чисто спецрежимная реализация — СуммаВключаетНДС=false (нулевая ставка не из цены).
+      СуммаВключаетНДС:
+        p.withVat && input.sumIncludesVat && p.lines.some((l) => !isSpecialNonRkVat(l.vatRate)),
       ...(p.bank ? { БанковскийСчетОрганизации_Key: p.bank.ref } : {}),
       СпособВыпискиАктовВыполненныхРабот: actsWay,
       СуммаДокумента: total,

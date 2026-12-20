@@ -99,6 +99,17 @@ export const KZ_DOCUMENT_TOOLS = [
 /** Ставки в казахстанском виде (как в справочнике «Ставки НДС»). */
 export const KZ_VAT_RATES = ["без НДС", "0%", "5%", "10%", "12%", "16%"] as const;
 
+/**
+ * Спецрежим «без НДС — не РК» (место реализации — не РК): отдельная активная запись справочника
+ * «Ставки НДС» со Ставкой «0», МестоРеализацииНеРК=true, ДляОсвобожденногоОборота=false. Это НЕ то же,
+ * что общее «без НДС» (освобождённый оборот) и НЕ «0%»: УчитыватьНДС остаётся true, СуммаНДС — 0.
+ * Разрешается только при прямом точном указании пользователем (vatRate либо проверенная vatRateRef
+ * на запись с теми же признаками); страна, валюта и нулевая сумма режим не выбирают.
+ */
+export const KZ_VAT_SPECIAL_NON_RK = "без НДС - не РК" as const;
+/** Ставки строк счёта/реализации: базовый набор плюс спецрежим (только для схем quick-инструментов). */
+export const KZ_VAT_LINE_RATES = [...KZ_VAT_RATES, KZ_VAT_SPECIAL_NON_RK] as const;
+
 /** Допустимые варианты написания ставок в справочнике РК. */
 const VAT_ALIASES: Record<string, string> = {
   безндс: "без ндс",
@@ -116,10 +127,12 @@ export const vatKey = (rate: string): string => {
   const variant = /^ндс\d+%$/.test(compact) ? compact.slice(0, -1) : compact;
   return VAT_ALIASES[variant] ?? (/^\d+%$/.test(compact) ? compact : normalize(rate));
 };
-/** Процент ставки: «16%» → 16, «без НДС» → 0. */
+/** Процент ставки: «16%» → 16, «без НДС» и «без НДС - не РК» → 0. */
 export const vatPercent = (rate: string): number =>
   Number(/^(\d+(?:[.,]\d+)?)%$/.exec(vatKey(rate))?.[1]?.replace(",", ".") ?? 0);
 export const isWithoutVat = (rate: string): boolean => vatKey(rate) === "без ндс";
+/** Точное указание спецрежима «без НДС - не РК» (написание — как в справочнике, регистр не важен). */
+export const isSpecialNonRkVat = (rate: string): boolean => vatKey(rate) === vatKey(KZ_VAT_SPECIAL_NON_RK);
 
 export type VatRateChoice = { guid: string; name: string; code?: string | undefined };
 
@@ -161,11 +174,25 @@ async function vatIndex(conn: Connection, requireActive: boolean): Promise<Map<s
       row.МестоРеализацииНеРК,
     ]);
     const percent = /^(\d+(?:[.,]\d+)?)%$/.exec(name)?.[1];
+    // Спецрежим — только с подтверждёнными признаками: нулевая ставка, место реализации не РК,
+    // не освобождённый оборот. Запись с тем же названием, но чужими признаками — не вариант
+    // (иначе 1С проведёт не тот режим). Без опубликованных колонок признаков — как раньше, по имени.
+    const special = name === vatKey(KZ_VAT_SPECIAL_NON_RK);
+    const zeroNum =
+      row.Ставка == null || String(row.Ставка).trim() === ""
+        ? undefined
+        : Number(String(row.Ставка).replace(",", "."));
+    const specialMismatch =
+      special &&
+      ((names.has("МестоРеализацииНеРК") && row.МестоРеализацииНеРК !== true) ||
+        (names.has("ДляОсвобожденногоОборота") && row.ДляОсвобожденногоОборота !== false) ||
+        (names.has("Ставка") && zeroNum !== undefined && zeroNum !== 0));
     if (
       !label ||
       documentDeletion(row) === true ||
       flags.some((f) => row[f] !== false) ||
       (percent && row.Ставка != null && Number(row.Ставка) !== Number(percent.replace(",", "."))) ||
+      specialMismatch ||
       (signatures.has(id) && signatures.get(id) !== signature)
     ) {
       ignored.add(id);

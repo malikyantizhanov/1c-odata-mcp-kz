@@ -1,6 +1,6 @@
 import type { Connection } from "../../context.js";
 import { guidValue, EMPTY_GUID } from "../../odata/guid.js";
-import { availableVatChoices, vatKey, type VatRateChoice } from "../../tools/write-kz.js";
+import { availableVatChoices, isSpecialNonRkVat, vatKey, type VatRateChoice } from "../../tools/write-kz.js";
 import type { FieldPick } from "./candidates.js";
 import { obj, type DocumentFields, type Row, type Issue } from "./document-fields.js";
 import { keyOf } from "../normalize-workflow.js";
@@ -98,7 +98,11 @@ export async function lineRatePicks(conn: Connection, scope: Scope, rows: InputL
   return rows.map((row, i): FieldPick => {
     const options = groups[i]!;
     const seen = history[i];
-    const preferred = row.selected ?? (seen?.complete ? seen.confirmed : undefined);
+    // Спецрежим историей не подставляется (только прямое указание или явная ссылка): дубли — на уточнение.
+    const historic =
+      !row.selected && seen?.complete ? options.find((o) => o.guid === guidValue(seen.confirmed)) : undefined;
+    const preferred =
+      row.selected ?? (historic && !isSpecialNonRkVat(historic.name) ? seen!.confirmed : undefined);
     const chosen = preferred
       ? options.find((o) => o.guid === guidValue(preferred))
       : options.length === 1

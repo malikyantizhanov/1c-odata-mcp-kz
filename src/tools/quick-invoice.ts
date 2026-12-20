@@ -42,8 +42,11 @@ import type { ODataEntity } from "../types/odata.js";
 import { databaseField, dateField, guard, ok, organizationField } from "./_shared.js";
 import {
   isKazakhstan,
+  isSpecialNonRkVat,
   isWithoutVat,
+  KZ_VAT_LINE_RATES,
   KZ_VAT_RATES,
+  KZ_VAT_SPECIAL_NON_RK,
   tengeRef,
   unitRef,
   vatPercent,
@@ -114,9 +117,13 @@ export const lineSchema = z.object({
     .optional()
     .describe("Содержание строки услуги (печатается в счёте). По умолчанию — name."),
   vatRate: z
-    .enum(KZ_VAT_RATES)
+    .enum(KZ_VAT_LINE_RATES)
     .optional()
-    .describe("Ставка НДС строки. По умолчанию — по статусу организации."),
+    .describe(
+      "Ставка НДС строки. По умолчанию — по статусу организации. «без НДС - не РК» (место реализации " +
+        "не РК) — только прямым указанием: УчитыватьНДС остаётся true, СуммаНДС 0; без явной ставки и ссылки " +
+        "режим не выбирается (ни страной, ни валютой, ни нулём).",
+    ),
   vatRateRef: z
     .string()
     .optional()
@@ -850,6 +857,8 @@ export async function planQuickInvoice(
 
   // Ставки строк. Явный vatRateRef — строго непустой GUID; проверяется только по активным вариантам
   // справочника этой базы с совпадающей ставкой: ни подмены процента, ни выбора «последнего» при дублях.
+  // Спецрежим «без НДС - не РК» — только парой со своей ставкой либо ссылкой без ставки на запись
+  // с теми же признаками (активна, Ставка 0, МестоРеализацииНеРК, не освобождённый оборот).
   // Без явного выбора — прежнее поведение (vatRateRefs, неоднозначность — ошибка, а не догадка).
   input.lines.forEach((l, i) => {
     if (l.vatRateRef === undefined) return;
@@ -871,8 +880,20 @@ export async function planQuickInvoice(
     rateChoices = await availableVatChoices(conn, choiceRates);
     const hit = (rate: string, want: string): boolean =>
       (rateChoices.get(rate) ?? []).some((c) => sameRef(c.guid, want));
-    rates = input.lines.map((l, i) => {
-      if (l.vatRateRef === undefined) return rates[i]!;
+    // Ссылка без процента на спецрежим «без НДС - не РК»: он вне базового перечня кодов, поэтому
+    // догружается отдельно — только если какая-то ссылка не сошлась с базовыми ставками. Базовые
+    // пробы (и их число) от этого не меняются.
+    let specialChoices: Map<string, VatChoice[]> | undefined;
+    const specialHit = async (want: string): Promise<boolean> => {
+      specialChoices ??= await availableVatChoices(conn, [KZ_VAT_SPECIAL_NON_RK]);
+      return (specialChoices.get(KZ_VAT_SPECIAL_NON_RK) ?? []).some((c) => sameRef(c.guid, want));
+    };
+    const resolved: typeof rates = [];
+    for (const [i, l] of input.lines.entries()) {
+      if (l.vatRateRef === undefined) {
+        resolved.push(rates[i]!);
+        continue;
+      }
       const want = guid(l.vatRateRef!);
       if (l.vatRate !== undefined) {
         if (!hit(l.vatRate, want))
@@ -880,16 +901,20 @@ export async function planQuickInvoice(
             `lines[${i}]: Ref_Key ${want} не найден среди действующих ставок НДС «${l.vatRate}» этой базы — ` +
               "проверьте vatRateRef (помеченные на удаление и чужой процент не подходят).",
           );
-        return l.vatRate;
+        resolved.push(l.vatRate);
+        continue;
       }
-      const found = choiceRates.find((r) => hit(r, want));
+      const found =
+        choiceRates.find((r) => hit(r, want)) ??
+        ((await specialHit(want)) ? KZ_VAT_SPECIAL_NON_RK : undefined);
       if (!found)
         throw new InputError(
           `lines[${i}]: Ref_Key ${want} не найден среди действующих ставок НДС этой базы (нет в справочнике ` +
             "или помечен на удаление) — укажите vatRate и vatRateRef парой.",
         );
-      return found;
-    });
+      resolved.push(found);
+    }
+    rates = resolved;
   }
   const withVat = rates.some((r) => !isWithoutVat(r));
   if (!vatPayer && withVat)
@@ -1169,7 +1194,10 @@ export function invoicePayload(
     КурсВзаиморасчетов: plan.rate?.rate ?? 1,
     КратностьВзаиморасчетов: plan.rate?.multiplier ?? 1,
     УчитыватьНДС: plan.withVat,
-    СуммаВключаетНДС: plan.withVat && input.sumIncludesVat,
+    // Спецрежим — нулевая ставка не из цены: у чисто спецрежимного счёта СуммаВключаетНДС=false,
+    // как в проведённых 1С-документах. Смешанные и обычные ставки — как передано.
+    СуммаВключаетНДС:
+      plan.withVat && input.sumIncludesVat && plan.lines.some((l) => !isSpecialNonRkVat(l.vatRate)),
     СуммаДокумента: plan.totals.total,
     КодНазначенияПлатежа: input.paymentCode,
     ...(plan.bank

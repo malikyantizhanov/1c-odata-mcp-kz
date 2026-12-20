@@ -28,7 +28,7 @@ import {
   supplierRow,
   type FillCtx,
 } from "./esf-fill.js";
-import { docDate } from "../odata/kz-time.js";
+import { dayDate, docDate } from "../odata/kz-time.js";
 
 /**
  * Черновики исходящих ЭСФ и ЭАВР по документу-основанию. Через OData нельзя ни подписать, ни отправить
@@ -591,9 +591,13 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
             `Сумма услуг ${fmt(total)} не равна сумме реализации ${fmt(money(sale["СуммаДокумента"]))}.`,
           );
         else if (goods === 0) checks.push(`сумма ${fmt(total)} согласуется с реализацией`);
+        // 1С хранит Date ЭАВР только как день: отправленное время отбрасывает,
+        // а сверка создания время учитывает. В карточке — полночь, как 1С и вернёт.
+        const avrDate = dayDate(date);
+        checks.push(`дата ЭАВР ${avrDate.slice(0, 10)} — день (1С хранит только день, время отбрасывает)`);
 
         const payload = clean({
-          Date: docDate(date),
+          Date: avrDate,
           Организация_Key: guidOf(org!),
           Направление: "Исходящий",
           ТипАВР: "Первичный",

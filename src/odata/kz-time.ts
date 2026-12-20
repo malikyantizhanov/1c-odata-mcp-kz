@@ -60,3 +60,18 @@ export function statementDate(accrual: unknown, statement: unknown): unknown {
   if (hh !== undefined && !(hh === "00" && mm === "00" && (ss ?? "00") === "00")) return statement;
   return accrual;
 }
+
+/**
+ * Дата документа, который 1С хранит только как день (без времени):
+ * день — как назвал бухгалтер, время — всегда полночь, как 1С и вернёт.
+ * Без даты — сегодня по Алматы, полночь. Не дата — как есть, её отвергнет 1С.
+ * Сейчас так хранится Date у Document_ЭлектронныйАктВыполненныхРабот:
+ * отправленное время 1С отбрасывает, сверка падает на ровном месте.
+ */
+export function dayDate(date?: string | null, now: Date = previewDate()): string {
+  const s = String(date ?? "").trim();
+  if (!s) return `${kzNow(now).date}T00:00:00`;
+  const m = DATE_PART.exec(s);
+  if (!m) return s; // не дата — пусть её отвергнет проверка 1С с понятной ошибкой
+  return `${m[1]}T00:00:00`;
+}

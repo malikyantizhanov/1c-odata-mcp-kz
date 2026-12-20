@@ -311,6 +311,23 @@ const NOT_COPIED_DOC_FIELDS = [
   "PredefinedDataName",
 ] as const;
 
+// An attachment note only reflects the old file collection. Other user text stays byte-for-byte intact.
+const ATTACHMENT_NOTE = /(?:^|[ \t]+)\*[ \t]*документ[ \t]+прикрепл[её]н[ \t]*\.?[ \t]*$/gimu;
+export function cleanCopyComment(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const cleaned = value.replace(ATTACHMENT_NOTE, "");
+  return cleaned === value ? value : cleaned.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, "");
+}
+
+function previousDocumentState(key: string, value: unknown): boolean {
+  if (["ДатаПодписанияГЗ", "ДатаПодписания", "Проведен", "ПометкаУдаления"].includes(key)) return true;
+  return (
+    (key === "Статус" || key === "Состояние") &&
+    typeof value === "string" &&
+    /^(?:Подписан|Отправлен|Зарегистрирован|Согласован|Утвержд[её]н|Принят)(?:а|о|ы)?$/iu.test(value)
+  );
+}
+
 /**
  * Поля строк ТЧ, которые не копируем: идентификаторы строк связывают строку с
  * исходным документом и его «потомками» — в копии они должны быть своими.
@@ -329,11 +346,22 @@ const NOT_COPIED_ROW_FIELDS = [
  * технические ключи OData (odata.metadata, *@navigationLinkUrl) и идентификаторы
  * строк табличных частей. Остальное переносится как есть — в этом и смысл копии.
  */
-export function stripForCopy(entity: Record<string, unknown>): Record<string, unknown> {
+export function stripForCopy(
+  entity: Record<string, unknown>,
+  explicit?: ReadonlySet<string>,
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(entity)) {
     if (key.startsWith("odata.") || key.includes("@")) continue;
     if ((NOT_COPIED_DOC_FIELDS as readonly string[]).includes(key)) continue;
+    if (!explicit?.has(key)) {
+      if (previousDocumentState(key, value)) continue;
+      if (key === "Комментарий" && typeof value === "string") {
+        const text = cleanCopyComment(value);
+        if (text !== "") out[key] = text;
+        continue;
+      }
+    }
     if (Array.isArray(value)) {
       out[key] = value.map((row) => {
         if (!row || typeof row !== "object") return row;
@@ -2494,7 +2522,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const bankNotes = bankRows
           ? await bankCopyAmounts(conn, entitySet, source, bankRows, draft, headerOverrides, lines)
           : undefined;
-        const copy = { ...stripForCopy(draft), Posted: false };
+        const copy = { ...stripForCopy(draft, new Set(Object.keys(headerOverrides))), Posted: false };
         // Шапка копии: курс из проверенного договора (0/0 из образца чинится в 1/1),
         // доказанное противоречие KZT/KZT — причина до записи, а не молчаливая копия.
         const copyFix = await ensureHeaderCurrency(conn, entitySet, copy);

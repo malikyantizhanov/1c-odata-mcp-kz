@@ -817,6 +817,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       rate: Number(basis["КурсВзаиморасчетов"] ?? 1) || 1,
       multiplier: Number(basis["КратностьВзаиморасчетов"] ?? 1) || 1,
     };
+    let rateOrigin: "explicit" | "register" | "invoice" | "tenge" | "unknown" = "unknown";
     // Явная пара «курс + кратность» (изменение пользователя): строгая проверка, без тихой записи.
     const explicit = parseFxExplicit(input.rate, input.multiplier);
     if ("error" in explicit)
@@ -828,11 +829,13 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       });
     else if (docCurrency?.isTenge) {
       rate = { rate: 1, multiplier: 1 };
+      rateOrigin = "tenge";
       const conflict = tengeFxConflict(explicit.pair);
       if (conflict)
         choices.push({ field: "rate", reason: conflict.reason, options: [], howTo: conflict.howTo });
     } else if (docCurrency && explicit.pair.explicitRate) {
       rate = { rate: explicit.pair.rate, multiplier: explicit.pair.multiplier };
+      rateOrigin = "explicit";
       notes.push(
         `Валюта реализации ${docCurrency.name}; ${explicitRateText(docCurrency, explicit.pair)} — на дату реализации. ` +
           "Цены и суммы строк скопированы из счёта как есть, без пересчёта.",
@@ -841,14 +844,43 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       const r = await rateForDocument(conn, docCurrency, date);
       if (r) {
         rate = r;
+        rateOrigin = "register";
         notes.push(
           `Валюта реализации ${docCurrency.name}; курс ${rateText(docCurrency, r)} — на дату реализации.`,
         );
-      } else
-        warnings.push(
-          `В регистре «Курсы валют» нет курса ${docCurrency.name} на ${date} (или только курс 1) — курс взят из счёта (${rate.rate}). ` +
-            "Загрузите курсы в 1С и повторите план.",
-        );
+      } else {
+        const basisRate = Number(basis["КурсВзаиморасчетов"]);
+        const basisMult = Number(basis["КратностьВзаиморасчетов"]);
+        const basisRateOk = Number.isFinite(basisRate) && basisRate > 0;
+        const basisMultOk = Number.isFinite(basisMult) && Number.isInteger(basisMult) && basisMult >= 1;
+        const sameCurrency = !!basisCurrencyRef && !!currency && sameRef(basisCurrencyRef, currency);
+        if (sameCurrency && basisRateOk && basisMultOk) {
+          rateOrigin = "invoice";
+          warnings.push(
+            `В регистре «Курсы валют» нет курса ${docCurrency.name} на ${date} (или только курс 1) — курс взят из счёта (${rate.rate}). ` +
+              "Загрузите курсы в 1С и повторите план.",
+          );
+        } else {
+          choices.push({
+            field: "rate",
+            reason:
+              `В регистре «Курсы валют» нет курса ${docCurrency.name} на ${date} (или только курс 1), ` +
+              "а проверенного курса счёта-основания в той же валюте нет — подставлять 1/1 запрещено.",
+            options: [],
+            howTo:
+              "Загрузите курсы в 1С на дату реализации или передайте rate (тенге за multiplier единиц валюты) вместе с multiplier.",
+          });
+        }
+      }
+    } else if (explicit.pair.explicitRate) {
+      choices.push({
+        field: "rate",
+        reason:
+          "Передана явная пара «курс + кратность», но валюта реализации не подтверждена (нет ни валюты договора, ни валюты счёта-основания).",
+        options: [],
+        howTo:
+          "Укажите валюту договора/счёта или уберите rate и multiplier — тогда курс возьмём из регистра «Курсы валют» на дату реализации.",
+      });
     }
     const actsWay =
       str(contractCard["СпособВыпискиАктовВыполненныхРабот"]) ||
@@ -891,10 +923,19 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       СпособВыпискиАктовВыполненныхРабот: actsWay,
       СуммаДокумента: total,
     };
+    const rateOriginText =
+      rateOrigin === "explicit"
+        ? "курс — передан явно"
+        : rateOrigin === "register"
+          ? "курс — из регистра «Курсы валют» на дату реализации"
+          : rateOrigin === "invoice"
+            ? "курс — из счёта-основания (регистр недоступен)"
+            : rateOrigin === "tenge"
+              ? "курс — 1/1 (тенге)"
+              : "курс — требует уточнения";
     filled.push(
       "из счёта: организация, контрагент, договор, ответственный, тип цен, флаги НДС/акциза, адрес доставки, " +
-        "банковский счёт, строки товаров и услуг; валюта — из договора, курс — из регистра «Курсы валют» на дату " +
-        "реализации; ДокументОснование — счёт",
+        `банковский счёт, строки товаров и услуг; валюта — из договора, ${rateOriginText}; ДокументОснование — счёт`,
     );
     if (!basisInfo.posted)
       notes.push(

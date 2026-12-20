@@ -22,6 +22,7 @@ import { assessInvoiceVat } from "./invoice-vat-evidence.js";
 import { applySettlementAccounts } from "./settlement-accounts.js";
 import { minorUnits } from "../../odata/document-totals.js";
 import { checkDraft, checkMapped } from "./draft-check.js";
+import { normalizeQuickFxDraft } from "./fx-alias.js";
 import { decimalAmount, productCents } from "../../odata/decimal-input.js";
 import { fieldValuesView } from "./field-values-view.js";
 import { collectOptions, comparableDocuments, evidenceOptions, sourceDocument } from "./field-options.js";
@@ -305,7 +306,12 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     r.kind === "catalog" && action === "create" && (draft.isFolder === true || draft.ЭтоГруппа === true);
   const info = await describeResource(r, conn);
   const set = info.entitySet ?? r.onecNames[0]!;
-  const supplied = { ...row(draft.header), ...row(draft.fields), ...row(draft.attributes), ...draft };
+  const supplied = {
+    ...row(draft.header),
+    ...row(draft.fields),
+    ...row(draft.attributes),
+    ...draft,
+  };
   // Native document inputs may include an explicit operation beyond the shorthand workflow.
   // Keep explicit workflows and fund-specific handlers on their own constrained schemas.
   const nativeOperation =
@@ -348,6 +354,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     delete sections.draft.ПериодРегистрации;
   }
   draft = sections.draft;
+  // Курс/кратность для quick-sale/quick-invoice: синонимы 1С и legacy — в канонический
+  // rate/multiplier до любой валидации и типизации. Дубликаты с разными значениями,
+  // нечисловые значения и кратность без курса — блокирующая проблема, а не тихий пропуск.
+  const quickFx = normalizeQuickFxDraft(draft, def?.resource);
+  draft = quickFx.draft;
   const parameters =
     r.kind === "document" && ["create", "copy", "patch"].includes(action)
       ? documentFields(
@@ -359,7 +370,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
           def && schema ? { name: def.resource, schema } : undefined,
         )
       : undefined;
-  const validationIssues: Issue[] = [...sections.issues];
+  const validationIssues: Issue[] = [...sections.issues, ...quickFx.issues];
   // Кадровые документы: естественные имена (employee/сотрудник, startDate/from, destination/место
   // назначения…) — в точные реквизиты 1С до построения схемы. Только опубликованные колонки этой базы.
   if (!def && action === "create" && HR_ROW_SETS.has(set) && metadata.entities.has(set)) {
@@ -460,7 +471,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       field,
       label,
       text,
-      options: (candidates[field] ?? []).map((h) => ({ id: h.guid, label: display(h) })),
+      options: (candidates[field] ?? []).map((h) => ({
+        id: h.guid,
+        label: display(h),
+      })),
     });
   };
   let writeWith: Row | undefined;
@@ -587,12 +601,22 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       for (const h of live) {
         const value = guidValue(h.guid)!;
         if (!extra.fieldOptions.some((o) => o.path === path && o.value === value))
-          extra.fieldOptions.push({ path, value, label: display(h), source: "lookup" });
+          extra.fieldOptions.push({
+            path,
+            value,
+            label: display(h),
+            source: "lookup",
+          });
       }
       notes.push("В счёте-основании договор не указан: выберите договор строки из подтверждённых вариантов.");
     };
     if (bankDocument && action === "create" && !validationIssues.length) {
-      const source = { ...row(draft.header), ...row(draft.fields), ...row(draft.attributes), ...draft };
+      const source = {
+        ...row(draft.header),
+        ...row(draft.fields),
+        ...row(draft.attributes),
+        ...draft,
+      };
       linked = await findLinkedPayments(
         conn,
         set,
@@ -875,7 +899,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
               ...resolvedFields,
               Организация_Key: lookup.org,
               ...(basis
-                ? { ДокументОснование: basis.id, ДокументОснование_Type: "StandardODATA." + basis.entitySet }
+                ? {
+                    ДокументОснование: basis.id,
+                    ДокументОснование_Type: "StandardODATA." + basis.entitySet,
+                  }
                 : {}),
             }
           : verifiedSource;
@@ -1195,9 +1222,12 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     await Promise.all(
       ["unit", "vat_rate", "currency", "bank_account"].map(async (field) => {
         if (field === "vat_rate" && vatOptions) {
-          const visible = [...vatOptions.values()]
-            .flat()
-            .map((c) => ({ guid: c.guid, name: c.name, score: 1, ...(c.code ? { code: c.code } : {}) }));
+          const visible = [...vatOptions.values()].flat().map((c) => ({
+            guid: c.guid,
+            name: c.name,
+            score: 1,
+            ...(c.code ? { code: c.code } : {}),
+          }));
           lookup.remember(field, visible);
         } else if (!candidates[field]?.length) await lookup.pick(field, undefined);
       }),
@@ -1298,11 +1328,23 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         candidates: [],
       });
     if (old.ready && old.writeWith) {
+      const legacyRate =
+        (draft as Row).rate ?? (draft as Row).КурсВзаиморасчетов ?? (draft as Row).exchangeRate;
+      const legacyMult =
+        (draft as Row).multiplier ??
+        (draft as Row).КратностьВзаиморасчетов ??
+        (draft as Row).rateMultiplicity;
       const args = workflowArgs(def, {
         ...old.writeWith.args,
         ...(invoiceVatMode === undefined ? {} : { sumIncludesVat: invoiceVatMode }),
+        ...(legacyRate !== undefined ? { rate: legacyRate } : {}),
+        ...(legacyMult !== undefined ? { multiplier: legacyMult } : {}),
       });
-      writeWith = { tool: def.tool, args, rest: { method: "POST", path: workflowPath(def), body: args } };
+      writeWith = {
+        tool: def.tool,
+        args,
+        rest: { method: "POST", path: workflowPath(def), body: args },
+      };
     }
     return finish(old.nextStep === "create_missing");
   }
@@ -1324,7 +1366,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
             (!r.methods.includes("create") &&
               !["Ref_Key", "DataVersion", "Posted", "DeletionMark", "IsFolder"].includes(f.onecName)),
         )
-        .map((f) => ({ ...f, required: props.get(f.onecName)?.nullable === false }));
+        .map((f) => ({
+          ...f,
+          required: props.get(f.onecName)?.nullable === false,
+        }));
   // Поля из метаданных без собственного обработчика не дают права создавать объект.
   const needsOrg =
     action === "create" &&
@@ -1333,7 +1378,13 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   if (needsOrg || org) {
     const pick = await lookup.pick("organization", org);
     organization = await lookup.organization();
-    fields.push({ field: "organization", label: "Организация", required: needsOrg, type: "ref", ...pick });
+    fields.push({
+      field: "organization",
+      label: "Организация",
+      required: needsOrg,
+      type: "ref",
+      ...pick,
+    });
     if (!organization) ask("organization", "Организация");
   }
   const base = target.path;
@@ -1418,7 +1469,12 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         );
         return finish();
       }
-      const args = workflowArgs(copy, { ...normalized.draft, date, entitySet: set, ref: id });
+      const args = workflowArgs(copy, {
+        ...normalized.draft,
+        date,
+        entitySet: set,
+        ref: id,
+      });
       preview(copy.tool, args, { ...normalized.draft, date });
       if (showPaymentHistory)
         paymentSource = async () => {
@@ -1510,7 +1566,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     return finish();
   }
   const body: Row = {};
-  const resolvedPaymentFields: Row = { Date: date, Организация_Key: lookup.org };
+  const resolvedPaymentFields: Row = {
+    Date: date,
+    Организация_Key: lookup.org,
+  };
   if (
     showPaymentHistory &&
     action === "create" &&
@@ -1518,7 +1577,12 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     !questions.some((q) => q.field === "organization")
   )
     paymentSource = async () => resolvedPaymentFields;
-  const source = { ...row(draft.header), ...row(draft.fields), ...row(draft.attributes), ...draft };
+  const source = {
+    ...row(draft.header),
+    ...row(draft.fields),
+    ...row(draft.attributes),
+    ...draft,
+  };
   const inputFields = def ? (def.normalize?.(draft) ?? normalizeWorkflow(def.input, draft)).args : source;
   if (def && funds[r.name]) inputFields.fund = funds[r.name];
   if (def?.resource === "create-bank-account" && inputFields.ownerKind === "organization" && organization)
@@ -1641,7 +1705,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       !["contract", "bank_account", "counterparty_bank_account", "currency", "vat_rate"].includes(field)
     )
       return;
-    let pick: FieldPick = { status: given ? "found" : "missing", candidates: [] };
+    let pick: FieldPick = {
+      status: given ? "found" : "missing",
+      candidates: [],
+    };
     if (values) {
       pick.candidates = lookup.remember(
         key,
@@ -1883,7 +1950,12 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       });
       const picks = await lineRatePicks(
         conn,
-        { organization: lookup.org, counterparty: lookup.party, currency: lookup.currencyRef, date },
+        {
+          organization: lookup.org,
+          counterparty: lookup.party,
+          currency: lookup.currencyRef,
+          date,
+        },
         proposed,
         vatOptions,
       );
@@ -2045,7 +2117,9 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         const args = workflowArgs(def, body);
         preview(def.tool, args, args);
       } else {
-        const mapped = await toOnec(conn, r, set, body, { editing: action === "patch" });
+        const mapped = await toOnec(conn, r, set, body, {
+          editing: action === "patch",
+        });
         if (parameters) {
           validationIssues.push(...checkMapped(parameters, mapped.fields, mapped.tables));
           if (action === "create") {
@@ -2057,7 +2131,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         await assertReferenceValues(conn, set, { ...mapped.fields, ...mapped.tables }, current);
         await assertContractExists(conn, set, mapped.fields, current);
         if (showPaymentHistory && action === "create" && paymentSource) {
-          paymentSource = async () => ({ ...resolvedPaymentFields, ...mapped.fields, ...mapped.tables });
+          paymentSource = async () => ({
+            ...resolvedPaymentFields,
+            ...mapped.fields,
+            ...mapped.tables,
+          });
         }
         if (showPaymentHistory && action === "patch")
           paymentSource = async () => {
@@ -2066,7 +2144,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
               verifiedPaymentSource &&
               (!Object.hasOwn(mapped.fields, "Организация_Key") || guidValue(changedOrg) === lookup.org)
             )
-              return { ...verifiedPaymentSource, ...mapped.fields, ...mapped.tables };
+              return {
+                ...verifiedPaymentSource,
+                ...mapped.fields,
+                ...mapped.tables,
+              };
           };
         const args: Row = {
           entitySet: set,

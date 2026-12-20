@@ -93,6 +93,7 @@ const names: Record<string, string[]> = {
   exchangeRate: ["КурсВзаиморасчетов"],
   rate: ["КурсВзаиморасчетов"],
   rateMultiplicity: ["КратностьВзаиморасчетов"],
+  multiplier: ["КратностьВзаиморасчетов"],
   responsible: ["Ответственный_Key"],
   number: ["Number"],
   purpose: ["НазначениеПлатежа"],

@@ -14,7 +14,6 @@ import {
   fake1C,
   id,
   type Row,
-  type Store,
 } from "./support/fake-1c.js";
 
 /**

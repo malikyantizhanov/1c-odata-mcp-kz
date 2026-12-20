@@ -223,6 +223,16 @@ const DF = {
       onec: ["ДатаВходящегоДокумента"],
     },
   ),
+  /**
+   * Точный номер входящего документа банка (НомерВходящегоДокумента, eq): «012» ≠ «12» ≠ «120», префиксы значимы.
+   * Только для четырёх банковских ресурсов; у остальных прежний contains-фильтр incomingNumber не меняется.
+   */
+  bankIncomingNumber: eqFilter(
+    "incomingNumber",
+    ["НомерВходящегоДокумента"],
+    "Номер входящего документа банка (точное совпадение)",
+    ["входящийномер", "bankIncomingNumber"],
+  ),
   paymentCode: eqFilter("paymentCode", ["КодНазначенияПлатежа"], "КНП (код назначения платежа)", [
     "knp",
     "кнп",
@@ -289,6 +299,25 @@ const RO_CALCULATED =
   "Только чтение: расчёт 1С (DECISIONS #1) — документ заполняет и рассчитывает 1С, API суммы не считает и не записывает.";
 
 // ─── /v1/catalogs ───────────────────────────────────────────────────────────────────────────────────────────────
+const bankNumberFields: readonly FieldSpec[] = [
+  {
+    name: "incomingNumber",
+    onec: ["НомерВходящегоДокумента"],
+    type: "string",
+    aliases: [],
+    readOnly: true,
+    preserveAttribute: true,
+  },
+  {
+    name: "incomingDate",
+    onec: ["ДатаВходящегоДокумента"],
+    type: "date",
+    aliases: [],
+    readOnly: true,
+    preserveAttribute: true,
+  },
+];
+
 const CATALOGS: ResourceDef[] = [
   catalog("counterparties", "Catalog_Контрагенты", "Контрагенты", {
     methods: ALL,
@@ -561,13 +590,22 @@ const DOCUMENTS: ResourceDef[] = [
     {
       prod: { read: 361, write: 289 },
       tables: ["РасшифровкаПлатежа"],
-      extraFilters: [DF.purpose, DF.paymentCode, DF.operationKind, DF.bankAccount],
+      extraFields: bankNumberFields,
+      extraFilters: [
+        DF.purpose,
+        DF.paymentCode,
+        DF.operationKind,
+        DF.bankAccount,
+        DF.bankIncomingNumber,
+        DF.incomingDate,
+      ],
     },
   ),
   document("payment-orders-incoming", "Document_ПлатежноеПоручениеВходящее", "Платёжное поручение входящее", {
     prod: { read: 84, write: 69 },
     tables: ["РасшифровкаПлатежа"],
-    extraFilters: [DF.purpose, DF.operationKind, DF.bankAccount],
+    extraFields: bankNumberFields,
+    extraFilters: [DF.purpose, DF.operationKind, DF.bankAccount, DF.bankIncomingNumber, DF.incomingDate],
   }),
   document(
     "bank-receipts",
@@ -575,7 +613,8 @@ const DOCUMENTS: ResourceDef[] = [
     "Платёжный ордер: поступление денег",
     {
       prod: { read: 94, write: 102 },
-      extraFilters: [DF.purpose, DF.bankAccount, DF.operationKind],
+      extraFields: bankNumberFields,
+      extraFilters: [DF.purpose, DF.bankAccount, DF.operationKind, DF.bankIncomingNumber, DF.incomingDate],
     },
   ),
   document(
@@ -584,7 +623,8 @@ const DOCUMENTS: ResourceDef[] = [
     "Платёжный ордер: списание денег",
     {
       prod: { read: 79, write: 40 },
-      extraFilters: [DF.purpose, DF.bankAccount, DF.operationKind],
+      extraFields: bankNumberFields,
+      extraFilters: [DF.purpose, DF.bankAccount, DF.operationKind, DF.bankIncomingNumber, DF.incomingDate],
     },
   ),
   document("cash-receipts", "Document_ПриходныйКассовыйОрдер", "Приходный кассовый ордер", {

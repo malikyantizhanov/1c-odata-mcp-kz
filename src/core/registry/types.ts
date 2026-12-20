@@ -60,6 +60,8 @@ export interface FieldSpec {
   ref?: string;
   /** Только чтение (id, version, posted, deleted — меняются действиями, а не записью полей). */
   readOnly?: boolean;
+  /** New read projection. Keep the existing 1C attribute for older readers. */
+  preserveAttribute?: boolean;
   description?: string;
 }
 

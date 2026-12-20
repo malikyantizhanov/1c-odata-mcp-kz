@@ -1,3 +1,4 @@
+import { externalDate } from "./bank-dates.js";
 import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import { EMPTY_GUID, guidValue } from "../odata/guid.js";
@@ -69,7 +70,8 @@ export function toApi(
   for (const spec of r.fields) {
     const field = onecFieldOf(spec, props, row);
     if (!field || !Object.hasOwn(row, field)) continue;
-    used.add(field);
+    if (!spec.preserveAttribute) used.add(field);
+    if (spec.name === "incomingDate" && spec.preserveAttribute && !externalDate(row[field])) continue;
     const typeField = field.endsWith("_Key") ? undefined : `${field}_Type`;
     if (typeField) used.add(typeField);
     const value = row[field];

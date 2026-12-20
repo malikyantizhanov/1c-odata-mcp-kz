@@ -1,3 +1,4 @@
+import { externalDate } from "./bank-dates.js";
 import { DOCUMENTS } from "../config/mapping.js";
 import type { Connection } from "../context.js";
 import { minorUnits } from "../odata/document-totals.js";
@@ -32,6 +33,7 @@ type Payment = {
   amount: number;
   currencyRef: string;
   currency?: string;
+  currencyLabel?: string;
   posted: boolean;
   deleted: false;
   /** Счёт, к которому привязан платёж: точная ссылка и вид из основания. */
@@ -41,6 +43,8 @@ type Payment = {
   operation?: string;
   /** Номер входящего документа банка, когда опубликован и заполнен. */
   incomingNumber?: string;
+  /** Дата входящего документа банка (ДатаВходящегоДокумента), когда опубликована и корректна. Не смешивать с date. */
+  incomingDate?: string;
   matchReasons: string[];
   matchedRowCount: number;
   matchedAmount?: number;
@@ -153,6 +157,7 @@ function paymentProjection(
       ? parts.reduce<bigint>((sum, part) => sum + (part ?? 0n), 0n)
       : undefined;
   const operation = typeof row.ВидОперации === "string" ? row.ВидОперации.trim() : "";
+  const incomingDate = externalDate(row.ДатаВходящегоДокумента);
   const incomingNumber =
     typeof row.НомерВходящегоДокумента === "string" ? row.НомерВходящегоДокумента.trim() : "";
   return {
@@ -169,6 +174,7 @@ function paymentProjection(
     basisType: basis.entitySet,
     ...(operation ? { operation } : {}),
     ...(incomingNumber ? { incomingNumber } : {}),
+    ...(incomingDate ? { incomingDate } : {}),
     matchReasons: [
       ...(header ? ["Основание в шапке совпадает по ссылке и виду"] : []),
       ...(matching.length ? ["Ссылка на счёт совпадает в расшифровке платежа"] : []),
@@ -220,6 +226,7 @@ async function paymentsIn(
     ...(props.has("ВалютаДокументаКод") ? ["ВалютаДокументаКод"] : []),
     ...(props.has("ВидОперации") ? ["ВидОперации"] : []),
     ...(props.has("НомерВходящегоДокумента") ? ["НомерВходящегоДокумента"] : []),
+    ...(props.has("ДатаВходящегоДокумента") ? ["ДатаВходящегоДокумента"] : []),
   ];
   // Typical 1С publications reject composite casts and collection predicates on these resources.
   const page = await conn.client
@@ -257,23 +264,31 @@ async function paymentsIn(
 async function addCurrencyCodes(conn: Connection, meta: MetadataMap, payments: Payment[]) {
   const set = "Catalog_Валюты";
   const props = new Set(meta.entities.get(set)?.properties.map((p) => p.name));
+  // Code in a 1C currency catalogue can be numeric. Preserve it and
+  // expose an independently resolved alphabetic label for human answers.
   const missing = [
-    ...new Set(payments.filter((payment) => !payment.currency).map((payment) => payment.currencyRef)),
+    ...new Set(payments.filter((p) => !p.currency || /^\d+$/.test(p.currency)).map((p) => p.currencyRef)),
   ];
   if (!missing.length || !props.has("Ref_Key") || !props.has("Code")) return;
-  const select = ["Ref_Key", "Code", ...(props.has("DeletionMark") ? ["DeletionMark"] : [])];
+  const select = [
+    "Ref_Key",
+    "Code",
+    ...["DeletionMark", "БуквенныйКод", "Description"].filter((k) => props.has(k)),
+  ];
   const loaded = await fetchByKeys(conn.client, set, missing, { select }).catch(() => undefined);
   if (!loaded || loaded.truncated) return;
-  const codes = new Map(
-    loaded.rows.flatMap((row) =>
-      row.DeletionMark !== true && typeof row.Code === "string"
-        ? [[ref(row.Ref_Key), row.Code] as const]
-        : [],
-    ),
-  );
   for (const payment of payments) {
-    const code = codes.get(payment.currencyRef);
-    if (!payment.currency && code) payment.currency = code;
+    const matches = loaded.rows.filter((row) => ref(row.Ref_Key) === payment.currencyRef);
+    const row = matches[0];
+    if (matches.length !== 1 || !row || row.DeletionMark !== false || typeof row.Code !== "string") continue;
+    if (payment.currency && payment.currency !== row.Code.trim()) continue;
+    if (!payment.currency) payment.currency = row.Code.trim();
+    const labels = new Set(
+      [row.БуквенныйКод, row.Description, row.Code]
+        .filter((label): label is string => typeof label === "string" && /^[A-Za-z]{3}$/.test(label.trim()))
+        .map((label) => label.trim().toUpperCase()),
+    );
+    if (labels.size === 1) payment.currencyLabel = [...labels][0];
   }
 }
 

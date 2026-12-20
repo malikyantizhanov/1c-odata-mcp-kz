@@ -1,18 +1,19 @@
+import { lineRatePicks, type RateOptions } from "./vat-options.js";
 import type { Connection } from "../../context.js";
 import { ProblemError } from "../../errors.js";
 import { catalogNameKey } from "../../odata/catalog-names.js";
 import { contractKindText } from "../../odata/contracts.js";
-import { EMPTY_GUID, guidValue } from "../../odata/guid.js";
+import { EMPTY_GUID, guidValue, sameRef } from "../../odata/guid.js";
 import { kzNow } from "../../odata/kz-time.js";
-import { fetchAll } from "../../odata/pagination.js";
-import { and, buildQuery, cmp, odataGuid } from "../../odata/query.js";
+import { fetchAll, fetchByKeys } from "../../odata/pagination.js";
+import { and, cmp, odataGuid } from "../../odata/query.js";
 import { withReadOnlyCall } from "../../odata/read-only-scope.js";
 import { withReadScope } from "../../odata/read-scope.js";
 import { plural } from "../../print/amount-words.js";
 import { orgBankAccountsWithCurrency } from "../../tools/currency-kz.js";
 import { tengeRef } from "../../tools/write-kz.js";
 import type { ODataEntity } from "../../types/odata.js";
-import { activeDocuments } from "../../odata/active-documents.js";
+import { activeDocument, activeDocuments } from "../../odata/active-documents.js";
 import {
   bankAccountPick,
   catalogPick,
@@ -47,6 +48,9 @@ export const PREPARE_TOOL = "read.document.prepare_document";
 export const PREPARE_LIMIT = { default: 7, max: 10, rows: 60 } as const;
 
 export interface PrepareInput {
+  /** The REST adapter only offers options valid for the requested transaction. */
+  verifyContractScope?: boolean;
+  vatOptions?: RateOptions | undefined;
   documentType: string;
   draft: Record<string, unknown>;
   organization?: string | undefined;
@@ -77,6 +81,7 @@ export interface PreparedLine {
   quantity: number;
   price?: number | undefined;
   vatRate?: string | undefined;
+  vatRateRef?: string | undefined;
   costArticle?: string | undefined;
   note?: string | undefined;
 }
@@ -140,13 +145,24 @@ const HEADER_KEYS: Readonly<Record<string, readonly string[]>> = {
     "counterparty",
     "counterpartyref",
     "buyer",
+    "buyerref",
+    "buyer_ref",
     "supplier",
+    "supplierref",
+    "supplier_ref",
     "контрагент",
     "контрагент_key",
     "покупатель",
     "поставщик",
   ],
-  contract: ["contract", "contractref", "договор", "договорконтрагента", "договорконтрагента_key"],
+  contract: [
+    "contract",
+    "contractref",
+    "contract_ref",
+    "договор",
+    "договорконтрагента",
+    "договорконтрагента_key",
+  ],
   currency: ["currency", "currencyref", "валюта", "валютадокумента", "валютадокумента_key"],
   bank_account: ["bank_account", "bankaccount", "структурнаяединица", "банковскийсчет"],
   knp: ["knp", "paymentcode", "кнп", "кодназначенияплатежа"],
@@ -170,7 +186,8 @@ const ROW_KEYS: Readonly<Record<string, readonly string[]>> = {
   quantity: ["quantity", "qty", "count", "количество"],
   price: ["price", "unit_price", "unitprice", "цена"],
   sum: ["sum", "amount", "total", "сумма"],
-  vat_rate: ["vat_rate", "vatrate", "vatrateref", "ставкандс", "ставкандс_key"],
+  vat_rate: ["vat_rate", "vatrate", "ставкандс"],
+  vat_ref: ["vatrateref", "ставкандс_key"],
   cost_article: ["cost_article", "costarticle", "статьязатрат"],
 };
 
@@ -220,8 +237,12 @@ interface DraftRow {
   description?: string | undefined;
   quantity: number;
   quantityGiven: boolean;
+  /** Сырое значение количества/цены было указано, но не разобралось или вне допусков — дефолт не подменяет. */
+  quantityInvalid?: string | undefined;
   price?: number | undefined;
+  priceInvalid?: string | undefined;
   vatRate?: string | undefined;
+  vatRateRef?: string | undefined;
   costArticle?: string | undefined;
 }
 
@@ -234,17 +255,38 @@ function readDraft(draft: Record<string, unknown>, notes: Set<string>) {
       raw && typeof raw === "object" && !Array.isArray(raw)
         ? pickKeys(raw as Record<string, unknown>, ROW_KEYS, `services[${i}]`, notes)
         : { nomenclature: raw };
-    const quantity = num(r.quantity);
+    const rawQuantityGiven =
+      r.quantity !== undefined && r.quantity !== null && String(r.quantity).trim() !== "";
+    const rawPriceGiven = r.price !== undefined && r.price !== null && String(r.price).trim() !== "";
+    const quantityNum = num(r.quantity);
     const sum = num(r.sum);
-    const price =
-      num(r.price) ?? (sum !== undefined ? Math.round((sum / (quantity ?? 1)) * 100) / 100 : undefined);
+    // Ошибочное количество/цена — не 1 и не вывод из суммы: фиксируем текст для вопроса.
+    const rawQuantityText = rawQuantityGiven ? String(r.quantity).trim().slice(0, 60) : undefined;
+    const rawPriceText = rawPriceGiven ? String(r.price).trim().slice(0, 60) : undefined;
+    const quantityInvalid =
+      rawQuantityGiven && (quantityNum === undefined || !Number.isFinite(quantityNum) || quantityNum <= 0)
+        ? (rawQuantityText ?? "не указано")
+        : undefined;
+    let price: number | undefined;
+    let priceInvalid: string | undefined;
+    if (rawPriceGiven) {
+      const p = num(r.price);
+      if (p === undefined || !Number.isFinite(p) || p < 0) priceInvalid = rawPriceText ?? "не указана";
+      else price = p;
+    } else if (sum !== undefined && Number.isFinite(sum) && sum >= 0) {
+      const q = quantityNum !== undefined && quantityNum > 0 ? quantityNum : 1;
+      price = Math.round((sum / q) * 100) / 100;
+    }
     return {
       nomenclature: refText(r.nomenclature),
       description: typeof r.description === "string" ? r.description : undefined,
-      quantity: quantity ?? 1,
-      quantityGiven: quantity !== undefined,
-      price,
+      quantity: quantityNum !== undefined && quantityNum > 0 ? quantityNum : 1,
+      quantityGiven: rawQuantityGiven,
+      ...(quantityInvalid ? { quantityInvalid } : {}),
+      ...(price !== undefined ? { price } : {}),
+      ...(priceInvalid ? { priceInvalid } : {}),
       vatRate: refText(r.vat_rate),
+      vatRateRef: refText(r.vat_ref),
       costArticle: refText(r.cost_article),
     };
   });
@@ -272,6 +314,8 @@ interface ReceiptSample {
   article?: { guid: string; name: string } | undefined;
   /** У счёта затрат образца есть субконто «Статьи затрат». */
   costSubconto: boolean;
+  /** Опознанные услуги черновика, которые образец покрывает (все — иначе образца нет). */
+  covers: string[];
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
@@ -311,45 +355,323 @@ async function recentPosted(
 
 const hasServices = (r: ODataEntity) => Array.isArray(r["Услуги"]) && (r["Услуги"] as unknown[]).length > 0;
 
-/** Последнее проведённое поступление услуг организации (из 10 последних): счёт затрат и статья — умолчания. */
-async function receiptSample(conn: Connection, set: string, org: string): Promise<ReceiptSample | undefined> {
-  const recent = await recentPosted(conn, set, org, 10, [
-    "Ref_Key",
-    "Number",
-    "Date",
-    "ВидОперации",
-    "Услуги",
-  ]);
-  const doc = recent.find((r) => r["ВидОперации"] === "Услуги" && hasServices(r));
-  if (!doc) return undefined;
-  const line = ((doc["Услуги"] as ODataEntity[] | undefined) ?? [])[0];
+/** Требования к образцу: только проведённый этой организации, не позже даты, тот же контрагент/договор/валюта. */
+interface SampleNeed {
+  date: string;
+  counterparty?: string | undefined;
+  contract?: string | undefined;
+  currency?: string | undefined;
+  serviceRefs?: readonly string[] | undefined;
+}
+
+interface SampleOutcome {
+  sample?: ReceiptSample | undefined;
+  /** Образцы есть, но ни один не подошёл (чужой контрагент/договор/валюта, будущее, нет полей) — автопереноса нет. */
+  conflict?: string | undefined;
+  checked: number;
+}
+
+const docDay = (r: ODataEntity): string => str(r["Date"]).slice(0, 10);
+const hasField = (r: ODataEntity, name: string): boolean => Object.hasOwn(r, name);
+
+/** Причина, почему документ не подошёл образцом (для конфликта без скрытия сомнения). */
+function sampleMismatch(
+  doc: ODataEntity,
+  need: SampleNeed,
+):
+  { kind: "future" | "counterparty" | "contract" | "currency" | "unverifiable"; detail: string } | undefined {
+  const day = docDay(doc);
+  if (!day) return { kind: "unverifiable", detail: "нет даты у образца — наследования нет" };
+  if (day > need.date) return { kind: "future", detail: `будущий период (${day} позже ${need.date})` };
+  // Нет ключевых полей шапки в строке — синтетика без данных: проверять не по чему.
+  if (!hasField(doc, "Контрагент_Key") || !hasField(doc, "ДоговорКонтрагента_Key"))
+    return { kind: "unverifiable", detail: "нет данных о контрагенте и договоре" };
+  const docCp = refOf(doc["Контрагент_Key"]);
+  const docContract = refOf(doc["ДоговорКонтрагента_Key"]);
+  if (!need.counterparty) return { kind: "counterparty", detail: "контрагент черновика не определён" };
+  if (!docCp) return { kind: "unverifiable", detail: "нет данных о контрагенте у образца" };
+  if (docCp !== need.counterparty) return { kind: "counterparty", detail: "другой контрагент у образца" };
+  if (!need.contract) return { kind: "contract", detail: "договор черновика не определён" };
+  if (!docContract) return { kind: "unverifiable", detail: "нет данных о договоре у образца" };
+  if (docContract !== need.contract) return { kind: "contract", detail: "другой договор у образца" };
+  if (need.currency) {
+    if (!hasField(doc, "ВалютаДокумента_Key"))
+      return { kind: "unverifiable", detail: "нет данных о валюте у образца" };
+    const docCur = refOf(doc["ВалютаДокумента_Key"]);
+    if (docCur && docCur !== need.currency) return { kind: "currency", detail: "другая валюта у образца" };
+    if (!docCur) return { kind: "unverifiable", detail: "нет данных о валюте у образца" };
+  } else if (!hasField(doc, "ВалютаДокумента_Key")) {
+    return { kind: "unverifiable", detail: "нет данных о валюте у образца" };
+  }
+  return undefined;
+}
+
+function sampleServiceHit(doc: ODataEntity, serviceRefs: readonly string[] | undefined): boolean {
+  if (!serviceRefs?.length) return true;
+  const lines = (doc["Услуги"] as ODataEntity[] | undefined) ?? [];
+  return lines.some((l) => serviceRefs.includes(refOf(l?.["Номенклатура_Key"]) ?? ""));
+}
+
+/** Учётная аналитика одной строки «Услуги» образца: счёт затрат и статья в слоте со статьями затрат. */
+interface SampleLineAccounting {
+  account?: string | undefined;
+  articleRef?: string | undefined;
+  hasSlot: boolean;
+}
+
+function sampleLineAccounting(line: ODataEntity | undefined): SampleLineAccounting {
   const account = refOf(line?.["СчетЗатратБУ_Key"]);
   const slot = [1, 2, 3].find((n) =>
     str(line?.[`СубконтоЗатратБУ${n}_Type`]).endsWith("Catalog_СтатьиЗатрат"),
   );
   const articleRef = slot ? refOf(line?.[`СубконтоЗатратБУ${slot}`]) : undefined;
-  const read = async (path: string, field: string) =>
-    conn.client
-      .getEntity(`${path}${buildQuery({ select: ["Ref_Key", field] })}`)
-      .then((r) => str(r[field]) || undefined)
-      .catch(() => undefined);
-  const [code, articleName] = await Promise.all([
-    account ? read(`ChartOfAccounts_Типовой(guid'${account}')`, "Code") : undefined,
-    articleRef ? read(`Catalog_СтатьиЗатрат(guid'${articleRef}')`, "Description") : undefined,
-  ]);
   return {
-    ref: String(guidValue(doc.Ref_Key) ?? doc.Ref_Key),
-    number: str(doc["Number"]).replace(/^0+(?=\d)/, ""),
-    date: str(doc["Date"]).slice(0, 10),
-    expenseAccount: code,
-    ...(articleRef ? { article: { guid: articleRef, name: articleName ?? articleRef } } : {}),
-    costSubconto: !!slot,
+    ...(account ? { account } : {}),
+    ...(articleRef ? { articleRef } : {}),
+    hasSlot: !!slot,
   };
 }
 
-/** Есть ли проведённая реализация услуг организации — образец счетов строк для quick_sale. */
-async function hasSaleSample(conn: Connection, set: string, org: string): Promise<boolean> {
-  return (await recentPosted(conn, set, org, 10, ["Ref_Key", "Услуги"])).some(hasServices);
+/**
+ * Строгое последнее поступление услуг: подходит к дате/контрагенту/договору/валюте, чужое не переносим.
+ * Каждую услугу черновика сверяем со строками образца: переносим только общий счёт и статью совпадающих строк.
+ * При сомнении (нет услуги в образце, разные счета/статьи, удалённая статья или группа, счёт недоступен) —
+ * ничего не переносим, причину объясняем в конфликте. Первый GUID и первая строка сами ничего не решают.
+ */
+async function receiptSample(
+  conn: Connection,
+  set: string,
+  org: string,
+  need: SampleNeed,
+): Promise<SampleOutcome> {
+  const recent = await recentPosted(conn, set, org, 20, [
+    "Ref_Key",
+    "Number",
+    "Date",
+    "ВидОперации",
+    "Контрагент_Key",
+    "ДоговорКонтрагента_Key",
+    "ВалютаДокумента_Key",
+    "Услуги",
+  ]);
+  const docs = recent.filter((r) => r["ВидОперации"] === "Услуги" && hasServices(r));
+  if (!docs.length) return { checked: 0 };
+  const label = (d: ODataEntity) =>
+    `образец${d["Number"] ? ` № ${str(d["Number"]).replace(/^0+(?=\d)/, "")}` : ""}` +
+    `${docDay(d) ? ` от ${docDay(d)}` : ""}`;
+  // Сначала — подходящие по всему, среди них предпочтительно с той же услугой.
+  const fitting = docs.filter((d) => !sampleMismatch(d, need));
+  const ordered = [
+    ...fitting.filter((d) => sampleServiceHit(d, need.serviceRefs)),
+    ...fitting.filter((d) => !sampleServiceHit(d, need.serviceRefs)),
+  ];
+  if (!ordered.length) {
+    const first = docs[0]!;
+    const why = sampleMismatch(first, need);
+    return {
+      checked: docs.length,
+      conflict:
+        `${label(first)} не переносим: ${why?.detail ?? "не подходит"} — ` +
+        "счёт затрат и статью затрат укажите явно",
+    };
+  }
+  // Без опознанных услуг черновика совпадение проверить не по чему — сомневаемся, не переносим.
+  if (!need.serviceRefs?.length) {
+    return {
+      checked: docs.length,
+      conflict:
+        `${label(ordered[0]!)} не переносим: услуги черновика не опознаны — ` +
+        "счёт затрат и статью затрат укажите явно",
+    };
+  }
+  // Локальный отбор без адресных чтений: совпадение, покрытие ВСЕХ опознанных услуг черновика
+  // (одна совпавшая из двух — не образец) и согласованность счетов/статей совпадающих строк.
+  interface Candidate {
+    doc: ODataEntity;
+    account: string;
+    articleRef?: string | undefined;
+    hasSlot: boolean;
+  }
+  const candidates: Candidate[] = [];
+  let doubt: string | undefined;
+  for (const doc of ordered) {
+    const lines = ((doc["Услуги"] as ODataEntity[] | undefined) ?? []) as ODataEntity[];
+    const matched = lines.filter((l) => need.serviceRefs!.includes(refOf(l?.["Номенклатура_Key"]) ?? ""));
+    if (!matched.length) {
+      doubt ??=
+        `${label(doc)} не переносим: в образце нет услуги черновика — ` +
+        "счёт затрат и статью затрат укажите явно";
+      continue;
+    }
+    const keys = new Set(matched.map((l) => refOf(l?.["Номенклатура_Key"]) ?? ""));
+    if (!need.serviceRefs!.every((r) => keys.has(r))) {
+      doubt ??=
+        `${label(doc)} не переносим: в образце нет всех услуг черновика — ` +
+        "счёт затрат и статью затрат укажите явно";
+      continue;
+    }
+    const acc = matched.map((l) => sampleLineAccounting(l));
+    if (acc.some((a) => !a.account) || new Set(acc.map((a) => a.account ?? "")).size > 1) {
+      doubt ??=
+        `${label(doc)} не переносим: у совпадающих строк разные счета затрат — ` +
+        "счёт затрат и статью затрат укажите явно";
+      continue;
+    }
+    const slotted = acc.filter((a) => a.hasSlot);
+    if (
+      (slotted.length > 0 && slotted.length !== acc.length) ||
+      new Set(acc.map((a) => a.articleRef ?? "")).size > 1
+    ) {
+      doubt ??=
+        `${label(doc)} не переносим: у совпадающих строк разные статьи затрат — ` +
+        "статью затрат укажите явно";
+      continue;
+    }
+    candidates.push({
+      doc,
+      account: acc[0]!.account!,
+      ...(acc[0]!.articleRef ? { articleRef: acc[0]!.articleRef! } : {}),
+      hasSlot: acc[0]!.hasSlot,
+    });
+  }
+  if (!candidates.length)
+    return {
+      checked: docs.length,
+      conflict:
+        doubt ??
+        `${label(ordered[0]!)} не переносим: подходящих строк нет — ` +
+          "счёт затрат и статью затрат укажите явно",
+    };
+  // Адресная проверка — одной пачкой на всех кандидатов, а не 2 GET на документ: счёт и статью
+  // проверяем вживую (удаление, группа, запрет проводок не подсказываем). Исчезновение признака
+  // удаления в этих объектах — тоже невозможность использовать.
+  const meta = await conn.getMetadata().catch(() => undefined);
+  const chartProps = new Set(
+    meta?.entities.get("ChartOfAccounts_Типовой")?.properties.map((p) => p.name) ?? [],
+  );
+  const banPublished = chartProps.has("ЗапретитьИспользоватьВПроводках");
+  const accSelect = [
+    "Ref_Key",
+    "Code",
+    "DeletionMark",
+    ...(banPublished ? ["ЗапретитьИспользоватьВПроводках"] : []),
+  ];
+  const [accRows, artRows] = await Promise.all([
+    fetchByKeys(
+      conn.client,
+      "ChartOfAccounts_Типовой",
+      candidates.map((c) => c.account),
+      {
+        select: accSelect,
+      },
+    ).catch(() => ({ rows: [] as ODataEntity[], truncated: false })),
+    fetchByKeys(
+      conn.client,
+      "Catalog_СтатьиЗатрат",
+      candidates.map((c) => c.articleRef).filter((r): r is string => !!r),
+      { select: ["Ref_Key", "Description", "DeletionMark", "IsFolder"] },
+    ).catch(() => ({ rows: [] as ODataEntity[], truncated: false })),
+  ]);
+  const accByRef = new Map(accRows.rows.map((r) => [guidValue(r["Ref_Key"]) ?? "", r]));
+  const artByRef = new Map(artRows.rows.map((r) => [guidValue(r["Ref_Key"]) ?? "", r]));
+  /** Счёт образца пригоден: тот же ref, явно не удалён (признак обязателен), не группа, код есть. */
+  const accountCode = (row: ODataEntity | undefined, sought: string): string | undefined => {
+    if (!row || !sameRef(row["Ref_Key"], sought)) return undefined;
+    if (!activeDocument(row)) return undefined;
+    if (row["IsFolder"] === true) return undefined;
+    return str(row["Code"]) || undefined;
+  };
+  for (const c of candidates) {
+    const accountRow = accByRef.get(c.account);
+    if (
+      banPublished &&
+      accountRow &&
+      sameRef(accountRow["Ref_Key"], c.account) &&
+      activeDocument(accountRow) &&
+      accountRow["ЗапретитьИспользоватьВПроводках"] === true
+    ) {
+      doubt ??=
+        `${label(c.doc)} не переносим: счёт затрат образца запрещён для использования в проводках — ` +
+        "счёт затрат и статью затрат укажите явно";
+      continue;
+    }
+    const code = accountCode(accountRow, c.account);
+    if (!code) {
+      doubt ??=
+        `${label(c.doc)} не переносим: счёт затрат образца недоступен (удалён или нет в плане счетов) — ` +
+        "счёт затрат и статью затрат укажите явно";
+      continue;
+    }
+    if (c.articleRef) {
+      const articleRow = artByRef.get(c.articleRef);
+      if (!articleRow || !sameRef(articleRow["Ref_Key"], c.articleRef) || !activeDocument(articleRow)) {
+        doubt ??=
+          `${label(c.doc)} не переносим: статья затрат образца удалена или недоступна — ` +
+          "укажите действующую статью явно";
+        continue;
+      }
+      if (articleRow["IsFolder"] === true) {
+        doubt ??=
+          `${label(c.doc)} не переносим: статья затрат образца — группа, а не элемент — ` +
+          "укажите действующую статью явно";
+        continue;
+      }
+    }
+    return {
+      checked: docs.length,
+      sample: {
+        ref: String(guidValue(c.doc.Ref_Key) ?? c.doc.Ref_Key),
+        number: str(c.doc["Number"]).replace(/^0+(?=\d)/, ""),
+        date: docDay(c.doc),
+        expenseAccount: code,
+        ...(c.articleRef
+          ? {
+              article: {
+                guid: c.articleRef,
+                name: str(artByRef.get(c.articleRef)?.["Description"]) || c.articleRef,
+              },
+            }
+          : {}),
+        costSubconto: c.hasSlot,
+        covers: [...need.serviceRefs!],
+      },
+    };
+  }
+  return {
+    checked: docs.length,
+    conflict:
+      doubt ??
+      `${label(ordered[0]!)} не переносим: подходящих строк нет — ` +
+        "счёт затрат и статью затрат укажите явно",
+  };
+}
+
+/** Строгая проверка образца реализации: тот же контрагент/договор/валюта, не будущее. */
+async function hasSaleSample(
+  conn: Connection,
+  set: string,
+  org: string,
+  need: SampleNeed,
+): Promise<SampleOutcome> {
+  const recent = await recentPosted(conn, set, org, 20, [
+    "Ref_Key",
+    "Date",
+    "ВидОперации",
+    "Контрагент_Key",
+    "ДоговорКонтрагента_Key",
+    "ВалютаДокумента_Key",
+    "Услуги",
+  ]);
+  const docs = recent.filter((r) => (r["ВидОперации"] ?? "Услуги") === "Услуги" && hasServices(r));
+  if (!docs.length) return { checked: 0 };
+  const fitting = docs.filter((d) => !sampleMismatch(d, need));
+  if (fitting.length) return { checked: docs.length };
+  const first = docs[0]!;
+  const why = sampleMismatch(first, need);
+  return {
+    checked: docs.length,
+    conflict: `проведённые реализации этой организации есть, но образец не подходит: ${why?.detail ?? "не подходит"} — счета строк проверьте в предпросмотре`,
+  };
 }
 
 // ─── Разбор ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -441,7 +763,11 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       ...(p.value !== undefined ? { value: p.value } : {}),
       ...(p.note ? { note: p.note } : {}),
     });
-    if (p.candidates?.length && ["probable", "choose", "not_found"].includes(p.status))
+    if (
+      p.candidates?.length &&
+      (["probable", "choose", "not_found"].includes(p.status) ||
+        (field.endsWith(".vat_rate") && p.candidates.length > 1))
+    )
       candidates[field] = p.candidates;
   };
 
@@ -474,14 +800,12 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
         ).then((x) => new Map(x))
       : Promise.resolve(new Map<string, FieldPick>());
   const cardP = orgRefP.then((o) => (o ? organizationCard(conn, o, date) : undefined));
-  const sampleP = orgRefP.then((o) =>
-    spec.kind === "services_receipt" && o ? receiptSample(conn, spec.entitySet, o) : undefined,
-  );
-  const saleSampleP = orgRefP.then((o) =>
-    spec.kind === "services_sale" && o ? hasSaleSample(conn, spec.entitySet, o) : true,
-  );
   const contractSpec = headerSpec("contract")!;
-  const contractP = Promise.all([orgRefP, cpP]).then(([o, cp]) => {
+  const givenCurrency =
+    input.verifyContractScope && draft.currency
+      ? currencyPick(conn, { text: draft.currency }).catch(() => undefined)
+      : Promise.resolve(undefined);
+  const contractP = Promise.all([orgRefP, cpP, givenCurrency]).then(([o, cp, pickedCurrency]) => {
     const c = ok(cp);
     return c && o
       ? contractCandidates(conn, {
@@ -490,6 +814,7 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
           kind: contractSpec.contractKind!,
           date,
           text: draft.contract,
+          ...(input.verifyContractScope ? { strict: true, currency: pickedCurrency?.guid } : {}),
           mainContract: cp?.mainContract,
           limit,
         })
@@ -497,7 +822,7 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
   });
   const rates = [...new Set(draft.rows.map((r) => r.vatRate ?? "16%"))];
   const ratesP = cardP.then((card) =>
-    card?.vatPayer
+    card?.vatPayer && !input.vatOptions
       ? Promise.all(rates.map(async (r) => [r, await vatRatePick(conn, r)] as const)).then((x) => new Map(x))
       : new Map<string, FieldPick>(),
   );
@@ -522,23 +847,66 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
   if (headerSpec("bank_account"))
     void orgRefP.then((o) => (o ? orgBankAccountsWithCurrency(conn, o) : undefined)).catch(() => undefined);
   if (headerSpec("currency") && !draft.currency) void tengeRef(conn).catch(() => undefined);
-  const [orgPick, cpPick, noms, articles, card, contractPick, ratePicks, sample, saleSample, currency, bank] =
-    await Promise.all([
-      orgP,
-      cpP,
-      nomP,
-      articleP,
-      cardP,
-      contractP,
-      ratesP,
-      sampleP,
-      saleSampleP,
-      currencyP,
-      bankP,
-    ]);
+  const [orgPick, cpPick, noms, articles, card, contractPick, ratePicks, currency, bank] = await Promise.all([
+    orgP,
+    cpP,
+    nomP,
+    articleP,
+    cardP,
+    contractP,
+    ratesP,
+    currencyP,
+    bankP,
+  ]);
   const orgRef = ok(orgPick);
   const cpRef = ok(cpPick);
   const vatPayer = card?.vatPayer ?? false;
+  // Образец — только после контрагента/договора/валюты/услуг: чужой не переносим. Только чтение.
+  const serviceRefs = [...noms.values()].flatMap((p) =>
+    p.guid && (p.status === "found" || p.status === "probable") ? [p.guid] : [],
+  );
+  const contractRef = contractPick?.guid;
+  let sample: ReceiptSample | undefined;
+  let sampleConflict: string | undefined;
+  let saleSampleOk = true;
+  let saleSampleConflict: string | undefined;
+  // Валюта поступления: явная из черновика, иначе валюта взаиморасчётов договора, иначе тенге по умолчанию
+  // (currencyPick документирует источник в note). То же значение — строгая область образца и поле currency
+  // в ответе (нужно сравнению в MCP REST).
+  let receiptCurrency: Awaited<ReturnType<typeof currencyPick>> | undefined;
+  if (spec.kind === "services_receipt" && orgRef) {
+    if (draft.currency) {
+      receiptCurrency = await currencyPick(conn, { text: draft.currency }).catch(() => undefined);
+    } else if (contractRef) {
+      receiptCurrency = await currencyPick(conn, { contract: contractRef }).catch(() => undefined);
+    } else {
+      receiptCurrency = await currencyPick(conn, {}).catch(() => undefined);
+    }
+    const needCurrency = draft.currency
+      ? (receiptCurrency?.guid ?? `invalid:${draft.currency}`)
+      : receiptCurrency?.guid;
+    const out = await receiptSample(conn, spec.entitySet, orgRef, {
+      date,
+      counterparty: cpRef,
+      contract: contractRef,
+      currency: needCurrency,
+      serviceRefs,
+    });
+    sample = out.sample;
+    sampleConflict = out.conflict;
+  }
+  if (spec.kind === "services_sale" && orgRef) {
+    const out = await hasSaleSample(conn, spec.entitySet, orgRef, {
+      date,
+      counterparty: cpRef,
+      contract: contractRef,
+      currency: currency?.guid,
+      serviceRefs,
+    });
+    // checked===0 — образцов нет; без конфликта — подходящий есть; конфликт — чужой, не используем.
+    saleSampleOk = out.checked > 0 && !out.conflict;
+    saleSampleConflict = out.conflict;
+  }
 
   // ── Шапка ──
   add("organization", "Организация", true, orgPick);
@@ -635,6 +1003,15 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
         text: `Валюта: ${currency.note ?? "укажите код (398, 840) или KZT/USD"}`,
       });
   }
+  // Поступление услуг тоже показывает валюту (явная/договор/тенге): образец сверяется строго по ней.
+  if (spec.kind === "services_receipt" && receiptCurrency) {
+    add("currency", "Валюта", true, receiptCurrency);
+    if (receiptCurrency.status === "not_found" || receiptCurrency.status === "missing")
+      questions.push({
+        field: "currency",
+        text: `Валюта: ${receiptCurrency.note ?? "укажите код (398, 840) или KZT/USD"}`,
+      });
+  }
   if (bank) {
     add("bank_account", "Банковский счёт", false, bank);
     if (bank.status === "choose" || bank.status === "not_found")
@@ -659,12 +1036,36 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
     questions.push({ field: "services", text: "Какие услуги, в каком количестве и по какой цене?" });
   }
   const shared = new Map<string, number>(); // ключ запроса → номер строки, где уже лежат варианты
+  // Образец переносит счёт/статью только на покрытые им услуги; остальным строкам — ничего.
+  const sampleCovers = new Set(sample?.covers ?? []);
   const lines: ResolvedDraft["lines"] = [];
   const lineRows: PreparedLine[] = [];
   let articleRef: string | undefined;
   let missingQ: { field: string; text: string } | undefined; // вопрос о не найденных услугах
   let missingNames = 0; // разных не найденных названий (= действий create_nomenclature с not_found)
   const missingLines: number[] = []; // строки с не найденной услугой, с повторами
+  const byLine =
+    (vatPayer || draft.rows.some((r) => r.vatRate || r.vatRateRef)) && input.vatOptions
+      ? await lineRatePicks(
+          conn,
+          {
+            organization: orgPick.status === "found" ? orgRef : undefined,
+            counterparty: cpPick?.status === "found" ? cpRef : undefined,
+            currency: currency?.guid,
+            date,
+          },
+          draft.rows.map((line) => {
+            const found = line.nomenclature ? noms.get(nomKey(line.nomenclature)) : undefined;
+            return {
+              rate: line.vatRate,
+              selected: line.vatRateRef,
+              kind: "service" as const,
+              item: found?.status === "found" ? found.guid : undefined,
+            };
+          }),
+          input.vatOptions,
+        )
+      : undefined;
   for (const [i, row] of draft.rows.entries()) {
     const at = `services[${i}]`;
     const nomField = `${at}.nomenclature`;
@@ -732,8 +1133,30 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       }
       if (pick.status === "not_found") missingLines.push(i + 1);
     }
+    const quantityField = `${at}.quantity`;
+    if (row.quantityInvalid) {
+      add(quantityField, "Количество", true, {
+        status: "not_found",
+        note: `«${row.quantityInvalid}» — не количество: укажите число больше 0`,
+      });
+      lineNotes.push(`количество «${row.quantityInvalid}» — не число больше 0`);
+      questions.push({
+        field: quantityField,
+        text: `Строка ${i + 1}: какое количество${row.nomenclature ? ` «${row.nomenclature}»` : ""}? Указано «${row.quantityInvalid}» — нужно число больше 0.`,
+      });
+    }
     const priceField = `${at}.price`;
-    if (row.price === undefined) {
+    if (row.priceInvalid) {
+      add(priceField, "Цена", true, {
+        status: "not_found",
+        note: `«${row.priceInvalid}» — не цена: укажите число 0 или больше`,
+      });
+      lineNotes.push(`цена «${row.priceInvalid}» — не число`);
+      questions.push({
+        field: priceField,
+        text: `Строка ${i + 1}: какая цена${row.nomenclature ? ` «${row.nomenclature}»` : ""}? Указано «${row.priceInvalid}» — нужно число 0 или больше.`,
+      });
+    } else if (row.price === undefined) {
       add(priceField, "Цена", true, { status: "missing", note: `количество ${row.quantity}` });
       lineNotes.push("цена не указана");
       questions.push({
@@ -746,9 +1169,9 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
     }
     let vatRate: string | undefined;
     let vatRateRef: string | undefined;
-    if (vatPayer) {
+    if (vatPayer || (byLine && (row.vatRate || row.vatRateRef))) {
       const rate = row.vatRate ?? "16%";
-      const rp = ratePicks.get(rate)!;
+      const rp = byLine?.[i] ?? ratePicks.get(rate)!;
       add(`${at}.vat_rate`, "Ставка НДС", true, {
         ...rp,
         status: rp.status === "found" && !row.vatRate ? "default" : rp.status,
@@ -762,13 +1185,18 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
         });
       }
       vatRate = rate;
-      vatRateRef = rp.guid;
+      if (spec.kind === "services_receipt" || row.vatRateRef || (byLine && rp.candidates.length > 1)) {
+        vatRateRef = rp.guid;
+        if (rp.guid) out.vatRateRef = rp.guid;
+        if (rp.note && rp.status === "found") lineNotes.push(rp.note);
+      }
     }
     if (spec.kind === "services_receipt") {
       const field = `${at}.cost_article`;
       const given = row.costArticle ? articles.get(row.costArticle) : undefined;
       if (given) {
-        add(field, "Статья затрат", !!sample?.costSubconto, given);
+        // Явно введённая статья приоритетнее образца: образец её не перетирает.
+        add(field, "Статья затрат", true, given);
         if (given.status === "found" || given.status === "probable") {
           articleRef ??= given.guid;
           out.costArticle = given.name;
@@ -782,7 +1210,7 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
               : `Статьи затрат «${row.costArticle}» нет — назовите существующую.`,
           });
         }
-      } else if (sample?.article) {
+      } else if (sample?.article && ref && sampleCovers.has(ref)) {
         add(field, "Статья затрат", true, {
           status: "default",
           guid: sample.article.guid,
@@ -791,14 +1219,33 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
         });
         out.costArticle = sample.article.name;
         articleRef ??= sample.article.guid;
-      } else if (sample?.costSubconto) {
+      } else if (sample && ref && !sampleCovers.has(ref)) {
+        // Образец покрывает другие услуги черновика — на эту строку ничего не переносим.
+        add(field, "Статья затрат", true, {
+          status: "missing",
+          note: "образец эту услугу не содержит — укажите статью затрат явно",
+        });
+        lineNotes.push("статья затрат не указана, в образце нет этой услуги");
+        questions.push({
+          field,
+          text: `Строка ${i + 1}: какая статья затрат? (образец эту услугу не содержит)`,
+        });
+      } else if (sample?.costSubconto && (!ref || sampleCovers.has(ref))) {
         add(field, "Статья затрат", true, { status: "missing" });
         lineNotes.push("нужна статья затрат (у счёта затрат есть субконто «Статьи затрат»)");
         questions.push({ field, text: `Строка ${i + 1}: какая статья затрат?` });
+      } else if (sampleConflict) {
+        // Подходящего образца нет (чужой/будущий/без полей) — без автопереноса, требуем явную статью.
+        add(field, "Статья затрат", true, {
+          status: "missing",
+          note: "подходящего образца нет — укажите статью затрат явно",
+        });
+        lineNotes.push("статья затрат не указана, образец не подошёл");
+        questions.push({ field, text: `Строка ${i + 1}: какая статья затрат? (${sampleConflict})` });
       }
     }
     if (lineNotes.length) out.note = lineNotes.join("; ");
-    if (ref && row.price !== undefined)
+    if (ref && row.price !== undefined && !row.quantityInvalid && !row.priceInvalid)
       lines.push({
         ref,
         quantity: row.quantity,
@@ -836,9 +1283,10 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
     );
   if (!vatPayer && card && draft.rows.some((r) => r.vatRate))
     notes.push("Ставка НДС в строках задана, но организация не плательщик НДС — проверьте статус в 1С.");
-  if (spec.kind === "services_sale" && !saleSample)
+  if (spec.kind === "services_sale" && !saleSampleOk)
     notes.push(
-      "Образца проведённой реализации услуг этой организации нет — счета строк инструмент записи не подставит; проверьте их в предпросмотре.",
+      saleSampleConflict ??
+        "Образца проведённой реализации услуг этой организации нет — счета строк инструмент записи не подставит; проверьте их в предпросмотре.",
     );
   if (spec.kind === "services_receipt")
     notes.push(
@@ -848,7 +1296,8 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
               ? `, статья затрат «${sample.article.name}»`
               : "") +
             ` и настройки учёта — по образцу: поступление № ${sample.number} от ${sample.date}.`
-        : "Проведённого поступления услуг этой организации нет — счёт затрат (expenseAccount) и статью затрат уточните у бухгалтера.",
+        : (sampleConflict ??
+            "Проведённого поступления услуг этой организации нет — счёт затрат (expenseAccount) и статью затрат уточните у бухгалтера."),
     );
   notes.push("Суммы и НДС API не считает — их покажет предпросмотр записи.");
 

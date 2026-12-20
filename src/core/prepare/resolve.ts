@@ -225,6 +225,9 @@ export async function findCatalogEntity(
     if (option) byId.set(option.id, option);
   }
   const candidates = [...byId.values()];
+  // Усечённая выдача или строки без проверяемого состояния — недостоверный поиск:
+  // вариант без resolved, чтобы не создать дубль.
+  if (matches.total > matches.candidates.length) return result({ status: "incomplete", candidates });
   if (matches.candidates.some((hit) => typeof hit.row.DeletionMark !== "boolean"))
     return result({ status: "incomplete", candidates });
   if (matches.status === "found" && matches.how === "exact" && matches.total === 1 && candidates.length === 1)

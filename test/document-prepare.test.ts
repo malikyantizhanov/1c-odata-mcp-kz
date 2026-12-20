@@ -82,7 +82,15 @@ function store(opts: { vatPayer?: boolean } = {}): Store {
       DeletionMark: false,
     },
   ];
-  s.ChartOfAccounts_Типовой = [{ Ref_Key: ACC_7210, Code: "7210", Description: "Административные расходы" }];
+  s.ChartOfAccounts_Типовой = [
+    {
+      Ref_Key: ACC_7210,
+      Code: "7210",
+      Description: "Административные расходы",
+      DeletionMark: false,
+      ЗапретитьИспользоватьВПроводках: false,
+    },
+  ];
   s[RECEIPT] = [
     {
       Ref_Key: id(300),
@@ -93,13 +101,31 @@ function store(opts: { vatPayer?: boolean } = {}): Store {
       ВидОперации: "Услуги",
       Организация_Key: ORG,
       Контрагент_Key: SUPPLIER,
+      ДоговорКонтрагента_Key: id(104),
+      ВалютаДокумента_Key: KZT,
+      КурсВзаиморасчетов: 1,
+      КратностьВзаиморасчетов: 1,
+      СуммаВключаетНДС: false,
+      СуммаДокумента: 125000,
+      УчитыватьНДС: true,
       Услуги: [
         {
           LineNumber: "1",
           Номенклатура_Key: SERVICE,
+          Содержание: "Услуги по договору",
+          Количество: 1,
+          Цена: 125000,
+          Сумма: 125000,
+          СтавкаНДС_Key: id(260),
+          СуммаНДС: 0,
           СчетЗатратБУ_Key: ACC_7210,
           СубконтоЗатратБУ1: ART,
           СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+          СчетУчетаНДС_Key: id(261),
+          НДСВидОборота: "Услуги",
+          СчетЗатратНУ_Key: id(263),
+          СубконтоЗатратНУ1: ART,
+          СубконтоЗатратНУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
         },
       ],
     },
@@ -629,7 +655,13 @@ describe("скорость: число запросов к 1С", () => {
   it("образцы документов — только нужные поля ($select), не документы целиком", async () => {
     const { gets } = await run(withServices(1), [{ nomenclature: "Услуга по договору 1", price: 1 }]);
     const sample = gets.find((g) => g.startsWith(SALES));
-    expect(sample).toMatch(/\$select=Ref_Key,Услуги/);
+    // Точный безопасный набор полей образца реализации (шапка для сверки + Услуги), без тела документа.
+    expect(sample).toContain(
+      "$select=Ref_Key,Date,ВидОперации,Контрагент_Key,ДоговорКонтрагента_Key,ВалютаДокумента_Key,Услуги,DeletionMark,Posted,Организация_Key",
+    );
+    // Запрет полных документов: каждый запрос к документам — с $select, без тяжёлых полей тела.
+    for (const g of gets.filter((x) => x.startsWith("Document_"))) expect(g).toContain("$select=");
+    expect(gets.join("\n")).not.toMatch(/СуммаДокумента|Комментарий|Содержание/);
   });
 });
 

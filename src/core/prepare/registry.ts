@@ -65,7 +65,7 @@ export interface ResolvedDraft {
     content?: string | undefined;
     /** Ставка названием («16%») — для quick_invoice/quick_sale. */
     vatRate?: string | undefined;
-    /** Ссылка ставки — для поступления услуг. */
+    /** Проверенная ссылка для поступления услуг или при выборе между ставками одного процента. */
     vatRateRef?: string | undefined;
   }>;
 }
@@ -164,7 +164,8 @@ const quickLines = (p: ResolvedDraft) =>
     kind: "service",
     quantity: l.quantity,
     price: l.price,
-    ...(p.lines.some((x) => x.vatRate) ? { vatRate: l.vatRate ?? "16%" } : {}),
+    ...(l.vatRate ? { vatRate: l.vatRate } : {}),
+    ...(l.vatRateRef ? { vatRateRef: l.vatRateRef } : {}),
   }));
 
 export const PREPARE_DOCUMENTS: readonly PrepareDocSpec[] = [

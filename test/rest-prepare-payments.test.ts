@@ -44,7 +44,9 @@ function fixture(entitySet = sources[0][1] as string, older = sample) {
                 ? "Edm.Guid"
                 : typeof value === "boolean"
                   ? "Edm.Boolean"
-                  : "Edm.String",
+                  : typeof value === "number"
+                    ? "Edm.Double"
+                    : "Edm.String",
         })),
       },
     },
@@ -336,6 +338,8 @@ it.each(sources)(
   async (target, set) => {
     const other = {
       ...sample,
+      НомерВходящегоДокумента: "00071",
+      ДатаВходящегоДокумента: "2026-09-20T00:00:00",
       [section]: [
         { LineNumber: 3, СуммаПлатежа: 150, СчетНаОплату_Key: id(34), ДоговорКонтрагента_Key: id(41) },
       ],
@@ -353,6 +357,8 @@ it.each(sources)(
       sourcePayment: {
         id: sample.Ref_Key,
         deleted: false,
+        incomingNumber: "00071",
+        incomingDate: "2026-09-20T00:00:00",
         lineCount: 1,
         partial: false,
         lines: [

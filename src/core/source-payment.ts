@@ -55,6 +55,24 @@ export function sourcePayment(entitySet: string, source: Row) {
     posted: typeof source.Posted === "boolean" ? source.Posted : null,
     number: source.Number,
     date: source.Date,
+    ...(Object.hasOwn(source, "НомерВходящегоДокумента")
+      ? {
+          incomingNumber:
+            typeof source.НомерВходящегоДокумента === "string"
+              ? source.НомерВходящегоДокумента.trim() || null
+              : null,
+        }
+      : {}),
+    ...(Object.hasOwn(source, "ДатаВходящегоДокумента")
+      ? {
+          incomingDate:
+            typeof source.ДатаВходящегоДокумента === "string" &&
+            source.ДатаВходящегоДокумента &&
+            !source.ДатаВходящегоДокумента.startsWith("0001")
+              ? source.ДатаВходящегоДокумента
+              : null,
+        }
+      : {}),
     amount: source.СуммаДокумента,
     operation: source.ВидОперации,
     purpose: source.НазначениеПлатежа,

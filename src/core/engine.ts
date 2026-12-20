@@ -1,3 +1,9 @@
+import {
+  documentHistory,
+  isDocumentHistorySet,
+  type DocumentHistoryResult,
+} from "./prepare/document-history.js";
+import { linkedDocuments } from "./prepare/linked-documents.js";
 import { sourcePayment } from "./source-payment.js";
 import { activeDocument, documentDeletion, inactiveRefs } from "../odata/active-documents.js";
 import { createHash } from "node:crypto";
@@ -1040,7 +1046,7 @@ export async function attachRefNames(conn: Connection, items: Array<Record<strin
 
 export interface GetResult {
   /** Read-only comparison, never part of the current document or a write plan. */
-  comparison?: PaymentHistory;
+  comparison?: PaymentHistory | DocumentHistoryResult;
   resource: string;
   path: string;
   entitySet: string;
@@ -1181,19 +1187,27 @@ export async function getResourceItem(
       : fields.length
         ? [...new Set(["Ref_Key", ...fields, ...expand].filter((f) => t.props.has(f)))]
         : [...header, ...expand];
-    const withHistory = opts.paymentContext && !fields.length && isPaymentHistorySet(t.entitySet);
+    const bank = isPaymentHistorySet(t.entitySet);
+    const withHistory =
+      opts.paymentContext &&
+      !fields.length &&
+      t.r.kind === "document" &&
+      (bank || isDocumentHistorySet(t.entitySet));
+    const comparisonFields = bank
+      ? [breakdownName, ...specialTables]
+      : ["Товары", "Услуги", "ДокументыОснования"];
     // Read any matching keys in table rows with the original GET. Unrequested
     // tables stay out of data and never become edits to the document.
     const extra =
       withHistory && select
-        ? [breakdownName, ...specialTables].filter((k) => collections.includes(k) && !select.includes(k))
+        ? comparisonFields.filter((k) => collections.includes(k) && !select.includes(k))
         : [];
     const row = await readEntity(ctx, t, id, extra.length && select ? [...select, ...extra] : select);
     const visible = extra.length
       ? Object.fromEntries(Object.entries(row).filter(([k]) => !extra.includes(k)))
       : row;
     const data = toApi(t.r, visible, t.props, { limitRows: EXPAND_ROWS });
-    let comparison: PaymentHistory | undefined;
+    let comparison: PaymentHistory | DocumentHistoryResult | undefined;
     if (withHistory && t.props.has("DeletionMark") && sameRef(row.Ref_Key, id) && activeDocument(row)) {
       // A header scoped to a different organization must not expose any history.
       let authorized = true;
@@ -1206,10 +1220,21 @@ export async function getResourceItem(
           selected?.organization && sameRef(selected.organization.ref, row.Организация_Key),
         );
       }
-      if (authorized) {
+      if (authorized && bank) {
         comparison = await paymentContext(ctx.conn, t.entitySet, row);
         const current = sourcePayment(t.entitySet, row);
         if (comparison && current) comparison = { ...comparison, sourcePayment: current };
+      } else if (authorized && guidValue(row.Организация_Key) && t.props.has("Date")) {
+        comparison = await documentHistory(ctx.conn, t.entitySet, row);
+      }
+      if (authorized && comparison) {
+        // The preparation schema imports the workflow registry, which itself uses this reader.
+        const { editableDocument } = await import("./prepare/editable-document.js");
+        const [linked, edits] = await Promise.all([
+          linkedDocuments(ctx.conn, t.entitySet, row),
+          editableDocument(ctx.conn, t.entitySet, row).catch(() => undefined),
+        ]);
+        comparison = { ...comparison, ...linked, ...edits };
       }
     }
     const notExpanded = collections.filter((c) => !expand.includes(c));
@@ -1313,7 +1338,9 @@ export async function listLines(
     : ["Ref_Key"];
   const select = t.props.size ? [...parentFields, table] : undefined;
   const row = await readEntity(ctx, t, guid, select);
-  const parentDocument = withParent ? parentDocumentForLines(row, guid, t.props.has("DeletionMark")) : undefined;
+  const parentDocument = withParent
+    ? parentDocumentForLines(row, guid, t.props.has("DeletionMark"))
+    : undefined;
   const lines = Array.isArray(row[table]) ? (row[table] as unknown[]) : [];
   const hasMore = offset + limit < lines.length;
   return {

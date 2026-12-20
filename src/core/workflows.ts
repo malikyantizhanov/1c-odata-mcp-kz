@@ -309,6 +309,7 @@ export const WORKFLOWS: readonly WorkflowDef[] = [
         dependsOn: ["counterparty", "organization"],
         default: "не передан — сверка по всем договорам контрагента",
       },
+      date: { accepts: "дата акта YYYY-MM-DD, отдельно от периода сверки", default: "сегодня по Алматы" },
       from: { accepts: "дата YYYY-MM-DD", default: "с начала учёта, сальдо на начало 0" },
       to: { accepts: "дата YYYY-MM-DD, не раньше from", default: "сегодня по Алматы" },
     },

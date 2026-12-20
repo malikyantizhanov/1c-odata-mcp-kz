@@ -253,6 +253,7 @@ export async function findLinkedPayments(
   organization: string | undefined,
   input: Row,
   knownCounterparty?: string,
+  retainBasis?: (entitySet: string, document: Row) => void,
 ) {
   const requested = readBasisInput(input);
   if (!requested.present) return;
@@ -319,6 +320,8 @@ export async function findLinkedPayments(
     number: String(hit.row.Number ?? ""),
     date: String(hit.row.Date ?? ""),
   };
+  // Reuse this verified read for the document projection within the same prepare request.
+  retainBasis?.(hit.set, hit.row);
   const sets = (outgoing ? DOCUMENTS.bankOut : DOCUMENTS.bankIn).filter((set) => meta.entities.has(set));
   const scans = await Promise.all(sets.map((set) => paymentsIn(conn, meta, set, basis, org, cp)));
   const scope = {

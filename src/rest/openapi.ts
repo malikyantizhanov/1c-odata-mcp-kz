@@ -716,6 +716,32 @@ const SCHEMAS: Json = {
     ...z.toJSONSchema(prepareRequest, { io: "input" }),
     anyOf: [{ required: ["target"] }, { required: ["documentType"] }],
   },
+  PrepareParameter: {
+    type: "object",
+    required: ["path", "input", "onec", "label", "kind", "edm", "required", "target", "dependsOn", "source"],
+    properties: {
+      path: { type: "string", description: "Путь в запросе подготовки. Звёздочка обозначает индекс строки." },
+      input: { type: "string" },
+      onec: { type: "string" },
+      label: { type: "string" },
+      kind: { type: "string" },
+      edm: { type: ["string", "null"] },
+      required: { type: "boolean" },
+      target: { type: ["string", "null"] },
+      source: { enum: ["metadata", "workflow"] },
+      dependsOn: { type: "array", items: { type: "string" } },
+      allowedValues: { type: "array", items: { type: "string" } },
+      hint: { type: "string" },
+      compositeType: { type: "string" },
+      precision: { type: "integer" },
+      scale: { type: "integer" },
+      maxLength: { type: "integer" },
+      minLength: { type: "integer" },
+      minimum: { type: "number" },
+      maximum: { type: "number" },
+      exclusiveMinimum: { type: "number" },
+    },
+  },
   PrepareResponse: {
     type: "object",
     required: [
@@ -734,8 +760,116 @@ const SCHEMAS: Json = {
       "date",
     ],
     properties: {
-      ready: { type: "boolean" },
+      ready: {
+        type: "boolean",
+        description: "Можно запросить предпросмотр. Подготовка ничего не записывает.",
+      },
       nextStep: { enum: ["write_preview", "ask_user", "create_missing"] },
+      fieldGuide: {
+        type: "object",
+        required: ["entitySet", "action", "source", "header", "tables"],
+        properties: {
+          entitySet: { type: "string" },
+          action: { type: "string" },
+          source: { enum: ["metadata", "unavailable"] },
+          workflow: { type: "string" },
+          header: { type: "array", items: ref("PrepareParameter") },
+          tables: {
+            type: "array",
+            items: {
+              type: "object",
+              required: ["name", "columns"],
+              properties: {
+                name: { type: "string" },
+                columns: { type: "array", items: ref("PrepareParameter") },
+              },
+            },
+          },
+        },
+      },
+      fieldValues: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["path", "label", "kind", "edm", "display", "source"],
+          properties: {
+            path: { type: "string" },
+            label: { type: "string" },
+            kind: { type: "string" },
+            edm: { type: ["string", "null"] },
+            display: { type: "string" },
+            source: { enum: ["user", "resolved", "default", "derived"] },
+          },
+        },
+      },
+      fieldOptions: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["path", "value", "label", "source"],
+          properties: {
+            path: { type: "string" },
+            value: { type: "string" },
+            label: { type: "string" },
+            source: { type: "string" },
+          },
+        },
+      },
+      validationIssues: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["path", "code", "message"],
+          properties: {
+            path: { type: "string" },
+            code: { type: "string" },
+            message: { type: "string" },
+            expected: { type: "string" },
+          },
+        },
+      },
+      sourceDocument: { type: "object" },
+      sourcePayment: { type: "object" },
+      similarDocuments: {
+        type: "array",
+        items: { type: "object", required: ["id", "entitySet", "deleted"] },
+      },
+      relatedDrafts: {
+        type: "array",
+        items: { type: "object", required: ["id", "entitySet", "deleted", "posted"] },
+        description: "Непроведённые счета для сравнения.",
+      },
+      similarPayments: { type: "array", items: { type: "object" } },
+      documentHistory: { type: "object" },
+      paymentHistory: { type: "object" },
+      linkedPayments: { type: "array", items: { type: "object" } },
+      linkedPaymentCheck: { type: "object" },
+      basisCheck: {
+        type: "object",
+        required: ["status", "complete", "examined"],
+        properties: {
+          status: { enum: ["found", "partial", "unverified", "incomplete", "none"] },
+          complete: { type: "boolean" },
+          examined: { type: "integer" },
+        },
+      },
+      basisDocuments: {
+        type: "array",
+        items: {
+          type: "object",
+          required: [
+            "id",
+            "entitySet",
+            "path",
+            "organizationRef",
+            "deleted",
+            "posted",
+            "vatComplete",
+            "asReference",
+          ],
+        },
+      },
+      possibleDuplicates: { type: "array", items: { type: "object" } },
       target: {
         type: "object",
         required: ["kind", "resource", "group", "path", "entitySet", "title", "action"],
@@ -1161,7 +1295,25 @@ export function buildOpenApi(): Json {
         summary: "Подготовить данные без записи",
         parameters: HEADERS,
         requestBody: { required: true, content: { "application/json": { schema: ref("PrepareRequest") } } },
-        responses: { "200": json(ref("PrepareResponse")), ...ERRORS },
+        description:
+          "Передайте известные реквизиты и строки. Коннектор читает схему выбранной базы, варианты заполнения и подходящие документы. При ошибке исправьте только указанные поля и повторите подготовку.",
+        responses: {
+          "200": {
+            description:
+              "Данные для предпросмотра или уточнения. Сервер поддерживает Accept text/toon с возвратом к JSON при потере точности.",
+            headers: {
+              "X-OneC-Json-Sha256": {
+                description: "Для TOON контрольная сумма исходного JSON в UTF-8.",
+                schema: { type: "string", pattern: "^[a-f0-9]{64}$" },
+              },
+            },
+            content: {
+              "application/json": { schema: ref("PrepareResponse") },
+              "text/toon": { schema: { type: "string" } },
+            },
+          },
+          ...ERRORS,
+        },
       },
     },
     "/v1/resolve": {

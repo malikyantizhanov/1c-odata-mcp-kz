@@ -286,7 +286,13 @@ async function readContracts(
   );
   const owner = await ownerFilter(conn, contracts, counterparty, "Catalog_Контрагенты");
   const select = CONTRACT_SELECT.filter((f) => props.size === 0 || props.has(f));
-  if (owner?.clientField) select.push(owner.clientField);
+  // Validate owner and currency on the returned rows, including servers with partial filters.
+  for (const key of [
+    owner?.field.field,
+    owner?.field.kind === "composite" ? owner.field.field + "_Type" : undefined,
+    "ВалютаВзаиморасчетов_Key",
+  ])
+    if (key && props.has(key) && !select.includes(key)) select.push(key);
   const scope = and(
     owner?.filter,
     org && props.has("Организация_Key") ? cmp("Организация_Key", "eq", odataGuid(org)) : undefined,

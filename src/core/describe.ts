@@ -236,7 +236,8 @@ export async function describeResource(name: string | ResourceDef, conn?: Connec
     typeof name === "string" ? requireResource(name, { write: false }) : { r: name, warnings: [] };
   const available = conn ? await conn.available() : undefined;
   const published = available ? publishedEntitySet(r, available) : undefined;
-  const meta = published && conn ? (await conn.getMetadata()).entities : undefined;
+  const metadata = published && conn ? await conn.getMetadata() : undefined;
+  const meta = metadata?.entities;
   // Регистр, подчинённый регистратору (PLAN2 PR 8): поля — записи `<Регистр>_RecordType`, как их читает список.
   const entitySet =
     published && meta && available ? recordsEntitySet(r, published, available, meta) : published;
@@ -267,7 +268,7 @@ export async function describeResource(name: string | ResourceDef, conn?: Connec
   const used = new Set(common.map((f) => f.onecName));
   const collections = (em?.properties ?? []).filter((p) => (p.type ?? "").startsWith("Collection("));
   // Допустимые значения реквизитов и колонок (ссылка → ресурс и поиск вариантов, перечисление → значения).
-  const enums = em ? await enumsOf(conn) : undefined;
+  const enums = em ? (metadata?.enumTypes ?? (await enumsOf(conn))) : undefined;
   const attributes: SchemaField[] = (em?.properties ?? [])
     .filter((p) => !used.has(p.name) && !p.name.endsWith("_Type") && !collections.includes(p))
     .map((p) => ({
@@ -288,7 +289,9 @@ export async function describeResource(name: string | ResourceDef, conn?: Connec
     tables: em
       ? collections.map((c) => {
           const columns =
-            entities && entitySet ? tableColumns(entities, entitySet, c.name, enums) : undefined;
+            entities && entitySet
+              ? tableColumns(entities, entitySet, c.name, enums, metadata?.rowTypes)
+              : undefined;
           return {
             name: c.name,
             onecType: c.type,

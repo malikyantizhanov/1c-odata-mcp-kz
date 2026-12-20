@@ -708,7 +708,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
         Количество: l.quantity,
         Цена: l.price,
         Сумма: l.sum,
-        ...(p.withVat ? { СтавкаНДС_Key: p.vatRefs.get(l.vatRate) } : {}),
+        ...(p.withVat || l.vatRateRef ? { СтавкаНДС_Key: l.vatRateRef ?? p.vatRefs.get(l.vatRate) } : {}),
         СуммаНДС: l.vat,
       };
       const row =
@@ -965,6 +965,11 @@ function planView(plan: SalePlan) {
     ...plan.services.map((r) => ({ kind: "услуга", r })),
     ...plan.goods.map((r) => ({ kind: "товар", r })),
   ];
+  // Preserve the original position within each group, including lines without an override.
+  const direct = plan.mode === "direct" ? plan.invoicePlan?.lines : undefined;
+  const selected = direct
+    ? [...direct.filter((l) => l.kind === "service"), ...direct.filter((l) => l.kind === "goods")]
+    : [];
   return {
     mode: plan.mode === "basis" ? "на основании счёта" : "без основания",
     ...(plan.basis ? { basis: plan.basis } : {}),
@@ -992,15 +997,21 @@ function planView(plan: SalePlan) {
     ...(plan.header["БанковскийСчетОрганизации_Key"]
       ? { bankAccount: plan.header["БанковскийСчетОрганизации_Key"] }
       : {}),
-    lines: rows.map(({ kind, r }) => ({
-      kind,
-      ...(plan.createdNom.has(r) ? { nomenclature: "создать" } : { nomenclatureRef: r["Номенклатура_Key"] }),
-      ...(r["Содержание"] ? { content: r["Содержание"] } : {}),
-      quantity: r["Количество"],
-      price: r["Цена"],
-      sum: r["Сумма"],
-      ...(Number(r["СуммаНДС"] ?? 0) ? { vat: r["СуммаНДС"] } : {}),
-    })),
+    lines: rows.map(({ kind, r }, index) => {
+      const vatRateRef = selected[index]?.vatRateRef;
+      return {
+        kind,
+        ...(plan.createdNom.has(r)
+          ? { nomenclature: "создать" }
+          : { nomenclatureRef: r["Номенклатура_Key"] }),
+        ...(r["Содержание"] ? { content: r["Содержание"] } : {}),
+        quantity: r["Количество"],
+        price: r["Цена"],
+        sum: r["Сумма"],
+        ...(vatRateRef ? { vatRateRef } : {}),
+        ...(Number(r["СуммаНДС"] ?? 0) ? { vat: r["СуммаНДС"] } : {}),
+      };
+    }),
     totals: {
       total: plan.total,
       withVat: plan.header["УчитыватьНДС"] === true,

@@ -350,3 +350,29 @@ describe("write.counterparty.quick_reconciliation", () => {
     expect(missing.isError).toBe(true);
   });
 });
+
+it("дата акта из prepare сохраняется отдельно от периода сверки вплоть до документа", async () => {
+  const f = fake1C({ store: store() });
+  const { prepareRest } = await import("../src/core/prepare/rest.js");
+  const date = "2026-10-20";
+  const prepared = await prepareRest(f.conn, {
+    target: "reconciliation-acts",
+    date,
+    organization: ORG,
+    draft: { counterparty: BUYER, contract: CONTRACT, from: "2026-10-01", to: "2026-10-09" },
+  });
+  expect(prepared.questions).toEqual([]);
+  const args = prepared.writeWith!.args as Row;
+  expect(args).toMatchObject({ date, from: "2026-10-01", to: "2026-10-09" });
+  const preview = (await f.call(TOOL, args)).structuredContent!;
+  expect(preview).toMatchObject({ ready: true, date, period: { from: "2026-10-01", to: "2026-10-09" } });
+  expect(f.posts).toHaveLength(0);
+  const done = await f.call(TOOL, { ...args, operationId: preview.operationId, confirm: true });
+  expect(done.isError).not.toBe(true);
+  expect(f.posts).toHaveLength(1);
+  expect(f.posts[0]!.body).toMatchObject({
+    Date: expect.stringMatching(/^2026-10-20T/),
+    ДатаНачала: "2026-10-01T00:00:00",
+    ДатаОкончания: "2026-10-09T00:00:00",
+  });
+});

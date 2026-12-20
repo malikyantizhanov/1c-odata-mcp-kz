@@ -76,14 +76,33 @@ export function tableColumns(
   entitySet: string,
   table: string,
   enums: Map<string, string[]> | undefined,
+  rowTypes?: Map<string, MetaProperty[]>,
 ): Array<Record<string, unknown>> | undefined {
-  const rm = meta.get(`${entitySet}_${table}`);
+  const parent = meta.get(entitySet);
+  const collection = parent?.properties.find((p) => p.name === table)?.type;
+  const name = /^Collection\(([^()]+)\)$/
+    .exec(collection ?? "")?.[1]
+    ?.split(".")
+    .at(-1);
+  const published = meta.get(`${entitySet}_${table}`);
+  const typed = name ? rowTypes?.get(name) : undefined;
+  const rm =
+    parent && typed?.length
+      ? {
+          ...parent,
+          properties: typed,
+          navigations: published?.navigations ?? [],
+        }
+      : published;
   if (!rm) return undefined;
   return rm.properties
     .filter((p) => p.name !== "Ref_Key" && !p.name.endsWith("_Type"))
     .map((p) => ({
       name: p.name,
       type: p.type ?? "",
+      ...(p.precision !== undefined ? { precision: p.precision } : {}),
+      ...(p.scale !== undefined ? { scale: p.scale } : {}),
+      ...(p.maxLength !== undefined ? { maxLength: p.maxLength } : {}),
       ...(p.name === "LineNumber" ? { writable: false } : {}),
       ...fieldValuesOf(p, rm, enums),
     }));

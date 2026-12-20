@@ -1,3 +1,4 @@
+import { decimalAmount, productCents } from "../odata/decimal-input.js";
 import { guidOf as guid, isGuid, sameRef } from "../odata/guid.js";
 import { buyerCandidates, batchPlan, batchKeyField, batchDocumentsField } from "./quick-batch.js";
 import { stageExecution } from "../odata/write-operation-context.js";
@@ -47,6 +48,8 @@ import {
   unitRef,
   vatPercent,
   vatRateRefs,
+  availableVatChoices,
+  type VatRateChoice as VatChoice,
 } from "./write-kz.js";
 import { resolveOrgBankAccount } from "./write.js";
 import {
@@ -113,6 +116,14 @@ export const lineSchema = z.object({
     .enum(KZ_VAT_RATES)
     .optional()
     .describe("Ставка НДС строки. По умолчанию — по статусу организации."),
+  vatRateRef: z
+    .string()
+    .optional()
+    .describe(
+      "Ref_Key ставки НДС из справочника «Ставки НДС» этой базы — явный выбор, когда на один процент " +
+        "несколько активных вариантов (напр. две «16%»). Проверяется только по активным вариантам с совпадающей " +
+        "ставкой: процент не подменяет, без vatRate ставку не угадывает.",
+    ),
   createNew: z
     .boolean()
     .default(false)
@@ -233,6 +244,8 @@ export interface PlannedLine {
   price: number;
   sum: number;
   vatRate: string;
+  /** Проверенная явная ссылка строки на ставку НДС (только когда vatRateRef передан и сошёлся с базой). */
+  vatRateRef?: string | undefined;
   vat: number;
   content?: string | undefined;
 }
@@ -821,28 +834,79 @@ export async function planQuickInvoice(
     ...lineRes.flatMap((l) => (l.choice ? [l.choice] : [])),
   ];
 
-  // Ставки строк.
-  const rates = input.lines.map((l) => l.vatRate ?? (vatPayer ? "16%" : "без НДС"));
+  // Ставки строк. Явный vatRateRef — строго непустой GUID; проверяется только по активным вариантам
+  // справочника этой базы с совпадающей ставкой: ни подмены процента, ни выбора «последнего» при дублях.
+  // Без явного выбора — прежнее поведение (vatRateRefs, неоднозначность — ошибка, а не догадка).
+  input.lines.forEach((l, i) => {
+    if (l.vatRateRef === undefined) return;
+    if (!isGuid(l.vatRateRef) || sameRef(l.vatRateRef, EMPTY))
+      throw new InputError(
+        `lines[${i}].vatRateRef — не GUID: укажите Ref_Key ставки НДС из справочника «Ставки НДС» этой базы.`,
+      );
+  });
+  const explicitIdx = input.lines.map((_, i) => i).filter((i) => input.lines[i]!.vatRateRef !== undefined);
+  let rates = input.lines.map((l) => l.vatRate ?? (vatPayer ? "16%" : "без НДС"));
+  let rateChoices: Map<string, VatChoice[]> = new Map();
+  if (explicitIdx.length) {
+    // Ссылка без процента ставку не угадывает: варианты читаются по всем кодам, ставка строки — та, чей список
+    // содержит ссылку (не 16% по умолчанию — особенно для неплательщика).
+    const needAll = explicitIdx.some((i) => input.lines[i]!.vatRate === undefined);
+    const choiceRates = [
+      ...new Set(needAll ? [...KZ_VAT_RATES] : explicitIdx.map((i) => input.lines[i]!.vatRate!)),
+    ];
+    rateChoices = await availableVatChoices(conn, choiceRates);
+    const hit = (rate: string, want: string): boolean =>
+      (rateChoices.get(rate) ?? []).some((c) => sameRef(c.guid, want));
+    rates = input.lines.map((l, i) => {
+      if (l.vatRateRef === undefined) return rates[i]!;
+      const want = guid(l.vatRateRef!);
+      if (l.vatRate !== undefined) {
+        if (!hit(l.vatRate, want))
+          throw new InputError(
+            `lines[${i}]: Ref_Key ${want} не найден среди действующих ставок НДС «${l.vatRate}» этой базы — ` +
+              "проверьте vatRateRef (помеченные на удаление и чужой процент не подходят).",
+          );
+        return l.vatRate;
+      }
+      const found = choiceRates.find((r) => hit(r, want));
+      if (!found)
+        throw new InputError(
+          `lines[${i}]: Ref_Key ${want} не найден среди действующих ставок НДС этой базы (нет в справочнике ` +
+            "или помечен на удаление) — укажите vatRate и vatRateRef парой.",
+        );
+      return found;
+    });
+  }
   const withVat = rates.some((r) => !isWithoutVat(r));
   if (!vatPayer && withVat)
     notes.push(
       "Организация по карточке не плательщик НДС, а в строках задана ставка НДС — проверьте статус в 1С.",
     );
-  if (vatPayer && input.lines.some((l) => !l.vatRate))
+  if (vatPayer && input.lines.some((l) => l.vatRate === undefined && l.vatRateRef === undefined))
     notes.push("Ставка НДС не задана — взята базовая 16%. Для иной ставки передайте vatRate в строке.");
   const needCreateUnit = lineRes.some((l) => l.create);
 
   // Строки и итоги — из входа и волны 1 (нужны поиску дублей уже во второй волне).
-  let sum = 0;
-  let vat = 0;
+  let sumCents = 0n,
+    vatCents = 0n;
+  const amountFor = (cents: bigint) => {
+    const value = decimalAmount(cents);
+    if (value === undefined) throw new InputError("Сумма не представима с точностью до сотых.");
+    return value;
+  };
   const lines: PlannedLine[] = input.lines.map((l, i) => {
     const res = lineRes[i]!;
-    const lineSum = roundMoney(l.quantity * l.price);
+    const cents = productCents(l.quantity, l.price);
+    if (cents === undefined) throw new InputError("Проверьте количество и цену строки " + (i + 1) + ".");
+    const lineSum = amountFor(cents);
     const rate = rates[i]!;
     const p = withVat ? vatPercent(rate) : 0;
-    const lineVat = roundMoney(input.sumIncludesVat ? (lineSum * p) / (100 + p) : (lineSum * p) / 100);
-    sum += lineSum;
-    vat += lineVat;
+    const divisor = BigInt(input.sumIncludesVat ? 100 + p : 100);
+    const tax =
+      (((cents < 0n ? -cents : cents) * BigInt(p) + divisor / 2n) / divisor) * (cents < 0n ? -1n : 1n);
+    const lineVat = amountFor(tax);
+    sumCents += cents;
+    vatCents += tax;
     return {
       index: i,
       action: res.create ? "create" : "use",
@@ -854,15 +918,18 @@ export async function planQuickInvoice(
       price: l.price,
       sum: lineSum,
       vatRate: withVat ? rate : "без НДС",
+      // Явная ссылка каждой строки — своя: один процент с разными ref в разных строках не перетирается.
+      ...(l.vatRateRef !== undefined ? { vatRateRef: guid(l.vatRateRef) } : {}),
       vat: lineVat,
       content: l.kind === "service" ? (l.content ?? l.name?.trim() ?? res.name) : undefined,
     };
   });
-  sum = roundMoney(sum);
-  vat = roundMoney(vat);
-  const total = roundMoney(sum + (withVat && !input.sumIncludesVat ? vat : 0));
+  const sum = amountFor(sumCents);
+  const vat = amountFor(vatCents);
+  const total = amountFor(sumCents + (withVat && !input.sumIncludesVat ? vatCents : 0n));
 
   // Волна 2: договор, банковский счёт, ставки, единица, возможные дубли — после организации и покупателя.
+  const plainRates = [...new Set(rates.filter((_, i) => input.lines[i]!.vatRateRef === undefined))];
   const [contractRes, [explicitBank, accounts], vatRefs, newUnit, dupRes] = await Promise.all([
     buyerRes.buyer
       ? resolveContract(
@@ -879,7 +946,9 @@ export async function planQuickInvoice(
       input.bankAccount ? resolveOrgBankAccount(conn, orgRef, input.bankAccount) : Promise.resolve(undefined),
       orgBankAccountsWithCurrency(conn, orgRef),
     ]),
-    withVat ? vatRateRefs(conn, [...new Set(rates)]) : Promise.resolve(new Map<string, string>()),
+    // Старый ввод без явного выбора — только существующий vatRateRefs, без дополнительной выборки.
+    // Явно выбранные ставки уже проверены выше и в общей карте не нуждаются (там дубль — ошибка).
+    withVat && plainRates.length ? vatRateRefs(conn, plainRates) : Promise.resolve(new Map<string, string>()),
     needCreateUnit ? unitRef(conn) : Promise.resolve(undefined),
     // Для реализации (quick_sale) дубли ищутся среди реализаций — там своя проверка.
     buyerRes.buyer && !opts.forSale
@@ -1044,7 +1113,7 @@ export function invoicePayload(
       Количество: l.quantity,
       Цена: l.price,
       Сумма: l.sum,
-      ...(plan.withVat ? { СтавкаНДС_Key: plan.vatRefs.get(l.vatRate) } : {}),
+      ...(plan.withVat || l.vatRateRef ? { СтавкаНДС_Key: l.vatRateRef ?? plan.vatRefs.get(l.vatRate) } : {}),
       СуммаНДС: l.vat,
     };
     if (l.kind === "service")
@@ -1158,6 +1227,7 @@ function planView(plan: QuickPlan) {
       price: l.price,
       sum: l.sum,
       vatRate: l.vatRate,
+      ...(l.vatRateRef ? { vatRateRef: l.vatRateRef } : {}),
       ...(plan.withVat ? { vat: l.vat } : {}),
     })),
     totals: { ...plan.totals, withVat: plan.withVat },

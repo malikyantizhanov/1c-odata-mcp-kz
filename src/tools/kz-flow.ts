@@ -1250,24 +1250,51 @@ export function setupFields(em: EntityMeta | undefined): Set<string> {
   return out;
 }
 
-/** Строка образца для строки документа: та же номенклатура/ОС/сотрудник, иначе первая. */
-function sampleRowFor(row: Record<string, unknown>, sampleRows: ODataEntity[]): ODataEntity | undefined {
-  const ids = [
-    "Номенклатура_Key",
-    "ОсновноеСредство_Key",
-    "НематериальныйАктив_Key",
-    "Сотрудник_Key",
-    "Физлицо_Key",
-    "ФизЛицо_Key",
-    "ДоговорКонтрагента_Key",
-  ];
-  for (const id of ids) {
-    if (!isEmpty(row[id])) {
-      const hit = sampleRows.find((s) => s[id] === row[id]);
-      if (hit) return hit;
-    }
+/** Ключи идентичности строки: номенклатура, ОС/НМА, сотрудник, договор. */
+const SAMPLE_MATCH_IDS = [
+  "Номенклатура_Key",
+  "ОсновноеСредство_Key",
+  "НематериальныйАктив_Key",
+  "Сотрудник_Key",
+  "Физлицо_Key",
+  "ФизЛицо_Key",
+  "ДоговорКонтрагента_Key",
+];
+
+/** Все строки образца с той же идентичностью, что у строки документа. Пусто — совпадения нет. */
+function matchingSampleRows(
+  row: Record<string, unknown>,
+  sampleRows: ODataEntity[],
+  section: string,
+): ODataEntity[] {
+  // A payment allocation may provide only account settings and typed analytic slots.
+  // The actual participant/value for those slots must still come from the new document.
+  if (
+    section === "РасшифровкаПлатежа" &&
+    sampleRows.every((s) => SAMPLE_MATCH_IDS.every((k) => isEmpty(s[k])))
+  )
+    return sampleRows;
+  const rowIds = SAMPLE_MATCH_IDS.filter((id) => !isEmpty(row[id]));
+  if (!rowIds.length) return [...sampleRows];
+  return sampleRows.filter((s) => rowIds.every((id) => sameRef(s[id], row[id])));
+}
+
+/** Совпадение значений с учётом формы записи GUID 1С. */
+const sameSampleValue = (a: unknown, b: unknown): boolean => a === b || sameRef(a, b);
+
+/**
+ * Консенсус по полю среди совпавших строк образца: значение и _Type должны
+ * совпадать у всех кандидатов. Иначе поле противоречиво — не подставляем.
+ */
+function sampleFieldConsensus(candidates: ODataEntity[], f: string): ODataEntity | undefined {
+  const first = candidates[0];
+  if (!first) return undefined;
+  const typeField = f + "_Type";
+  for (const c of candidates) {
+    if (!sameSampleValue(c[f], first[f])) return undefined;
+    if (!sameSampleValue(c[typeField], first[typeField])) return undefined;
   }
-  return sampleRows[0];
+  return first;
 }
 
 // Эти виды субконто описывают конкретную операцию. Образец задаёт только вид слота.
@@ -1403,16 +1430,54 @@ export function fillFromSample(
     if (!rowFields.size || (!sampleRows.length && p.name !== "Услуги")) continue;
     let n = 0;
     out[p.name] = (out[p.name] as Array<Record<string, unknown>>).map((row, index) => {
-      const src = (p.name === "Услуги" ? serviceSamples[index] : undefined) ?? sampleRowFor(row, sampleRows);
-      if (!src) return row;
+      // Явный построчный выбор пользователя — вне консенсуса: его нельзя
+      // смешивать с непроизвольным переходом на первую строку образца.
+      const explicit = p.name === "Услуги" ? serviceSamples[index] : undefined;
+      let candidates = explicit ? [explicit] : matchingSampleRows(row, sampleRows, p.name);
+      // A new service can intentionally use an existing expense profile. Both accounts
+      // must already be chosen in that row and every reused slot must agree.
+      if (
+        !candidates.length &&
+        p.name === "Услуги" &&
+        serviceSamples.length > index &&
+        !isEmpty(row.СчетЗатратБУ_Key) &&
+        !isEmpty(row.СчетЗатратНУ_Key)
+      ) {
+        candidates = sampleRows.filter(
+          (s) =>
+            sameRef(row.СчетЗатратБУ_Key, s.СчетЗатратБУ_Key) &&
+            sameRef(row.СчетЗатратНУ_Key, s.СчетЗатратНУ_Key),
+        );
+      }
+      if (!candidates.length) {
+        if (sampleRows.length)
+          notes.push(
+            `${p.name}, строка ${index + 1}: номенклатура не совпала ни с одной строкой образца — настройки учёта не подставлены.`,
+          );
+        return row;
+      }
+      const single = candidates.length === 1 ? candidates[0] : undefined;
       const next = { ...row };
       for (const f of rowFields) {
         const stage = /^СубконтоЗатрат(БУ|НУ)[1-3]$/.exec(f)?.[1];
         const approved = p.name === "Услуги" ? serviceAccounting[index] : undefined;
-        const source =
-          approved && (Object.hasOwn(approved, f) || stage || /^СчетЗатрат(?:БУ|НУ)_Key$/.test(f))
-            ? approved
-            : src;
+        let source: ODataEntity;
+        if (approved && (Object.hasOwn(approved, f) || stage || /^СчетЗатрат(?:БУ|НУ)_Key$/.test(f))) {
+          source = approved;
+        } else if (single) {
+          source = single;
+        } else {
+          // Несколько совпавших строк: поле подставляем только при полном
+          // согласии кандидатов (значение и _Type от той же ссылки).
+          const agreed = sampleFieldConsensus(candidates, f);
+          if (!agreed) {
+            notes.push(
+              `${p.name}, строка ${index + 1}, ${f}: не подставлено — совпавшие строки образца расходятся.`,
+            );
+            continue;
+          }
+          source = agreed;
+        }
         // Если бухгалтер сменил счет, его аналитика может иметь другой состав и порядок.
         if (
           stage &&

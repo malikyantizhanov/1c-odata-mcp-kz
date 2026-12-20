@@ -206,7 +206,7 @@ describe("REST GET content negotiation", () => {
     expect(stableBody(response, await response.json())).toStrictEqual(stableBody(json, await json.json()));
   });
 
-  it("keeps preparation POST, journal GET, the OpenAPI file, HEAD, errors and binary downloads unchanged", async () => {
+  it("negotiates preparation and keeps journal GET, the OpenAPI file, HEAD, errors and binary downloads unchanged", async () => {
     const headers = { ...CONN, Accept: "text/toon" };
     const prep = await fetch(`${url}/v1/prepare`, {
       method: "POST",
@@ -214,8 +214,8 @@ describe("REST GET content negotiation", () => {
       body: JSON.stringify({ target: "items", draft: { name: "Стол" } }),
     });
     expect(prep.status).toBe(200);
-    expect(prep.headers.get("content-type")).toBe("application/json; charset=utf-8");
-    await prep.json();
+    expect(prep.headers.get("content-type")).toBe("text/toon; charset=utf-8");
+    expect(decode(await prep.text())).toHaveProperty("ready");
     for (const route of ["/v1/operations", "/v1/%6fperations", "/v1/openapi.json"]) {
       const response = await fetch(url + route, { headers });
       expect(response.status).toBe(200);

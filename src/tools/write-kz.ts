@@ -12,6 +12,8 @@ import { CATALOGS } from "../config/mapping.js";
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { cmp, odataString, or } from "../odata/query.js";
 import { requireEntity } from "../odata/publication.js";
+import { documentDeletion } from "../odata/active-documents.js";
+import { EMPTY_GUID, guidValue } from "../odata/guid.js";
 import { KZ_FLOW } from "./kz-flow.js";
 
 /** Казахстанская конфигурация: план счетов «Типовой» или БИН/ИИН у контрагентов. */
@@ -111,39 +113,110 @@ const normalize = (rate: string): string => rate.trim().toLowerCase().replace(/\
 /** Ключ ставки как в справочнике: «БезНДС» и «без НДС» → «без ндс», «12 %» и «НДС12» → «12%». */
 export const vatKey = (rate: string): string => {
   const compact = rate.toLowerCase().replace(/[^а-яёa-z0-9%]/g, "");
-  return VAT_ALIASES[compact] ?? (/^\d+%$/.test(compact) ? compact : normalize(rate));
+  const variant = /^ндс\d+%$/.test(compact) ? compact.slice(0, -1) : compact;
+  return VAT_ALIASES[variant] ?? (/^\d+%$/.test(compact) ? compact : normalize(rate));
 };
 /** Процент ставки: «16%» → 16, «без НДС» → 0. */
 export const vatPercent = (rate: string): number =>
   Number(/^(\d+(?:[.,]\d+)?)%$/.exec(vatKey(rate))?.[1]?.replace(",", ".") ?? 0);
 export const isWithoutVat = (rate: string): boolean => vatKey(rate) === "без ндс";
 
-/** Ref_Key ставок НДС базы по нормализованному наименованию («16%», «без ндс»). */
-export async function vatRateRefs(conn: Connection, rates: readonly string[]): Promise<Map<string, string>> {
+export type VatRateChoice = { guid: string; name: string; code?: string | undefined };
+
+/** Read the catalog once. A conflicting id or incomplete page must not become an option. */
+async function vatIndex(conn: Connection, requireActive: boolean): Promise<Map<string, VatRateChoice[]>> {
   const set = await requireEntity(conn, ["Catalog_СтавкиНДС"], "Справочник «Ставки НДС»");
-  const { rows } = await fetchAll(
+  const names = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
+  const flags = ["DeletionMark", "IsFolder", "ЭтоГруппа"].filter((k) => names.has(k));
+  if (requireActive && !names.has("DeletionMark")) return new Map();
+  const { rows, truncated } = await fetchAll(
     conn.client,
     set,
-    { select: ["Ref_Key", "Description", "DeletionMark"] },
+    {
+      select: [
+        "Ref_Key",
+        "Description",
+        ...flags,
+        ...["Code", "Ставка", "ДляОсвобожденногоОборота", "МестоРеализацииНеРК"].filter((k) => names.has(k)),
+      ],
+    },
     50,
     200,
   );
-  const byName = new Map(
-    rows
-      .filter((r) => r["DeletionMark"] !== true)
-      .map((r) => [vatKey(String(r["Description"] ?? "")), String(r["Ref_Key"])]),
-  );
+  if (truncated) throw new InputError("Справочник «Ставки НДС» прочитан неполностью. Уточните ставку.");
+  const byId = new Map<string, VatRateChoice>();
+  const signatures = new Map<string, string>();
+  const ignored = new Set<string>();
+  for (const row of rows) {
+    const id = guidValue(row["Ref_Key"]);
+    if (!id || id === EMPTY_GUID) continue;
+    const label = typeof row.Description === "string" ? row.Description.trim() : "";
+    const name = vatKey(label);
+    const code = typeof row.Code === "string" ? row.Code : undefined;
+    const signature = JSON.stringify([
+      name,
+      code,
+      row.Ставка,
+      row.ДляОсвобожденногоОборота,
+      row.МестоРеализацииНеРК,
+    ]);
+    const percent = /^(\d+(?:[.,]\d+)?)%$/.exec(name)?.[1];
+    if (
+      !label ||
+      documentDeletion(row) === true ||
+      flags.some((f) => row[f] !== false) ||
+      (percent && row.Ставка != null && Number(row.Ставка) !== Number(percent.replace(",", "."))) ||
+      (signatures.has(id) && signatures.get(id) !== signature)
+    ) {
+      ignored.add(id);
+    } else {
+      signatures.set(id, signature);
+      byId.set(id, { guid: id, name: label, ...(code ? { code } : {}) });
+    }
+  }
+  const result = new Map<string, VatRateChoice[]>();
+  for (const [id, option] of byId) {
+    if (ignored.has(id)) continue;
+    const key = vatKey(option.name);
+    const group = result.get(key) ?? [];
+    group.push(option);
+    result.set(key, group);
+  }
+  return result;
+}
+
+export async function availableVatChoices(
+  conn: Connection,
+  rates: readonly string[],
+): Promise<Map<string, VatRateChoice[]>> {
+  const index = await vatIndex(conn, true);
+  return new Map(rates.map((r) => [r, index.get(vatKey(r)) ?? []]));
+}
+
+export async function availableVatRates(
+  conn: Connection,
+  rates: readonly string[],
+  options: { suggestions?: boolean } = {},
+): Promise<Map<string, string>> {
+  const index = await vatIndex(conn, !!options.suggestions);
   const out = new Map<string, string>();
   for (const rate of rates) {
-    const ref = byName.get(vatKey(rate));
-    if (!ref) {
+    const hits = index.get(vatKey(rate)) ?? [];
+    const id = hits.length === 1 ? hits[0]!.guid : hits.length ? null : undefined;
+    if (id) out.set(rate, id);
+    else if (!options.suggestions) {
+      if (id === null) throw new InputError(`Несколько действующих ставок НДС «${rate}». Уточните ставку.`);
+      const labels = [...index].filter(([, v]) => v.length === 1).map(([n]) => n);
       throw new InputError(
-        `Ставка НДС «${rate}» не найдена в справочнике «Ставки НДС» этой базы. Есть: ${[...byName.keys()].join(", ")}.`,
+        `Ставка НДС «${rate}» не найдена в справочнике «Ставки НДС» этой базы. Есть: ${labels.join(", ")}.`,
       );
     }
-    out.set(rate, ref);
   }
   return out;
+}
+
+export async function vatRateRefs(conn: Connection, rates: readonly string[]): Promise<Map<string, string>> {
+  return availableVatRates(conn, rates);
 }
 
 /** Валюта KZT (код 398) — валюта документов по умолчанию. */

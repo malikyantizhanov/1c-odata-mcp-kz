@@ -16,7 +16,7 @@ import { nameScore, normalizeName } from "../../odata/fuzzy.js";
 import { EMPTY_GUID, guidValue, sameRef } from "../../odata/guid.js";
 import { listOrganizations, orgKey } from "../../odata/orgs.js";
 import { requireEntity } from "../../odata/publication.js";
-import { buildQuery } from "../../odata/query.js";
+import { buildQuery, cmp, odataGuid } from "../../odata/query.js";
 import type { ODataEntity } from "../../types/odata.js";
 import {
   catalogCandidates,
@@ -24,6 +24,8 @@ import {
   type CatalogCandidates,
   type CatalogHit,
 } from "../../tools/catalog-lookup.js";
+import { activeDocuments } from "../../odata/active-documents.js";
+import { ownerFieldOf, sameOwner } from "../../odata/owner.js";
 import {
   contractCurrencyRef,
   currencyByRef,
@@ -68,6 +70,26 @@ export interface FieldPick {
   note?: string | undefined;
   candidates: Hit[];
 }
+
+/**
+ * Признаки непригодности варианта: удалён, папка/группа, проводки запрещены. Проверяются только
+ * опубликованные поля (в $select попадают только они — реквизит не придумываем), а исключает
+ * только явное true: строк без флагов (редкий, но корректный ввод) это не касается.
+ */
+export const STATE_GUARDS = [
+  "DeletionMark",
+  "IsFolder",
+  "ЭтоГруппа",
+  "ЗапретитьИспользоватьВПроводках",
+] as const;
+
+export function liveRowOk(r: ODataEntity): boolean {
+  const row = r as Record<string, unknown>;
+  return !STATE_GUARDS.some((f) => row[f] === true);
+}
+
+const publishedOf = async (conn: Connection, set: string): Promise<Set<string>> =>
+  new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -171,27 +193,52 @@ export async function counterpartyCandidates(
 ): Promise<FieldPick & { mainContract?: string | undefined }> {
   const set = await requireEntity(conn, CATALOGS.counterparties, "Справочник «Контрагенты»");
   const f = await catalogFields(conn, set);
+  const published = await publishedOf(conn, set);
   const q = embeddedTaxId(text) ?? text.trim();
   const r = await catalogCandidates(conn, set, q, {
     taxId: true,
     code: false,
     variants: true,
-    select: [f.inn, f.fullName, "ОсновнойДоговорКонтрагента_Key"].filter(Boolean),
+    select: [
+      f.inn,
+      f.fullName,
+      "ОсновнойДоговорКонтрагента_Key",
+      ...STATE_GUARDS.filter((g) => published.has(g)),
+    ].filter(Boolean),
     limit,
   });
+  const live = r.candidates.filter((h) => liveRowOk(h.row));
+  const match = r.match && liveRowOk(r.match.row) ? r.match : undefined;
+  if ((r.status === "found" || r.status === "probable") && !match)
+    return {
+      status: live.length ? "choose" : "not_found",
+      ...(live.length
+        ? {
+            note: `«${q}» совпал только с недоступным (папка, группа, помеченный на удаление) — выберите из доступных`,
+          }
+        : {}),
+      candidates: live.map((h) => ({
+        guid: h.ref,
+        name: h.name,
+        ...(f.inn && str(h.row[f.inn]) ? { bin: str(h.row[f.inn]) } : {}),
+        score: round(h.score),
+      })),
+    };
+  // Недоступное (папки, группы, помеченные) — ни подстановкой, ни вариантами, даже по точному GUID.
+  const scoped: CatalogCandidates = { ...r, match, candidates: live, total: match ? r.total : live.length };
   const toHit = (h: CatalogHit): Hit => ({
     guid: h.ref,
     name: h.name,
     ...(f.inn && str(h.row[f.inn]) ? { bin: str(h.row[f.inn]) } : {}),
     score: round(h.score),
   });
-  let note = foundNote(r, q, "Контрагент");
-  const same = r.candidates.filter((h) => h.score >= 0.98).length;
-  if (r.status === "choose" && same > 1)
+  let note = foundNote(scoped, q, "Контрагент");
+  const same = scoped.candidates.filter((h) => h.score >= 0.98).length;
+  if (scoped.status === "choose" && same > 1)
     note = `«${q}»: ${same} ${plural(same, ["контрагент", "контрагента", "контрагентов"])} с этим названием, разные БИН`;
   return {
-    ...pickOf(r, toHit, note),
-    ...(r.match ? { mainContract: refOf(r.match.row["ОсновнойДоговорКонтрагента_Key"]) } : {}),
+    ...pickOf(scoped, toHit, note),
+    ...(match ? { mainContract: refOf(match.row["ОсновнойДоговорКонтрагента_Key"]) } : {}),
   };
 }
 
@@ -207,11 +254,13 @@ export async function nomenclatureCandidates(
   opts: { service: boolean; limit?: number; known?: CatalogCandidates | null },
 ): Promise<FieldPick> {
   const set = await requireEntity(conn, CATALOGS.nomenclature, "Справочник «Номенклатура»");
+  const published = await publishedOf(conn, set);
+  const guardSelect = STATE_GUARDS.filter((f) => published.has(f));
   const q = text.trim();
   const r =
     opts.known ??
     (await catalogCandidates(conn, set, q, {
-      select: NOMENCLATURE_SELECT,
+      select: [...NOMENCLATURE_SELECT, ...guardSelect],
       aliases: abbreviationAliases(q),
       limit: opts.limit ?? 7,
       ...(opts.known === null ? { skipExact: true } : {}),
@@ -225,18 +274,36 @@ export async function nomenclatureCandidates(
     kind: kindOf(h),
     score: round(h.score),
   });
+  // Недоступное (папки, группы, помеченные, запрещённые к проводкам) — ни подстановкой, ни вариантами.
+  const liveCandidates = r.candidates.filter((h) => liveRowOk(h.row));
+  const liveMatch = r.match && liveRowOk(r.match.row) ? r.match : undefined;
   // Того же вида — первыми; другой вид не подставляется.
   const ordered = {
     ...r,
-    candidates: [...r.candidates].sort((a, b) => Number(kindOf(b) === wanted) - Number(kindOf(a) === wanted)),
+    match: liveMatch,
+    candidates: [...liveCandidates].sort(
+      (a, b) => Number(kindOf(b) === wanted) - Number(kindOf(a) === wanted),
+    ),
   };
-  if (r.match && kindOf(r.match) !== wanted && (r.status === "found" || r.status === "probable"))
+  if ((r.status === "found" || r.status === "probable") && !liveMatch)
     return {
-      status: "choose",
-      note: `«${r.match.name}» в справочнике — ${kindOf(r.match) === "service" ? "услуга" : "товар"}, а ${opts.service ? "нужна услуга" : "нужен товар"}`,
+      status: liveCandidates.length ? "choose" : "not_found",
+      note:
+        (foundNote({ ...ordered, status: "choose" as const, total: liveCandidates.length }, q, "Элемент") ??
+          "") + (liveCandidates.length ? "" : " Совпадение — только среди недоступного."),
       candidates: ordered.candidates.map(toHit),
     };
-  return pickOf(ordered, toHit, foundNote(r, q, "Элемент"));
+  if (liveMatch && kindOf(liveMatch) !== wanted && (r.status === "found" || r.status === "probable"))
+    return {
+      status: "choose",
+      note: `«${liveMatch.name}» в справочнике — ${kindOf(liveMatch) === "service" ? "услуга" : "товар"}, а ${opts.service ? "нужна услуга" : "нужен товар"}`,
+      candidates: ordered.candidates.map(toHit),
+    };
+  return pickOf(
+    ordered,
+    toHit,
+    foundNote({ ...r, match: liveMatch, candidates: liveCandidates }, q, "Элемент"),
+  );
 }
 
 /**
@@ -249,8 +316,12 @@ export async function nomenclatureBatch(
   opts: { service: boolean; limit?: number },
 ): Promise<Map<string, FieldPick>> {
   const set = await requireEntity(conn, CATALOGS.nomenclature, "Справочник «Номенклатура»");
+  const published = await publishedOf(conn, set);
   const limit = opts.limit ?? 7;
-  const exact = await catalogExactBatch(conn, set, texts, { select: NOMENCLATURE_SELECT, limit });
+  const exact = await catalogExactBatch(conn, set, texts, {
+    select: [...NOMENCLATURE_SELECT, ...STATE_GUARDS.filter((f) => published.has(f))],
+    limit,
+  });
   const picks = await Promise.all(
     texts.map(async (t) => {
       const key = t.trim();
@@ -261,23 +332,55 @@ export async function nomenclatureBatch(
   return new Map(picks);
 }
 
-/** Элемент любого справочника (статья затрат и т.п.). */
+/**
+ * Элемент любого справочника (статья затрат и т.п.). Удалённые, папки/группы и запрещённые
+ * к проводкам — не варианты и не подстановка, даже по точному GUID: только явное true флага.
+ * opts.org — отбор по организации, только когда поле «Организация_Key» опубликовано в базе.
+ */
 export async function catalogPick(
   conn: Connection,
   set: string,
   text: string,
   limit = 7,
+  opts?: { org?: string | undefined },
 ): Promise<FieldPick> {
-  const r = await catalogCandidates(conn, set, text.trim(), { select: ["Code"], limit });
+  const published = await publishedOf(conn, set);
+  const orgField = opts?.org && published.has("Организация_Key") ? "Организация_Key" : undefined;
+  const r = await catalogCandidates(conn, set, text.trim(), {
+    select: ["Code", ...STATE_GUARDS.filter((f) => published.has(f)), ...(orgField ? [orgField] : [])],
+    ...(orgField ? { filter: cmp("Организация_Key", "eq", odataGuid(opts!.org!)) } : {}),
+    limit,
+  });
+  const live = r.candidates.filter((h) => liveRowOk(h.row));
+  const match = r.match && liveRowOk(r.match.row) ? r.match : undefined;
+  const dropped = r.candidates.length - live.length + (r.match && !match ? 1 : 0);
+  const scoped = { ...r, match, candidates: live, total: live.length };
+  const suffix =
+    dropped > 0
+      ? " Недоступное (папки, группы, помеченные на удаление, запрещённые к проводкам) скрыто."
+      : "";
+  if ((r.status === "found" || r.status === "probable") && !match)
+    return {
+      status: live.length ? "choose" : "not_found",
+      note:
+        (foundNote(scoped, text.trim(), "Элемент") ?? "") +
+        (live.length ? suffix : ` Совпадение — только среди недоступного.${suffix}`),
+      candidates: live.map((h) => ({
+        guid: h.ref,
+        name: h.name,
+        ...(str(h.row["Code"]) ? { code: str(h.row["Code"]) } : {}),
+        score: round(h.score),
+      })),
+    };
   return pickOf(
-    r,
+    scoped,
     (h) => ({
       guid: h.ref,
       name: h.name,
       ...(str(h.row["Code"]) ? { code: str(h.row["Code"]) } : {}),
       score: round(h.score),
     }),
-    foundNote(r, text.trim(), "Элемент"),
+    (foundNote(scoped, text.trim(), "Элемент") ?? "") + suffix || undefined,
   );
 }
 
@@ -293,12 +396,15 @@ export async function catalogPick(
 export async function contractCandidates(
   conn: Connection,
   opts: {
+    strict?: boolean;
     counterparty: string;
     organization: string;
     kind: "СПокупателем" | "СПоставщиком";
     date: string;
     text?: string | undefined;
     mainContract?: string | undefined;
+    /** Известная валюта документа (ссылка): варианты не в этой валюте не подставляются. */
+    currency?: string | undefined;
     limit?: number;
   },
 ): Promise<
@@ -307,7 +413,46 @@ export async function contractCandidates(
   const available = await conn.available();
   const contractSet = CATALOGS.contracts.find((c) => available.has(c));
   if (!contractSet) return { status: "missing", note: "справочник договоров не опубликован", candidates: [] };
-  const items = await counterpartyContracts(conn, opts.counterparty, opts.organization, contractSet);
+  const selectedId = guidValue(opts.text);
+  const read = await counterpartyContracts(
+    conn,
+    opts.counterparty,
+    opts.organization,
+    contractSet,
+    selectedId,
+  );
+  const publication = (await conn.getMetadata()).entities.get(contractSet)?.properties ?? [];
+  const published = new Set(publication.map((p) => p.name));
+  const owner = ownerFieldOf(publication);
+  if (opts.strict && (!owner || !published.has("Организация_Key") || !published.has("DeletionMark")))
+    return {
+      status: "missing",
+      candidates: [],
+      note: "Публикация 1С не позволяет проверить владельца, организацию и статус договора.",
+    };
+  const scoped = published.has("DeletionMark") ? activeDocuments(read) : read;
+  const items = scoped.filter(
+    (r) =>
+      (!owner || sameOwner(r[owner.field], opts.counterparty)) &&
+      (!owner ||
+        owner.kind !== "composite" ||
+        !published.has(owner.field + "_Type") ||
+        ["Catalog_Контрагенты", "StandardODATA.Catalog_Контрагенты"].includes(
+          String(r[owner.field + "_Type"]),
+        )) &&
+      (!published.has("Организация_Key") || sameRef(r["Организация_Key"], opts.organization)) &&
+      (!published.has("IsFolder") || r["IsFolder"] === false),
+  );
+  if (opts.strict && read.length && !items.length)
+    return {
+      status: "choose",
+      candidates: [],
+      note: "Не подтверждена принадлежность договоров этой организации и контрагенту.",
+    };
+  const currencyRef = refOf(opts.currency);
+  const currencyKnown = !!currencyRef && published.has("ВалютаВзаиморасчетов_Key");
+  const fitsCurrency = (r: ODataEntity) =>
+    !currencyKnown || sameRef(r["ВалютаВзаиморасчетов_Key"], currencyRef!);
   const main = opts.mainContract;
   const toHit = (r: ODataEntity): Hit => ({
     guid: String(guidValue(r.Ref_Key) ?? r.Ref_Key),
@@ -322,8 +467,15 @@ export async function contractCandidates(
   });
   const limit = opts.limit ?? 7;
   const ofKind = items.filter((r) => matchesContractKind(r, opts.kind));
-  const active = ofKind.filter((r) => contractActiveOn(r, opts.date));
-  const suitable = active.length ? active : ofKind;
+  const ofCurrency = currencyKnown ? ofKind.filter(fitsCurrency) : ofKind;
+  const currencyFitting = currencyKnown ? items.filter(fitsCurrency) : items;
+  const active = ofCurrency.filter((r) => contractActiveOn(r, opts.date));
+  const suitable = opts.strict || active.length ? active : ofCurrency;
+  // Подходящих по виду нет, но есть не в валюте документа — причина в примечании, а не молча.
+  const currencyOnly = currencyKnown && ofKind.length > 0 && ofCurrency.length === 0;
+  const noSuitableNote = currencyOnly
+    ? `договоры «${opts.kind === "СПокупателем" ? "С покупателем" : "С поставщиком"}» есть, но не в валюте документа`
+    : undefined;
   const kindText = opts.kind === "СПокупателем" ? "С покупателем" : "С поставщиком";
   const chosen = (rows: ODataEntity[]): FieldPick | undefined => {
     const p = pickDefaultContract(rows, opts.kind, opts.mainContract);
@@ -346,30 +498,81 @@ export async function contractCandidates(
     candidates: rows.slice(0, limit).map(toHit),
   });
   const text = opts.text?.trim();
+  // An explicit id can refer to an active non-standard contract already used by the accountant.
+  // It is never selected as the default or offered as a generic alternative for this role.
+  if (opts.strict && selectedId) {
+    const selected = items.filter((r) => sameRef(r.Ref_Key, selectedId));
+    if (selected.length !== 1)
+      return choose(suitable, "Проверьте выбранный договор и его принадлежность контрагенту.");
+    const selectedRow = selected[0]!;
+    if (!fitsCurrency(selectedRow))
+      return choose(suitable, "Валюта договора не совпадает с валютой документа.");
+    if (!contractActiveOn(selectedRow, opts.date))
+      return choose(suitable, "Договор не действует на дату документа.");
+    const h = toHit(selectedRow);
+    return {
+      status: "found",
+      guid: h.guid,
+      name: h.name,
+      candidates: [h],
+      ...(!matchesContractKind(selectedRow, opts.kind)
+        ? {
+            note:
+              "Выбран договор вида «" +
+              contractKindText(str(selectedRow["ВидДоговора"])) +
+              "». Проверьте его в предпросмотре.",
+          }
+        : {}),
+    };
+  }
+  if (opts.strict && ofKind.length && !suitable.length) {
+    return choose([], noSuitableNote ?? "Проверьте срок действия договора на дату документа.");
+  }
   if (text) {
     // Текст — среди всех договоров контрагента: вид и срок сами не выбирают (resolveContractText).
     const hit = resolveContractText(items, text, opts.kind);
     if (hit.status === "one") {
       const r = hit.row;
+      // Точный выбор пользователя (GUID, номер, название) не блокируем и при чужой валюте — только предупреждаем.
+      const currencyBad = currencyKnown && !fitsCurrency(r);
+      if (opts.strict && (hit.wrongKind || currencyBad || !contractActiveOn(r, opts.date)))
+        return choose(
+          suitable,
+          currencyBad
+            ? "Проверьте валюту договора и документа."
+            : hit.wrongKind
+              ? "Проверьте вид договора."
+              : "Договор не действует на дату документа.",
+        );
       return {
-        status: hit.wrongKind ? "probable" : "found",
+        status: hit.wrongKind || currencyBad ? "probable" : "found",
         guid: toHit(r).guid,
         name: str(r["Description"]),
         note:
           (guidValue(text) ? "Выбранный договор" : `«${text}»`) +
           (hit.wrongKind ? `: вид «${contractKindText(str(r["ВидДоговора"]))}», а нужен «${kindText}»` : "") +
-          (contractActiveOn(r, opts.date) ? "" : `; не действует на ${opts.date}`),
+          (contractActiveOn(r, opts.date) ? "" : `; не действует на ${opts.date}`) +
+          (currencyBad ? "; валюта взаиморасчётов отличается от валюты документа — проверьте" : ""),
         candidates: [],
       };
     }
-    if (hit.status === "many")
-      return choose(
-        hit.rows,
-        `под «${text}» ${hit.rows.length} ${plural(hit.rows.length, ["договор", "договора", "договоров"])}`,
-      );
+    if (hit.status === "many") {
+      // Неоднозначный текст — варианты только в валюте документа; всё совпавшее мимо валюты —
+      // дальше общий путь (подходящие/пояснение о валюте), точный редкий вариант выбирается дословно.
+      const rows = opts.strict
+        ? hit.rows.filter((r) => suitable.includes(r))
+        : currencyKnown
+          ? hit.rows.filter(fitsCurrency)
+          : hit.rows;
+      if (rows.length)
+        return choose(
+          rows,
+          `под «${text}» ${rows.length} ${plural(rows.length, ["договор", "договора", "договоров"])}`,
+        );
+    }
     if (suitable.length)
       return choose(
-        contractChoices(suitable, items, main),
+        opts.strict ? suitable : contractChoices(suitable, currencyFitting, main),
         `«${text}» у контрагента не найден — выберите из его договоров`,
       );
   } else if (suitable.length) {
@@ -383,7 +586,16 @@ export async function contractCandidates(
     );
   }
   // Подходящих нет. Договоры другого вида сами не берутся, и новый договор молча не обещается: выбор бухгалтера.
-  const others = contractChoices([], items, main);
+  // Запасной список — тоже только в валюте документа (точный редкий вариант — дословным вводом, с предупреждением).
+  if (opts.strict && items.length && !suitable.length && !(text && isNoNumberQuery(text)))
+    return {
+      ...choose(
+        [],
+        "Для выбранного вида операции нет подходящего договора. Уточните договор или создание нового.",
+      ),
+      createOption: true,
+    };
+  const others = opts.strict ? [] : contractChoices([], currencyFitting, main);
   if (opts.kind === "СПокупателем") {
     // «б/н» / «Без договора» — ответ «создать»: договоры чужого вида под него не попадают.
     if (others.length && !(text && isNoNumberQuery(text)))
@@ -391,7 +603,8 @@ export async function contractCandidates(
         ...choose(
           others,
           (text ? `«${text}» не найден; ` : "") +
-            `договоров «${kindText}» нет, есть другие — выберите или создайте новый «Договор б/н»`,
+            (noSuitableNote ?? `договоров «${kindText}» нет, есть другие`) +
+            " — выберите или создайте новый «Договор б/н»",
         ),
         createOption: true,
       };
@@ -400,7 +613,8 @@ export async function contractCandidates(
       name: "Договор б/н",
       note:
         (text ? (isNoNumberQuery(text) ? `«${text}»: ` : `«${text}» не найден; `) : "") +
-        `договора «${kindText}» нет — инструмент записи создаст «Договор б/н» в том же согласии`,
+        (noSuitableNote ?? `договора «${kindText}» нет`) +
+        " — инструмент записи создаст «Договор б/н» в том же согласии",
       candidates: others.slice(0, limit).map(toHit),
       ...(others.length ? { contractArg: "б/н" } : {}),
     };
@@ -409,7 +623,8 @@ export async function contractCandidates(
     status: "not_found",
     note:
       (text ? `«${text}» не найден; ` : "") +
-      `договора «${kindText}» с этой организацией нет — нужен новый (вид договора уточните у бухгалтера)`,
+      (noSuitableNote ?? `договора «${kindText}» с этой организацией нет`) +
+      " — нужен новый (вид договора уточните у бухгалтера)",
     candidates: others.slice(0, limit).map(toHit),
   };
 }
@@ -546,6 +761,8 @@ export async function bankAccountPick(
   },
 ): Promise<FieldPick> {
   const accounts = await orgBankAccountsWithCurrency(conn, opts.organization);
+  // Закрытые счета — не варианты: ни подстановка, ни кандидаты. Действующие — первыми.
+  const open = accounts.filter((a) => !a.closed);
   const toHit = (a: (typeof accounts)[number], score = 1): Hit => ({
     guid: String(guidValue(a.ref) ?? a.ref),
     name: a.number || a.name,
@@ -554,7 +771,7 @@ export async function bankAccountPick(
   const text = opts.text?.trim();
   if (text) {
     const key = normalizeName(text);
-    const hits = accounts.filter(
+    const hits = open.filter(
       (a) =>
         sameRef(a.ref, text) ||
         a.number.replace(/\s+/g, "").toUpperCase() === text.replace(/\s+/g, "").toUpperCase() ||
@@ -562,19 +779,39 @@ export async function bankAccountPick(
     );
     if (hits.length === 1)
       return { status: "found", guid: toHit(hits[0]!).guid, name: toHit(hits[0]!).name, candidates: [] };
+    if (hits.length)
+      return {
+        status: "choose",
+        note: `«${text}»: несколько счетов`,
+        candidates: hits.slice(0, 7).map((a) => toHit(a)),
+      };
+    const closedHit = accounts.some(
+      (a) =>
+        a.closed &&
+        (sameRef(a.ref, text) ||
+          a.number.replace(/\s+/g, "").toUpperCase() === text.replace(/\s+/g, "").toUpperCase() ||
+          normalizeName(a.name) === key),
+    );
     return {
-      status: hits.length ? "choose" : "not_found",
-      note: `«${text}»: ${hits.length ? "несколько счетов" : "такого счёта у организации нет"}`,
-      candidates: (hits.length ? hits : accounts).slice(0, 7).map((a) => toHit(a)),
+      status: "not_found",
+      note: closedHit
+        ? `«${text}»: счёт закрыт — выберите действующий`
+        : `«${text}»: такого счёта у организации нет`,
+      candidates: open.slice(0, 7).map((a) => toHit(a)),
     };
   }
-  if (!accounts.length)
-    return { status: "missing", note: "у организации нет банковского счёта", candidates: [] };
+  if (!open.length)
+    return {
+      status: "missing",
+      note: accounts.length
+        ? "у организации нет действующего банковского счёта"
+        : "у организации нет банковского счёта",
+      candidates: [],
+    };
   const kzt = await tengeRef(conn).catch(() => undefined);
-  const pick = pickBankForCurrency(accounts, opts.currency, { preferredRef: opts.mainBank, tengeRef: kzt });
-  const acc = accounts.find((a) => sameRef(a.ref, pick.ref));
-  if (!acc)
-    return { status: "missing", note: pick.note, candidates: accounts.slice(0, 7).map((a) => toHit(a)) };
+  const pick = pickBankForCurrency(open, opts.currency, { preferredRef: opts.mainBank, tengeRef: kzt });
+  const acc = open.find((a) => sameRef(a.ref, pick.ref));
+  if (!acc) return { status: "missing", note: pick.note, candidates: open.slice(0, 7).map((a) => toHit(a)) };
   return {
     status: "default",
     guid: toHit(acc).guid,

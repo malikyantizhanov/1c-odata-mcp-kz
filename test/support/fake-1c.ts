@@ -127,8 +127,8 @@ export function baseStore(): Store {
       { Ref_Key: UNIT, Code: "796", Description: "шт", НаименованиеПолное: "Штука" },
     ],
     Catalog_СтавкиНДС: [
-      { Ref_Key: VAT16, Description: "16%" },
-      { Ref_Key: VAT_NONE, Description: "без НДС" },
+      { Ref_Key: VAT16, Description: "16%", DeletionMark: false },
+      { Ref_Key: VAT_NONE, Description: "без НДС", DeletionMark: false },
     ],
     Document_СчетНаОплатуПокупателю: [],
   };

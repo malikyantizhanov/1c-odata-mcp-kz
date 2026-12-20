@@ -1,4 +1,18 @@
 import { z } from "zod";
+import { tengeRef } from "../../tools/write-kz.js";
+import { prepareRates, lineRatePicks } from "./vat-options.js";
+import { documentFields, guideFor, type Issue } from "./document-fields.js";
+import { linkedDocuments } from "./linked-documents.js";
+import { combineSections } from "./submitted-lines.js";
+import { tradeRequirements } from "./trade-requirements.js";
+import { monthLastDay } from "../../tools/payroll-data.js";
+import { payrollRequirements } from "./payroll-requirements.js";
+import { paymentDraft } from "./payment-draft.js";
+import { minorUnits } from "../../odata/document-totals.js";
+import { checkDraft, checkMapped } from "./draft-check.js";
+import { decimalAmount, productCents } from "../../odata/decimal-input.js";
+import { fieldValuesView } from "./field-values-view.js";
+import { collectOptions, comparableDocuments, evidenceOptions, sourceDocument } from "./field-options.js";
 import type { Connection } from "../../context.js";
 import { ProblemError } from "../../errors.js";
 import { withReadOnlyCall } from "../../odata/read-only-scope.js";
@@ -6,7 +20,7 @@ import { withReadScope } from "../../odata/read-scope.js";
 import { kzNow } from "../../odata/kz-time.js";
 import { guidValue, EMPTY_GUID } from "../../odata/guid.js";
 import { odataGuid } from "../../odata/query.js";
-import { TRANSFER_BASIS } from "../../tools/payroll-write.js";
+import { TRANSFER_BASIS, TRANSFERS } from "../../tools/payroll-write.js";
 import { CATALOG_FIELDS, DOCUMENT_FIELDS } from "../registry/common.js";
 import { nomenclatureBatch } from "./candidates.js";
 import { findCatalogEntity } from "./resolve.js";
@@ -92,6 +106,7 @@ const specialized: Record<string, string> = {
   sales: "quick-sale",
   "supplier-invoices": "supplier-invoice",
   "payout-statements": "payroll-statement",
+  accruals: "payroll",
   "pension-transfers": "fund-transfer",
   "social-transfers": "fund-transfer",
   "single-payment-transfers": "fund-transfer",
@@ -185,7 +200,8 @@ export function prepareRest(conn: Connection, body: unknown, header?: string) {
 }
 async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, header?: string) {
   const started = performance.now();
-  const { action, limit, draft } = input;
+  const { action, limit } = input;
+  let draft = input.draft;
   const requested = input.target ?? input.documentType;
   if (!requested) throw invalid("Укажите вид документа или справочник.");
   if (input.findEntity !== undefined) {
@@ -247,7 +263,19 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       "Вид документа или справочник не найден. Уточните ресурс в /v1/schema/documents или /v1/schema/catalogs. " +
         "Для счёта покупателю — quick-invoice, поставщика — supplier-invoice, перечисления в фонды — fund-transfer.",
     );
-  const dest = first.kind === "workflow" ? workflowOf(first.name)?.target : first.name;
+  const fundEntry =
+    first.name === "fund-transfer"
+      ? Object.entries(TRANSFERS).find(([fund, entry]) =>
+          draft.fund
+            ? fund === draft.fund
+            : typeof draft.kind === "string" && Object.hasOwn(entry.kinds, draft.kind),
+        )
+      : undefined;
+  const dest = fundEntry
+    ? Object.keys(funds).find((k) => funds[k] === fundEntry[0])
+    : first.kind === "workflow"
+      ? workflowOf(first.name)?.target
+      : first.name;
   const r = getResource(dest ?? "") ?? custom;
   if (!r || !["document", "catalog"].includes(r.kind)) throw invalid("Выберите документ или справочник.");
   const wfName =
@@ -258,9 +286,20 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         : specialized[r.name];
   const folder =
     r.kind === "catalog" && action === "create" && (draft.isFolder === true || draft.ЭтоГруппа === true);
-  const def = action === "create" && !folder && wfName ? workflowOf(wfName) : undefined;
   const info = await describeResource(r, conn);
   const set = info.entitySet ?? r.onecNames[0]!;
+  const supplied = { ...row(draft.header), ...row(draft.fields), ...row(draft.attributes), ...draft };
+  // Native document inputs may include an explicit operation beyond the shorthand workflow.
+  // Keep explicit workflows and fund-specific handlers on their own constrained schemas.
+  const nativeOperation =
+    first.kind === "document" &&
+    r.methods.includes("create") &&
+    !!info.entitySet &&
+    !!KZ_FLOW_BY_SET.get(set)?.enums?.ВидОперации &&
+    !funds[r.name] &&
+    (Object.hasOwn(supplied, "ВидОперации") || Object.hasOwn(supplied, "operation")) &&
+    (requested.startsWith("Document_") || !!draft.tables || !!draft.fields);
+  const def = action === "create" && !folder && !nativeOperation && wfName ? workflowOf(wfName) : undefined;
   const target = {
     kind: r.kind,
     resource: r.name,
@@ -271,19 +310,114 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     title: r.title,
     action,
   };
-  const date = input.date ?? textOf(draft.date ?? draft.Дата ?? draft.Date ?? kzNow().date);
+  const metadata = await conn.getMetadata();
+  const meta = metadata.entities.get(set);
+  const schema = def ? workflowBodySchema(def) : undefined;
+  const sections = combineSections(draft, def?.resource);
+  if (
+    def?.resource === "payroll" &&
+    typeof draft.ПериодРегистрации === "string" &&
+    /^\d{4}-(0[1-9]|1[0-2])-01(?:T00:00:00)?$/.test(draft.ПериодРегистрации)
+  ) {
+    const period = draft.ПериодРегистрации.slice(0, 7);
+    if (draft.period !== undefined && draft.period !== period) {
+      sections.issues.push({
+        path: "/draft/period",
+        code: "conflict",
+        message: "Указаны разные месяцы начисления зарплаты.",
+      });
+    }
+    sections.draft = { ...draft, period };
+    delete sections.draft.ПериодРегистрации;
+  }
+  draft = sections.draft;
+  const parameters =
+    r.kind === "document" && ["create", "copy", "patch"].includes(action)
+      ? documentFields(
+          metadata,
+          info,
+          set,
+          action,
+          draft,
+          def && schema ? { name: def.resource, schema } : undefined,
+        )
+      : undefined;
+  const validationIssues: Issue[] = [...sections.issues];
+  if (
+    def?.resource === "reconciliation" &&
+    typeof draft.from === "string" &&
+    typeof draft.to === "string" &&
+    draft.from > draft.to
+  )
+    validationIssues.push({
+      path: "/draft/to",
+      code: "invalid_range",
+      message: "Начало периода сверки позже окончания. Уточните даты периода.",
+    });
+  if (parameters) {
+    const allocation = paymentDraft(parameters, draft);
+    const checked = allocation.issues.length ? allocation : checkDraft(parameters, allocation.draft);
+    validationIssues.push(...checked.issues);
+    draft = checked.draft;
+  }
+  const sourceHeader = parameters ? supplied : draft;
+  const declaredDate = textOf(sourceHeader.date ?? sourceHeader.Дата ?? sourceHeader.Date);
+  const payrollDate =
+    def?.resource === "payroll" &&
+    typeof draft.period === "string" &&
+    /^\d{4}-(0[1-9]|1[0-2])$/.test(draft.period)
+      ? monthLastDay(draft.period)
+      : undefined;
+  const requestedDate = input.date || declaredDate;
+  if (payrollDate && requestedDate && requestedDate !== payrollDate)
+    validationIssues.push({
+      path: "/date",
+      code: "invalid_period",
+      expected: payrollDate,
+      message:
+        "При начислении зарплаты за этот период документ получит дату " +
+        payrollDate +
+        ". Уточните месяц или дату начисления.",
+    });
+  const date = requestedDate || payrollDate || kzNow().date;
   if (!z.iso.date().safeParse(date).success) throw invalid("Нужна календарная дата в формате ГГГГ-ММ-ДД.");
-  const org =
-    input.organization ??
-    (textOf(draft.organization ?? draft.organizationRef ?? draft.Организация_Key ?? draft.Организация) ||
-      header);
+  const orgInDraft = textOf(
+    sourceHeader.organization ??
+      sourceHeader.organizationRef ??
+      sourceHeader.Организация_Key ??
+      sourceHeader.Организация,
+  );
+  const org = input.organization ?? (orgInDraft || header);
+  if (parameters && action === "create") {
+    if (input.date && declaredDate && declaredDate !== input.date)
+      validationIssues.push({
+        path: "/date",
+        code: "conflict",
+        message: "Указаны разные даты документа. Выберите одну дату.",
+      });
+    if (
+      input.organization &&
+      orgInDraft &&
+      guidValue(input.organization) &&
+      guidValue(orgInDraft) &&
+      guidValue(input.organization) !== guidValue(orgInDraft)
+    )
+      validationIssues.push({
+        path: "/organization",
+        code: "conflict",
+        message: "Указаны разные организации. Уточните, в какой из них создать документ.",
+      });
+  }
   const lookup = new Lookups(
     conn,
     available,
     limit,
     date,
-    /purchases|supplier|payments|orders-outgoing/.test(r.name),
+    /Поставщик/iu.test(parameters?.operation ?? "") ||
+      (!/Покупател/iu.test(parameters?.operation ?? "") &&
+        /purchases|supplier|payments|orders-outgoing/.test(r.name)),
   );
+  const vatOptions = parameters ? await prepareRates(conn, parameters, draft, validationIssues) : undefined;
   const { known, candidates } = lookup;
   const fields: Row[] = [],
     lines: Row[] = [],
@@ -303,7 +437,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   let currentLines: Row | undefined;
   let possibleDuplicates: Row[] = [];
   const bankDocument = isPaymentHistorySet(set);
+  const cashDocument = r.name === "cash-payments" || r.name === "cash-receipts";
   let verifiedPaymentSource: Row | undefined;
+  let verifiedSource: Row | undefined;
+  const resolvedFields: Row = {};
   const showPaymentHistory = bankDocument && ["create", "patch", "copy"].includes(action);
   let paymentSource: (() => Promise<Row | undefined>) | undefined;
   const paymentFacts = async (): Promise<PaymentHistory | undefined> => {
@@ -334,10 +471,69 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     }
   };
   const finish = async (missing = false) => {
+    if (validationIssues.length) {
+      writeWith = undefined;
+      for (const issue of validationIssues) {
+        const field = parameters?.header.find((b) => b.param.path === issue.path);
+        if (field && issue.code === "required") field.param.required = true;
+        ask(issue.path, field?.param.label ?? "Реквизит", issue.message);
+      }
+    }
+    const payments = await paymentFacts();
+    const validInput =
+      !validationIssues.length || validationIssues.every((issue) => issue.code === "required");
+    const related =
+      parameters && validInput
+        ? await comparableDocuments(
+            conn,
+            parameters,
+            lookup,
+            fields,
+            lines,
+            date,
+            verifiedSource,
+            resolvedFields,
+            writeWith,
+          )
+        : undefined;
+    if (parameters) {
+      const requiredNames = new Set(fields.filter((f) => f.required === true).map((f) => f.field));
+      for (const b of parameters.header)
+        if (requiredNames.has(b.key) || requiredNames.has(b.param.input)) b.param.required = true;
+    }
+    const extra = parameters
+      ? {
+          fieldGuide: guideFor(parameters),
+          fieldOptions: evidenceOptions(
+            parameters,
+            lookup,
+            collectOptions(parameters, lookup, fields, lines, draft),
+            payments?.similarPayments ?? [],
+            (related?.similarDocuments ?? []).map((d) => ({ ...d })),
+            resolvedFields,
+          ),
+          fieldValues: !validInput
+            ? []
+            : fieldValuesView(parameters, lookup, fields, lines, draft, date, !!(input.date || declaredDate)),
+          ...(validationIssues.length ? { validationIssues } : {}),
+          ...(verifiedSource && !bankDocument ? { sourceDocument: sourceDocument(verifiedSource, set) } : {}),
+          ...related,
+        }
+      : undefined;
     let linked;
-    if (bankDocument && action === "create") {
-      const source = { ...row(draft.fields), ...row(draft.attributes), ...draft };
-      linked = await findLinkedPayments(conn, set, lookup.org, source, lookup.party).catch(() => ({
+    let verifiedInvoice: { entitySet: string; document: Row } | undefined;
+    if (bankDocument && action === "create" && !validationIssues.length) {
+      const source = { ...row(draft.header), ...row(draft.fields), ...row(draft.attributes), ...draft };
+      linked = await findLinkedPayments(
+        conn,
+        set,
+        lookup.org,
+        source,
+        lookup.party,
+        (entitySet, document) => {
+          verifiedInvoice = { entitySet, document };
+        },
+      ).catch(() => ({
         linkedPayments: [],
         linkedPaymentCheck: {
           status: "incomplete" as const,
@@ -347,6 +543,46 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         },
       }));
       const check = linked?.linkedPaymentCheck;
+      const invoiceCurrency = guidValue(verifiedInvoice?.document.ВалютаДокумента_Key);
+      if (
+        invoiceCurrency &&
+        invoiceCurrency !== EMPTY_GUID &&
+        lookup.currencyRef &&
+        invoiceCurrency !== lookup.currencyRef
+      ) {
+        writeWith = undefined;
+        ask("currency", "Валюта", "У платежа и счёта разные валюты. Уточните сумму и условия пересчёта.");
+      }
+      // A verified shortcut must survive the hand-off to the actual preview.
+      // Do not attach an invoice to the whole document when only a split row was requested.
+      if (
+        check &&
+        "basis" in check &&
+        check.basis &&
+        writeWith &&
+        (source.basis !== undefined || source.basisRef !== undefined)
+      ) {
+        const basis = check.basis;
+        const published = new Set(meta?.properties.map((p) => p.name));
+        if (!published.has("ДокументОснование") || !published.has("ДокументОснование_Type")) {
+          writeWith = undefined;
+          ask(
+            "basis",
+            "Основание",
+            "В этой базе нет подтверждённой пары полей для основания. Уточните табличную часть.",
+          );
+        } else {
+          const linkedFields = {
+            ДокументОснование: basis.id,
+            ДокументОснование_Type: "StandardODATA." + basis.entitySet,
+          };
+          const args = row(writeWith.args);
+          const rest = row(writeWith.rest);
+          args.fields = { ...row(args.fields), ...linkedFields };
+          rest.body = { ...row(rest.body), ...linkedFields };
+          Object.assign(resolvedFields, linkedFields);
+        }
+      }
       if (check?.needsChoice) {
         if (draft.prepareAnotherPayment === true && check.status !== "unverified_basis") {
           check.needsChoice = false;
@@ -367,6 +603,69 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         }
       }
     }
+    let bases;
+    if (parameters && !validationIssues.length && lookup.org) {
+      const verified = linked?.linkedPaymentCheck;
+      const basis = verified && "basis" in verified ? verified.basis : undefined;
+      const source =
+        action === "create"
+          ? {
+              ...(basis && verifiedInvoice
+                ? {
+                    Контрагент_Key: verifiedInvoice.document.Контрагент_Key,
+                    ВалютаДокумента_Key: verifiedInvoice.document.ВалютаДокумента_Key,
+                  }
+                : {}),
+              ...resolvedFields,
+              Организация_Key: lookup.org,
+              ...(basis
+                ? { ДокументОснование: basis.id, ДокументОснование_Type: "StandardODATA." + basis.entitySet }
+                : {}),
+            }
+          : verifiedSource;
+      if (source) bases = await linkedDocuments(conn, set, source, verifiedInvoice);
+      if (basis && bases?.basisCheck.status === "found" && extra?.fieldOptions) {
+        const document = bases.basisDocuments.find(
+          (d) => d.id === basis.id && d.entitySet === basis.entitySet,
+        );
+        if (document) {
+          const label = [
+            document.title,
+            document.number ? "№ " + document.number : "",
+            document.date?.slice(0, 10),
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const field = parameters.header.find((b) => b.param.onec === "ДокументОснование");
+          if (field?.param.kind === "composite")
+            extra.fieldOptions.unshift({
+              path: "/draft/basis",
+              value: document.id,
+              label,
+              source: "verified_basis",
+            });
+          if (
+            verified?.status === "none" &&
+            verified.complete &&
+            typeof document.amount === "number" &&
+            document.amount > 0 &&
+            !resolvedFields.СуммаДокумента
+          ) {
+            const amount = parameters.header.find(
+              (b) => b.param.onec === "СуммаДокумента" && b.param.kind === "decimal",
+            );
+            const cents = minorUnits(document.amount);
+            if (amount && cents !== undefined && decimalAmount(cents) === document.amount)
+              extra.fieldOptions.push({
+                path: amount.param.path,
+                value: document.amount.toFixed(2),
+                label: "Сумма документа. Остаток к оплате требует сверки.",
+                source: "verified_basis",
+              });
+          }
+        }
+      }
+    }
     return {
       ready: !!writeWith,
       nextStep: writeWith ? "write_preview" : missing ? "create_missing" : "ask_user",
@@ -380,9 +679,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         : {}),
       questions,
       ...(currentLines ? { currentLines } : {}),
-      ...(await paymentFacts()),
+      ...payments,
       ...(verifiedPaymentSource ? { sourcePayment: sourcePayment(set, verifiedPaymentSource) } : {}),
       ...linked,
+      ...bases,
       ...(writeWith ? { writeWith } : {}),
       // Put the decision first: clients may truncate long field lists. Use only published filters.
       ...(info.entitySet && r.methods.includes("list")
@@ -399,12 +699,14 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       lines,
       candidates: Object.fromEntries(Object.entries(candidates).filter(([, hits]) => hits.length)),
       known,
-      actions,
+      actions: validationIssues.length ? [] : actions,
+      ...extra,
       notes: [...new Set(notes)],
       elapsedMs: Math.round(performance.now() - started),
     };
   };
   let organization: Awaited<ReturnType<Lookups["organization"]>> = null;
+  if (validationIssues.length && parameters && action === "create") return finish();
   if (folder) {
     const createFolder = workflowOf(r.name, "create-folder");
     const name = textOf(draft.name ?? draft.Наименование ?? draft.Description ?? draft.description);
@@ -451,13 +753,18 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   if (legacy && def) {
     const old = await prepareDocumentDraft(conn, {
       documentType: legacy,
+      verifyContractScope: true,
+      vatOptions,
       date,
       draft,
       organization: org,
       limit,
     });
     for (const [key, hits] of Object.entries(old.candidates))
-      lookup.remember(key.replace(/^services\[/, "lines["), hits);
+      lookup.remember(
+        key.replace(/^services\[/, "lines["),
+        key.endsWith(".nomenclature") ? hits.filter((item) => item.kind !== "goods") : hits,
+      );
     const enrich = async (f: { guid?: string | undefined; name?: string | undefined }, field: string) => {
       if (f.guid && f.name && !known[f.guid]) {
         if (["organization", "counterparty", "contract", "bank_account"].includes(field))
@@ -467,6 +774,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       }
     };
     lookup.org = old.organization?.guid;
+    lookup.currencyRef = old.fields.find(
+      (f) => f.field === "currency" && ["found", "default"].includes(f.status),
+    )?.guid;
+    if (lookup.currencyRef) lookup.tengeRef = await tengeRef(conn).catch(() => undefined);
     lookup.party = old.fields.find((f) => f.field === "counterparty" && f.status === "found")?.guid;
     for (const f of old.fields) {
       await enrich(f, f.field);
@@ -488,7 +799,12 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       : null;
     await Promise.all(
       ["unit", "vat_rate", "currency", "bank_account"].map(async (field) => {
-        if (!candidates[field]?.length) await lookup.pick(field, undefined);
+        if (field === "vat_rate" && vatOptions) {
+          const visible = [...vatOptions.values()]
+            .flat()
+            .map((c) => ({ guid: c.guid, name: c.name, score: 1, ...(c.code ? { code: c.code } : {}) }));
+          lookup.remember(field, visible);
+        } else if (!candidates[field]?.length) await lookup.pick(field, undefined);
       }),
     );
     for (const [i, line] of old.lines.entries()) {
@@ -525,7 +841,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       old.lines.length &&
       old.lines.every((line) => typeof line.price === "number" && Number.isFinite(line.price))
     ) {
-      const total = old.lines.reduce((sum, line) => sum + Math.round(line.quantity * line.price! * 100), 0);
+      const amounts = old.lines.map((line) => productCents(line.quantity, line.price));
+      const total = amounts.every((n) => n !== undefined)
+        ? amounts.reduce((sum, n) => sum + n, 0n)
+        : undefined;
       try {
         const page = await listResource({ conn }, r.name, {
           from: date,
@@ -545,7 +864,8 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
               row(doc.organization).id === lookup.org &&
               row(doc.counterparty).id === lookup.party &&
               String(doc.date).slice(0, 10) === date &&
-              Math.round(Number(doc.amount) * 100) === total,
+              total !== undefined &&
+              minorUnits(doc.amount) === total,
           )
           .slice(0, limit)
           .map(({ id, number, amount, posted, comment, contract, currency }) => ({
@@ -591,9 +911,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     }
     return finish(old.nextStep === "create_missing");
   }
-  const meta = (await conn.getMetadata()).entities.get(set);
   const props = new Map(meta?.properties.map((p) => [p.name, p]));
-  const schema = def ? workflowBodySchema(def) : undefined;
   const required = new Set((schema?.required as string[]) ?? []);
   const specs: Spec[] = def
     ? Object.entries(schema!.properties as Record<string, { type?: string; enum?: string[] }>).map(
@@ -663,15 +981,17 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       organization = await lookup.organization();
     }
     const hit = lookup.hit(current);
-    if (showPaymentHistory) {
-      verifiedPaymentSource = await readPaymentSource(hit.guid, lookup.org).catch(() => undefined);
-      if (!verifiedPaymentSource) {
+    if (parameters && (showPaymentHistory || props.has("Организация_Key"))) {
+      verifiedSource = await readPaymentSource(hit.guid, lookup.org).catch(() => undefined);
+      if (bankDocument) verifiedPaymentSource = verifiedSource;
+      if (!verifiedSource) {
         ask("id", r.title, "Выберите документ без пометки удаления в подтверждённой организации.");
         return finish();
       }
     }
     lookup.remember("id", [hit]);
     id = hit.guid;
+    if (validationIssues.length) return finish();
   }
   const method = action === "patch" ? "PATCH" : action === "delete" ? "DELETE" : "POST";
   const path = def
@@ -692,7 +1012,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       if (!copy) throw invalid("Копирование недоступно для этого документа.");
       const normalized = verifiedPaymentSource ? paymentCopyDraft(verifiedPaymentSource, draft) : { draft };
       if ("issue" in normalized) {
-        ask(normalized.field, normalized.field === "lines" ? "Расшифровка платежа" : "Сумма", normalized.issue);
+        ask(
+          normalized.field,
+          normalized.field === "lines" ? "Расшифровка платежа" : "Сумма",
+          normalized.issue,
+        );
         return finish();
       }
       const args = workflowArgs(copy, { ...normalized.draft, date, entitySet: set, ref: id });
@@ -733,11 +1057,16 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         // could mix revisions and present a row belonging to another snapshot.
         const detail = verifiedPaymentSource
           ? { tables: verifiedPaymentSource, tablesTruncated: {} }
-          : (await getResourceItem({ conn, organizationHeader: header }, r.name, id, {
-              fields: ["Ref_Key", "DeletionMark"],
-              expand: "tables",
-            })).data;
-        if (!verifiedPaymentSource && (!activeDocument(detail, true) || guidValue(detail.id) !== guidValue(id)))
+          : (
+              await getResourceItem({ conn, organizationHeader: header }, r.name, id, {
+                fields: ["Ref_Key", "DeletionMark"],
+                expand: "tables",
+              })
+            ).data;
+        if (
+          !verifiedPaymentSource &&
+          (!activeDocument(detail, true) || guidValue(detail.id) !== guidValue(id))
+        )
           return finish();
         currentLines = {};
         for (const section of sections) {
@@ -790,7 +1119,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     !questions.some((q) => q.field === "organization")
   )
     paymentSource = async () => resolvedPaymentFields;
-  const source = { ...row(draft.fields), ...row(draft.attributes), ...draft };
+  const source = { ...row(draft.header), ...row(draft.fields), ...row(draft.attributes), ...draft };
   const inputFields = def ? (def.normalize?.(draft) ?? normalizeWorkflow(def.input, draft)).args : source;
   if (def && funds[r.name]) inputFields.fund = funds[r.name];
   if (def?.resource === "create-bank-account" && inputFields.ownerKind === "organization" && organization)
@@ -802,15 +1131,31 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   if (action === "create" && (def ? "date" in def.input : props.has("Date"))) inputFields.date = date;
   if (organization && needsOrg) body[def?.organizationArg ?? "organization"] = organization.guid;
   const genericKey = (s: Spec) => fieldKey(s.name);
-  const priority = (s: Spec) =>
-    ["counterparty", "contract"].indexOf(genericKey(s)) === -1 ? 2 : genericKey(s) === "counterparty" ? 0 : 1;
+  const priority = (s: Spec) => {
+    const index = [
+      "counterparty",
+      "currency",
+      "contract",
+      "bank_account",
+      "counterparty_bank_account",
+      "cash_desk",
+    ].indexOf(genericKey(s));
+    return index < 0 ? 5 : index;
+  };
   let batch = new Map<string, FieldPick>();
-  const resolve = async (s: Spec, value: unknown, out: Row, at = "", table?: string) => {
+  const resolve = async (
+    s: Spec,
+    value: unknown,
+    out: Row,
+    at = "",
+    table?: string,
+    provided: Row = inputFields,
+  ) => {
     const field = genericKey(s),
       key = at + field,
       onec = s.onecName ?? s.name;
     if (field === "organization" || s.name === def?.organizationArg) return;
-    const label = humanLabel(refs[field] ? field : onec);
+    const label = field === "cash_desk" ? "Касса" : humanLabel(refs[field] ? field : onec);
     const nav = (
       table ? (await conn.getMetadata()).entities.get(set + "_" + table) : meta
     )?.navigations?.find((n) => n.name === onec.replace(/_Key$/, ""))?.toType;
@@ -824,13 +1169,45 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       "avr-draft": "sales",
       "power-of-attorney": "supplier-invoices",
     };
+    const bindings = at ? parameters?.tables.get(table ?? "") : parameters?.header;
+    const mapped = bindings?.find((b) => b.param.input === s.name || b.param.onec === onec);
+    // A composite field is a single value plus its discriminator. Resolve the published
+    // target before replacing an input label with a GUID, then keep both in the preview.
+    const typeField = mapped?.param.compositeType;
+    const rawType =
+      typeField && !def ? (provided[typeField] ?? row(value).onecType ?? row(value).type) : undefined;
+    const declared = typeof rawType === "string" ? rawType.replace(/^StandardODATA\./, "") : undefined;
+    const targetOfPair =
+      declared &&
+      /^(Catalog|Document|ChartOfAccounts|ChartOfCalculationTypes|ChartOfCharacteristicTypes)_/.test(declared)
+        ? declared
+        : undefined;
+    if (
+      rawType !== undefined &&
+      (!targetOfPair ||
+        !metadata.entities.has(targetOfPair) ||
+        !available.has(targetOfPair) ||
+        (nav && nav !== "End" && nav !== targetOfPair))
+    ) {
+      validationIssues.push({
+        path: mapped?.param.path ?? "/draft/" + onec,
+        code: "invalid_reference_type",
+        message: "Не удалось подтвердить тип ссылки в этой базе. Уточните основание или элемент справочника.",
+      });
+      return;
+    }
     const ref =
+      targetOfPair ??
       s.refOnec ??
       s.ref ??
       nav ??
+      mapped?.param.target ??
       (field === "owner" && inputFields.ownerKind === "organization" ? "organizations" : refs[field]) ??
       (field === "basis" ? basis[def?.resource ?? ""] : field === "sample" ? set : undefined);
-    const values = s.allowedValues ?? (!at ? KZ_FLOW_BY_SET.get(set)?.enums?.[onec] : undefined);
+    const values =
+      mapped?.param.allowedValues ??
+      s.allowedValues ??
+      (!at ? KZ_FLOW_BY_SET.get(set)?.enums?.[onec] : undefined);
     const isRef = !!ref || onec.endsWith("_Key") || s.name.endsWith("Ref");
     const type = values
       ? "enum"
@@ -848,11 +1225,20 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       (s.required ||
         (!at && required.has(s.name)) ||
         (!def && !at && ["name", "amount"].includes(field)) ||
+        (cashDocument && !at && ["cash_desk", "currency", "operation"].includes(field)) ||
         (def?.resource === "fund-transfer" && field === "period" && !inputFields.basisRef) ||
         (def?.resource === "quick-sale" && !draft.basis && ["counterparty", "lines"].includes(field)));
     if (field === "sample" && !at && action === "create" && props.has("Posted")) return;
     const given = value !== undefined && value !== null && value !== "";
     if (!given && (action === "patch" || (!needed && !isRef && !values))) return;
+    if (
+      !given &&
+      !needed &&
+      parameters &&
+      isRef &&
+      !["contract", "bank_account", "counterparty_bank_account", "currency", "vat_rate"].includes(field)
+    )
+      return;
     let pick: FieldPick = { status: given ? "found" : "missing", candidates: [] };
     if (values) {
       pick.candidates = lookup.remember(
@@ -866,7 +1252,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       else pick.status = given ? "not_found" : "choose";
     } else if (isRef) {
       pick = await lookup.pick(
-        field,
+        targetOfPair === "Catalog_ФизическиеЛица" ? "person" : field,
         value,
         ref,
         key,
@@ -890,6 +1276,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       }
       if (field === "basis" && def?.resource === "esf-draft" && given && !pick.guid)
         pick = await lookup.pick(field, value, "sales", key);
+      if (field === "currency" && pick.guid && ["found", "default"].includes(pick.status)) {
+        lookup.currencyRef = pick.guid;
+        lookup.tengeRef = await tengeRef(conn).catch(() => undefined);
+      }
       if (pick.guid) value = def && s.name === "vatRate" ? pick.name : pick.guid;
       if (
         given &&
@@ -906,8 +1296,13 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         });
     }
     if (["found", "default"].includes(pick.status) && (given || pick.guid)) {
-      out[s.name] = value;
-      if (showPaymentHistory && !at && (!isRef || pick.guid)) resolvedPaymentFields[onec] = value;
+      if (targetOfPair && pick.guid) out[s.name] = { guid: pick.guid, type: targetOfPair };
+      else out[s.name] = value;
+      if (!at && (!isRef || pick.guid)) {
+        if (typeField && targetOfPair) resolvedFields[typeField] = "StandardODATA." + targetOfPair;
+        if (showPaymentHistory) resolvedPaymentFields[onec] = value;
+        if (parameters) resolvedFields[mapped?.param.onec || onec] = value;
+      }
     } else if (needed || given) ask(key, label);
     if (!at)
       fields.push({
@@ -973,39 +1368,57 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     const nom = columns.find(
       (c) => fieldKey(c.name) === "nomenclature" || (c.name === "ref" && def?.resource.startsWith("quick-")),
     );
-    const texts = nom
-      ? (values as unknown[])
-          .map((v) => {
-            const rec = row(v);
-            return textOf(rec[find(nom, rec) ?? "name"] ?? rec.item);
-          })
-          .filter(Boolean)
-      : [];
-    batch =
-      texts.length &&
-      available.has("Catalog_Номенклатура") &&
-      (goods || key === "services" || key === "Услуги")
-        ? await nomenclatureBatch(conn, [...new Set(texts)], {
-            service: key === "services" || key === "Услуги",
-            limit,
-          })
-        : new Map();
-
+    const serviceKind = (src: Row) => {
+      if (key === "services" || key === "Услуги" || def?.resource === "services-receipt") return true;
+      if (key === "goods" || key === "Товары") return false;
+      if (src.kind === "goods") return false;
+      if (src.kind === "service" || src.kind === "services") return true;
+      return def?.resource.startsWith("quick-") ? raw !== "goods_sale" : undefined;
+    };
+    const batches = new Map<boolean, Map<string, FieldPick>>();
+    if (nom && available.has("Catalog_Номенклатура")) {
+      const byKind = new Map<boolean, Set<string>>();
+      for (const entry of values as unknown[]) {
+        const rec = row(entry),
+          service = serviceKind(rec);
+        const text = textOf(rec[find(nom, rec) ?? "name"] ?? rec.item);
+        if (!text || service === undefined) continue;
+        const group = byKind.get(service) ?? new Set<string>();
+        group.add(text);
+        byKind.set(service, group);
+      }
+      for (const [service, queries] of byKind) {
+        batches.set(service, await nomenclatureBatch(conn, [...queries], { service, limit }));
+      }
+    }
     for (const [i, v] of (values as unknown[]).entries()) {
       const src = { ...row(v) },
         out: Row = {},
         at = "lines[" + lines.length + "].";
-      if (
-        !def &&
-        src.quantity !== undefined &&
-        src.price !== undefined &&
-        src.amount === undefined &&
-        Number.isFinite(Number(src.quantity) * Number(src.price))
-      )
-        src.amount = Math.round(Number(src.quantity) * Number(src.price) * 100) / 100;
+      const service = serviceKind(src);
+      batch = service === undefined ? new Map() : (batches.get(service) ?? new Map());
+      if (!def && table) {
+        const lineField = (key: string) => columns.find((c) => fieldKey(c.name) === key);
+        const q = lineField("quantity"),
+          price = lineField("price"),
+          sum = lineField("amount");
+        const qName = q && find(q, src),
+          pName = price && find(price, src);
+        if (qName && pName && sum && !find(sum, src)) {
+          const calculated = decimalAmount(productCents(src[qName], src[pName]));
+          if (calculated === undefined)
+            validationIssues.push({
+              path: "/draft/tables/" + table.name + "/" + i + "/" + sum.name,
+              code: "range",
+              message: "Сумма строки не представима с точностью до сотых.",
+            });
+          else src[sum.name] = calculated;
+        }
+      }
       const before = questions.length;
       for (const col of columns) {
         const k = find(col, src);
+        if (def?.resource.startsWith("quick-") && ["vatRate", "vatRateRef"].includes(col.name)) continue;
         if (col.name === "name" && def?.resource.startsWith("quick-")) continue;
         if (col.name === "ref" && def?.resource.startsWith("quick-")) {
           const pick = await resolve(
@@ -1021,10 +1434,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
           continue;
         }
 
-        if (k || !def || col.required || ["employee", "nomenclatureRef"].includes(col.name))
-          await resolve(col, k ? src[k] : undefined, out, at, table?.name);
+        if (k || col.required || (def && ["employee", "nomenclatureRef"].includes(col.name)))
+          await resolve(col, k ? src[k] : undefined, out, at, table?.name, src);
       }
-      if (def?.resource.startsWith("quick-") && goods) out.kind = src.kind ?? "goods";
+      if (def?.resource.startsWith("quick-") && goods) out.kind = src.kind ?? (service ? "service" : "goods");
       converted.push(out);
       const hits = candidates[at + "nomenclature"] ?? candidates[at + "employee"] ?? [];
       const selected = hits.find((h) => Object.values(out).includes(h.guid));
@@ -1036,14 +1449,66 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         candidates: hits,
       });
     }
+    if (key === "lines" && def?.resource.startsWith("quick-") && vatOptions) {
+      const proposed = converted.map((line, i) => {
+        const item = row((values as unknown[])[i]);
+        return {
+          rate: textOf(item.vatRate) || undefined,
+          selected: guidValue(item.vatRateRef),
+          item: guidValue(line.ref),
+          kind: line.kind === "goods" ? ("goods" as const) : ("service" as const),
+        };
+      });
+      const picks = await lineRatePicks(
+        conn,
+        { organization: lookup.org, counterparty: lookup.party, currency: lookup.currencyRef, date },
+        proposed,
+        vatOptions,
+      );
+      for (const [i, pick] of picks.entries()) {
+        const wanted = proposed[i]!;
+        if (!organization?.vatPayer && !wanted.rate && !wanted.selected) continue;
+        const key = "lines[" + i + "].vat_rate";
+        lookup.remember(key, pick.candidates);
+        if (!pick.guid) {
+          ask(key, "Ставка НДС", "Строка " + (i + 1) + ". " + (pick.note ?? "Уточните ставку НДС."));
+          if (lines[i]) lines[i]!.status = "choose";
+          continue;
+        }
+        const line = converted[i]!;
+        line.vatRate = wanted.rate ?? "16%";
+        if (wanted.selected || pick.candidates.length > 1) line.vatRateRef = pick.guid;
+        if (lines[i]) Object.assign(lines[i]!, line);
+      }
+    }
     if (def) body[key] = converted;
     else tables[table!.name] = converted;
   }
-  if (Object.keys(tables).length) body.tables = tables;
-  if (!def && r.name === "purchases" && !body.amount && specs.some((s) => s.name === "amount")) {
+  if (Object.keys(tables).length) {
+    body.tables = tables;
+    Object.assign(resolvedFields, tables);
+  }
+  if (
+    !def &&
+    (r.name === "purchases" || (nativeOperation && r.name === "sales")) &&
+    body.amount === undefined &&
+    specs.some((s) => s.name === "amount")
+  ) {
     const rows = Object.values(tables).flat().map(row);
     if (rows.length && rows.every((line) => typeof line.Сумма === "number")) {
-      body.amount = Math.round(rows.reduce((n, line) => n + Number(line.Сумма), 0) * 100) / 100;
+      const parts = rows.map((line) => minorUnits(line.Сумма));
+      const total = parts.every((n) => n !== undefined)
+        ? decimalAmount(parts.reduce((sum, n) => sum + n, 0n))
+        : undefined;
+      if (total === undefined) {
+        validationIssues.push({
+          path: "/draft/amount",
+          code: "range",
+          message: "Сумма строк не представима с точностью до сотых.",
+        });
+        return finish();
+      }
+      body.amount = total;
       const index = questions.findIndex((q) => q.field === "amount");
       if (index >= 0) questions.splice(index, 1);
       const amount = fields.find((f) => f.field === "amount");
@@ -1054,7 +1519,8 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     action === "create" &&
     r.kind === "document" &&
     props.has("Posted") &&
-    (!bankDocument || (draft.sampleRef && lookup.org)) &&
+    draft.sampleRef &&
+    lookup.org &&
     (!needsOrg || lookup.org)
   ) {
     const rows = await lookup.rows(set, {
@@ -1064,7 +1530,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       id: textOf(draft.sampleRef) || undefined,
     });
     let sample = rows[0];
-    if (bankDocument && sample) {
+    if (sample) {
       const verified =
         rows.length === 1
           ? await readPaymentSource(textOf(sample.Ref_Key), lookup.org).catch(() => undefined)
@@ -1076,16 +1542,23 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       sample =
         verified &&
         verified.Posted === true &&
-        (!resolvedPaymentFields.ВидОперации || verified.ВидОперации === resolvedPaymentFields.ВидОперации) &&
-        cp(verified.Контрагент_Key) === cp(resolvedPaymentFields.Контрагент_Key)
+        typeof verified.Date === "string" &&
+        z.iso.date().safeParse(verified.Date.slice(0, 10)).success &&
+        verified.Date.slice(0, 10) <= date &&
+        (!resolvedFields.ВидОперации || verified.ВидОперации === resolvedFields.ВидОперации) &&
+        (!resolvedFields.ВалютаДокумента_Key ||
+          cp(verified.ВалютаДокумента_Key) === cp(resolvedFields.ВалютаДокумента_Key)) &&
+        (!resolvedFields.ДоговорКонтрагента_Key ||
+          cp(verified.ДоговорКонтрагента_Key) === cp(resolvedFields.ДоговорКонтрагента_Key)) &&
+        cp(verified.Контрагент_Key) === cp(resolvedFields.Контрагент_Key || lookup.party)
           ? verified
           : undefined;
     }
-    if (draft.sampleRef && !(bankDocument ? sample : rows.length))
+    if (draft.sampleRef && !sample)
       ask("sample", "Образец", "Выберите проведённый образец этой организации.");
     lookup.remember(
       "sample",
-      (bankDocument ? (sample ? [sample] : []) : rows).map((m) => lookup.hit(m)),
+      (sample ? [sample] : []).map((m) => lookup.hit(m)),
     );
     if (sample) {
       fields.push({
@@ -1115,8 +1588,22 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       }
     }
   }
-  if (bankDocument && action === "create" && draft.sampleRef && !lookup.org)
+  if (parameters && action === "create" && draft.sampleRef && !lookup.org)
     ask("sample", "Образец", "Сначала уточните организацию образца.");
+  if (!def && action === "create" && parameters && set === "Document_ЗакрытиеМесяца") {
+    const flags = parameters.header.filter((b) => b.param.kind === "boolean");
+    if (flags.length && !flags.some((b) => resolvedFields[b.param.onec] === true)) {
+      ask(
+        "operations",
+        "Операции закрытия",
+        "Какие операции закрытия месяца выполнить? Выберите их из доступных полей документа.",
+      );
+    }
+    const next = new Date(date + "T00:00:00Z");
+    next.setUTCDate(next.getUTCDate() + 1);
+    if (next.getUTCDate() !== 1)
+      ask("date", "Дата закрытия", "Укажите последний календарный день закрываемого месяца.");
+  }
   if (!def && !info.entitySet) ask("target", r.title, "В этой базе документ или справочник недоступен.");
   if (!def && action === "create" && r.name === "purchases" && !Object.keys(tables).length)
     ask("lines", "Строки", "Какие товары или услуги поступили?");
@@ -1137,6 +1624,14 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         preview(def.tool, args, args);
       } else {
         const mapped = await toOnec(conn, r, set, body, { editing: action === "patch" });
+        if (parameters) {
+          validationIssues.push(...checkMapped(parameters, mapped.fields, mapped.tables));
+          if (action === "create") {
+            validationIssues.push(...payrollRequirements(parameters, mapped.fields, mapped.tables));
+            validationIssues.push(...tradeRequirements(parameters, mapped.fields, mapped.tables));
+          }
+        }
+        if (validationIssues.length) return finish();
         await assertReferenceValues(conn, set, { ...mapped.fields, ...mapped.tables }, current);
         await assertContractExists(conn, set, mapped.fields, current);
         if (showPaymentHistory && action === "create" && paymentSource) {

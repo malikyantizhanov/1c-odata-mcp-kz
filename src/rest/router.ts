@@ -1,3 +1,4 @@
+import { isDocumentHistorySet, type DocumentHistoryResult } from "../core/prepare/document-history.js";
 import { randomUUID } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Connection } from "../context.js";
@@ -682,18 +683,37 @@ async function list(
   const res = await listResource(core(ctx), r.name, query);
   // Only a unique point lookup gets history. Broad lists, continuations
   // and narrow field projections never issue a per-row read.
-  let comparison: PaymentHistory | undefined;
+  let comparison: PaymentHistory | DocumentHistoryResult | undefined;
   const hit = res.data.length === 1 ? res.data[0] : undefined;
   if (
-    req.method.toUpperCase() === "GET" && isPaymentHistorySet(res.entitySet) && hit &&
-    hit.deleted === false && res.page.complete && !res.page.hasMore && !query.fields && !query.cursor &&
-    !Number(query.offset) && (query.number || query.id) && typeof hit.id === "string"
+    req.method.toUpperCase() === "GET" &&
+    r.kind === "document" &&
+    (isPaymentHistorySet(res.entitySet) || isDocumentHistorySet(res.entitySet)) &&
+    hit &&
+    hit.deleted === false &&
+    res.page.complete &&
+    !res.page.hasMore &&
+    !query.fields &&
+    !query.cursor &&
+    !Number(query.offset) &&
+    (query.number || query.id) &&
+    typeof hit.id === "string"
   ) {
     try {
-      const item = await getResourceItem(core(ctx), r.name, hit.id, {paymentContext: true});
+      const item = await getResourceItem(core(ctx), r.name, hit.id, { paymentContext: true });
       if (hit.version === item.data.version && hit.id === item.data.id) comparison = item.comparison;
     } catch {
-      comparison = {similarPayments: [], paymentHistory: {status: "unavailable", needsChoice: true}};
+      comparison = isPaymentHistorySet(res.entitySet)
+        ? { similarPayments: [], paymentHistory: { status: "unavailable", needsChoice: true } }
+        : {
+            similarDocuments: [],
+            relatedDrafts: [],
+            documentHistory: {
+              status: "unavailable",
+              needsChoice: true,
+              reason: "Не удалось прочитать документ для сравнения.",
+            },
+          };
     }
   }
   return ok({

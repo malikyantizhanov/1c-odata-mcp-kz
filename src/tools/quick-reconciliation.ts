@@ -15,6 +15,7 @@ import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../o
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
 import type { ODataEntity } from "../types/odata.js";
+import { docDate } from "../odata/kz-time.js";
 import { databaseField, dateField, guard, ok, organizationField } from "./_shared.js";
 import { isKazakhstan, tengeRef } from "./write-kz.js";
 import { contractOption, counterpartyContracts, matchContracts } from "../odata/contracts.js";
@@ -217,6 +218,7 @@ export const quickReconciliationInput = {
     .max(300)
     .optional()
     .describe("Договор: Ref_Key, номер или наименование. Не задан — сверка по всем договорам контрагента."),
+  date: dateField("Дата акта, независимо от периода сверки").optional(),
   from: dateField("Начало периода (без него — с начала учёта, сальдо на начало 0)").optional(),
   to: dateField("Конец периода (по умолчанию — сегодня, Алматы)").optional(),
   outputDir: z
@@ -238,6 +240,7 @@ type QuickInput = {
   organization?: string | undefined;
   counterparty: string;
   contract?: string | undefined;
+  date?: string | undefined;
   from?: string | undefined;
   to?: string | undefined;
   outputDir?: string | undefined;
@@ -659,6 +662,7 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
   if (input.confirm) return execute();
 
   const plan = await planReconciliation(conn, input);
+  const dateTime = docDate(input.date);
   if (!plan.ready)
     return ok({
       dryRun: true,
@@ -670,7 +674,7 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
     });
   const operationId = input.operationId ?? randomUUID();
   if (!blocked) {
-    const payload = await reconciliationPayload(conn, plan, almatyNow().dateTime);
+    const payload = await reconciliationPayload(conn, plan, dateTime);
     stageExecution(() => execute(plan, payload));
     await withWriteOperation(subOperationId(operationId, "act"), subRequestHash(requestHash, "act"), () =>
       conn.client.prepareCreate(set, payload),
@@ -689,6 +693,7 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
     database: conn.cfg.name,
     operationId,
     ...planView(plan),
+    ...(input.date ? { date: dateTime.slice(0, 10) } : {}),
     willCreate,
     ...(plan.notes.length ? { notes: plan.notes } : {}),
     note:

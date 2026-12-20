@@ -136,7 +136,7 @@ describe("Реестр БК Казахстана", () => {
     "ставка %s проверяется до записи",
     async (vatRate) => {
       const store = baseStore();
-      store.Catalog_СтавкиНДС!.push({ Ref_Key: id(189), Description: "0%" });
+      store.Catalog_СтавкиНДС!.push({ Ref_Key: id(189), Description: "0%", DeletionMark: false });
       const f = fake1C({ store });
       const result = await f.call("meta.call_tool", {
         name: "write.sales.create_invoice",

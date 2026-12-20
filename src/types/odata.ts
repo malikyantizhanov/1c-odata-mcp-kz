@@ -45,8 +45,12 @@ export interface MetaProperty {
   nullable: boolean;
   /** Число знаков после запятой, если его явно задаёт EDM. */
   scale?: number;
+  /** Всего значащих цифр (целая + дробная части), если его явно задаёт EDM. */
+  precision?: number;
   /** Максимальная длина значения, если она опубликована в EDM. */
   maxLength?: number;
+  /** Имя EnumType из $metadata, когда Type ссылается на перечисление 1С. */
+  enumType?: string;
 }
 
 /** Навигационное свойство (связь) из $metadata. */
@@ -79,4 +83,12 @@ export interface MetadataMap {
   odataVersion: string;
   /** Все сущности по имени EntitySet. */
   entities: Map<string, EntityMeta>;
+  /**
+   * Строки табличных частей по имени типа (`Document_X_Таблица_RowType`): поля строк доступны и без
+   * EntitySet вложенной сущности — ключом служит тип из `Collection(StandardODATA.…_RowType)`.
+   * Не расширяет список доступных объектов: только типы строк уже опубликованных наборов.
+   */
+  rowTypes?: Map<string, MetaProperty[]>;
+  /** Перечисления базы из `<EnumType Name="…">`: имя → значения. */
+  enumTypes?: Map<string, string[]>;
 }

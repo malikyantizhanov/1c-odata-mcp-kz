@@ -121,7 +121,10 @@ it.each([false, true])(
       counterparty: BUYER,
     });
     expect(result?.linkedPaymentCheck).toMatchObject({
-      status: "found", complete: true, needsChoice: true, settlementVerified: false,
+      status: "found",
+      complete: true,
+      needsChoice: true,
+      settlementVerified: false,
     });
     expect(result?.linkedPayments).toMatchObject([
       {
@@ -213,6 +216,19 @@ it("keeps exact links separate from prepare and allows a new preview only after 
     questions: expect.arrayContaining([expect.objectContaining({ field: "linkedPayments" })]),
   });
   expect((first.body as { writeWith?: unknown }).writeWith).toBeUndefined();
+  for (const basisDocument of [invoice.Ref_Key, { id: invoice.Ref_Key, entitySet: supplierInvoice }]) {
+    const viaAlias = await prepare({ counterparty: BUYER, amount: 1500, currency: "KZT", basisDocument });
+    expect(viaAlias.body).toMatchObject({
+      ready: false,
+      linkedPaymentCheck: { status: "found", needsChoice: true },
+    });
+    expect(viaAlias.body).not.toHaveProperty("writeWith");
+  }
+  const conflict = await prepare({ ...draft, basisDocument: id(999) });
+  expect(conflict.body).toMatchObject({
+    ready: false,
+    validationIssues: [expect.objectContaining({ code: "conflict" })],
+  });
   const chosen = await prepare({ ...draft, prepareAnotherPayment: true });
   expect(chosen.body).toMatchObject({ linkedPaymentCheck: { needsChoice: false } });
   expect(
@@ -243,3 +259,39 @@ it.each([
     expect(calls).not.toHaveBeenCalled();
   },
 );
+
+it("выбор только основания возвращает точную карточку без повторного чтения и без обещания оплаты", async () => {
+  const { f } = fixture(true, { ...invoice, ВалютаДокумента_Key: KZT, Posted: false, СуммаНДС: 120 });
+  const res = await dispatch(
+    { conn: f.conn, channel: "http" },
+    {
+      method: "POST",
+      path: "/v1/prepare",
+      body: {
+        target: "payment-orders-incoming",
+        organization: ORG,
+        date: "2026-11-14",
+        draft: { basisDocument: { id: invoice.Ref_Key, entitySet: customerInvoice } },
+      },
+    },
+  );
+  expect(res.status).toBe(200);
+  expect(res.body).toMatchObject({
+    ready: false,
+    linkedPaymentCheck: { status: "found", settlementVerified: false },
+    basisDocuments: [
+      {
+        id: invoice.Ref_Key,
+        posted: false,
+        deleted: false,
+        organizationRef: ORG,
+        asReference: true,
+        vatComplete: true,
+        vat: 120,
+      },
+    ],
+    basisCheck: { status: "found", complete: true },
+  });
+  expect(f.gets.filter((u) => u.startsWith(customerInvoice))).toHaveLength(1);
+  expect(f.posts).toHaveLength(0);
+});

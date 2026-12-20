@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import { decode, encode } from "@toon-format/toon";
@@ -120,7 +120,7 @@ function send(
   res: ServerResponse,
   out: RestResponse,
   head: boolean,
-  negotiate?: { accept: string | undefined },
+  negotiate?: { accept: string | undefined; prepare?: boolean },
 ): void {
   if (res.headersSent) return;
   if (out.binary) {
@@ -152,6 +152,10 @@ function send(
     if (prefersToon(negotiate.accept)) {
       const toon = losslessToon(body);
       if (toon !== undefined) {
+        // A second codec reads the prepared command in Python. Compare the reconstructed
+        // JSON bytes there before accepting numbers, ids and values for the next preview.
+        if (negotiate.prepare)
+          headers["X-OneC-Json-Sha256"] = createHash("sha256").update(body).digest("hex");
         body = toon;
         headers[contentType] = `${TOON}; charset=utf-8`;
       }
@@ -303,12 +307,26 @@ export async function handleRest(
       out.status < 300 && method === "GET"
         ? decodeURIComponent(url.pathname.split("/").filter(Boolean)[1] ?? "")
         : "";
+    // POST /v1/prepare — тоже только подготовка (метод чтения тел не пишет): его 2xx JSON-ответ
+    // negotiates text/toon по Accept, как у GET. Путь — ровно /v1/prepare (trailing slash режет segmentsOf
+    // роутера, query он отвергает 422 — ошибка всегда остаётся problem+json). Остальные POST (запись,
+    // confirm, действия, вложения), бинарные ответы и ошибки — всегда в старом формате.
+    const prepareParts = url.pathname.split("/").filter(Boolean);
+    let isPrepare = method === "POST" && prepareParts.length === 2 && prepareParts[0] === "v1";
+    if (isPrepare) {
+      try {
+        isPrepare = decodeURIComponent(prepareParts[1]!) === "prepare";
+      } catch {
+        isPrepare = false;
+      }
+    }
     send(
       res,
       out,
       method === "HEAD",
-      method === "GET" && resource !== "operations" && resource !== "openapi.json"
-        ? { accept: header(req, "accept") }
+      (method === "GET" && resource !== "operations" && resource !== "openapi.json") ||
+        (method === "POST" && isPrepare)
+        ? { accept: header(req, "accept"), prepare: isPrepare }
         : undefined,
     );
   } catch (e) {

@@ -34,6 +34,7 @@ interface RawProp {
   "@_Name": string;
   "@_Type": string;
   "@_Nullable"?: string;
+  "@_Precision"?: string;
   "@_Scale"?: string;
   "@_MaxLength"?: string;
 }
@@ -47,6 +48,10 @@ interface RawEntityType {
   Key?: { PropertyRef: { "@_Name": string } | Array<{ "@_Name": string }> };
   Property?: RawProp | RawProp[];
   NavigationProperty?: RawNav | RawNav[];
+}
+interface RawEnumType {
+  "@_Name": string;
+  Member?: { "@_Name": string } | Array<{ "@_Name": string }>;
 }
 interface RawAssociation {
   "@_Name": string;
@@ -98,6 +103,45 @@ export async function loadMetadata(client: ODataClient): Promise<MetadataMap> {
     (schema?.EntityContainer as { EntitySet?: RawEntitySet | RawEntitySet[] })?.EntitySet,
   );
 
+  // Перечисления базы: <EnumType Name="…"><Member Name="…"/> — значения для строгой проверки.
+  const enumTypes = new Map<string, string[]>();
+  for (const e of asArray<RawEnumType>(
+    (schema as { EnumType?: RawEnumType | RawEnumType[] } | undefined)?.EnumType,
+  )) {
+    enumTypes.set(
+      e["@_Name"],
+      asArray(e?.Member).map((m) => m["@_Name"]),
+    );
+  }
+  const toProperty = (p: RawProp): MetaProperty => {
+    const enumType = stripNamespace(p["@_Type"]);
+    return {
+      name: p["@_Name"],
+      type: p["@_Type"],
+      nullable: p["@_Nullable"] !== "false",
+      ...(/^\d+$/.test(p["@_Precision"] ?? "") ? { precision: Number(p["@_Precision"]) } : {}),
+      ...(/^\d+$/.test(p["@_Scale"] ?? "") ? { scale: Number(p["@_Scale"]) } : {}),
+      ...(/^\d+$/.test(p["@_MaxLength"] ?? "") ? { maxLength: Number(p["@_MaxLength"]) } : {}),
+      ...(enumTypes.has(enumType) ? { enumType } : {}),
+    };
+  };
+
+  // Строки табличных частей: типы `…_RowType` доступны и без EntitySet вложенной сущности.
+  const rowTypes = new Map<string, MetaProperty[]>();
+  // 1C publishes many table rows as ComplexType, without their own EntitySet.
+  // Only a Collection on a published type makes the corresponding row type usable.
+  const complex = new Map(asArray<RawEntityType>(schema?.ComplexType).map((t) => [t["@_Name"], t]));
+  for (const set of sets) {
+    const parent = typeByName.get(stripNamespace(set["@_EntityType"]));
+    for (const column of asArray<RawProp>(parent?.Property)) {
+      const row = /^Collection\(([^()]+)\)$/.exec(column["@_Type"])?.[1];
+      if (!row) continue;
+      const name = stripNamespace(row);
+      const raw = complex.get(name) ?? typeByName.get(name);
+      if (raw) rowTypes.set(name, asArray<RawProp>(raw.Property).map(toProperty));
+    }
+  }
+
   const entities = new Map<string, EntityMeta>();
   for (const set of sets) {
     const entitySet = set["@_Name"];
@@ -105,13 +149,7 @@ export async function loadMetadata(client: ODataClient): Promise<MetadataMap> {
     const raw = typeByName.get(typeName);
     const { class: cls, shortName } = classify(entitySet);
 
-    const properties: MetaProperty[] = asArray<RawProp>(raw?.Property).map((p) => ({
-      name: p["@_Name"],
-      type: p["@_Type"],
-      nullable: p["@_Nullable"] !== "false",
-      ...(/^\d+$/.test(p["@_Scale"] ?? "") ? { scale: Number(p["@_Scale"]) } : {}),
-      ...(/^\d+$/.test(p["@_MaxLength"] ?? "") ? { maxLength: Number(p["@_MaxLength"]) } : {}),
-    }));
+    const properties: MetaProperty[] = asArray<RawProp>(raw?.Property).map(toProperty);
 
     const navigations: MetaNavigation[] = asArray<RawNav>(raw?.NavigationProperty).map((n) => ({
       name: n["@_Name"],
@@ -134,7 +172,7 @@ export async function loadMetadata(client: ODataClient): Promise<MetadataMap> {
   }
 
   logger.info({ count: entities.size, odataVersion }, "metadata loaded");
-  return { odataVersion, entities };
+  return { odataVersion, entities, rowTypes, enumTypes };
 }
 
 function stripNamespace(name: string): string {
@@ -145,6 +183,7 @@ function stripNamespace(name: string): string {
 function findSchema(doc: Record<string, unknown>):
   | {
       EntityType?: RawEntityType | RawEntityType[];
+      ComplexType?: RawEntityType | RawEntityType[];
       EntityContainer?: { EntitySet?: RawEntitySet | RawEntitySet[] };
     }
   | undefined {

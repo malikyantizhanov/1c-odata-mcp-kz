@@ -701,6 +701,7 @@ async function resolveLine(
       filter: live,
       select,
       accept: (r) => r.IsFolder !== true,
+      ignoreFolders: true,
     });
     searches.set(key, search);
   }

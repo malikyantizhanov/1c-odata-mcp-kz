@@ -1,5 +1,11 @@
 import type { Connection } from "../../context.js";
 import { activeDocuments, documentDeletion } from "../../odata/active-documents.js";
+import {
+  assessInvoiceServicePeriod,
+  emptyServicePeriodHint,
+  isCustomerInvoiceSet,
+  type ServicePeriodHint,
+} from "./invoice-service-period.js";
 import { EMPTY_GUID, guidValue, isReferenceType } from "../../odata/guid.js";
 import { KZ_UTC_OFFSET_MINUTES } from "../../odata/kz-time.js";
 import { and, buildQuery, cmp, odataGuid } from "../../odata/query.js";
@@ -88,6 +94,13 @@ export interface DocumentHistoryResult {
   /** Непроведённые счета того же вида — только справка, не примеры для переноса. */
   relatedDrafts: RelatedDraft[];
   documentHistory: DocumentHistory;
+  /**
+   * Справка о периоде услуги для счетов покупателю (только этот вид).
+   * Строится только из уже полученных строк выборки, новых запросов не делает.
+   * Для остальных видов ключ отсутствует. Только JSON-примитивы — TOON без потерь
+   * (см. losslessToon в rest/http.ts); исходных текстов строк и сумм здесь нет.
+   */
+  servicePeriodHint?: ServicePeriodHint;
 }
 
 /** Небанковские документы. Банковские покрыты paymentHistory без дублирования. */
@@ -715,8 +728,54 @@ export async function documentHistory(
   ): DocumentHistoryResult => ({
     similarDocuments: [],
     relatedDrafts: [],
-    documentHistory: { status, needsChoice: status !== "none", reason, scope, ...extra },
+    documentHistory: {
+      status,
+      needsChoice: status !== "none",
+      reason,
+      scope,
+      ...extra,
+    },
+    // Ранний отказ: истории нет, но для счетов покупателю отдаём явный статус
+    // справки вместо гипотезы. Новых запросов здесь нет.
+    ...(isCustomerInvoiceSet(entitySet)
+      ? {
+          servicePeriodHint: emptyServicePeriodHint(
+            status === "none" ? "no_evidence" : "insufficient_context",
+            reason,
+          ),
+        }
+      : {}),
   });
+  /** Единственная услуга источника по его строкам «Услуги», null — нет или несколько. */
+  const sourceService = ((): string | null => {
+    const lines = row["Услуги"];
+    if (!Array.isArray(lines)) return null;
+    const refs = new Set<string>();
+    for (const line of lines) {
+      const lineRow = asRow(line);
+      const ref = refOf(lineRow?.["Номенклатура_Key"]);
+      if (ref) refs.add(ref);
+    }
+    return refs.size === 1 ? [...refs][0]! : null;
+  })();
+  /** Полная справка по уже загруженным строкам: только память, без новых запросов. */
+  const assessHint = (
+    fact: Described | undefined,
+    servicesPublished: boolean,
+    postedRows: Row[],
+    draftRows: Row[],
+  ): ServicePeriodHint | undefined => {
+    if (!isCustomerInvoiceSet(entitySet)) return undefined;
+    return assessInvoiceServicePeriod({
+      entitySet,
+      sourceDate: typeof row["Date"] === "string" ? row["Date"] : null,
+      sourceContract: fact && fact.contracts.length === 1 ? fact.contracts[0]! : null,
+      sourceService,
+      servicesPublished,
+      posted: postedRows,
+      drafts: draftRows,
+    });
+  };
 
   if (documentDeletion(row) === true)
     return fail("none", "Источник помечен на удаление — примеры не подбираются.");
@@ -915,23 +974,33 @@ export async function documentHistory(
       comparable: comparableOf(doc, cand.operation),
     };
   };
-  /** Непроведённые счета — только справка при пустых проведённых. Сомнение — отказ. */
-  const loadDrafts = async (): Promise<RelatedDraft[]> => {
+  /**
+   * Непроведённые счета — только справка при пустых проведённых. Сомнение — отказ.
+   * Возвращает и сырые строки: справка о периоде услуги строится из них же,
+   * без новых запросов.
+   */
+  const loadDrafts = async (): Promise<{
+    drafts: RelatedDraft[];
+    rows: Row[];
+  }> => {
     let draftPage;
     try {
       draftPage = await conn.client.getCollection(samplePath(true));
     } catch {
-      return [];
+      return { drafts: [], rows: [] };
     }
-    if (!Array.isArray(draftPage?.value)) return [];
-    return scan(draftPage.value, true)
+    if (!Array.isArray(draftPage?.value)) return { drafts: [], rows: [] };
+    const list = scan(draftPage.value, true)
       .list.sort((a, b) => b.match.score - a.match.score || b.when - a.when || a.id.localeCompare(b.id))
-      .slice(0, max)
-      .map((c): RelatedDraft => ({
+      .slice(0, max);
+    return {
+      drafts: list.map((c): RelatedDraft => ({
         ...toSimilar(c),
         posted: false,
         referenceNote: draftReferenceNote,
-      }));
+      })),
+      rows: list.map((c) => c.row),
+    };
   };
   let page;
   try {
@@ -942,7 +1011,9 @@ export async function documentHistory(
     });
   }
   if (!Array.isArray(page?.value))
-    return fail("unavailable", "Ответ 1С не является коллекцией документов.", { limitations });
+    return fail("unavailable", "Ответ 1С не является коллекцией документов.", {
+      limitations,
+    });
 
   scope.limited = !!(page["odata.nextLink"] || page["@odata.nextLink"] || page.value.length >= perSetLimit);
   const posted = scan(page.value, false);
@@ -957,16 +1028,20 @@ export async function documentHistory(
   if (!candidates.length) {
     const doubtful = (malformed > 0 && malformed >= page.value.slice(0, perSetLimit).length) || scope.limited;
     // Второй запрос — только для счетов без проведённых: те же гарантии совпадения.
-    const drafts = !doubtful && pub.posted && draftEligibleSets.has(entitySet) ? await loadDrafts() : [];
-    scope.draftsFound = drafts.length;
-    if (drafts.length) {
+    const loaded =
+      !doubtful && pub.posted && draftEligibleSets.has(entitySet)
+        ? await loadDrafts()
+        : { drafts: [], rows: [] };
+    scope.draftsFound = loaded.drafts.length;
+    const hint = assessHint(fact, pub.collections.has("Услуги"), [], loaded.rows);
+    if (loaded.drafts.length) {
       limitations.push(
         "Непроведённые счета (relatedDrafts) — только справочная информация: проводок они не дают, " +
           "примером для переноса реквизитов не являются — каждое поле согласуйте отдельно.",
       );
       return {
         similarDocuments: [],
-        relatedDrafts: drafts,
+        relatedDrafts: loaded.drafts,
         documentHistory: {
           status: "none",
           needsChoice: false,
@@ -976,6 +1051,7 @@ export async function documentHistory(
           limitations,
           scope,
         },
+        ...(hint ? { servicePeriodHint: hint } : {}),
       };
     }
     if (malformed > 0 && malformed >= page.value.slice(0, perSetLimit).length)
@@ -1011,6 +1087,13 @@ export async function documentHistory(
     scope.differingPatterns > 1 ||
     scope.limited ||
     similarDocuments.some((d) => d.incomplete.length > 0 || d.differences !== null);
+  // Только проведённые строки из памяти: второго запроса ради справки нет.
+  const hint = assessHint(
+    fact,
+    pub.collections.has("Услуги"),
+    candidates.map((c) => c.row),
+    [],
+  );
   return {
     similarDocuments,
     relatedDrafts: [],
@@ -1026,5 +1109,6 @@ export async function documentHistory(
         "При расхождении способов учёта уточните выбор у бухгалтера.",
       scope,
     },
+    ...(hint ? { servicePeriodHint: hint } : {}),
   };
 }

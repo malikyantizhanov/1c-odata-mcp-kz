@@ -54,6 +54,13 @@ interface CatalogNameOptions {
   article?: string;
   select?: string[] | "*";
   accept?: (row: ODataEntity) => boolean;
+  /**
+   * Явный opt-in для поисков, где папки заведомо не дубли: подтверждённая папка
+   * (IsFolder === true с валидным Ref_Key), которую accept явно исключил,
+   * сверяется с первой выборкой и пропускается ДО проверки полей, не применимых
+   * к папкам (НаименованиеПолное, Услуга). Без opt-in поведение строгое, как раньше.
+   */
+  ignoreFolders?: boolean;
 }
 
 /** После всех частей быстрого запроса проверяем оба названия
@@ -148,6 +155,15 @@ async function scanCatalogNames(
   const matches: ODataEntity[] = [];
   const similar: ODataEntity[] = [];
   for (const row of rows) {
+    // Подтверждённая папка, которую вызывающий явно исключил: ID проверяем строго
+    // и сверяем с первой выборкой, а поля, не применимые к папкам, не требуем.
+    // Обычные строки и папки без opt-in идут строгим путём ниже.
+    if (opts.ignoreFolders === true && row?.IsFolder === true) {
+      if (!Object.hasOwn(row, "Ref_Key") || row.Ref_Key == null || !String(row.Ref_Key))
+        throw new IncompleteDuplicateCheck(set);
+      pending.delete(guidOf(String(row.Ref_Key)));
+      if (opts.accept && !opts.accept(row)) continue;
+    }
     requireComparisonFields(set, row, required);
     pending.delete(guidOf(String(row.Ref_Key)));
     if (opts.accept && !opts.accept(row)) continue;

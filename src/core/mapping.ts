@@ -177,6 +177,34 @@ export interface OnecBody {
   tables: Record<string, Array<Record<string, unknown>>>;
 }
 
+/** Display aliases use a calendar day. Native fields can round-trip a 1C timestamp unchanged. */
+function assertBankNumberValue(specName: string, key: string, value: unknown): void {
+  if (specName === "incomingNumber") {
+    if (value === null) return;
+    if (typeof value !== "string")
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `Поле «${key}» — строка (нули и префиксы значимы: «0123» ≠ «123»).`,
+        hint: "Передайте номер строкой, например «0123».",
+        param: key,
+        status: 422,
+      });
+    return;
+  }
+  if (specName === "incomingDate") {
+    if (value === null) return;
+    const nativeDate = key === "ДатаВходящегоДокумента" || key === "attributes.ДатаВходящегоДокумента";
+    if (typeof value !== "string" || !externalDate(value) || (!nativeDate && value.length !== 10))
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `Поле «${key}» — дата ISO «YYYY-MM-DD», например «2026-11-10».`,
+        hint: "Передайте дату строкой «YYYY-MM-DD», например «2026-11-10».",
+        param: key,
+        status: 422,
+      });
+  }
+}
+
 /**
  * Тело записи API → реквизиты 1С. Общие английские поля и их синонимы, блоки `attributes` и `tables` (имена 1С),
  * имена 1С на верхнем уровне; ссылки — GUID, `{id,type}` или название (ищется в справочнике, как в
@@ -213,6 +241,8 @@ export async function toOnec(
         // сервер выставляет его сам (prepareCreate) или действиями post/unpost.
         const attrSpec = fieldSpecOf(r, k);
         if (attrSpec?.readOnly) throw readOnlyFieldError(k, attrSpec);
+        if (attrSpec && (attrSpec.name === "incomingNumber" || attrSpec.name === "incomingDate"))
+          assertBankNumberValue(attrSpec.name, `attributes.${k}`, v);
         put(k, v as Loose, `attributes.${k}`);
       }
       continue;
@@ -251,6 +281,8 @@ export async function toOnec(
           detail: `Поле «${key}» принято как «${spec.name}» (${onec}).`,
         });
       const base = onec.replace(/_Key$/, "");
+      if (spec.name === "incomingNumber" || spec.name === "incomingDate")
+        assertBankNumberValue(spec.name, key, value);
       put(base, spec.type === "ref" ? refInput(value) : (value as Loose), key);
       continue;
     }

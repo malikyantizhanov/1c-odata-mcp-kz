@@ -23254,6 +23254,12 @@
           },
           {
             "$ref": "#/components/parameters/q_operationKind_o5rrci"
+          },
+          {
+            "$ref": "#/components/parameters/q_incomingNumber_1hmoe7v"
+          },
+          {
+            "$ref": "#/components/parameters/q_incomingDate_1d8yljx"
           }
         ],
         "responses": {
@@ -23953,6 +23959,12 @@
           },
           {
             "$ref": "#/components/parameters/q_operationKind_o5rrci"
+          },
+          {
+            "$ref": "#/components/parameters/q_incomingNumber_1hmoe7v"
+          },
+          {
+            "$ref": "#/components/parameters/q_incomingDate_1d8yljx"
           }
         ],
         "responses": {
@@ -38897,6 +38909,12 @@
           },
           {
             "$ref": "#/components/parameters/q_bankAccount_1uo9ucp"
+          },
+          {
+            "$ref": "#/components/parameters/q_incomingNumber_1hmoe7v"
+          },
+          {
+            "$ref": "#/components/parameters/q_incomingDate_1d8yljx"
           }
         ],
         "responses": {
@@ -39599,6 +39617,12 @@
           },
           {
             "$ref": "#/components/parameters/q_bankAccount_1uo9ucp"
+          },
+          {
+            "$ref": "#/components/parameters/q_incomingNumber_1hmoe7v"
+          },
+          {
+            "$ref": "#/components/parameters/q_incomingDate_1d8yljx"
           }
         ],
         "responses": {
@@ -76538,6 +76562,15 @@
         "schema": {
           "type": "string",
           "format": "date"
+        }
+      },
+      "q_incomingNumber_1hmoe7v": {
+        "name": "incomingNumber",
+        "in": "query",
+        "required": false,
+        "description": "Номер входящего документа банка (точное совпадение). Синонимы (принимаются с предупреждением): входящийномер, bankIncomingNumber, НомерВходящегоДокумента",
+        "schema": {
+          "type": "string"
         }
       },
       "q_incomingNumber_29ymcw": {

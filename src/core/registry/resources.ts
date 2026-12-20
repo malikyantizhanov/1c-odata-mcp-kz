@@ -1623,7 +1623,6 @@ const PAYROLL: ResourceDef[] = [
     calculatedTables: ["СН", "СО", "СоциальныйНалог", "СоциальныеОтчисления", "ОПВР", "ООСМС"],
   }),
   payrollDoc("payroll-postings", "Document_ОтражениеЗарплатыВРеглУчете", "Отражение зарплаты в регл. учёте", {
-    methods: ["list", "get", "create", "patch"],
     ...CALC,
     prod: { read: 13, write: 6 },
     tables: ["ОтражениеВУчете"],

@@ -73598,7 +73598,6 @@
                     "maximum": 1000000
                   },
                   "sumIncludesVat": {
-                    "default": true,
                     "description": "Цена включает НДС (для плательщика НДС)",
                     "type": "boolean"
                   }
@@ -73839,7 +73838,6 @@
                     "maximum": 1000000
                   },
                   "sumIncludesVat": {
-                    "default": true,
                     "description": "Без основания: цена включает НДС (для плательщика НДС)",
                     "type": "boolean"
                   },

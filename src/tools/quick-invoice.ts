@@ -203,7 +203,10 @@ export const quickInvoiceInput = {
       "Кратность взаиморасчётов — целое положительное (как Кратность в регистре «Курсы валют»: 1, 10, 100). " +
         "Только вместе с rate: пара передаётся как есть, без домысла. Для тенге всегда 1.",
     ),
-  sumIncludesVat: z.boolean().default(true).describe("Цена включает НДС (для плательщика НДС)"),
+  // Без default(true): SDK-валидация (MCP и REST) подставляет default схемы раньше raw —
+  // «не передан» неотличим от «передан true». Умолчание true ставит обработчик кодом ниже,
+  // после чтения явности из сырых аргументов (нужно спецрежиму «без НДС — не РК»).
+  sumIncludesVat: z.boolean().optional().describe("Цена включает НДС (для плательщика НДС)"),
   outputDir: z
     .string()
     .max(500)
@@ -233,6 +236,11 @@ export type QuickInput = {
   rate?: number | undefined;
   multiplier?: number | undefined;
   sumIncludesVat: boolean;
+  /**
+   * Внутреннее: сырое sumIncludesVat из аргументов до zod-default (default=true стирает разницу
+   * «не передан» / «передан true»). В схеме инструмента его нет, в план не показывается.
+   */
+  sumIncludesVatExplicit?: boolean | undefined;
   outputDir?: string | undefined;
   confirm: boolean;
   batchKey?: string | undefined;
@@ -917,6 +925,10 @@ export async function planQuickInvoice(
     rates = resolved;
   }
   const withVat = rates.some((r) => !isWithoutVat(r));
+  if (withVat && input.sumIncludesVatExplicit === true && rates.every((r) => isSpecialNonRkVat(r)))
+    notes.push(
+      "По вашему выбору цена включает НДС. Во всех строках указано «без НДС — не РК», сумма НДС равна нулю.",
+    );
   if (!vatPayer && withVat)
     notes.push(
       "Организация по карточке не плательщик НДС, а в строках задана ставка НДС — проверьте статус в 1С.",
@@ -1161,7 +1173,11 @@ function planNomenclature(entitySet: string, lines: PlannedLine[]): QuickPlan["n
 export function invoicePayload(
   plan: QuickPlan,
   refs: { contract: string | undefined; lines: Array<string | undefined> },
-  input: { paymentCode?: string | undefined; sumIncludesVat: boolean },
+  input: {
+    paymentCode?: string | undefined;
+    sumIncludesVat: boolean;
+    sumIncludesVatExplicit?: boolean | undefined;
+  },
 ): Record<string, unknown> {
   const goods: Array<Record<string, unknown>> = [];
   const services: Array<Record<string, unknown>> = [];
@@ -1194,10 +1210,14 @@ export function invoicePayload(
     КурсВзаиморасчетов: plan.rate?.rate ?? 1,
     КратностьВзаиморасчетов: plan.rate?.multiplier ?? 1,
     УчитыватьНДС: plan.withVat,
-    // Спецрежим — нулевая ставка не из цены: у чисто спецрежимного счёта СуммаВключаетНДС=false,
-    // как в проведённых 1С-документах. Смешанные и обычные ставки — как передано.
+    // Спецрежим — нулевая ставка не из цены: у чисто спецрежимного счёта без явного выбора
+    // СуммаВключаетНДС=false, как в проведённых 1С-документах. Явный sumIncludesVat пользователя
+    // сохраняется как есть (НДС остаётся 0, ставка — точным ключом). Смешанные и обычные ставки — как передано.
     СуммаВключаетНДС:
-      plan.withVat && input.sumIncludesVat && plan.lines.some((l) => !isSpecialNonRkVat(l.vatRate)),
+      plan.withVat &&
+      (plan.lines.every((l) => isSpecialNonRkVat(l.vatRate))
+        ? (input.sumIncludesVatExplicit ?? false)
+        : input.sumIncludesVat),
     СуммаДокумента: plan.totals.total,
     КодНазначенияПлатежа: input.paymentCode,
     ...(plan.bank
@@ -1592,8 +1612,17 @@ export function registerQuickInvoiceTool(server: McpServer, ctx: ServerContext, 
     },
     (args) =>
       guard(QUICK_INVOICE_TOOL, async () => {
-        // Значения по умолчанию (quantity, kind, sumIncludesVat…) — и при вызове в обход валидации SDK.
-        const input = z.object(quickInvoiceInput).parse(args) as QuickInput;
+        // Значения по умолчанию (quantity, kind, confirm…) — в схеме и при вызове в обход валидации SDK.
+        // sumIncludesVat в схеме optional: явность — из сырых аргументов, умолчание true — кодом.
+        const parsed = z.object(quickInvoiceInput).parse(args) as Omit<QuickInput, "sumIncludesVat"> & {
+          sumIncludesVat?: boolean | undefined;
+        };
+        const raw = args as unknown as { sumIncludesVat?: unknown } | null | undefined;
+        if (typeof raw?.sumIncludesVat === "boolean") parsed.sumIncludesVatExplicit = raw.sumIncludesVat;
+        const input: QuickInput = {
+          ...parsed,
+          sumIncludesVat: parsed.sumIncludesVat ?? true,
+        };
         const conn = ctx.db(input.database);
         return withGroupStatus(
           conn,

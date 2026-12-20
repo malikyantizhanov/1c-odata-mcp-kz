@@ -146,10 +146,10 @@ export const quickSaleInput = {
       "Явная кратность взаиморасчётов — целое положительное (как Кратность в регистре «Курсы валют»). " +
         "Только вместе с rate: пара передаётся как есть, без домысла. Для тенге всегда 1.",
     ),
-  sumIncludesVat: z
-    .boolean()
-    .default(true)
-    .describe("Без основания: цена включает НДС (для плательщика НДС)"),
+  // Без default(true): SDK-валидация (MCP и REST) подставляет default схемы раньше raw —
+  // «не передан» неотличим от «передан true». Умолчание true ставит обработчик кодом ниже,
+  // после чтения явности из сырых аргументов (нужно спецрежиму «без НДС — не РК»).
+  sumIncludesVat: z.boolean().optional().describe("Без основания: цена включает НДС (для плательщика НДС)"),
   warehouse: z
     .string()
     .max(200)
@@ -194,6 +194,11 @@ export type QuickSaleInput = {
   rate?: number | undefined;
   multiplier?: number | undefined;
   sumIncludesVat: boolean;
+  /**
+   * Внутреннее: сырое sumIncludesVat из аргументов до zod-default (default=true стирает разницу
+   * «не передан» / «передан true»). В схеме инструмента его нет, в план не показывается.
+   */
+  sumIncludesVatExplicit?: boolean | undefined;
   warehouse?: string | undefined;
   print: "auto" | "act" | "waybill" | "none";
   outputDir?: string | undefined;
@@ -960,6 +965,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
         rate: input.rate,
         multiplier: input.multiplier,
         sumIncludesVat: input.sumIncludesVat,
+        sumIncludesVatExplicit: input.sumIncludesVatExplicit,
         confirm: false,
       },
       { forSale: true },
@@ -1018,9 +1024,13 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       КурсВзаиморасчетов: p.rate?.rate ?? 1,
       КратностьВзаиморасчетов: p.rate?.multiplier ?? 1,
       УчитыватьНДС: p.withVat,
-      // Как у счёта: чисто спецрежимная реализация — СуммаВключаетНДС=false (нулевая ставка не из цены).
+      // Как у счёта: чисто спецрежимная реализация без явного выбора — СуммаВключаетНДС=false
+      // (нулевая ставка не из цены). Явный sumIncludesVat сохраняется как есть, НДС остаётся 0.
       СуммаВключаетНДС:
-        p.withVat && input.sumIncludesVat && p.lines.some((l) => !isSpecialNonRkVat(l.vatRate)),
+        p.withVat &&
+        (p.lines.every((l) => isSpecialNonRkVat(l.vatRate))
+          ? (input.sumIncludesVatExplicit ?? false)
+          : input.sumIncludesVat),
       ...(p.bank ? { БанковскийСчетОрганизации_Key: p.bank.ref } : {}),
       СпособВыпискиАктовВыполненныхРабот: actsWay,
       СуммаДокумента: total,
@@ -1954,7 +1964,17 @@ export function registerQuickSaleTool(server: McpServer, ctx: ServerContext): vo
     },
     (args) =>
       guard(QUICK_SALE_TOOL, async () => {
-        const input = z.object(quickSaleInput).parse(args) as QuickSaleInput;
+        // sumIncludesVat в схеме optional: явность — из сырых аргументов, умолчание true — кодом
+        // (SDK-валидация иначе подставила бы default раньше raw и на MCP, и на REST).
+        const parsed = z.object(quickSaleInput).parse(args) as Omit<QuickSaleInput, "sumIncludesVat"> & {
+          sumIncludesVat?: boolean | undefined;
+        };
+        const raw = args as unknown as { sumIncludesVat?: unknown } | null | undefined;
+        if (typeof raw?.sumIncludesVat === "boolean") parsed.sumIncludesVatExplicit = raw.sumIncludesVat;
+        const input: QuickSaleInput = {
+          ...parsed,
+          sumIncludesVat: parsed.sumIncludesVat ?? true,
+        };
         const conn = ctx.db(input.database);
         if (conn.behavior.printOnCreate === false) input.print = "none";
         return quickSale(conn, input, args);

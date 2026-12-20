@@ -4,7 +4,7 @@ import { encode } from "@toon-format/toon";
 import { KNP_NAMES } from "../config/knp.js";
 import type { Connection } from "../context.js";
 import { HEADER_FIELDS, ROW_FIELDS, TABLES } from "../odata/vocab.js";
-import { COMMON_TARGETS, previewTitle } from "./preview-view.js";
+import { accountChartTarget, COMMON_TARGETS, previewTitle } from "./preview-view.js";
 import { resolveNames } from "./readable.js";
 
 /**
@@ -87,7 +87,11 @@ const EN_TARGETS: Readonly<Record<string, string>> = {
 /** Русская ссылка без связи в $metadata: частые реквизиты, счета учёта, склады. */
 function ruTarget(base: string): string | undefined {
   if (COMMON_TARGETS[base]) return COMMON_TARGETS[base];
-  if (/^Счет(Учета|Доходов|Расходов|Касса|Затрат|Дт|Кт)/.test(base)) return "ChartOfAccounts_Типовой";
+  // Счета БУ — «Типовой», счета НУ — «Налоговый»: иначе подпись НУ искалась бы в чужом плане
+  // и пропадала из references. Метаданные ($metadata-навигация, *_Type) первичны — сюда
+  // попадаем только при их отсутствии.
+  const chart = accountChartTarget(base);
+  if (chart) return chart;
   if (/^Склад/.test(base)) return "Catalog_Склады";
   if (/^Валюта/.test(base)) return "Catalog_Валюты";
   if (/^Договор/.test(base)) return "Catalog_ДоговорыКонтрагентов";

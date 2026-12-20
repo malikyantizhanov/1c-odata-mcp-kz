@@ -16,7 +16,7 @@ import { HEADER_FROM, HEADER_FROM_ALL, ROW_FROM_ALL, TABLES, TABLES_FROM } from 
 import type { ODataEntity } from "../types/odata.js";
 import { catalogCandidates, type CatalogHit } from "./catalog-lookup.js";
 import { ACCOUNT_CODE } from "./kz-flow.js";
-import { COMMON_TARGETS } from "./preview-view.js";
+import { accountChartTarget, COMMON_TARGETS } from "./preview-view.js";
 import { noteCallWarning } from "./call-log.js";
 
 /**
@@ -58,7 +58,9 @@ interface EntityMeta {
 
 function targetOf(em: EntityMeta, base: string, given?: string): string | undefined {
   if (given) return given.replace(/^StandardODATA\./, "");
-  return em.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base];
+  return (
+    em.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base] ?? accountChartTarget(base)
+  );
 }
 
 /** Найденная ссылка: guid, название в справочнике и точно ли совпало (точное название, БИН). */

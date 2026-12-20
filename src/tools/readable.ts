@@ -6,7 +6,7 @@ import { fetchAll } from "../odata/pagination.js";
 import { cmp, odataGuid, or } from "../odata/query.js";
 import { HEADER_FIELDS, ROW_FIELDS, SERVICE_FIELDS, TABLES } from "../odata/vocab.js";
 import type { ODataEntity } from "../types/odata.js";
-import { COMMON_TARGETS, previewTitle } from "./preview-view.js";
+import { accountChartTarget, COMMON_TARGETS, previewTitle } from "./preview-view.js";
 
 /**
  * Читаемый вид документа 1С: понятные имена полей (общий словарь odata/vocab.ts), у ссылок — {guid, name}
@@ -104,7 +104,11 @@ function targetOf(
 ): string | undefined {
   const typed = str(row[`${base}_Type`]).replace(/^StandardODATA\./, "");
   if (typed && typed !== "Undefined") return typed;
-  return meta?.entities.get(set)?.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base];
+  return (
+    meta?.entities.get(set)?.navigations?.find((n) => n.name === base)?.toType ??
+    COMMON_TARGETS[base] ??
+    accountChartTarget(base)
+  );
 }
 
 /** Табличная часть: набор строк из типа поля Collection(StandardODATA.<Набор>_RowType). */

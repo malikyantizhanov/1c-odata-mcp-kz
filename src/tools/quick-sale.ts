@@ -29,7 +29,8 @@ import {
   rateForDocument,
   rateText,
 } from "./currency-kz.js";
-import { fillFromSample } from "./kz-flow.js";
+import { fillFromSample, setupFields } from "./kz-flow.js";
+import type { EntityMeta } from "../types/odata.js";
 import { findInvoiceByNumber, printTarget } from "./print.js";
 import { printSale, printedFilesOutput, type SaleForm } from "./print-sale.js";
 import {
@@ -301,6 +302,190 @@ export function pickSample(
     (c) => activeDocument(c) && sameRef(c["Организация_Key"], orgRef) && hasAccounts(c[table], field),
   );
   return ok.find((c) => c["Posted"] === true) ?? ok[0];
+}
+
+/** Минимум разных проведённых актов для группового профиля услуг (не один чужой пример). */
+export const GROUP_PROFILE_MIN_DOCS = 2;
+
+const NOM_CATALOG = "Catalog_Номенклатура";
+const NOM_GROUP_CATALOG = "Catalog_НоменклатурныеГруппы";
+const cleanType = (v: unknown): string => str(v).replace(/^StandardODATA\./, "");
+const sameValue = (a: unknown, b: unknown): boolean => a === b || sameRef(a, b);
+
+/**
+ * Точный образец для услуг: среди реализаций той же организации предпочитаем проведённый
+ * документ, содержащий хотя бы одну из нужных номенклатур. Без точного совпадения — как pickSample
+ * (для шапки), чтобы проведённая строка с нужной номенклатурой не терялась за последней чужой.
+ */
+export function pickExactServiceSample(
+  candidates: ODataEntity[],
+  orgRef: string,
+  noms: Iterable<string>,
+): ODataEntity | undefined {
+  const wanted = new Set([...noms].map((n) => guid(n)));
+  const field = "СчетДоходовБУ_Key";
+  const ok = candidates.filter(
+    (c) => activeDocument(c) && sameRef(c["Организация_Key"], orgRef) && hasAccounts(c["Услуги"], field),
+  );
+  if (!wanted.size) return ok.find((c) => c["Posted"] === true) ?? ok[0];
+  const exact = ok.filter(
+    (c) =>
+      Array.isArray(c["Услуги"]) &&
+      (c["Услуги"] as ODataEntity[]).some((r) => {
+        const nom = refOf(r["Номенклатура_Key"]);
+        return !!nom && wanted.has(guid(nom));
+      }),
+  );
+  if (exact.length) return exact.find((c) => c["Posted"] === true) ?? exact[0];
+  return ok.find((c) => c["Posted"] === true) ?? ok[0];
+}
+
+export interface GroupCandidateDoc {
+  ref: string;
+  number: string;
+  date: string;
+  orgRef?: string | undefined;
+  currencyRef?: string | undefined;
+  operation?: string | undefined;
+  vat?: boolean | undefined;
+  vatIncl?: boolean | undefined;
+  posted: boolean;
+  rows: ODataEntity[];
+}
+
+export type GroupProfileResult =
+  | {
+      status: "ok";
+      values: Record<string, unknown>;
+      sources: GroupCandidateDoc[];
+      /** Поля, не перенесённые из-за расхождения по образцам (персональная аналитика и пр.). */
+      diverged?: string[];
+    }
+  | {
+      status: "conflict";
+      profiles: Array<{ accounts: Record<string, unknown>; sources: GroupCandidateDoc[] }>;
+    }
+  | { status: "insufficient"; reason: string };
+
+/**
+ * Доказуемо безопасный групповой профиль для услуг реализации (синтетика, без привязок к данным).
+ * Собирает только проведённые акты той же организации/валюты/операции/режима НДС, чьи строки лежат
+ * в той же номенклатурной группе (по действующей карточке), но с другой номенклатурой. Переносит только
+ * согласованные счета БУ/НУ; ссылочную аналитику «Номенклатура»/«Номенклатурные группы» привязывает
+ * к текущей позиции и её группе; прочую аналитику — только при полном согласии. Требует несколько
+ * разных документов; при конфликте/неполноте возвращает safe-stop без значений.
+ */
+export function selectGroupServiceProfile(args: {
+  nomRef: string;
+  groupRef: string;
+  orgRef: string;
+  currencyRef?: string | undefined;
+  operation?: string | undefined;
+  vat?: boolean | undefined;
+  vatIncl?: boolean | undefined;
+  rowFields: string[];
+  candidates: GroupCandidateDoc[];
+  candidateGroups: Map<string, string>;
+  minDocs?: number | undefined;
+  /** "include" — учитывать строки с той же номенклатурой (построчный точный образец). */
+  sameNom?: "exclude" | "include" | undefined;
+}): GroupProfileResult {
+  const minDocs = args.minDocs ?? GROUP_PROFILE_MIN_DOCS;
+  if (!refOf(args.nomRef) || !refOf(args.groupRef)) return { status: "insufficient", reason: "no-group" };
+  const eligible = args.candidates.filter(
+    (d) =>
+      d.posted === true &&
+      sameRef(d.orgRef, args.orgRef) &&
+      (args.currencyRef ? sameRef(d.currencyRef, args.currencyRef) : !refOf(d.currencyRef)) &&
+      (args.operation ? str(d.operation) === str(args.operation) : true) &&
+      d.vat === args.vat &&
+      d.vatIncl === args.vatIncl,
+  );
+  const rows: Array<{ doc: GroupCandidateDoc; row: ODataEntity }> = [];
+  for (const doc of eligible) {
+    for (const row of doc.rows ?? []) {
+      const rowNom = refOf(row["Номенклатура_Key"]);
+      if (!rowNom) continue;
+      if (args.sameNom !== "include" && sameRef(rowNom, args.nomRef)) continue;
+      const g = rowNom
+        ? (args.candidateGroups.get(rowNom) ?? args.candidateGroups.get(guid(rowNom)))
+        : undefined;
+      if (!g || !sameRef(g, args.groupRef)) continue;
+      if (!refOf(row["СчетДоходовБУ_Key"]) || !refOf(row["СчетДоходовНУ_Key"])) continue;
+      rows.push({ doc, row });
+    }
+  }
+  const docs = [...new Map(rows.map((r) => [r.doc.ref, r.doc])).values()];
+  if (rows.length === 0) return { status: "insufficient", reason: "no-rows" };
+  if (docs.length < minDocs) return { status: "insufficient", reason: "single-source" };
+  const need = ["СчетДоходовБУ_Key", "СчетДоходовНУ_Key"];
+  const byAccounts = new Map<string, Array<{ doc: GroupCandidateDoc; row: ODataEntity }>>();
+  for (const r of rows) {
+    const key = `${str(r.row["СчетДоходовБУ_Key"]).toLowerCase()}|${str(r.row["СчетДоходовНУ_Key"]).toLowerCase()}`;
+    const list = byAccounts.get(key) ?? [];
+    list.push(r);
+    byAccounts.set(key, list);
+  }
+  if (byAccounts.size > 1) {
+    return {
+      status: "conflict",
+      profiles: [...byAccounts.values()].map((list) => ({
+        accounts: {
+          СчетДоходовБУ_Key: list[0]!.row["СчетДоходовБУ_Key"],
+          СчетДоходовНУ_Key: list[0]!.row["СчетДоходовНУ_Key"],
+        },
+        sources: [...new Map(list.map((r) => [r.doc.ref, r.doc])).values()],
+      })),
+    };
+  }
+  const first = rows[0]!.row;
+  const values: Record<string, unknown> = {
+    СчетДоходовБУ_Key: first["СчетДоходовБУ_Key"],
+    СчетДоходовНУ_Key: first["СчетДоходовНУ_Key"],
+  };
+  const diverged: string[] = [];
+  for (const f of args.rowFields) {
+    if (f in values || f === "Номенклатура_Key") continue;
+    if (!f.startsWith("Субконто")) {
+      const v = first[f];
+      if (v === undefined || v === null || v === "") continue;
+      const okAll = rows.every((r) => sameValue(r.row[f], v));
+      if (!okAll) {
+        diverged.push(f);
+        continue;
+      }
+      values[f] = v;
+      continue;
+    }
+    const t = `${f}_Type`;
+    const typeName = cleanType(first[t]);
+    if (!typeName || typeName === "Undefined") continue;
+    const typesAgree = rows.every((r) => cleanType(r.row[t]) === typeName);
+    if (!typesAgree) {
+      diverged.push(f);
+      continue;
+    }
+    if (typeName === NOM_CATALOG) {
+      values[f] = args.nomRef;
+      values[t] = `StandardODATA.${NOM_CATALOG}`;
+      continue;
+    }
+    if (typeName === NOM_GROUP_CATALOG) {
+      values[f] = args.groupRef;
+      values[t] = `StandardODATA.${NOM_GROUP_CATALOG}`;
+      continue;
+    }
+    const v = first[f];
+    if (v === undefined || v === null || v === "") continue;
+    if (!rows.every((r) => sameValue(r.row[f], v))) {
+      diverged.push(f);
+      continue;
+    }
+    values[f] = v;
+    if (first[t] !== undefined) values[t] = first[t];
+  }
+  for (const k of need) if (!refOf(values[k])) return { status: "insufficient", reason: "incomplete" };
+  return { status: "ok", values, sources: docs, ...(diverged.length ? { diverged } : {}) };
 }
 
 /**
@@ -789,7 +974,8 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       .map((r) => [str(r["Ref_Key"]), refOf(r["НоменклатурнаяГруппа_Key"])] as const)
       .filter((e): e is readonly [string, string] => !!e[1]),
   );
-  const sampleS = services.length ? pickSample(candidates, org.ref, "Услуги") : undefined;
+  const serviceNoms = services.map((r) => refOf(r["Номенклатура_Key"])).filter((r): r is string => !!r);
+  const sampleS = services.length ? pickExactServiceSample(candidates, org.ref, serviceNoms) : undefined;
   const sampleG = goods.length ? pickSample(candidates, org.ref, "Товары") : undefined;
   let payload: Record<string, unknown> = {
     ...header,
@@ -811,7 +997,357 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       samples.push({ s: sampleG, table: "Товары" });
     }
   }
-  if (services.length && !sampleS)
+  // Безопасный групповой профиль услуг: когда точной номенклатуры нет в образцах, но в той же
+  // номенклатурной группе есть согласованный профиль БУ/НУ из нескольких проведённых актов.
+  // Только для Услуг реализации; товары/закупки/платежи и общий fillFromSample не трогаем.
+  let groupSources: GroupCandidateDoc[] = [];
+  // Строки, где групповая подстановка позже удалась: их опровергнутые fillFromSample-предупреждения
+  // («номенклатура не совпала…») снимаем точечно при формировании ответа.
+  const groupAppliedLines = new Set<number>();
+  if (services.length && Array.isArray(payload["Услуги"])) {
+    const servicesProp = em.properties.find((p) => p.name === "Услуги");
+    const rowType = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(servicesProp?.type ?? "")?.[1];
+    const serviceRowMeta = (rowType ? meta.entities.get(rowType) : undefined) as EntityMeta | undefined;
+    const serviceRowFields = [...setupFields(serviceRowMeta)];
+    // Счета в RowType могут быть опубликованы свойствами без навигаций — такие поля тоже
+    // учитываем (проверка активности идёт по EntityType-навигациям планов счетов).
+    for (const k of ["СчетДоходовБУ_Key", "СчетДоходовНУ_Key"])
+      if (!serviceRowFields.includes(k) && serviceRowMeta?.properties.some((p) => p.name === k))
+        serviceRowFields.push(k);
+    const canGroup =
+      serviceRowFields.includes("СчетДоходовБУ_Key") && serviceRowFields.includes("СчетДоходовНУ_Key");
+    const outRows = payload["Услуги"] as Array<Record<string, unknown>>;
+    const needing = outRows.filter((r) => !refOf(r["СчетДоходовБУ_Key"]) || !refOf(r["СчетДоходовНУ_Key"]));
+    if (canGroup && needing.length) {
+      const headerCurrency = refOf((header as Record<string, unknown>)["ВалютаДокумента_Key"]);
+      const headerOp = str((header as Record<string, unknown>)["ВидОперации"]) || kind;
+      const headerVat = (header as Record<string, unknown>)["УчитыватьНДС"] === true;
+      const headerVatIncl = (header as Record<string, unknown>)["СуммаВключаетНДС"] === true;
+      const groupDocs: GroupCandidateDoc[] = candidates
+        .filter((c) => Array.isArray(c["Услуги"]) && (c["Услуги"] as unknown[]).length > 0)
+        .map((c) => ({
+          ref: str(c["Ref_Key"]),
+          number: docNumber(str(c["Number"])),
+          date: str(c["Date"]).slice(0, 10),
+          orgRef: str(c["Организация_Key"]) || undefined,
+          currencyRef: refOf(c["ВалютаДокумента_Key"]),
+          operation: str(c["ВидОперации"]) || undefined,
+          vat: c["УчитыватьНДС"] === true,
+          vatIncl: c["СуммаВключаетНДС"] === true,
+          posted: c["Posted"] === true,
+          rows: c["Услуги"] as ODataEntity[],
+        }));
+      const candNoms = [
+        ...new Set(
+          groupDocs.flatMap((d) =>
+            d.rows.map((r) => refOf(r["Номенклатура_Key"])).filter((x): x is string => !!x),
+          ),
+        ),
+      ];
+      let candidateGroups = new Map<string, string>();
+      if (candNoms.length) {
+        try {
+          const candGroupRows = await fetchByKeys(conn.client, nomSet, candNoms, {
+            select: ["Ref_Key", "НоменклатурнаяГруппа_Key"],
+          }).then((r) => r.rows);
+          candidateGroups = new Map(
+            candGroupRows
+              .map((r) => [str(r["Ref_Key"]), refOf(r["НоменклатурнаяГруппа_Key"])] as const)
+              .filter((e): e is readonly [string, string] => !!e[1]),
+          );
+          for (const [k, v] of [...candidateGroups]) candidateGroups.set(guid(k), v);
+        } catch {
+          candidateGroups = new Map();
+        }
+      }
+      const navByName = new Map((serviceRowMeta?.navigations ?? []).map((n) => [n.name, n.toType]));
+      const chartSetFor = (field: string, fallback: string): string | undefined => {
+        const nav = field.endsWith("_Key") ? field.slice(0, -"_Key".length) : field;
+        const toType = navByName.get(nav);
+        const fromNav = toType ? str(toType).replace(/^StandardODATA\./, "") : undefined;
+        if (fromNav && meta.entities.has(fromNav)) return fromNav;
+        if (meta.entities.has(fallback)) return fallback;
+        return fromNav;
+      };
+      const buChartSet = chartSetFor("СчетДоходовБУ_Key", "ChartOfAccounts_Типовой");
+      const nuChartSet = chartSetFor("СчетДоходовНУ_Key", "ChartOfAccounts_Налоговый");
+      // Строго активные записи: DeletionMark === false. Отсутствие записи, небулев маркер,
+      // недоступный набор или ошибка чтения — «не проверено», согласия не даёт (fail-closed).
+      const verifyRefs = async (
+        setName: string | undefined,
+        refs: string[],
+      ): Promise<{
+        active: Set<string>;
+        blocked: Set<string>;
+        unverified: Set<string>;
+        unavailable: boolean;
+      }> => {
+        const norm = [...new Set(refs.map((r) => str(r).toLowerCase()).filter(Boolean))];
+        const empty = {
+          active: new Set<string>(),
+          blocked: new Set<string>(),
+          unverified: new Set<string>(),
+        };
+        if (!norm.length) return { ...empty, unavailable: false };
+        if (!setName) return { ...empty, unverified: new Set(norm), unavailable: true };
+        let available: ReadonlySet<string>;
+        try {
+          available = await conn.available();
+        } catch {
+          return { ...empty, unverified: new Set(norm), unavailable: true };
+        }
+        if (!available.has(setName)) return { ...empty, unverified: new Set(norm), unavailable: true };
+        let rows: ODataEntity[];
+        try {
+          rows = (await fetchByKeys(conn.client, setName, norm, { select: ["Ref_Key", "DeletionMark"] }))
+            .rows;
+        } catch {
+          return { ...empty, unverified: new Set(norm), unavailable: true };
+        }
+        const byRef = new Map(rows.map((r) => [str(r["Ref_Key"]).toLowerCase(), r]));
+        const active = new Set<string>();
+        const blocked = new Set<string>();
+        const unverified = new Set<string>();
+        for (const ref of norm) {
+          const row = byRef.get(ref);
+          if (!row) {
+            unverified.add(ref);
+            continue;
+          }
+          if (row["DeletionMark"] === false) active.add(ref);
+          else if (row["DeletionMark"] === true) blocked.add(ref);
+          else unverified.add(ref);
+        }
+        return { active, blocked, unverified, unavailable: false };
+      };
+      const groupSet =
+        CATALOGS.nomenclatureGroups.find((s) => meta.entities.has(s)) ?? CATALOGS.nomenclatureGroups[0];
+      // Кандидаты с помеченной на удаление или непроверенной номенклатурой/счетами — не образцы.
+      const candNomRefs = [
+        ...new Set(
+          groupDocs.flatMap((d) =>
+            d.rows.map((r) => refOf(r["Номенклатура_Key"])).filter((x): x is string => !!x),
+          ),
+        ),
+      ];
+      const candAccBu = [
+        ...new Set(groupDocs.flatMap((d) => d.rows.map((r) => str(r["СчетДоходовБУ_Key"])).filter(Boolean))),
+      ];
+      const candAccNu = [
+        ...new Set(groupDocs.flatMap((d) => d.rows.map((r) => str(r["СчетДоходовНУ_Key"])).filter(Boolean))),
+      ];
+      const candGroupRefs = [...new Set(candidateGroups.values())];
+      const [candNomCheck, candGrpCheck, candBuCheck, candNuCheck] = await Promise.all([
+        verifyRefs(nomSet, candNomRefs),
+        verifyRefs(groupSet, candGroupRefs),
+        verifyRefs(buChartSet, candAccBu),
+        verifyRefs(nuChartSet, candAccNu),
+      ]);
+      const candNomBlocked = new Set(
+        [...candNomCheck.blocked, ...candNomCheck.unverified].map((r) => guid(r)),
+      );
+      const blockedAcc = new Set(
+        [
+          ...candBuCheck.blocked,
+          ...candBuCheck.unverified,
+          ...candNuCheck.blocked,
+          ...candNuCheck.unverified,
+        ].map((r) => r.toLowerCase()),
+      );
+      const blockedGrp = new Set(
+        [...candGrpCheck.blocked, ...candGrpCheck.unverified].map((r) => r.toLowerCase()),
+      );
+      const cleanGroupDocs = groupDocs
+        .map((d) => ({
+          ...d,
+          rows: d.rows.filter((r) => {
+            const nom = refOf(r["Номенклатура_Key"]);
+            if (!nom || candNomBlocked.has(guid(nom))) return false;
+            const g = candidateGroups.get(nom) ?? candidateGroups.get(guid(nom));
+            if (g && blockedGrp.has(str(g).toLowerCase())) return false;
+            const bu = str(r["СчетДоходовБУ_Key"]).toLowerCase();
+            const nu = str(r["СчетДоходовНУ_Key"]).toLowerCase();
+            if ((bu && blockedAcc.has(bu)) || (nu && blockedAcc.has(nu))) return false;
+            return true;
+          }),
+        }))
+        .filter((d) => d.rows.length > 0);
+      const applyOk = async (
+        i: number,
+        row: Record<string, unknown>,
+        nom: string,
+        group: string,
+        res: Extract<GroupProfileResult, { status: "ok" }>,
+        label: string,
+      ): Promise<void> => {
+        // Не перезаписываем явную настройку строки: заполняем только пустой слот и только
+        // при совпадении явного счёта с профилем; расхождение — safe-stop с пояснением.
+        const explicitBu = refOf(row["СчетДоходовБУ_Key"]);
+        const explicitNu = refOf(row["СчетДоходовНУ_Key"]);
+        const profileBu = str(res.values["СчетДоходовБУ_Key"]);
+        const profileNu = str(res.values["СчетДоходовНУ_Key"]);
+        if (explicitBu && !sameRef(explicitBu, profileBu)) {
+          notes.push(
+            `Услуги, строка ${i + 1}: в строке уже указан счёт доходов БУ, ${label} предлагает другой — чужую номенклатуру и счета не переносим; счета не заполнены.`,
+          );
+          return;
+        }
+        if (explicitNu && !sameRef(explicitNu, profileNu)) {
+          notes.push(
+            `Услуги, строка ${i + 1}: в строке уже указан счёт доходов НУ, ${label} предлагает другой — чужую номенклатуру и счета не переносим; счета не заполнены.`,
+          );
+          return;
+        }
+        const [buCheck, nuCheck, grpCheck, nomCheck] = await Promise.all([
+          verifyRefs(buChartSet, [profileBu].filter(Boolean)),
+          verifyRefs(nuChartSet, [profileNu].filter(Boolean)),
+          verifyRefs(groupSet, [group]),
+          verifyRefs(nomSet, [nom]),
+        ]);
+        const bad: string[] = [];
+        if (buCheck.blocked.size) bad.push("счёт доходов БУ помечен на удаление");
+        if (nuCheck.blocked.size) bad.push("счёт доходов НУ помечен на удаление");
+        if (grpCheck.blocked.size) bad.push("номенклатурная группа помечена на удаление");
+        if (nomCheck.blocked.size) bad.push("номенклатура помечена на удаление");
+        const unknown: string[] = [];
+        if (buCheck.unverified.size || buCheck.unavailable) unknown.push("счёт доходов БУ");
+        if (nuCheck.unverified.size || nuCheck.unavailable) unknown.push("счёт доходов НУ");
+        if (grpCheck.unverified.size || grpCheck.unavailable) unknown.push("номенклатурная группа");
+        if (nomCheck.unverified.size || nomCheck.unavailable) unknown.push("номенклатура");
+        if (bad.length || unknown.length) {
+          const parts = [...bad, ...unknown.map((u) => `${u} — не подтверждён в 1С`)];
+          notes.push(
+            `Услуги, строка ${i + 1}: ${label} найден (${res.sources.length} акта), но ${parts.join(", ")} — не заполнено. Проверьте план счетов и группы в 1С.`,
+          );
+          return;
+        }
+        if (!explicitBu) row["СчетДоходовБУ_Key"] = res.values["СчетДоходовБУ_Key"];
+        if (!explicitNu) row["СчетДоходовНУ_Key"] = res.values["СчетДоходовНУ_Key"];
+        for (const [k, v] of Object.entries(res.values)) {
+          if (k === "СчетДоходовБУ_Key" || k === "СчетДоходовНУ_Key") continue;
+          if (k in row && !sameValue(row[k], v)) continue;
+          row[k] = v;
+        }
+        if (res.diverged?.length)
+          notes.push(
+            `Услуги, строка ${i + 1}: персональная аналитика из образцов расходится и не переносилась (${res.diverged.join(", ")}); счета БУ/НУ — согласованные.`,
+          );
+        groupSources.push(...res.sources.filter((s) => !groupSources.some((g) => sameRef(g.ref, s.ref))));
+        // Подстановка проверена (активные счета/группа/номенклатура) и применена: строка больше
+        // не «без настроек», её старое предупреждение fillFromSample ниже снимем.
+        groupAppliedLines.add(i);
+      };
+      const pushConflict = (
+        i: number,
+        profiles: Array<{ accounts: Record<string, unknown>; sources: GroupCandidateDoc[] }>,
+        label: string,
+      ): void => {
+        choices.push({
+          field: `services[${i}].accounts`,
+          reason: `Для услуги ${label} найдены ${profiles.length} различающиеся схемы счетов БУ/НУ в проведённых актах — нужен явный выбор, догадки запрещены.`,
+          options: profiles.map((p) => ({
+            СчетДоходовБУ_Key: p.accounts["СчетДоходовБУ_Key"],
+            СчетДоходовНУ_Key: p.accounts["СчетДоходовНУ_Key"],
+            sources: p.sources.map((s) => `№ ${s.number} от ${s.date} (ref ${s.ref})`),
+          })),
+          howTo:
+            "Инструмент счета БУ/НУ на вход не принимает: приведите счета доходов к единой схеме в проведённых актах 1С (те же организация, валюта, вид операции и режим НДС) и повторите план, либо введите реализацию вручную в 1С. Ничего не создано.",
+        });
+        notes.push(
+          `Услуги, строка ${i + 1}: безопасная остановка — схемы БУ/НУ ${label} расходятся (${profiles.length} варианта); укажите счета в 1С явно.`,
+        );
+      };
+      for (let i = 0; i < outRows.length; i++) {
+        const row = outRows[i]!;
+        if (refOf(row["СчетДоходовБУ_Key"]) && refOf(row["СчетДоходовНУ_Key"])) continue;
+        const nom = refOf(row["Номенклатура_Key"]);
+        if (!nom) continue;
+        const group = groups.get(nom) ?? groups.get(guid(nom));
+        if (!group) {
+          notes.push(
+            `Услуги, строка ${i + 1}: нет действующей номенклатурной группы в карточке номенклатуры — групповой профиль не применялся; счета доходов не заполнены.`,
+          );
+          continue;
+        }
+        const profileArgs = {
+          nomRef: nom,
+          groupRef: group,
+          orgRef: org.ref,
+          currencyRef: headerCurrency,
+          operation: headerOp,
+          vat: headerVat,
+          vatIncl: headerVatIncl,
+          rowFields: serviceRowFields,
+          candidateGroups,
+        };
+        // Построчный точный образец: когда эта же услуга уже есть в проведённых актах
+        // (в т.ч. в разных документах для разных строк), её настройки — отдельно,
+        // без переноса чужой номенклатуры. Одного акта достаточно.
+        const selfDocs = cleanGroupDocs
+          .map((d) => ({
+            ...d,
+            rows: d.rows.filter((r) => sameRef(refOf(r["Номенклатура_Key"]), nom)),
+          }))
+          .filter((d) => d.rows.length > 0);
+        if (selfDocs.length) {
+          const exact = selectGroupServiceProfile({
+            ...profileArgs,
+            candidates: selfDocs,
+            minDocs: 1,
+            sameNom: "include",
+          });
+          if (exact.status === "ok") {
+            await applyOk(i, row, nom, group, exact, "точный образец услуги");
+            continue;
+          }
+          if (exact.status === "conflict") {
+            pushConflict(i, exact.profiles, "этой услуги в проведённых актах");
+            continue;
+          }
+        }
+        const res = selectGroupServiceProfile({ ...profileArgs, candidates: cleanGroupDocs });
+        if (res.status === "ok") {
+          await applyOk(i, row, nom, group, res, "согласованный профиль группы");
+        } else if (res.status === "conflict") {
+          pushConflict(i, res.profiles, "в группе");
+        } else if (res.reason === "single-source") {
+          notes.push(
+            `Услуги, строка ${i + 1}: только один проведённый акт с той же группой — по одному чужому примеру профиль не переносим; счета доходов не заполнены.`,
+          );
+        } else {
+          notes.push(
+            `Услуги, строка ${i + 1}: согласованного профиля БУ/НУ в той же группе нет (нужно несколько проведённых актов с совпадающими счетами) — счета доходов не заполнены.`,
+          );
+        }
+      }
+      // fillFromSample выше не знал про групповой профиль: для строк, где проверенная
+      // подстановка удалась, его «номенклатура не совпала…» уже опровергнуто — снимаем точечно.
+      // Остальные предупреждения (конфликты, safe-stop, неподтверждённые ссылки) — как были.
+      if (groupAppliedLines.size) {
+        const stale = new Set(
+          [...groupAppliedLines].map(
+            (i) =>
+              `Услуги, строка ${i + 1}: номенклатура не совпала ни с одной строкой образца — настройки учёта не подставлены.`,
+          ),
+        );
+        for (let k = notes.length - 1; k >= 0; k--) {
+          const current = notes[k];
+          if (current !== undefined && stale.has(current)) notes.splice(k, 1);
+        }
+      }
+      if (groupSources.length) {
+        const uniq = [...new Map(groupSources.map((s) => [s.ref, s])).values()];
+        groupSources = uniq;
+        // Источник настроек — прямо в сообщении (номера и даты проведённых актов), без GUID:
+        // счета взяты не из счёта-основания и не из одной строки, а из согласованного профиля группы.
+        filled.push(
+          `счета доходов БУ/НУ для новых услуг — согласованный профиль группы из ${uniq.length} проведённых актов: ` +
+            uniq.map((s) => `№ ${s.number} от ${s.date}`).join(", "),
+        );
+      }
+    }
+  }
+  if (services.length && !sampleS && groupSources.length === 0)
     notes.push(
       "Нет реализации этой организации со строками услуг и счетами учёта — счета доходов в строках не заполнены; " +
         "перед проведением заполните их в 1С (или сначала проведите одну реализацию услуг из 1С).",
@@ -821,6 +1357,13 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       "Нет реализации этой организации со строками товаров и счетами учёта — счета учёта/себестоимости в строках не " +
         "заполнены; перед проведением заполните их в 1С.",
     );
+  if (!samples.length && groupSources.length) {
+    const kpnVals = candidates
+      .filter((c) => groupSources.some((g) => sameRef(g.ref, str(c["Ref_Key"]))))
+      .map((c) => c["УчитыватьКПН"]);
+    if (kpnVals.length && kpnVals.every((v) => typeof v === "boolean" && v === kpnVals[0]))
+      payload["УчитыватьКПН"] = kpnVals[0];
+  }
   const sample = samples[0]?.s;
   // УчитыватьКПН — признак организации; через OData 1С его не ставит — как в образце той же организации.
   if (sample && typeof sample["УчитыватьКПН"] === "boolean") payload["УчитыватьКПН"] = sample["УчитыватьКПН"];

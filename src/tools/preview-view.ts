@@ -89,6 +89,7 @@ export const COMMON_TARGETS: Record<string, string> = {
   ВалютаДокумента: "Catalog_Валюты",
   ВалютаВзаиморасчетов: "Catalog_Валюты",
   СтавкаНДС: "Catalog_СтавкиНДС",
+  НДСВидОперацииРеализации: "Catalog_ВидыРеализации",
   ЕдиницаИзмерения: "Catalog_КлассификаторЕдиницИзмерения",
   БазоваяЕдиницаИзмерения: "Catalog_КлассификаторЕдиницИзмерения",
   Склад: "Catalog_Склады",
@@ -110,6 +111,17 @@ export const COMMON_TARGETS: Record<string, string> = {
   СтруктурноеПодразделение: "Catalog_ПодразделенияОрганизаций",
   СтранаРезидентства: "Catalog_КлассификаторСтранМира",
 };
+
+/**
+ * Резервный план счетов для реквизита-счёта, когда в $metadata нет навигации с типом
+ * (урезанный $metadata): НУ — «Налоговый», иначе «Типовой». Метаданные первичны —
+ * вызывающий сначала смотрит навигацию, сюда — только при её отсутствии. Субконто сюда
+ * не попадают: их тип даёт только поле *_Type или метаданные, гадать по имени нельзя.
+ */
+export function accountChartTarget(base: string): string | undefined {
+  if (!/^Счет(Учета|Доходов|Расходов|Касса|Затрат|Списания|Дт|Кт)/.test(base)) return undefined;
+  return base.includes("НУ") ? "ChartOfAccounts_Налоговый" : "ChartOfAccounts_Типовой";
+}
 
 /** Имя набора строк табличной части из типа поля: Collection(StandardODATA.<Набор>_RowType). */
 function rowEntitySet(type: unknown): string | undefined {
@@ -135,7 +147,7 @@ export async function buildPreviewView(
   const meta = await conn.getMetadata().catch(() => undefined);
   const em = meta?.entities.get(entitySet);
   const navOf = (base: string): string | undefined =>
-    em?.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base];
+    em?.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base] ?? accountChartTarget(base);
   const rowMetaOf = (table: string): ReturnType<NonNullable<typeof meta>["entities"]["get"]> => {
     const prop = em?.properties.find((p) => p.name === table);
     const set = prop ? rowEntitySet(prop.type) : undefined;
@@ -202,7 +214,12 @@ export async function buildPreviewView(
         if (!isGuid(value)) return;
         if (c.name.endsWith("_Key")) {
           const base = c.name.slice(0, -4);
-          want(rm?.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base], value);
+          want(
+            rm?.navigations?.find((n) => n.name === base)?.toType ??
+              COMMON_TARGETS[base] ??
+              accountChartTarget(base),
+            value,
+          );
         } else {
           want(typedTarget(c.name, row, columnIndices.get(t.name)!), value);
         }
@@ -235,7 +252,9 @@ export async function buildPreviewView(
           return (
             textOf(
               cell,
-              rowMetaOf(t.name)?.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base],
+              rowMetaOf(t.name)?.navigations?.find((n) => n.name === base)?.toType ??
+                COMMON_TARGETS[base] ??
+                accountChartTarget(base),
             ) ?? cell
           );
         }

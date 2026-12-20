@@ -299,3 +299,19 @@ it("a single contract with unknown direction is not proof of a supplier agreemen
   expect(res.body).toMatchObject({ ready: false });
   expect((res.body as WriteBody).writeWith).toBeUndefined();
 });
+
+it.each([undefined, "", "2026-02-30T00:00:00", "invalid"])(
+  "keeps an optional contract for manual selection when its period is not proven (%s)",
+  async (value) => {
+    const { prepare, invoiceSet } = fixture({
+      extraContracts: [contractRow({ Ref_Key: SUPPLIER_ONE, ДатаОкончанияДействияДоговора: value })],
+    });
+    const { body } = await prepare(fullDraft(id(210), invoiceSet));
+    expect(rowsOf(body as WriteBody).some((row) => row.ДоговорКонтрагента_Key === SUPPLIER_ONE)).toBe(false);
+    expect(
+      (body as WriteBody).fieldOptions.some(
+        (opt) => opt.source === "verified_basis" && opt.value === SUPPLIER_ONE,
+      ),
+    ).toBe(false);
+  },
+);

@@ -98,6 +98,8 @@ export interface VerifiedBasisRefs {
    * zero or several confirmed contracts mean a question with variants instead.
    */
   suggestedContractId?: string | undefined;
+  /** Candidate exists but the publication did not prove its period of validity. */
+  manualContractOnly?: boolean;
   /** Display name of the suggested contract for user-facing messages. */
   suggestedContractName?: string | undefined;
   /** The user's own explicit row contract failed verification in this base. */
@@ -251,6 +253,22 @@ export async function verifyInvoiceBasisRefs(
     const single = suitable[0]!;
     const id = validRef(single.Ref_Key);
     if (!id) return;
+    // 1C publishes a zero date for an explicitly open bound. An omitted or
+    // unreadable property is not the same thing. Do not infer validity from it.
+    const knownDay = (value: unknown): boolean => {
+      if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value)) return false;
+      const day = value.slice(0, 10);
+      const parsed = new Date(day + "T00:00:00Z");
+      return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+    };
+    if (
+      !knownDay(opts.date) ||
+      !knownDay(single["ДатаНачалаДействияДоговора"]) ||
+      !knownDay(single["ДатаОкончанияДействияДоговора"])
+    ) {
+      out.manualContractOnly = true;
+      return;
+    }
     out.suggestedContractId = id;
     const name = textOf((single as Row).Description);
     if (name) out.suggestedContractName = name;
@@ -559,10 +577,21 @@ export function applyInvoiceBreakdown(opts: {
       label: "Единственный действующий договор контрагента в этой базе. Уточните при необходимости.",
       source: "verified_basis",
     });
-  // No contract was named or found: the settlement accounts require a row
-  // contract, so a silent empty row must never read as ready — ask with the
-  // confirmed variants instead (seeded by the caller).
-  if (!validRef(row[ROW_CONTRACT]) && hasColumn(ROW_CONTRACT) && opts.verified) {
+  // A publication without verifiable contract dates can still offer an
+  // optional, unset row field for human review. Where ledger analytics or
+  // the schema require the contract it must be resolved before preview.
+  const contractRequired = cols.some(
+    ({ param }) =>
+      (param.onec === ROW_CONTRACT && param.required) ||
+      param.onec === "СчетУчетаРасчетовСКонтрагентомБУ_Key" ||
+      param.onec === "СчетУчетаРасчетовПоАвансам_Key",
+  );
+  if (
+    !validRef(row[ROW_CONTRACT]) &&
+    hasColumn(ROW_CONTRACT) &&
+    opts.verified &&
+    (contractRequired || !opts.verified.manualContractOnly)
+  ) {
     return {
       hints: [],
       blocked: {

@@ -29,6 +29,7 @@ import {
   rateForDocument,
   rateText,
 } from "./currency-kz.js";
+import { explicitRateText, parseFxExplicit, tengeFxConflict } from "./fx-explicit-rate.js";
 import { fillFromSample, setupFields } from "./kz-flow.js";
 import type { EntityMeta } from "../types/odata.js";
 import { findInvoiceByNumber, printTarget } from "./print.js";
@@ -125,6 +126,26 @@ export const quickSaleInput = {
         "покупателем» нет, а есть другие — варианты в choices; «б/н» — новый «Договор б/н», если такого нет)",
     ),
   bankAccount: z.string().max(200).optional().describe("Без основания: банковский счёт организации"),
+  rate: z
+    .number()
+    .positive()
+    .max(1_000_000)
+    .optional()
+    .describe(
+      "Явный курс взаиморасчётов — тенге за multiplier единиц валюты (без multiplier — за 1 единицу). " +
+        "Без него — курс из регистра «Курсы валют» на дату реализации; для тенге всегда 1/1, явный иной курс " +
+        "блокирует план. Не путать со ставкой НДС.",
+    ),
+  multiplier: z
+    .number()
+    .int()
+    .positive()
+    .max(1_000_000)
+    .optional()
+    .describe(
+      "Явная кратность взаиморасчётов — целое положительное (как Кратность в регистре «Курсы валют»). " +
+        "Только вместе с rate: пара передаётся как есть, без домысла. Для тенге всегда 1.",
+    ),
   sumIncludesVat: z
     .boolean()
     .default(true)
@@ -170,6 +191,8 @@ export type QuickSaleInput = {
   lines?: QuickInput["lines"] | undefined;
   contract?: string | undefined;
   bankAccount?: string | undefined;
+  rate?: number | undefined;
+  multiplier?: number | undefined;
   sumIncludesVat: boolean;
   warehouse?: string | undefined;
   print: "auto" | "act" | "waybill" | "none";
@@ -794,8 +817,27 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       rate: Number(basis["КурсВзаиморасчетов"] ?? 1) || 1,
       multiplier: Number(basis["КратностьВзаиморасчетов"] ?? 1) || 1,
     };
-    if (docCurrency?.isTenge) rate = { rate: 1, multiplier: 1 };
-    else if (docCurrency) {
+    // Явная пара «курс + кратность» (изменение пользователя): строгая проверка, без тихой записи.
+    const explicit = parseFxExplicit(input.rate, input.multiplier);
+    if ("error" in explicit)
+      choices.push({
+        field: "rate",
+        reason: explicit.error.reason,
+        options: [],
+        howTo: explicit.error.howTo,
+      });
+    else if (docCurrency?.isTenge) {
+      rate = { rate: 1, multiplier: 1 };
+      const conflict = tengeFxConflict(explicit.pair);
+      if (conflict)
+        choices.push({ field: "rate", reason: conflict.reason, options: [], howTo: conflict.howTo });
+    } else if (docCurrency && explicit.pair.explicitRate) {
+      rate = { rate: explicit.pair.rate, multiplier: explicit.pair.multiplier };
+      notes.push(
+        `Валюта реализации ${docCurrency.name}; ${explicitRateText(docCurrency, explicit.pair)} — на дату реализации. ` +
+          "Цены и суммы строк скопированы из счёта как есть, без пересчёта.",
+      );
+    } else if (docCurrency) {
       const r = await rateForDocument(conn, docCurrency, date);
       if (r) {
         rate = r;
@@ -874,6 +916,8 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
         lines: input.lines!,
         contract: input.contract,
         bankAccount: input.bankAccount,
+        rate: input.rate,
+        multiplier: input.multiplier,
         sumIncludesVat: input.sumIncludesVat,
         confirm: false,
       },

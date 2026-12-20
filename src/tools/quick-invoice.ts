@@ -63,6 +63,7 @@ import {
   type CurrencyInfo,
   type DocRate,
 } from "./currency-kz.js";
+import { explicitRateText, parseFxExplicit, tengeFxConflict } from "./fx-explicit-rate.js";
 import { printInvoice, printTarget } from "./print.js";
 import { writeBlockedMessage } from "../write-status.js";
 import { docDate, kzNow } from "../odata/kz-time.js";
@@ -181,8 +182,19 @@ export const quickInvoiceInput = {
     .max(1_000_000)
     .optional()
     .describe(
-      "Курс взаиморасчётов — тенге за 1 единицу валюты. По умолчанию — из регистра «Курсы валют» на дату счёта " +
-        "(срез последних, с кратностью); для тенге всегда 1.",
+      "Курс взаиморасчётов — тенге за multiplier единиц валюты (без multiplier — за 1 единицу). По умолчанию — " +
+        "из регистра «Курсы валют» на дату счёта (срез последних, с кратностью); для тенге всегда 1/1, явный иной " +
+        "курс блокирует план. Не путать со ставкой НДС (vatRate).",
+    ),
+  multiplier: z
+    .number()
+    .int()
+    .positive()
+    .max(1_000_000)
+    .optional()
+    .describe(
+      "Кратность взаиморасчётов — целое положительное (как Кратность в регистре «Курсы валют»: 1, 10, 100). " +
+        "Только вместе с rate: пара передаётся как есть, без домысла. Для тенге всегда 1.",
     ),
   sumIncludesVat: z.boolean().default(true).describe("Цена включает НДС (для плательщика НДС)"),
   outputDir: z
@@ -212,6 +224,7 @@ export type QuickInput = {
   bankAccount?: string | undefined;
   currency?: string | undefined;
   rate?: number | undefined;
+  multiplier?: number | undefined;
   sumIncludesVat: boolean;
   outputDir?: string | undefined;
   confirm: boolean;
@@ -981,12 +994,22 @@ export async function planQuickInvoice(
         "в валюте договора; проверьте договор или валюту.",
     );
   let rate: DocRate | undefined;
-  if (currency?.isTenge) {
+  // Явная пара «курс + кратность»: строгая проверка, без тихой записи недопустимого.
+  const explicit = parseFxExplicit(input.rate, input.multiplier);
+  if ("error" in explicit)
+    choices.push({ field: "rate", reason: explicit.error.reason, options: [], howTo: explicit.error.howTo });
+  else if (currency?.isTenge) {
     rate = { rate: 1, multiplier: 1 };
-    if (input.rate !== undefined && input.rate !== 1)
-      notes.push("Счёт в тенге — курс всегда 1, переданный rate не применён.");
-  } else if (currency && input.rate !== undefined) rate = { rate: input.rate, multiplier: 1 };
-  else if (currency) {
+    const conflict = tengeFxConflict(explicit.pair);
+    if (conflict)
+      choices.push({ field: "rate", reason: conflict.reason, options: [], howTo: conflict.howTo });
+  } else if (currency && explicit.pair.explicitRate) {
+    rate = { rate: explicit.pair.rate, multiplier: explicit.pair.multiplier };
+    notes.push(
+      `Валюта счёта ${currency.name}${contractCurrency && !input.currency ? " (из договора)" : ""}; ` +
+        `${explicitRateText(currency, explicit.pair)}. Цены и суммы строк не пересчитываются.`,
+    );
+  } else if (currency) {
     rate = await rateForDocument(conn, currency, date);
     if (!rate)
       choices.push({
@@ -995,14 +1018,23 @@ export async function planQuickInvoice(
           `В регистре «Курсы валют» нет курса ${currency.name} на ${date} (или там только курс 1 — курсы не ` +
           "загружены).",
         options: [],
-        howTo: "Загрузите курсы в 1С или передайте rate — тенге за 1 единицу валюты.",
+        howTo:
+          "Загрузите курсы в 1С или передайте rate — тенге за 1 единицу валюты (с multiplier — за N единиц).",
       });
+    else
+      notes.push(
+        `Валюта счёта ${currency.name}${contractCurrency && !input.currency ? " (из договора)" : ""}; курс ${rateText(currency, rate)}.`,
+      );
   }
-  if (currency && rate && !currency.isTenge)
-    notes.push(
-      `Валюта счёта ${currency.name}${contractCurrency && !input.currency ? " (из договора)" : ""}; курс ${rateText(currency, rate)}` +
-        `${input.rate !== undefined ? " — передан явно" : ""}.`,
-    );
+  if (!currency && "pair" in explicit && explicit.pair.explicitRate)
+    choices.push({
+      field: "rate",
+      reason:
+        "Передан явный курс взаиморасчётов, но валюта счёта не подтверждена (нет ни явной валюты, ни валюты договора).",
+      options: [],
+      howTo:
+        "Укажите currency (код 840 или USD) вместе с rate — либо уберите rate, тогда курс возьмём из регистра «Курсы валют» на дату счёта.",
+    });
   const pick = pickBankForCurrency(accounts, currency, {
     explicitRef: explicitBank,
     preferredRef: org.mainBank,

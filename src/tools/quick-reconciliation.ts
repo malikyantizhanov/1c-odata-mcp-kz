@@ -107,7 +107,10 @@ export async function settlementLayout(
     const at = kinds.indexOf(cpType);
     slots.add(Number(dims[at]?.["LineNumber"]) || at + 1);
   }
-  return { accounts: out, counterpartySlots: [...slots].filter((n) => n >= 1 && n <= 3).sort() };
+  return {
+    accounts: out,
+    counterpartySlots: [...slots].filter((n) => n >= 1 && n <= 3).sort(),
+  };
 }
 
 export interface RegisterRow {
@@ -131,7 +134,12 @@ export async function reconciliationFromRegister(
     from?: string | undefined;
     to: string;
   },
-): Promise<{ opening: number; rows: RegisterRow[]; truncated: boolean; accounts: Map<string, string> }> {
+): Promise<{
+  opening: number;
+  rows: RegisterRow[];
+  truncated: boolean;
+  accounts: Map<string, string>;
+}> {
   const { accounts, counterpartySlots } = await settlementLayout(conn);
   const slots = counterpartySlots.length ? counterpartySlots : [1, 2, 3];
   const cp = `cast(${odataGuid(p.counterparty)}, 'Catalog_Контрагенты')`;
@@ -369,13 +377,20 @@ async function resolveContract(
 ): Promise<{ ref?: string; name?: string; choice?: Choice }> {
   const items = await counterpartyContracts(conn, cp, org, "Catalog_ДоговорыКонтрагентов", q);
   const hits = matchContracts(items, q);
-  if (hits.length === 1) return { ref: str(hits[0]!["Ref_Key"]), name: str(hits[0]!["Description"]) };
+  if (hits.length === 1)
+    return {
+      ref: str(hits[0]!["Ref_Key"]),
+      name: str(hits[0]!["Description"]),
+    };
   if (hits.length > 1)
     return {
       choice: {
         field: "contract",
         reason: `Под «${q}» подходит несколько договоров.`,
-        options: hits.slice(0, 10).map((r) => ({ ref: str(r["Ref_Key"]), name: str(r["Description"]) })),
+        options: hits.slice(0, 10).map((r) => ({
+          ref: str(r["Ref_Key"]),
+          name: str(r["Description"]),
+        })),
         howTo: "Передайте contract — ref нужного договора.",
       },
     };
@@ -433,7 +448,13 @@ async function planReconciliation(conn: Connection, input: QuickInput): Promise<
   let contract: Plan["contract"];
   if (input.contract?.trim()) {
     const c = await resolveContract(conn, input.contract.trim(), counterparty.ref, org.ref);
-    if (c.choice) return { ...empty, counterparty, counterpartyMatch: cp.match, choices: [c.choice] };
+    if (c.choice)
+      return {
+        ...empty,
+        counterparty,
+        counterpartyMatch: cp.match,
+        choices: [c.choice],
+      };
     contract = { ref: c.ref!, name: c.name! };
   }
   const reg = await reconciliationFromRegister(conn, {
@@ -445,9 +466,15 @@ async function planReconciliation(conn: Connection, input: QuickInput): Promise<
   });
   const names = await documentNames(
     conn,
-    reg.rows.map((r) => ({ Документ: r.documentRef, Документ_Type: r.documentType })),
+    reg.rows.map((r) => ({
+      Документ: r.documentRef,
+      Документ_Type: r.documentType,
+    })),
   );
-  const rows = reg.rows.map((r) => ({ ...r, document: names.get(r.documentRef) ?? r.documentType }));
+  const rows = reg.rows.map((r) => ({
+    ...r,
+    document: names.get(r.documentRef) ?? r.documentType,
+  }));
   const totals = reconciliationTotals({
     opening: reg.opening,
     organizationRows: rows.map((r) => ({ debit: r.debit, credit: r.credit })),
@@ -456,7 +483,10 @@ async function planReconciliation(conn: Connection, input: QuickInput): Promise<
   const { rows: kzt } = await fetchAll(
     conn.client,
     "Catalog_Валюты",
-    { filter: cmp("Code", "eq", odataString("398")), select: ["ПараметрыПрописиНаРусском"] },
+    {
+      filter: cmp("Code", "eq", odataString("398")),
+      select: ["ПараметрыПрописиНаРусском"],
+    },
     1,
     1,
   );
@@ -467,7 +497,10 @@ async function planReconciliation(conn: Connection, input: QuickInput): Promise<
   const debt = debtStatement(
     {
       periodEnd: to,
-      organization: { name: str(orgEntity["НаименованиеПолное"]) || org.name, id: "" },
+      organization: {
+        name: str(orgEntity["НаименованиеПолное"]) || org.name,
+        id: "",
+      },
       counterparty: { name: cp.fullName ?? counterparty.name, id: "" },
       currency: "KZT",
       amountWords: amountInWords(Math.abs(totals.closing), "KZT", spelling),
@@ -569,7 +602,12 @@ function planView(plan: Plan) {
     contract: plan.contract ?? "все договоры контрагента",
     period: { from: plan.from ?? "с начала учёта", to: plan.to },
     opening: plan.opening,
-    rows: plan.rows.map((r) => ({ date: r.date, document: r.document, debit: r.debit, credit: r.credit })),
+    rows: plan.rows.map((r) => ({
+      date: r.date,
+      document: r.document,
+      debit: r.debit,
+      credit: r.credit,
+    })),
     turnovers: { debit: plan.totals.debit, credit: plan.totals.credit },
     closing: plan.totals.closing,
     debt: plan.debt,
@@ -608,12 +646,16 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
     let notes = [...(plan?.notes ?? [])];
     let number = "";
     let closing: number | undefined;
+    // Дата квитанции — только из реально созданного акта (перечитывание из 1С), не сгенерированная
+    // заново: подтверждает день, каким акт записан, включая смену дня между предпросмотром и записью.
+    let date = "";
     if (conn.behavior.printOnCreate !== false) {
       try {
         const printed = await printReconciliation(conn, actRef, target);
         notes = [...notes, ...printed.notes.filter((n) => !/не согласована/.test(n))];
         number = printed.data.number;
         closing = printed.data.closing;
+        date = printed.data.date;
         pdf = {
           ...(printed.saved ? { path: printed.saved.path, fileName: printed.saved.fileName } : {}),
           size: printed.pdf.length,
@@ -626,24 +668,41 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
         };
       }
     } else {
-      // printOnCreate=false: без PDF — номер и сальдо перечитаем из акта ниже.
+      // printOnCreate=false: без PDF — номер, дату и сальдо перечитаем из акта ниже.
       const reread = await conn.client
-        .getEntity(`${set}(guid'${actRef}')${buildQuery({ select: ["Number", "ОстатокНаКонец"] })}`)
+        .getEntity(`${set}(guid'${actRef}')${buildQuery({ select: ["Number", "Date", "ОстатокНаКонец"] })}`)
         .catch(() => undefined);
       if (reread) {
         number = trimNumber(str(reread["Number"]));
+        date = str(reread["Date"]).slice(0, 10);
         const rest = Number(reread["ОстатокНаКонец"] ?? NaN);
         if (Number.isFinite(rest)) closing = rest;
       }
     }
+    if (!date) {
+      // Печать не удалась: дата — перечитыванием созданного акта, не генерацией заново.
+      const reread = await conn.client
+        .getEntity(`${set}(guid'${actRef}')${buildQuery({ select: ["Date"] })}`)
+        .catch(() => undefined);
+      if (reread) date = str(reread["Date"]).slice(0, 10);
+    }
     const result = ok({
       created: true,
       ...(settled
-        ? { replayed: true, note: "Акт уже был создан этой операцией — повторно не создавался." }
+        ? {
+            replayed: true,
+            note: "Акт уже был создан этой операцией — повторно не создавался.",
+          }
         : {}),
       database: conn.cfg.name,
       operationId: input.operationId,
-      act: { ref: actRef, number, ...(closing !== undefined ? { closing } : {}), posted: false },
+      act: {
+        ref: actRef,
+        number,
+        ...(date ? { date } : {}),
+        ...(closing !== undefined ? { closing } : {}),
+        posted: false,
+      },
       ...(pdf ? { pdf } : {}),
       ...(plan?.duplicates.length ? { possibleDuplicates: plan.duplicates } : {}),
       notes: [...notes, "Акт создан без проведения; проведение не меняет учёт."],
@@ -693,7 +752,10 @@ export async function quickReconciliation(conn: Connection, input: QuickInput): 
     database: conn.cfg.name,
     operationId,
     ...planView(plan),
-    ...(input.date ? { date: dateTime.slice(0, 10) } : {}),
+    // Дата самого акта — день, каким его создаст confirm (по умолчанию сегодня по Алматы), отдельно от
+    // периода сверки. Совпадает с Date записываемого документа, включая смену дня: часы предпросмотра
+    // заморожены на operationId, confirm пересчитывает ту же дату.
+    date: dateTime.slice(0, 10),
     willCreate,
     ...(plan.notes.length ? { notes: plan.notes } : {}),
     note:

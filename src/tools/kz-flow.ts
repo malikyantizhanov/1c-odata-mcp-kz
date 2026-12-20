@@ -1440,9 +1440,15 @@ export function fillFromSample(
   // Автоматическая подстановка разрешена только из совместимого образца. Явный построчный
   // выбор пользователя ниже применяется независимо от этого флага.
   const autoFromSample = verdict.ok;
+  // Валюта расчётов в шапке не задаёт аналитику затрат по конкретной услуге.
+  // Исключение относится только к строкам и не распространяется на счета расчётов.
+  const serviceProfile =
+    sample["DeletionMark"] === false &&
+    sameRef(sample["Организация_Key"], out["Организация_Key"]) &&
+    (isEmpty(sample["ВидОперации"]) || sample["ВидОперации"] === out["ВидОперации"]);
   if (!verdict.ok)
     notes.push(
-      `Настройки учёта из образца не подставлены: ${verdict.reasons.join("; ")}. ` +
+      `Настройки учёта в шапке из образца не подставлены: ${verdict.reasons.join("; ")}. ` +
         "Передайте счета и субконто явно или выберите проведённый образец той же организации, операции и валюты.",
     );
   const copySetting = (
@@ -1502,6 +1508,7 @@ export function fillFromSample(
     if (!m || !Array.isArray(out[p.name])) continue;
     const rowMeta = meta.entities.get(m[1]!);
     const rowFields = setupFields(rowMeta);
+    const parentSet = em.entitySet ?? m[1]!.slice(0, -p.name.length - 1);
     const sampleRows = (sample[p.name] as ODataEntity[] | undefined) ?? [];
     if (!rowFields.size || (!sampleRows.length && p.name !== "Услуги")) continue;
     let n = 0;
@@ -1509,7 +1516,16 @@ export function fillFromSample(
       // Явный построчный выбор пользователя — вне консенсуса: его нельзя
       // смешивать с непроизвольным переходом на первую строку образца.
       const explicit = p.name === "Услуги" ? serviceSamples[index] : undefined;
-      if (!autoFromSample && explicit === undefined) {
+      const canUseServiceLine =
+        p.name === "Услуги" &&
+        serviceProfile &&
+        !isEmpty(row.Номенклатура_Key) &&
+        ((sample["Posted"] === true && parentSet === "Document_ПоступлениеТоваровУслуг") ||
+          (parentSet === "Document_РеализацияТоваровУслуг" &&
+            sampleRows.some(
+              (r) => sameRef(row.Номенклатура_Key, r.Номенклатура_Key) && !isEmpty(r.СчетДоходовБУ_Key),
+            )));
+      if (!autoFromSample && !canUseServiceLine && explicit === undefined) {
         const approvedOnly = p.name === "Услуги" ? serviceAccounting[index] : undefined;
         if (approvedOnly === undefined) {
           notes.push(

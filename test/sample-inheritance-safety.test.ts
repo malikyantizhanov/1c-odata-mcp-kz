@@ -201,3 +201,48 @@ describe("наследование из образца: чужая строка 
     ).toBeUndefined();
   });
 });
+
+describe("раздельная проверка настроек документа и строк услуг", () => {
+  const meta = entities(["Услуги"]);
+  const em = meta.get(DOC)!;
+  const org = "88888888-8888-8888-8888-888888888888";
+  const sample = {
+    Posted: true,
+    DeletionMark: false,
+    Организация_Key: org,
+    ВидОперации: "Услуги",
+    ВалютаДокумента_Key: SVC_B,
+    Услуги: [sampleRowA()],
+  };
+  function inherit(over: Record<string, unknown>, item: string | undefined = SVC_A) {
+    const { payload, notes } = fillFromSample(
+      { entities: meta },
+      em,
+      {
+        Организация_Key: org,
+        ВидОперации: "Услуги",
+        ВалютаДокумента_Key: ACC_BU2,
+        Услуги: [{ Номенклатура_Key: item }],
+      },
+      { ...sample, ...over },
+    );
+    return { row: (payload.Услуги as Record<string, unknown>[])[0]!, notes };
+  }
+  it("проведённая услуга с другой валютой расчётов сохраняет проверенную аналитику строки", () => {
+    const got = inherit({});
+    expect(got.row.СчетЗатратБУ_Key).toBe(ACC_BU);
+    expect(got.row.СубконтоЗатратБУ1).toBe(ARTICLE);
+    expect(got.notes.join(" ")).toMatch(/валюта/);
+  });
+  it.each([{ DeletionMark: true }, { Posted: false }, { Организация_Key: SVC_B }, { ВидОперации: "Товары" }])(
+    "отклоняет настройки строки из несовместимого поступления %j",
+    (bits) => {
+      const got = inherit(bits);
+      expect(got.row.СчетЗатратБУ_Key).toBeUndefined();
+      expect(got.row.СубконтоЗатратБУ1).toBeUndefined();
+    },
+  );
+  it("другая или пустая номенклатура не получает случайную аналитику при несовместимых валютах", () => {
+    for (const key of [SVC_B, ""]) expect(inherit({}, key).row.СчетЗатратБУ_Key).toBeUndefined();
+  });
+});

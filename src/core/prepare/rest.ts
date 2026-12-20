@@ -42,6 +42,8 @@ import { guidValue, EMPTY_GUID } from "../../odata/guid.js";
 import { odataGuid } from "../../odata/query.js";
 import { TRANSFER_BASIS, TRANSFERS } from "../../tools/payroll-write.js";
 import { CATALOG_FIELDS, DOCUMENT_FIELDS } from "../registry/common.js";
+import { CATALOGS } from "../../config/mapping.js";
+import { requiresBankSettlement } from "../../odata/bank-document-amounts.js";
 import { nomenclatureBatch } from "./candidates.js";
 import { findCatalogEntity } from "./resolve.js";
 import {
@@ -600,7 +602,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     // справка для решения, в draft/writeWith ничего не добавляет.
     const policy =
       parameters && r.kind === "document" && info.entitySet && isOrganizationPolicySet(set) && lookup.org
-        ? await organizationPolicy(conn, { organization: lookup.org, date }).catch(() => undefined)
+        ? await organizationPolicy(conn, {
+            organization: lookup.org,
+            date,
+          }).catch(() => undefined)
         : undefined;
     if (parameters) {
       const requiredNames = new Set(fields.filter((f) => f.required === true).map((f) => f.field));
@@ -795,22 +800,123 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
               explicitContract: explicitRowContract ?? undefined,
             }).catch(() => undefined)
           : undefined;
-        const applied = applyInvoiceBreakdown({
-          schema: parameters,
-          paymentSet: set,
-          basis: check.basis,
-          invoice: verifiedInvoice,
-          operation: resolvedFields.ВидОперации,
-          docAmount: resolvedFields.СуммаДокумента,
-          writeWith: writeWith as { args: Row; rest: { body: Row } },
-          resolvedFields,
-          verified: refs,
-        });
-        if (applied.blocked) {
+        // Fill the payment header from the same verified invoice as the
+        // allocation. Only do so after reading the active catalog card.
+        if (
+          writeWith &&
+          !guidValue(resolvedFields.Контрагент_Key) &&
+          !lookup.party &&
+          requiresBankSettlement(set, textOf(resolvedFields.ВидОперации))
+        ) {
+          const cpBinding = parameters.header.find((b) => b.key === "counterparty");
+          const cpOnec = cpBinding?.param.onec;
+          const invoiceCp = guidValue(verifiedInvoice.document.Контрагент_Key);
+          const invoiceOrg = guidValue(verifiedInvoice.document.Организация_Key);
+          let provenName: string | undefined;
+          let proven = false;
+          if (
+            cpOnec &&
+            invoiceCp &&
+            invoiceCp !== EMPTY_GUID &&
+            invoiceOrg &&
+            invoiceOrg !== EMPTY_GUID &&
+            invoiceOrg === lookup.org
+          ) {
+            const cpSet = CATALOGS.counterparties.find((s) => available.has(s));
+            if (cpSet) {
+              const card = (await conn.client
+                .getEntity(`${cpSet}(${odataGuid(invoiceCp)})`)
+                .catch(() => undefined)) as Row | undefined;
+              if (
+                card &&
+                guidValue(card.Ref_Key) === invoiceCp &&
+                card.DeletionMark === false &&
+                card.IsFolder !== true &&
+                card["ЭтоГруппа"] !== true
+              ) {
+                proven = true;
+                provenName = textOf(card.Description) || undefined;
+                if (provenName) lookup.known[invoiceCp] = provenName;
+              }
+            }
+          }
+          if (proven && cpBinding && cpOnec && invoiceCp) {
+            const args = row(writeWith.args);
+            const restBody = row(writeWith.rest);
+            const argsFields = { ...row(args.fields), [cpOnec]: invoiceCp };
+            const restFields = { ...row(restBody.body), [cpOnec]: invoiceCp };
+            args.fields = argsFields;
+            restBody.body = restFields;
+            resolvedFields[cpOnec] = invoiceCp;
+            lookup.party = invoiceCp;
+            const typeField = cpBinding?.param.compositeType;
+            if (typeField) {
+              const target = cpBinding?.param.target ?? "Catalog_Контрагенты";
+              const type = "StandardODATA." + target.replace(/^StandardODATA\./, "");
+              argsFields[typeField] = type;
+              restFields[typeField] = type;
+              resolvedFields[typeField] = type;
+            }
+            const entry = fields.find((f) => f.field === "counterparty");
+            if (entry && !guidValue(entry.guid)) {
+              entry.status = "default";
+              entry.guid = invoiceCp;
+              if (provenName) entry.name = provenName;
+              entry.note =
+                "Контрагент из проверенного счёта-основания. Уточните другого контрагента при необходимости.";
+            }
+            if (extra) {
+              extra.fieldOptions.push({
+                path: cpBinding.param.path,
+                value: invoiceCp,
+                label: "Контрагент из проверенного счёта-основания.",
+                source: "verified_basis",
+              });
+              extra.fieldValues = fieldValuesView(
+                parameters,
+                lookup,
+                fields,
+                lines,
+                draft,
+                date,
+                !!(input.date || declaredDate),
+              );
+            }
+            notes.push(
+              provenName
+                ? `Контрагент «${provenName}» взят из проверенного счёта-основания.`
+                : "Контрагент взят из проверенного счёта-основания.",
+            );
+          } else {
+            writeWith = undefined;
+            const label = fields.find((f) => f.field === "counterparty")?.label ?? "Контрагент";
+            ask(
+              "counterparty",
+              String(label),
+              "Для вида операции «" +
+                textOf(resolvedFields.ВидОперации) +
+                "» контрагент обязателен, а подтвердить его по счёту-основанию не удалось. Уточните контрагента.",
+            );
+          }
+        }
+        const applied = writeWith
+          ? applyInvoiceBreakdown({
+              schema: parameters,
+              paymentSet: set,
+              basis: check.basis,
+              invoice: verifiedInvoice,
+              operation: resolvedFields.ВидОперации,
+              docAmount: resolvedFields.СуммаДокумента,
+              writeWith: writeWith as { args: Row; rest: { body: Row } },
+              resolvedFields,
+              verified: refs,
+            })
+          : undefined;
+        if (applied?.blocked) {
           writeWith = undefined;
           if (applied.blocked.field === "contract") await suggestRowContracts(check.basis.id, "contract");
           ask(applied.blocked.field, applied.blocked.label, applied.blocked.text);
-        } else {
+        } else if (applied) {
           if (extra) extra.fieldOptions.push(...applied.hints);
           // Snapshot the accountant's own org account before the invoice
           // suggestion below may fill the same header field.

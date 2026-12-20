@@ -161,7 +161,7 @@ export async function withUnpostedDraft(
   set: string,
   payload: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  let has = false;
+  let has: boolean;
   try {
     const em = (await conn.getMetadata()).entities.get(set);
     has = em?.properties.some((p) => p.name === "Posted" && p.type === "Edm.Boolean") ?? false;

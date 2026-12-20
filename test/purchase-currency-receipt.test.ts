@@ -62,7 +62,7 @@ const rowProps = [
   "Сумма",
 ].map((name) => ({ name }));
 
-function purchaseStore(multiplicityType = "Edm.Int64"): Store {
+function purchaseStore(): Store {
   const store = baseStore();
   store["Catalog_Валюты"] = [
     { Ref_Key: KZT, Code: "398", Description: "Тенге", DeletionMark: false },
@@ -113,7 +113,7 @@ const entities = (multiplicityType = "Edm.Int64") => ({
 
 const fake = (multiplicityType = "Edm.Int64", store?: Store) =>
   fake1C({
-    store: store ?? purchaseStore(multiplicityType),
+    store: store ?? purchaseStore(),
     entities: entities(multiplicityType),
   });
 
@@ -307,7 +307,13 @@ describe("services-receipt на подставной 1С: валюта из до
     const f = fake();
     const res = await f.call(TOOL, base);
     expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
-    const body = res.structuredContent as Record<string, any>;
+    const body = res.structuredContent as {
+      dryRun: boolean;
+      ready: boolean;
+      payload: Record<string, unknown>;
+      notes?: string[];
+      questions?: string[];
+    };
     expect(body.dryRun).toBe(true);
     expect(body.payload).toMatchObject({
       ВалютаДокумента_Key: USD,
@@ -323,7 +329,13 @@ describe("services-receipt на подставной 1С: валюта из до
     const f = fake();
     const res = await f.call(TOOL, { ...base, currencyRef: KZT });
     expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
-    const body = res.structuredContent as Record<string, any>;
+    const body = res.structuredContent as {
+      dryRun: boolean;
+      ready: boolean;
+      payload: Record<string, unknown>;
+      notes?: string[];
+      questions?: string[];
+    };
     expect(body.dryRun).toBe(true);
     expect(body.ready).toBe(false);
     expect((body.questions as string[]).join(" ")).toMatch(/отличается от валюты взаиморасчётов договора/);
@@ -338,7 +350,7 @@ describe("services-receipt на подставной 1С: валюта из до
     const f = fake("Edm.Int64", store);
     const preview = await f.call(TOOL, base);
     expect(preview.isError, JSON.stringify(preview.content)).toBeFalsy();
-    const operationId = (preview.structuredContent as Record<string, any>).operationId as string;
+    const operationId = (preview.structuredContent as { operationId: string }).operationId;
     expect(typeof operationId).toBe("string");
     const res = await f.call(TOOL, { ...base, confirm: true, operationId });
     expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
@@ -360,10 +372,15 @@ describe("services-receipt на подставной 1С: валюта из до
 
 describe("POST /v1/documents/purchases на подставной 1С: валюта из договора", () => {
   const BACKEND = { configured: true, authorized: true };
-  const bodyOf = (res: RestResponse) => res.body as Record<string, any>;
+  const bodyOf = (res: RestResponse) =>
+    res.body as {
+      operationId: string;
+      payload: Record<string, unknown>;
+      card: { notes?: string[]; warnings?: unknown[] };
+    };
 
   function rest(multiplicityType = "Edm.Int64", store?: Store) {
-    const kept = store ?? purchaseStore(multiplicityType);
+    const kept = store ?? purchaseStore();
     const f = fake1C({ store: kept, entities: entities(multiplicityType) });
     const operations = new MemoryOperationStore({
       now: () => Date.parse("2026-12-16T10:00:00Z"),

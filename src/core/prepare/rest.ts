@@ -1,7 +1,14 @@
 import { z } from "zod";
 import { tengeRef } from "../../tools/write-kz.js";
 import { prepareRates, lineRatePicks } from "./vat-options.js";
-import { documentFields, guideFor, type Issue } from "./document-fields.js";
+import {
+  bindingFor,
+  contractRequiredForOperation,
+  documentFields,
+  guideFor,
+  pointer,
+  type Issue,
+} from "./document-fields.js";
 import { linkedDocuments } from "./linked-documents.js";
 import { combineSections } from "./submitted-lines.js";
 import { tradeRequirements } from "./trade-requirements.js";
@@ -57,6 +64,7 @@ import { itemActions } from "../workflow-inputs.js";
 import { KZ_FLOW_BY_SET } from "../../tools/kz-flow.js";
 import { prepareDocumentDraft, prepareDocSpec } from "./index.js";
 import { Lookups, display, fieldKey, refs, textOf } from "./lookups.js";
+import { isOrganizationPolicySet, organizationPolicy } from "./organization-policy.js";
 import { applyLineAmounts, paymentCopyDraft, sourcePayment } from "../source-payment.js";
 import { paymentAllocationPreview, type PaymentAllocationPreview } from "../payment-allocation-preview.js";
 import { activeDocument, activeDocuments } from "../../odata/active-documents.js";
@@ -395,11 +403,57 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       code: "invalid_range",
       message: "Начало периода сверки позже окончания. Уточните даты периода.",
     });
+  // Явная нулевая ссылка на договор при необязательном договоре — намеренное
+  // отсутствие, а не ошибка: resolve ниже отметит её «намеренно» и ничего не подставит.
+  let contractExplicitEmpty = false;
   if (parameters) {
     const allocation = paymentDraft(parameters, draft);
     const checked = allocation.issues.length ? allocation : checkDraft(parameters, allocation.draft);
     validationIssues.push(...checked.issues);
     draft = checked.draft;
+    if (
+      action === "create" &&
+      (isPaymentHistorySet(set) || r.name === "cash-payments" || r.name === "cash-receipts") &&
+      !!parameters.operation &&
+      !contractRequiredForOperation(parameters.operation) &&
+      !parameters.header.some((b) => b.key === "contract" && b.param.required)
+    ) {
+      const scopes: Row[] = [draft];
+      for (const container of ["fields", "header", "attributes"]) {
+        const nested = draft[container];
+        if (nested && typeof nested === "object" && !Array.isArray(nested)) scopes.push(nested as Row);
+      }
+      const basisIn = (scope: Row) =>
+        Object.keys(scope).some((key) => {
+          if (scope[key] === undefined || scope[key] === null || scope[key] === "") return false;
+          if (key === "basis" || key === "basisRef") return true;
+          return bindingFor(parameters.header, key)?.key === "basis";
+        });
+      if (draft.basis === undefined && !scopes.some(basisIn)) {
+        const stripped = new Set<string>();
+        const stripScope = (scope: Row, prefix: string) => {
+          for (const key of Object.keys(scope)) {
+            if (bindingFor(parameters.header, key)?.key !== "contract") continue;
+            if (guidValue(scope[key]) !== EMPTY_GUID) continue;
+            delete scope[key];
+            stripped.add(prefix + "/" + pointer(key));
+          }
+        };
+        stripScope(draft, "/draft");
+        for (const container of ["fields", "header", "attributes"]) {
+          const nested = draft[container];
+          if (nested && typeof nested === "object" && !Array.isArray(nested))
+            stripScope(nested as Row, "/draft/" + container);
+        }
+        if (stripped.size) {
+          contractExplicitEmpty = true;
+          for (let i = validationIssues.length - 1; i >= 0; i--) {
+            const issue = validationIssues[i]!;
+            if (issue.code === "invalid_type" && stripped.has(issue.path)) validationIssues.splice(i, 1);
+          }
+        }
+      }
+    }
   }
   const sourceHeader = parameters ? supplied : draft;
   const declaredDate = textOf(sourceHeader.date ?? sourceHeader.Дата ?? sourceHeader.Date);
@@ -541,6 +595,13 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
             writeWith,
           )
         : undefined;
+    // Учётная политика организации на дату — рядом с историей, только для документов
+    // с доказанной организацией и датой. Без точного фильтра запросов нет; блок — только
+    // справка для решения, в draft/writeWith ничего не добавляет.
+    const policy =
+      parameters && r.kind === "document" && info.entitySet && isOrganizationPolicySet(set) && lookup.org
+        ? await organizationPolicy(conn, { organization: lookup.org, date }).catch(() => undefined)
+        : undefined;
     if (parameters) {
       const requiredNames = new Set(fields.filter((f) => f.required === true).map((f) => f.field));
       for (const b of parameters.header)
@@ -563,6 +624,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
           ...(validationIssues.length ? { validationIssues } : {}),
           ...(verifiedSource && !bankDocument ? { sourceDocument: sourceDocument(verifiedSource, set) } : {}),
           ...related,
+          ...(policy ? { organizationPolicy: policy } : {}),
         }
       : undefined;
     let linked;
@@ -1696,6 +1758,17 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         (def?.resource === "quick-sale" && !draft.basis && ["counterparty", "lines"].includes(field)));
     if (field === "sample" && !at && action === "create" && props.has("Posted")) return;
     const given = value !== undefined && value !== null && value !== "";
+    // Договор для банковских/кассовых операций без расчётной аналитики необязателен:
+    // отсутствие выбора — не вопрос, нулевая ссылка — намеренное отсутствие.
+    // Живой элемент «Без договора» и «б/н» — обычные ссылки, идут общим путём ниже.
+    const contractScope = field === "contract" && !at && (bankDocument || cashDocument) && !!parameters;
+    const contractOperation = contractScope
+      ? parameters?.operation || textOf(resolvedFields.ВидОперации)
+      : "";
+    const contractNeeded = !contractScope || needed || contractRequiredForOperation(contractOperation);
+    const explicitNoContract =
+      contractScope &&
+      (guidValue(value) === EMPTY_GUID || (contractExplicitEmpty && value === undefined));
     if (!given && (action === "patch" || (!needed && !isRef && !values))) return;
     if (
       !given &&
@@ -1764,7 +1837,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
           args: { name: textOf(value) },
         });
     }
-    if (["found", "default"].includes(pick.status) && (given || pick.guid)) {
+    // Опциональный договор не подставляется сам (даже единственный): явное значение
+    // бухгалтера проверяется и сохраняется общим путём, отсутствие — не вопрос.
+    const keepContractPick = !contractScope || contractNeeded || (given && !explicitNoContract);
+    if (["found", "default"].includes(pick.status) && (given || pick.guid) && keepContractPick) {
       if (targetOfPair && pick.guid) out[s.name] = { guid: pick.guid, type: targetOfPair };
       else out[s.name] = value;
       if (!at && (!isRef || pick.guid)) {
@@ -1772,20 +1848,41 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         if (showPaymentHistory) resolvedPaymentFields[onec] = value;
         if (parameters) resolvedFields[mapped?.param.onec || onec] = value;
       }
-    } else if (needed || given) ask(key, label);
-    if (!at)
+    } else if ((needed || given) && !(contractScope && !contractNeeded && (!given || explicitNoContract)))
+      ask(key, label);
+    if (!at) {
+      let contractStatus = pick.status;
+      let contractGuid = pick.guid;
+      let contractCandidates = pick.candidates;
+      let contractNote = pick.note ? humanError(pick.note, "") || undefined : undefined;
+      if (contractScope && !contractNeeded && (!given || explicitNoContract)) {
+        // Найденный одиночный договор остаётся вариантом, а не подстановкой.
+        if ((contractStatus === "found" || contractStatus === "default") && contractGuid) {
+          contractCandidates = [
+            { guid: contractGuid, name: pick.name ?? contractGuid, score: 1 },
+            ...contractCandidates.filter((h) => h.guid !== contractGuid),
+          ];
+          contractGuid = undefined;
+          contractStatus = "choose";
+        }
+        const optionalNote = explicitNoContract
+          ? "Договор намеренно не указан (нулевая ссылка) — для этой операции это допустимо, сохранение без ссылки разрешено."
+          : "Договор для этой операции необязателен — можно сохранить без ссылки, выбор остаётся за бухгалтером.";
+        contractNote = contractNote ? contractNote + " " + optionalNote : optionalNote;
+      }
       fields.push({
         field: key,
         label,
         required: !!needed,
         type,
-        status: pick.status,
-        guid: pick.guid,
-        name: pick.name,
-        candidates: pick.candidates,
-        note: pick.note ? humanError(pick.note, "") || undefined : undefined,
+        status: contractStatus,
+        guid: contractGuid,
+        name: contractStatus === pick.status ? pick.name : undefined,
+        candidates: contractCandidates,
+        note: contractNote,
         ...(!isRef && given ? { value } : {}),
       });
+    }
     return pick;
   };
   const find = (s: Spec, src: Row) =>

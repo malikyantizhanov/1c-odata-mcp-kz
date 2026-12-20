@@ -21,6 +21,24 @@ export const gid = (v: unknown) => {
   return id && id !== EMPTY_GUID ? id : undefined;
 };
 export const pointer = (s: string) => s.replace(/~/g, "~0").replace(/\//g, "~1");
+
+/**
+ * Расчётные операции банковских и кассовых документов, где договор — аналитика
+ * взаиморасчётов и потому обязателен: оплаты поставщику/от покупателя и возвраты
+ * денег по ним. Остальные операции (зарплата, налоги, фонды, подотчёт, прочие
+ * списания/поступления, переводы на свой счёт, кассовые) договор не требуют:
+ * его отсутствие — допустимое состояние, а не вопрос. Проверка только по имени
+ * операции 1С, без привязок к клиентам и суммам.
+ */
+const SETTLEMENT_CONTRACT_OPERATIONS = new Set([
+  "ОплатаПоставщику",
+  "ОплатаПокупателя",
+  "ВозвратДенежныхСредствПоставщиком",
+  "ВозвратДенежныхСредствПокупателю",
+]);
+export function contractRequiredForOperation(operation: unknown): boolean {
+  return typeof operation === "string" && SETTLEMENT_CONTRACT_OPERATIONS.has(operation.trim());
+}
 export type Issue = { path: string; code: string; message: string; expected?: string };
 export type Param = {
   path: string;

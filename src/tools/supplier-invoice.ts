@@ -51,6 +51,7 @@ import {
 } from "./currency-kz.js";
 import { closingDate } from "./payroll-accrual.js";
 import { responsibleFields } from "./payroll-vacation.js";
+import { createSupplierVatEvidenceCache, supplierVatContext } from "./supplier-vat-evidence.js";
 import { confirmField, createOrPreview } from "./write.js";
 import { prepareDocument } from "./write-documents.js";
 import { tengeRef, vatKey, vatPercent } from "./write-kz.js";
@@ -689,7 +690,8 @@ export const supplierInvoiceInput = {
     .describe(
       "Договор поставщика (ДоговорКонтрагента_Key): guid, название, номер или часть номера («№1 от 19.12.2025»), «Без договора»; " +
         "не задан — единственный договор вида «С поставщиком» этой организации (или основной договор поставщика), нет таких — единственный вида «Прочее»; " +
-        "передан и не найден — тот же единственный с предупреждением, иначе уточнение со списком договоров",
+        "передан и не найден — тот же единственный с предупреждением, иначе уточнение со списком договоров; " +
+        "пустой guid 00000000-0000-0000-0000-000000000000 — намеренно без договора: ничего не подбирается, счёт пишется с пустой ссылкой",
     ),
   date: dateText("Дата документа (Date), по умолчанию сегодня по Алматы").optional(),
   incomingNumber: z
@@ -1128,6 +1130,8 @@ function byCompactNumber(items: ODataEntity[], q: string): ODataEntity[] {
  * Договор поставщика этой организации (не помеченный на удаление): guid, номер, название или часть, «Без договора»
  * (несколько одноимённых — предпочтение виду «С поставщиком»). Не задан — единственный «С поставщиком» или основной
  * договор поставщика; несколько — уточнение; «С поставщиком» нет, а договор один — он с предупреждением.
+ * Пустой guid (00000000-0000-0000-0000-000000000000) — намеренное отсутствие договора: возвращается noContract,
+ * ничего не подбирается и не создаётся. Не путать с договором по имени «Без договора» — это живой элемент справочника.
  */
 async function resolveContract(
   conn: Connection,
@@ -1135,7 +1139,7 @@ async function resolveContract(
   org: Organization,
   query: string | undefined,
   warn: (w: CallWarning) => void,
-): Promise<{ contract?: Contract; choice?: Choice }> {
+): Promise<{ contract?: Contract; choice?: Choice; noContract?: boolean }> {
   const available = await conn.available();
   const set = resolveEntity(CATALOGS.contracts, available) ?? "Catalog_ДоговорыКонтрагентов";
   const all = await counterpartyContracts(conn, supplier.ref, org.ref, set);
@@ -1212,6 +1216,8 @@ async function resolveContract(
     };
   };
   const text = query?.trim();
+  // Пустой guid — пользователь явно оставил договор пустым: подбирать и создавать нечего.
+  if (text && guidValue(text) === EMPTY_GUID) return { noContract: true };
   if (text) {
     const guid = GUID_IN_TEXT.exec(text)?.[0];
     if (guid) {
@@ -1551,20 +1557,45 @@ interface VatRate {
 /** Ставки НДС базы (не помеченные на удаление); по ключу vatKey первая — элемент с тем же наименованием. */
 async function vatRates(conn: Connection): Promise<VatRate[]> {
   if (!(await conn.available()).has(VAT_RATES)) return [];
-  const { rows } = await fetchAll(
-    conn.client,
-    VAT_RATES,
-    { select: ["Ref_Key", "Description", "DeletionMark"] },
-    50,
-    200,
-  );
-  return rows
-    .filter((r) => r["DeletionMark"] !== true)
-    .map((r) => {
-      const name = str(r["Description"]);
-      return { ref: guidOf(str(r["Ref_Key"])), name, key: vatKey(name), percent: vatPercent(name) };
-    });
+  const select = await selectable(conn, VAT_RATES, [
+    "Ref_Key",
+    "Description",
+    "DeletionMark",
+    "Ставка",
+    "ДляОсвобожденногоОборота",
+    "МестоРеализацииНеРК",
+  ]);
+  const { rows } = await fetchAll(conn.client, VAT_RATES, { select }, 50, 200);
+  const out: VatRate[] = [];
+  for (const r of rows) {
+    if (r["DeletionMark"] === true) continue;
+    const name = str(r["Description"]);
+    if (!name) continue;
+    const key = vatKey(name);
+    const percent = vatPercent(name);
+    // Противоречивая запись: в названии процент, а в реквизите «Ставка» — другой (или не ноль для
+    // нулевого названия). Такую ставку нельзя предлагать — иначе 1С проведёт не тот режим.
+    if (r["Ставка"] != null && String(r["Ставка"]).trim() !== "") {
+      const num = Number(String(r["Ставка"]).replace(",", "."));
+      if (Number.isFinite(num)) {
+        const named = /^(\d+(?:[.,]\d+)?)%$/.exec(key)?.[1];
+        if (named !== undefined ? num !== Number(named.replace(",", ".")) : percent === 0 && num !== 0)
+          continue;
+      }
+    }
+    // «без НДС - не РК» — только с подтверждёнными признаками (место реализации не РК, не освобождённый
+    // оборот, нулевая ставка). Запись с тем же названием, но чужими признаками — не вариант.
+    if (key === vatKey("без НДС - не РК")) {
+      if (r["МестоРеализацииНеРК"] != null && r["МестоРеализацииНеРК"] !== true) continue;
+      if (r["ДляОсвобожденногоОборота"] != null && r["ДляОсвобожденногоОборота"] !== false) continue;
+    }
+    out.push({ ref: guidOf(str(r["Ref_Key"])), name, key, percent });
+  }
+  return out;
 }
+
+/** Совместимые варианты при явно заданном нулевом НДС: только нулевые ставки (проверенные выше). */
+const zeroVatRates = (rates: VatRate[]): VatRate[] => rates.filter((r) => r.percent === 0);
 
 const WITHOUT_VAT = /^(без\s*ндс|без|бн|нет|не\s*облагается|освобожден\w*|no\s*vat|none|exempt|-)$/i;
 
@@ -2042,9 +2073,11 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
   const found = await resolveSupplier(conn, a.supplier, warn);
   const supplier = found.supplier;
   const choices: Choice[] = found.choice ? [found.choice] : [];
-  const resolved: { contract?: Contract; choice?: Choice } = supplier
+  const resolved: { contract?: Contract; choice?: Choice; noContract?: boolean } = supplier
     ? await resolveContract(conn, supplier, org, a.contract, warn)
     : {};
+  // Карточка без договора: понятное имя, без guid (нулевой guid человеку не показываем).
+  const noContractView = resolved.noContract ? { name: "Без договора" } : undefined;
   if (resolved.choice) choices.push(resolved.choice);
 
   // Номенклатура строк: точные названия — одним чтением; несколько подходящих — уточнение по строке.
@@ -2162,8 +2195,10 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
       ...(resolved.contract
         ? { contract: { name: resolved.contract.name, ref: resolved.contract.ref } }
         : {}),
+      ...(noContractView ? { contract: noContractView } : {}),
     });
-  const contract = resolved.contract!;
+  // Пустой guid — счёт без договора: contract нет, валюта — явная или тенге, курс — по ней.
+  const contract = resolved.contract;
 
   // НДС: учитывать — если задано или в строках есть ставка/сумма НДС; ставка строки — заданная, номенклатуры, 16 %.
   const rates = await vatRates(conn);
@@ -2179,6 +2214,10 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
   const noVat = rates.find((r) => r.key === "без ндс");
   const basic = rates.find((r) => r.key === "16%");
   const lines: Line[] = [];
+  // Один кэш на подготовку счёта: политика и прежние документы читаются один
+  // раз, повторные неоднозначные строки разбирают их локально. Живёт только
+  // внутри этой подготовки — пользователей и базы не смешивает.
+  const vatEvidenceCache = createSupplierVatEvidenceCache();
   for (const [i, l] of a.lines.entries()) {
     const item = items[i];
     const kind: Line["kind"] = l.kind ?? (item ? (item.service ? "services" : "goods") : "services");
@@ -2251,6 +2290,57 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
         });
       } else if (!rate) throw rateProblem(rates, l.vatRate, param);
     } else if (applyVat) {
+      // Явный ноль НДС без ставки: ставка номенклатуры с положительным процентом не должна молча
+      // перебивать заданный ноль — это противоречие, его решает бухгалтер выбором из совместимых.
+      const explicitZeroVat =
+        l.vatAmount === 0 && !l.vatRate && (!itemRate || itemRate.percent > 0);
+      const significantZeroVat =
+        explicitZeroVat &&
+        rates.some((r) => r.percent > 0 && round2(vatAt(amount, r.percent, included)) !== 0);
+      if (significantZeroVat) {
+        const compatible = zeroVatRates(rates);
+        if (compatible.length) {
+          // Контекст для бухгалтера: политика организации и прежние документы того же поставщика — только
+          // справкой в текст вопроса, варианты и правила не меняются; без доказательств — прежний вопрос.
+          let reason =
+            `В строке ${i + 1} на сумму ${money(amount)} НДС равен нулю. По нулю на такой сумме ставку не определить.`;
+          try {
+            const context = await supplierVatContext(
+              conn,
+              {
+                organization: org.ref,
+                supplier: supplier.ref,
+                contract: resolved.contract?.ref,
+                currency: resolved.contract?.currencyRef,
+                date,
+                line: { kind, itemRef: item?.ref, content: content ?? l.content ?? l.nomenclature },
+                rates,
+              },
+              vatEvidenceCache,
+            );
+            if (context.sentence) reason += ` ${context.sentence}`;
+          } catch {
+            // Молча оставляем прежний безопасный вопрос.
+          }
+          choices.push({
+            field: param,
+            reason,
+            options: compatible.map((r) => ({ id: r.ref, label: r.name, name: r.name })),
+            howTo: "Какую ставку указал поставщик?",
+            allowedValues: compatible.map((r) => r.name),
+          });
+        } else {
+          choices.push({
+            field: param,
+            reason:
+              `Строка ${i + 1}: сумма ${money(amount)} (${included ? "в т.ч." : "сверху"}), НДС — 0, ` +
+              `а подходящей нулевой ставки в справочнике нет. Уточните ставку у бухгалтера.`,
+            options: [],
+            howTo: "Проверьте ставку в счёте поставщика и справочнике 1С.",
+          });
+        }
+        continue;
+      }
       rate = itemRate ?? basic;
       if (inferred && (!rate || Math.abs(vatAt(amount, rate.percent, included) - l.vatAmount!) > 1)) {
         inferredWarning(
@@ -2311,6 +2401,15 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
         : item?.unitRef;
     lines.push({ n: i + 1, kind, item, content, quantity, price, amount, unitRef: unit, rate, vat });
   }
+  if (choices.length)
+    return needsChoice(conn, choices, {
+      organization: org.name,
+      ...(supplierView ? { supplier: supplierView } : {}),
+      ...(resolved.contract
+        ? { contract: { name: resolved.contract.name, ref: resolved.contract.ref } }
+        : {}),
+      ...(noContractView ? { contract: noContractView } : {}),
+    });
   const sum = round2(lines.reduce((s, l) => s + l.amount, 0));
   const vatSum = round2(lines.reduce((s, l) => s + l.vat, 0));
   const total = round2(applyVat && !included ? sum + vatSum : sum);
@@ -2333,8 +2432,9 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
     });
 
   // Валюта: заданная, иначе валюта договора, иначе тенге; курс — валюты взаиморасчётов (договора) на дату счёта.
+  // Без договора контрактной валюты нет: явная валюта сохраняется, иначе тенге; неизвестную не выдумываем.
   const tenge = await tengeRef(conn);
-  const contractCurrency = await currencyByRef(conn, contract.currencyRef);
+  const contractCurrency = contract?.currencyRef ? await currencyByRef(conn, contract.currencyRef) : undefined;
   const currency = a.currency
     ? await pickCurrency(conn, a.currency)
     : (contractCurrency ?? (await currencyByRef(conn, tenge)));
@@ -2481,7 +2581,9 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
     database: conn.cfg.name,
     organization: org.name,
     supplier: supplierView,
-    contract: { name: contract.name, kind: contractKindText(contract.kind), ref: contract.ref },
+    contract: contract
+      ? { name: contract.name, kind: contractKindText(contract.kind), ref: contract.ref }
+      : { name: "Без договора" },
     date,
     ...(a.incomingNumber ? { incomingNumber: a.incomingNumber } : {}),
     ...(a.incomingDate ? { incomingDate: a.incomingDate } : {}),
@@ -2503,6 +2605,11 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
       `сумма ${money(sum)}, НДС ${applyVat ? `${money(vatSum)} ${included ? "в т.ч." : "сверху"}` : "не учитывается"}, итог ${money(total)} ${currency?.name ?? ""}`.trim() +
       ".",
     "Счёт поставщика создаётся без проведения: проводок он не делает (регистрирует входящий счёт к оплате).",
+    ...(noContractView
+      ? [
+          "Договор не выбран. Счёт будет записан без договора и без проведения.",
+        ]
+      : []),
   );
 
   if (blockers.length) {
@@ -2558,7 +2665,8 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
     fields: only(em, {
       Организация_Key: org.ref,
       Контрагент_Key: supplier.ref,
-      ДоговорКонтрагента_Key: contract.ref,
+      // Намеренная пустота — пустая ссылка 1С; подобранный договор сюда не подмешивается.
+      ДоговорКонтрагента_Key: contract?.ref ?? EMPTY_GUID,
       ВалютаДокумента_Key: currency?.ref,
       КурсВзаиморасчетов: rate?.rate,
       КратностьВзаиморасчетов: rate?.multiplier,

@@ -89,10 +89,51 @@ export interface DocumentHistory {
   scope?: DocumentHistoryScope;
 }
 
+/** Одно наблюдаемое значение: ссылка и число проведённых документов, где она встретилась. */
+export interface CounterpartyEvidenceCount {
+  ref: string;
+  documents: number;
+}
+
+/**
+ * Компактная сводка доказательств ранее использованных параметров — отдельно
+ * от примеров similarDocuments и справочных черновиков relatedDrafts.
+ * Только наблюдаемые значения из проведённых прошлых документов той же
+ * организации и того же контрагента: договор, режим НДС, счёт учёта.
+ * Это не варианты для подстановки (в fieldOptions не попадает): активность
+ * и совместимость значений в справочниках отдельно не проверялись.
+ * Один документ подтверждением не является, типовая ставка из карточки
+ * контрагента налоговой нормой не считается — только единогласие минимум
+ * двух документов при полной выборке даёт confirmed*.
+ */
+export interface CounterpartyEvidence {
+  /** absent — нет данных именно этого контрагента; single — один документ; mixed — разнобой. */
+  status: "absent" | "single" | "partial" | "confirmed" | "mixed";
+  organizationRef: string;
+  counterpartyRole: string | null;
+  counterpartyRef: string | null;
+  counterpartyText: string | null;
+  currencyRef: string | null;
+  operation: string | null;
+  /** Число проведённых прошлых документов этой организации и стороны в выборке. */
+  examined: number;
+  /** false — достигнут предел выборки, unanimity может быть неполным. */
+  complete: boolean;
+  contracts: CounterpartyEvidenceCount[];
+  confirmedContract?: string | undefined;
+  vatRates: CounterpartyEvidenceCount[];
+  confirmedVatRate?: string | undefined;
+  vatIncluded: { included: number; excluded: number } | null;
+  accounts: CounterpartyEvidenceCount[];
+  confirmedAccount?: string | undefined;
+  note: string;
+}
+
 export interface DocumentHistoryResult {
   similarDocuments: SimilarDocument[];
   /** Непроведённые счета того же вида — только справка, не примеры для переноса. */
   relatedDrafts: RelatedDraft[];
+  counterpartyEvidence?: CounterpartyEvidence | undefined;
   documentHistory: DocumentHistory;
   /**
    * Справка о периоде услуги для счетов покупателю (только этот вид).
@@ -329,7 +370,9 @@ function published(entity: EntityMeta | undefined): Published | undefined {
     return;
   const names = new Set(entity.properties.map((p) => p.name));
   const collections = new Set(
-    entity.properties.filter((p) => p.type.startsWith("Collection(")).map((p) => p.name),
+    entity.properties
+      .filter((p) => typeof p.type === "string" && p.type.startsWith("Collection("))
+      .map((p) => p.name),
   );
   return {
     names,
@@ -527,14 +570,25 @@ interface Match {
   pattern: string;
 }
 
-/** ВидОперации сравнивается только локально: сервер часто отвергает фильтр по нему. */
-function compareDocuments(source: Described, candidate: Described): Match | undefined {
+/** Точная сторона: те же поля роли с теми же ссылками или текстами. */
+function sameParty(source: Described, candidate: Described): boolean {
   for (const need of source.party) {
     const got = candidate.party.find((p) => p.field === need.field);
-    if (!got) return;
-    if (need.ref ? got.ref !== need.ref : got.text !== need.text) return;
+    if (!got) return false;
+    if (need.ref ? got.ref !== need.ref : got.text !== need.text) return false;
   }
-  if (source.operation && candidate.operation && source.operation !== candidate.operation) return;
+  return true;
+}
+
+/** ВидОперации исключает только при явном расхождении с обеих сторон. */
+function sameOperation(source: Described, candidate: Described): boolean {
+  return !(source.operation && candidate.operation && source.operation !== candidate.operation);
+}
+
+/** ВидОперации сравнивается только локально: сервер часто отвергает фильтр по нему. */
+function compareDocuments(source: Described, candidate: Described): Match | undefined {
+  if (!sameParty(source, candidate)) return;
+  if (!sameOperation(source, candidate)) return;
   if (source.contracts.length && !source.contracts.some((v) => candidate.contracts.includes(v))) return;
   if (source.bases.length && !source.bases.some((v) => candidate.bases.includes(v))) return;
   if (source.nomenclature.length && !source.nomenclature.some((v) => candidate.nomenclature.includes(v)))
@@ -653,6 +707,159 @@ function comparableOf(row: Row, operation: string | null): string {
   return parts.join(" · ") || "без номера и суммы";
 }
 
+/** Счета учёта: только реальные имена, встречающиеся в кодовой базе. */
+const accountKeys = ["СчетУчетаБУ_Key", "СчетДоходовБУ_Key", "СчетДоходовНУ_Key"];
+
+/** Ссылки из уже загруженных строк таблиц: персональные и служебные таблицы не читаются. */
+function loadedLineRefs(row: Row, keys: string[]): Set<string> {
+  const found = new Set<string>();
+  for (const [name, value] of Object.entries(row)) {
+    if (!Array.isArray(value) || name === "tables" || skippedTables.has(name) || personalTables.has(name))
+      continue;
+    for (const line of rowList(value)) {
+      for (const key of keys) {
+        const ref = refOf(line[key]);
+        if (ref) found.add(ref);
+      }
+    }
+  }
+  return found;
+}
+
+interface ScopedEvidenceDoc {
+  row: Row;
+  fact: Described;
+}
+
+/** Подсчёт документов по значениям: документ голосует за значение один раз. */
+function tallyEvidence(lists: string[][]): CounterpartyEvidenceCount[] {
+  const documents = new Map<string, number>();
+  for (const list of lists)
+    for (const ref of new Set(list)) documents.set(ref, (documents.get(ref) ?? 0) + 1);
+  return [...documents.entries()]
+    .map(([ref, count]) => ({ ref, documents: count }))
+    .sort((a, b) => b.documents - a.documents || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+}
+
+/**
+ * Сводка ранее использованных параметров по точной организации и стороне.
+ * Только уже загруженные проведённые строки: новых запросов к 1С нет.
+ * Каталожные значения не проверены на активность и совместимость —
+ * это наблюдаемые факты, а не варианты для подстановки.
+ */
+function buildCounterpartyEvidence(args: {
+  organizationRef: string;
+  currencyRef: string | null;
+  fact: Described;
+  scoped: ScopedEvidenceDoc[];
+  complete: boolean;
+}): CounterpartyEvidence {
+  const { organizationRef, currencyRef, fact, scoped, complete } = args;
+  const role = fact.party.length ? fact.party[0]!.field : null;
+  const base = {
+    organizationRef,
+    counterpartyRole: role,
+    counterpartyRef: fact.party.length ? (fact.party[0]!.ref ?? null) : null,
+    counterpartyText: fact.party.length ? (fact.party[0]!.text ?? null) : null,
+    currencyRef,
+    operation: fact.operation,
+    examined: scoped.length,
+    complete,
+  };
+  const noPick =
+    "Только наблюдаемые значения из проведённых прошлых документов этой организации и стороны. " +
+    "Не переносить автоматически: активность и совместимость значений в справочниках отдельно не проверялись, " +
+    "один документ подтверждением не является.";
+  if (!fact.party.length)
+    return {
+      ...base,
+      status: "absent",
+      contracts: [],
+      vatRates: [],
+      vatIncluded: null,
+      accounts: [],
+      note:
+        "В источнике нет стороны — сводка именно по контрагенту невозможна. " +
+        "Данные других контрагентов не подставляются. " +
+        noPick,
+    };
+  if (!scoped.length)
+    return {
+      ...base,
+      status: "absent",
+      contracts: [],
+      vatRates: [],
+      vatIncluded: null,
+      accounts: [],
+      note:
+        "Подтверждённых предыдущих значений именно этого контрагента в проверенной выборке нет — " +
+        "типовые значения и данные других контрагентов не подставляются. " +
+        noPick,
+    };
+  const contracts = tallyEvidence(scoped.map((d) => d.fact.contracts));
+  const vatRates = tallyEvidence(
+    scoped.map((d) => {
+      const header = d.fact.extras.find((e) => e.field === "СтавкаНДС_Key")?.value;
+      return [...(header ? [header] : []), ...loadedLineRefs(d.row, ["СтавкаНДС_Key"])];
+    }),
+  );
+  const accounts = tallyEvidence(
+    scoped.map((d) => {
+      const header: string[] = [];
+      for (const key of accountKeys) {
+        const ref = refOf(d.row[key]);
+        if (ref) header.push(ref);
+      }
+      return [...header, ...loadedLineRefs(d.row, accountKeys)];
+    }),
+  );
+  let included = 0;
+  let excluded = 0;
+  for (const d of scoped) {
+    if (d.row["СуммаВключаетНДС"] === true) included++;
+    else if (d.row["СуммаВключаетНДС"] === false) excluded++;
+  }
+  const confirm = (values: CounterpartyEvidenceCount[]): string | undefined =>
+    complete && scoped.length >= 2 && values.length === 1 && (values[0]?.documents ?? 0) >= 2
+      ? values[0]!.ref
+      : undefined;
+  const confirmedContract = confirm(contracts);
+  const confirmedVatRate = confirm(vatRates);
+  const confirmedAccount = confirm(accounts);
+  const mixed =
+    contracts.length > 1 ||
+    vatRates.length > 1 ||
+    accounts.length > 1 ||
+    (included > 0 && excluded > 0);
+  const populated = contracts.length + vatRates.length + accounts.length + (included + excluded > 0 ? 1 : 0);
+  const status: CounterpartyEvidence["status"] =
+    scoped.length < 2 ? "single" : mixed ? "mixed" : !complete ? "partial" : populated ? "confirmed" : "partial";
+  const note =
+    status === "single"
+      ? "Значение встретилось один раз — для автоподстановки недостаточно, нужно подтверждение вторым документом. " +
+        noPick
+      : status === "mixed"
+        ? "Предыдущие документы расходятся в значениях — выбор за бухгалтером, автоподстановка запрещена. " +
+          noPick
+        : status === "partial"
+          ? "Выборка неполна или значения единичны — подтверждённых норм нет. " + noPick
+          : "Предыдущие документы единогласны — значения подтверждены историей, но перед использованием " +
+            "проверьте активность и совместимость в справочниках. " +
+            noPick;
+  return {
+    ...base,
+    status,
+    contracts,
+    ...(confirmedContract ? { confirmedContract } : {}),
+    vatRates,
+    ...(confirmedVatRate ? { confirmedVatRate } : {}),
+    vatIncluded: included + excluded > 0 ? { included, excluded } : null,
+    accounts,
+    ...(confirmedAccount ? { confirmedAccount } : {}),
+    note,
+  };
+}
+
 /** Поля области поиска: расхождение слоёв источника — противоречивый черновик. */
 const scopeKeys = [
   "Ref_Key",
@@ -721,6 +928,8 @@ export async function documentHistory(
     postedVerified: false,
     draftsFound: 0,
   };
+  // Сводка строится только из загруженной выборки: ранние отказы уходят без неё.
+  const evidenceHolder: { value?: CounterpartyEvidence | undefined } = {};
   const fail = (
     status: DocumentHistoryStatus,
     reason: string,
@@ -728,6 +937,7 @@ export async function documentHistory(
   ): DocumentHistoryResult => ({
     similarDocuments: [],
     relatedDrafts: [],
+    ...(evidenceHolder.value ? { counterpartyEvidence: evidenceHolder.value } : {}),
     documentHistory: {
       status,
       needsChoice: status !== "none",
@@ -866,9 +1076,12 @@ export async function documentHistory(
   const partyFilters = fact.party.flatMap((p) =>
     p.ref && pub.names.has(p.field) ? [cmp(p.field, "eq", odataGuid(p.ref))] : [],
   );
+  // Путь читаемый (кириллица и пробелы как есть): реальный клиент всё равно
+  // нормализует его через new URL (пробел — %20, кириллица — UTF-8), а проверяющим
+  // видно, что область держится на своей организации и стороне.
   const samplePath = (unposted: boolean): string =>
     entitySet +
-    buildQuery({
+    decodeURIComponent(buildQuery({
       select,
       filter: and(
         cmp("Организация_Key", "eq", odataGuid(organizationRef)),
@@ -881,7 +1094,7 @@ export async function documentHistory(
       ),
       orderby: "Date desc",
       top: perSetLimit,
-    });
+    }));
   interface Candidate {
     row: Row;
     fact: Described;
@@ -893,7 +1106,7 @@ export async function documentHistory(
   const scan = (
     values: unknown[],
     unposted: boolean,
-  ): { list: Candidate[]; rejected: number; malformed: number } => {
+  ): { list: Candidate[]; scoped: ScopedEvidenceDoc[]; rejected: number; malformed: number } => {
     const active = new Set(
       activeDocuments(values.filter((v): v is Row => asRow(v) !== undefined)).map((r) => refOf(r["Ref_Key"])),
     );
@@ -901,6 +1114,7 @@ export async function documentHistory(
     let malformed = 0;
     const seen = new Set<string>();
     const list: Candidate[] = [];
+    const scoped: ScopedEvidenceDoc[] = [];
     for (const value of values.slice(0, perSetLimit)) {
       const doc = asRow(value);
       const id = refOf(doc?.["Ref_Key"]);
@@ -925,6 +1139,10 @@ export async function documentHistory(
       }
       seen.add(id);
       const cand = describe(doc, pub);
+      // Сводка по контрагенту: только проведённые, только точная сторона
+      // и operation без расхождений — договор и номенклатура здесь не фильтруют.
+      if (!unposted && fact.party.length && sameParty(fact, cand) && sameOperation(fact, cand))
+        scoped.push({ row: doc, fact: cand });
       const match = compareDocuments(fact, cand);
       if (!match) {
         rejected++;
@@ -932,7 +1150,7 @@ export async function documentHistory(
       }
       list.push({ row: doc, fact: cand, match, id, when });
     }
-    return { list, rejected, malformed };
+    return { list, scoped, rejected, malformed };
   };
   const toSimilar = ({ row: doc, fact: cand, match, id }: Candidate): SimilarDocument => {
     const shown = cand.nomenclature.slice(0, nomenclatureShown);
@@ -1024,6 +1242,15 @@ export async function documentHistory(
   if (rejected > 0) limitations.push(`Ответ содержал ${rejected} неподходящих строк. Они исключены.`);
   if (scope.limited) limitations.push("Достигнут предел выборки. Более старые документы не проверялись.");
   scope.found = candidates.length;
+  // Та же загруженная страница, без новых запросов и без обрезки до max:
+  // все проведённые прошлые документы точной организации и стороны.
+  evidenceHolder.value = buildCounterpartyEvidence({
+    organizationRef,
+    currencyRef,
+    fact,
+    scoped: posted.scoped,
+    complete: !scope.limited,
+  });
 
   if (!candidates.length) {
     const doubtful = (malformed > 0 && malformed >= page.value.slice(0, perSetLimit).length) || scope.limited;
@@ -1042,6 +1269,7 @@ export async function documentHistory(
       return {
         similarDocuments: [],
         relatedDrafts: loaded.drafts,
+        ...(evidenceHolder.value ? { counterpartyEvidence: evidenceHolder.value } : {}),
         documentHistory: {
           status: "none",
           needsChoice: false,
@@ -1097,6 +1325,7 @@ export async function documentHistory(
   return {
     similarDocuments,
     relatedDrafts: [],
+    ...(evidenceHolder.value ? { counterpartyEvidence: evidenceHolder.value } : {}),
     documentHistory: {
       status: "found",
       needsChoice,

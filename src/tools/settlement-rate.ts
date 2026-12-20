@@ -1,9 +1,17 @@
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
-import { isOwnCurrencyExchange } from "../odata/bank-document-amounts.js";
+import {
+  isOwnCurrencyExchange,
+  requiresBankSettlement,
+} from "../odata/bank-document-amounts.js";
 import { buildQuery } from "../odata/query.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
-import { currencyByRef, rateForDocument, refOrNone, type CurrencyInfo } from "./currency-kz.js";
+import {
+  currencyByRef,
+  rateForDocument,
+  refOrNone,
+  type CurrencyInfo,
+} from "./currency-kz.js";
 
 /**
  * Курс взаиморасчётов в строках документа (РасшифровкаПлатежа платёжек, ПКО/РКО и др.), если он не передан.
@@ -21,6 +29,19 @@ import { currencyByRef, rateForDocument, refOrNone, type CurrencyInfo } from "./
  * а явно заданный положительный курс ≠ 1 (устаревшее значение из истории) блокируется понятной ошибкой до записи.
  * KZT не присваивается неизвестной и удалённой валюте, иностранной валюте, операциям обмена валюты,
  * недоступному/удалённому договору, договору без валюты и пустой служебной строке.
+ *
+ * Технические строки без активного взаиморасчёта (isTechnicalNoSettlementRow) не трогаем вообще:
+ * операции без договора (ПереводНаДругойСчет, Прочее* безналичных, выплаты/налоги) с одной служебной
+ * расшифровкой без договора, валюты взаиморасчётов, счёта на оплату и настоящего основания — 0/0
+ * с нулевой суммой остаётся 0/0, а явная 1/1 с нулевой или справочной суммой пропускается
+ * без перекройки и без блока. Валюта взаиморасчётов по одной валюте документа доказанной
+ * не считается, договор не требуем. Счета учёта БУ/НУ сами по себе расчёт не подтверждают,
+ * ссылка-ведомость фондов/зарплаты в ДокументОснование_Type — не счёт на оплату.
+ * Независимо от технической строки недоказанный fallback settleRef=docCur (договор нулевой,
+ * валюты нет) не доказывает KZT→KZT для пересчёта или блокировки суммы: в операциях без
+ * обязательного взаиморасчёта такая строка тоже возвращается как есть. Обязательные расчёты
+ * (Оплата, Возвраты), обмен валюты, явные строки с доказательствами и случай без информации
+ * о виде операции идут прежним путём; в остальных доказанных случаях KZT→KZT — 1/1.
  */
 
 const RATE = "КурсВзаиморасчетов";
@@ -35,6 +56,138 @@ const low = (v: unknown): string =>
     .replace(/[{}']/g, "")
     .toLowerCase();
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/** Тип основания в шапке/строке: ссылка на ведомость, а не на расчётный документ. */
+const HEADER_BASIS_TYPE = "ДокументОснование_Type";
+/** Окончания типов ведомостей, которые — не счёт на оплату и не доказывают расчёт по договору. */
+const AUX_STATEMENT_BASIS_SUFFIX = /(ПеречислениеВФонды|ВозвратВзносов|ЗарплатаКВыплатеОрганизаций)$/;
+
+/**
+ * Ссылка на вспомогательную ведомость (перечисление/возврат взносов в фонды,
+ * зарплатная ведомость): такой ДокументОснование — не счёт на оплату и сам по себе
+ * не подтверждает активный взаиморасчёт в расшифровке платежа.
+ */
+function isAuxStatementBasis(
+  row: Record<string, unknown>,
+  header: Record<string, unknown>,
+): boolean {
+  const t = row[HEADER_BASIS_TYPE] ?? header[HEADER_BASIS_TYPE];
+  if (typeof t !== "string" || !t) return false;
+  return AUX_STATEMENT_BASIS_SUFFIX.test(t.replace(/^StandardODATA\./, ""));
+}
+
+/** Счёт на оплату в строке или шапке — доказательство активного взаиморасчёта. */
+const INVOICE_KEYS = ["СчетНаОплату_Key", "СчетНаОплату"];
+/** Основание/расчётный документ в строке или шапке — доказательство активного взаиморасчёта. */
+const BASIS_KEYS = [
+  "ДокументОснование",
+  "ДокументОснование_Key",
+  "ДокументРасчетовСКонтрагентом",
+  "ДокументРасчетовСКонтрагентом_Key",
+  "Основание",
+  "Сделка",
+];
+/** Договор в строке или шапке — доказательство активного взаиморасчёта. */
+const SETTLEMENT_CONTRACT_KEYS = [CONTRACT, "Договор_Key", "Договор"];
+/** Счета учёта расчётов в строке или шапке — доказательство активного взаиморасчёта. */
+const SETTLEMENT_ACCOUNT_KEYS = [
+  "СчетУчетаРасчетов_Key",
+  "СчетУчетаРасчетовСКонтрагентом_Key",
+  "СчетУчетаРасчетовСКонтрагентомБУ_Key",
+  "СчетУчетаРасчетовСКонтрагентомНУ_Key",
+  "СчетУчетаРасчетовПоАвансам_Key",
+];
+
+const hasEvidenceValue = (v: unknown): boolean => {
+  if (v === undefined || v === null) return false;
+  if (typeof v === "string") {
+    const t = v.replace(/[{}']/g, "").trim().toLowerCase();
+    return t !== "" && t !== "00000000-0000-0000-0000-000000000000";
+  }
+  if (typeof v === "number") return v !== 0;
+  return true;
+};
+
+/**
+ * Техническая строка без активного взаиморасчёта: общий метод для POST и PATCH
+ * (fillSettlementActiveLines идёт через fillSettlementRates).
+ *
+ * true — когда по виду операции взаиморасчёт договором не регламентирован, а в строке
+ * и шапке нет ни договора, ни валюты взаиморасчётов, ни счёта на оплату, ни настоящего
+ * основания (ссылка-ведомость фондов/зарплаты в ДокументОснование_Type основанием
+ * не считается), ни счетов учёта расчётов: реальные ПереводНаДругойСчет, Прочее*
+ * безналичных, выплаты и налоги с одной служебной расшифровкой. Конвертации там нет —
+ * строку возвращаем как есть: 0/0 с нулевой суммой не доводим до 1/1, явную 1/1
+ * с нулевой или справочной суммой не перекраиваем и не блокируем, договор не требуем,
+ * валюту взаиморасчётов по одной валюте документа доказанной не считаем.
+ *
+ * false — прежний путь без изменений: обязательные расчёты (ОплатаПоставщику,
+ * ОплатаПокупателя и возвраты через requiresBankSettlement), отдельный обмен валюты,
+ * явные строки с любым доказательством и случай без информации о виде операции
+ * (пустой ВидОперации) — в остальных случаях KZT→KZT по-прежнему всегда 1/1.
+ */
+export function isTechnicalNoSettlementRow(
+  entitySet: string | undefined,
+  operation: unknown,
+  row: Record<string, unknown>,
+  header: Record<string, unknown>,
+): boolean {
+  if (typeof operation !== "string" || !operation) return false;
+  if (isOwnCurrencyExchange(operation)) return false;
+  if (entitySet && requiresBankSettlement(entitySet, operation)) return false;
+  const seen = (key: string): boolean =>
+    hasEvidenceValue(row[key]) || hasEvidenceValue(header[key]);
+  if (seen(ROW_CURRENCY)) return false;
+  if (SETTLEMENT_CONTRACT_KEYS.some(seen)) return false;
+  if (INVOICE_KEYS.some(seen)) return false;
+  if (
+    BASIS_KEYS.some((k) => {
+      // Ведомость фондов/зарплаты в ДокументОснование_Type — не основание расчёта.
+      if (
+        isAuxStatementBasis(row, header) &&
+        (k === "ДокументОснование" || k === "ДокументОснование_Key")
+      )
+        return false;
+      return seen(k);
+    })
+  )
+    return false;
+  if (SETTLEMENT_ACCOUNT_KEYS.some(seen)) return false;
+  return true;
+}
+
+/**
+ * Недоказанный fallback валюты документа: договор нулевой, явной валюты
+ * взаиморасчётов нет, счёта на оплату и настоящего основания нет — одна валюта
+ * документа сама по себе не доказывает KZT→KZT. Счета учёта БУ/НУ в шапке/строке —
+ * реквизиты учёта, а не подтверждение расчёта по договору; ссылка-ведомость
+ * фондов/зарплаты — не счёт на оплату.
+ *
+ * true — строку вернуть как есть независимо от isTechnicalNoSettlementRow: без
+ * пересчёта суммы взаиморасчётов, без блока «а для тенге они всегда равны» и без
+ * автоподстановки 1/1. Строгий путь сохраняется для обязательных расчётов
+ * (Оплата/Возвраты через requiresBankSettlement), пустого вида операции, явной
+ * валюты, договора (у него свой путь), явного счёта на оплату и настоящего основания.
+ */
+export function isUnprovenDocCurrencyFallback(
+  entitySet: string | undefined,
+  operation: unknown,
+  row: Record<string, unknown>,
+  header: Record<string, unknown>,
+): boolean {
+  if (typeof operation !== "string" || !operation) return false;
+  if (isOwnCurrencyExchange(operation)) return false;
+  if (entitySet && requiresBankSettlement(entitySet, operation)) return false;
+  const seen = (key: string): boolean =>
+    hasEvidenceValue(row[key]) || hasEvidenceValue(header[key]);
+  // Доказанная валюта расчётов (явная или договора) — не fallback, у неё свой путь.
+  if (seen(ROW_CURRENCY)) return false;
+  if (SETTLEMENT_CONTRACT_KEYS.some(seen)) return false;
+  // Явный счёт на оплату и настоящее основание — активный взаиморасчёт: прежний строгий путь.
+  if (INVOICE_KEYS.some(seen)) return false;
+  if (!isAuxStatementBasis(row, header) && BASIS_KEYS.some(seen)) return false;
+  return true;
+}
 
 interface ContractState {
   /** Карточка договора прочиталась. */
@@ -54,28 +207,49 @@ async function probeContract(
   contractSet: string,
   contractRef: string,
 ): Promise<ContractState> {
-  const missing: ContractState = { found: false, deleted: false, currency: undefined, org: undefined, owner: undefined };
+  const missing: ContractState = {
+    found: false,
+    deleted: false,
+    currency: undefined,
+    org: undefined,
+    owner: undefined,
+  };
   try {
     // Only select fields published by this configuration. Navigation names
     // such as Owner cannot be used as ordinary fields in a 1C projection.
     const metadata = (await conn.getMetadata()).entities.get(contractSet);
     const published = new Set(metadata?.properties.map((p) => p.name) ?? []);
-    const select = ["Ref_Key", "DeletionMark", "ВалютаВзаиморасчетов_Key", "Организация_Key",
-      "Организация", "Owner_Key", "Owner", "Контрагент_Key", "Владелец_Key"].filter((k) => published.has(k));
+    const select = [
+      "Ref_Key",
+      "DeletionMark",
+      "ВалютаВзаиморасчетов_Key",
+      "Организация_Key",
+      "Организация",
+      "Owner_Key",
+      "Owner",
+      "Контрагент_Key",
+      "Владелец_Key",
+    ].filter((k) => published.has(k));
     const card = (await conn.client.getEntity(
       `${contractSet}(guid'${contractRef.replace(/[{}']/g, "")}')${buildQuery({
-        ...(select.length && select.includes("ВалютаВзаиморасчетов_Key") ? { select } : {}),
+        ...(select.length && select.includes("ВалютаВзаиморасчетов_Key")
+          ? { select }
+          : {}),
       })}`,
     )) as ODataEntity;
     const got = refOrNone(card?.["Ref_Key"]);
-    if (!card || got === undefined || low(got) !== low(contractRef)) return missing;
+    if (!card || got === undefined || low(got) !== low(contractRef))
+      return missing;
     return {
       found: true,
       deleted: card["DeletionMark"] === true,
       currency: refOrNone(card["ВалютаВзаиморасчетов_Key"]),
       org: refOrNone(card["Организация_Key"] ?? card["Организация"]),
       owner: refOrNone(
-        card["Owner_Key"] ?? card["Owner"] ?? card["Контрагент_Key"] ?? card["Владелец_Key"],
+        card["Owner_Key"] ??
+          card["Owner"] ??
+          card["Контрагент_Key"] ??
+          card["Владелец_Key"],
       ),
     };
   } catch {
@@ -112,7 +286,10 @@ export async function fillSettlementRates(
   const notes = new Set<string>();
   let out = payload;
   const contracts = new Map<string, ContractState>();
-  const contractStateOf = async (set: string, ref: string): Promise<ContractState> => {
+  const contractStateOf = async (
+    set: string,
+    ref: string,
+  ): Promise<ContractState> => {
     const key = low(ref);
     let st = contracts.get(key);
     if (!st) {
@@ -123,7 +300,9 @@ export async function fillSettlementRates(
   };
   // Валюты кэшируем на весь вызов: на каждую строку не ходим в каталог повторно.
   const currencyCache = new Map<string, CurrencyInfo | undefined>();
-  const cachedCurrencyByRef = async (ref: string | undefined): Promise<CurrencyInfo | undefined> => {
+  const cachedCurrencyByRef = async (
+    ref: string | undefined,
+  ): Promise<CurrencyInfo | undefined> => {
     const key = refOrNone(ref);
     if (!key) return undefined;
     const ck = low(key);
@@ -134,20 +313,27 @@ export async function fillSettlementRates(
   };
   let docCurInfo: CurrencyInfo | null | undefined;
   const loadDocCurrency = async (): Promise<CurrencyInfo | undefined> => {
-    if (docCurInfo === undefined) docCurInfo = docCur ? await cachedCurrencyByRef(docCur) : null;
+    if (docCurInfo === undefined)
+      docCurInfo = docCur ? await cachedCurrencyByRef(docCur) : null;
     return docCurInfo ?? undefined;
   };
   for (const prop of em.properties) {
-    const m = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(prop.type ?? "");
+    const m = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(
+      prop.type ?? "",
+    );
     const rows = out[prop.name];
     if (!m || !Array.isArray(rows) || !rows.length) continue;
     const rm = meta.entities.get(m[1]!);
-    const types = new Map((rm?.properties ?? []).map((p) => [p.name, p.type ?? ""]));
+    const types = new Map(
+      (rm?.properties ?? []).map((p) => [p.name, p.type ?? ""]),
+    );
     if (!types.has(RATE)) continue;
     const contractSet = (
-      rm?.navigations?.find((n) => n.name === "ДоговорКонтрагента")?.toType ?? "Catalog_ДоговорыКонтрагентов"
+      rm?.navigations?.find((n) => n.name === "ДоговорКонтрагента")?.toType ??
+      "Catalog_ДоговорыКонтрагентов"
     ).replace(/^StandardODATA\./, "");
-    const asType = (name: string, v: number): unknown => (types.get(name) === "Edm.String" ? String(v) : v);
+    const asType = (name: string, v: number): unknown =>
+      types.get(name) === "Edm.String" ? String(v) : v;
     const next: Array<Record<string, unknown>> = [];
     for (const [i, raw] of (rows as Array<Record<string, unknown>>).entries()) {
       // Фактический номер строки части: точечные вызовы передают подмножество строк,
@@ -159,6 +345,32 @@ export async function fillSettlementRates(
       const hasAmount = amount > 0;
       const explicitRate = Number(raw[RATE] ?? 0) > 0;
       const contractRef = refOrNone(raw[CONTRACT] ?? out[CONTRACT]);
+      // Техническая строка без активного взаиморасчёта: по операции договор не положен
+      // и доказательств в строке/шапке нет — возвращаем как есть, до чтений каталогов.
+      // 0/0 с нулевой суммой не доводим до 1/1, явную 1/1 с чужой справочной суммой
+      // не перекраиваем и не блокируем. Обязательные расчёты, обмен, явные строки
+      // и вид без информации идут прежним путём ниже.
+      if (
+        isTechnicalNoSettlementRow(em.entitySet, out["ВидОперации"], raw, out)
+      ) {
+        next.push(raw);
+        continue;
+      }
+      // Недоказанный fallback валюты документа (isUnprovenDocCurrencyFallback): договор
+      // нулевой, валюты взаиморасчётов нет — одна валюта документа не доказывает KZT→KZT.
+      // Строку возвращаем как есть даже при счетах учёта БУ/НУ в шапке/строке: без пересчёта
+      // суммы, без блока «для тенге они всегда равны», без автоподстановки 1/1.
+      if (
+        isUnprovenDocCurrencyFallback(
+          em.entitySet,
+          out["ВидОперации"],
+          raw,
+          out,
+        )
+      ) {
+        next.push(raw);
+        continue;
+      }
       // Явный курс при недоступной базе: любое чтение может упасть — тогда строку не трогаем вообще,
       // как раньше (действующий сценарий недоступной базы и явного валютного курса).
       const safe = async <T>(fn: () => Promise<T>): Promise<T | undefined> => {
@@ -179,8 +391,10 @@ export async function fillSettlementRates(
           // Договор из карточки сверяем с шапкой без лишних обращений к каталогам.
           const docOrg = refOrNone(out["Организация_Key"]);
           const docCp = refOrNone(out["Контрагент_Key"]);
-          if (docOrg && st.org && low(docOrg) !== low(st.org)) contractUnusable = true;
-          else if (docCp && st.owner && low(docCp) !== low(st.owner)) contractUnusable = true;
+          if (docOrg && st.org && low(docOrg) !== low(st.org))
+            contractUnusable = true;
+          else if (docCp && st.owner && low(docCp) !== low(st.owner))
+            contractUnusable = true;
         }
       }
       if (contractUnusable) {
@@ -206,7 +420,11 @@ export async function fillSettlementRates(
           continue;
         }
       }
-      if (declared && contractCurrency && low(declared.ref) !== low(contractCurrency)) {
+      if (
+        declared &&
+        contractCurrency &&
+        low(declared.ref) !== low(contractCurrency)
+      ) {
         notes.add(
           `Курс взаиморасчётов не заполнен (${where}): валюта взаиморасчётов строки ` +
             `(${declared.name || declared.code}) расходится с валютой договора. Проверьте валюту в строке и договор.`,
@@ -230,7 +448,8 @@ export async function fillSettlementRates(
         next.push(raw);
         continue;
       }
-      const settleRef = declaredRef ?? contractCurrency ?? (contractRef ? undefined : docCur);
+      const settleRef =
+        declaredRef ?? contractCurrency ?? (contractRef ? undefined : docCur);
       const cur = await safe(() => cachedCurrencyByRef(settleRef));
       if (!cur) {
         next.push(raw);
@@ -238,10 +457,18 @@ export async function fillSettlementRates(
       }
       // Подтверждённая пара KZT→KZT: settlement-строка в тенге И валюта документа в тенге.
       const kztPair =
-        hasAmount && !exchange && cur.isTenge && (doc?.isTenge ?? false) && (!declared || declared.isTenge);
+        hasAmount &&
+        !exchange &&
+        cur.isTenge &&
+        (doc?.isTenge ?? false) &&
+        (!declared || declared.isTenge);
       if (kztPair && types.has(SUM) && hasAmount) {
         const sNum = Number(raw[SUM]);
-        const sumKept = raw[SUM] !== undefined && raw[SUM] !== null && raw[SUM] !== "" && sNum > 0;
+        const sumKept =
+          raw[SUM] !== undefined &&
+          raw[SUM] !== null &&
+          raw[SUM] !== "" &&
+          sNum > 0;
         if (sumKept && sNum !== amount) {
           // PATCH простого изменения суммы платежа: новая строка сохранила прежнюю
           // авто-сумму (обе прежние суммы совпадали между собой), связь с той же
@@ -249,25 +476,36 @@ export async function fillSettlementRates(
           // Явно заданную отличающуюся сумму не трогаем — отказ ниже.
           // Место — только здесь, при ДОКАЗАННОЙ текущей паре KZT/KZT.
           const prev = patch?.prevRows?.[i];
-          if (prev && typeof prev === "object" && !Array.isArray(prev) && Object.hasOwn(raw, SUM)) {
+          if (
+            prev &&
+            typeof prev === "object" &&
+            !Array.isArray(prev) &&
+            Object.hasOwn(raw, SUM)
+          ) {
             const oldPay = Number(prev["СуммаПлатежа"] ?? prev["Сумма"] ?? 0);
             const oldSum = Number(prev[SUM]);
             const newC = refOrNone(raw[CONTRACT]) ?? refOrNone(out[CONTRACT]);
             const oldC =
-              refOrNone(prev[CONTRACT]) ?? refOrNone(patch?.prevHeader?.[CONTRACT]) ?? refOrNone(out[CONTRACT]);
+              refOrNone(prev[CONTRACT]) ??
+              refOrNone(patch?.prevHeader?.[CONTRACT]) ??
+              refOrNone(out[CONTRACT]);
             const docNew = refOrNone(out[DOC_CURRENCY]);
-            const docOld = refOrNone(patch?.prevHeader?.[DOC_CURRENCY]) ?? docNew;
+            const docOld =
+              refOrNone(patch?.prevHeader?.[DOC_CURRENCY]) ?? docNew;
             const stable =
               oldPay > 0 &&
               oldSum === oldPay &&
               sNum === oldSum &&
               amount !== oldPay &&
               low(newC ?? "") === low(oldC ?? "") &&
-              low(refOrNone(raw[ROW_CURRENCY]) ?? "") === low(refOrNone(prev[ROW_CURRENCY]) ?? "") &&
+              low(refOrNone(raw[ROW_CURRENCY]) ?? "") ===
+                low(refOrNone(prev[ROW_CURRENCY]) ?? "") &&
               low(docNew ?? "") === low(docOld ?? "");
             if (stable) {
               raw[SUM] = raw["СуммаПлатежа"] ?? raw["Сумма"];
-              notes.add(`${where}: сумма расчётов обновлена за суммой платежа.`);
+              notes.add(
+                `${where}: сумма расчётов обновлена за суммой платежа.`,
+              );
             } else
               throw new InputError(
                 `${where}: сумма расчётов ${sNum} не равна сумме платежа ${amount}, ` +
@@ -322,7 +560,8 @@ export async function fillSettlementRates(
         continue;
       }
       const rate = await rateForDocument(conn, cur, date);
-      const onDate = !rate || cur.isTenge || String(rate.period ?? "").slice(0, 10) === date;
+      const onDate =
+        !rate || cur.isTenge || String(rate.period ?? "").slice(0, 10) === date;
       if (rate && !onDate) {
         // курс только на дату документа: запись от более ранней даты — курс не загрузили (в базах курс есть на каждый
         // календарный день, и на выходные тоже) — не подставляем устаревший молча
@@ -342,7 +581,10 @@ export async function fillSettlementRates(
         next.push(raw);
         continue;
       }
-      const row: Record<string, unknown> = { ...raw, [RATE]: asType(RATE, rate.rate) };
+      const row: Record<string, unknown> = {
+        ...raw,
+        [RATE]: asType(RATE, rate.rate),
+      };
       if (types.has(MULT)) row[MULT] = asType(MULT, rate.multiplier);
       if (types.has(SUM) && !(Number(raw[SUM] ?? 0) > 0) && hasAmount) {
         if (!docCur || low(docCur) === low(cur.ref)) row[SUM] = amount;
@@ -350,9 +592,14 @@ export async function fillSettlementRates(
           const dc = await cachedCurrencyByRef(docCur);
           const dr = dc ? await rateForDocument(conn, dc, date) : undefined;
           if (dr)
-            row[SUM] = round2(((amount * dr.rate) / dr.multiplier) * (rate.multiplier / rate.rate));
+            row[SUM] = round2(
+              ((amount * dr.rate) / dr.multiplier) *
+                (rate.multiplier / rate.rate),
+            );
           else
-            notes.add(`Сумма взаиморасчётов строки ${rowNo} не пересчитана: нет курса валюты документа на ${date}.`);
+            notes.add(
+              `Сумма взаиморасчётов строки ${rowNo} не пересчитана: нет курса валюты документа на ${date}.`,
+            );
         }
       }
       if (!cur.isTenge)
@@ -385,7 +632,12 @@ export async function fillSettlementActiveLines(
   // Один вызов общего метода на все активные строки: кэши договоров/валют внутри
   // fillSettlementRates делятся, лишних обращений к 1С на однотипных строках нет.
   // В header лежат только реквизиты шапки (без других таблиц) — несвязанные части не трогаем.
-  const filled = await fillSettlementRates(conn, em, { ...header, [table]: rows }, { ...patch, lineNumbers });
+  const filled = await fillSettlementRates(
+    conn,
+    em,
+    { ...header, [table]: rows },
+    { ...patch, lineNumbers },
+  );
   const out = (
     Array.isArray(filled.payload[table])
       ? (filled.payload[table] as Array<Record<string, unknown>>)

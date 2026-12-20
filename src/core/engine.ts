@@ -26,7 +26,10 @@ import { TABLES_FROM } from "../odata/vocab.js";
 import { byLineNumber, entityTag } from "../odata/write-verification.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { collectWarnings, type CallWarning } from "../tools/call-log.js";
-import { isOwnCurrencyExchange } from "../odata/bank-document-amounts.js";
+import {
+  assertBankDocumentAmounts,
+  isOwnCurrencyExchange,
+} from "../odata/bank-document-amounts.js";
 import { ensureHeaderCurrency } from "../tools/header-currency.js";
 import { fillSettlementActiveLines, fillSettlementRates } from "../tools/settlement-rate.js";
 import { codeFilterValues } from "../tools/catalog-read.js";
@@ -1776,6 +1779,11 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     // и в POST. Без него проведение зависело бы от настроек 1С. Только документы с системным булевым Posted
     // в $metadata; справочники, регистры и правки не трогаем.
     if (t.r.kind === "document" && booleanPosted(t.em)) payload.Posted = false;
+    // Банковская сверка — до подписания готового плана (как в старом write.ts и
+    // OData-клиенте): конфликт сумм — штатный 422 уже на предпросмотре (зелёной
+    // карточки 202 не будет, confirm подтверждать нечего, в 1С — ноль POST),
+    // с указанием строки из assert (РасшифровкаПлатежа[N].СуммаВзаиморасчетов).
+    await assertBankDocumentAmounts(t.entitySet, payload, (path) => ctx.conn.client.getEntity(path));
     const notes = [
       ...rules,
       ...settlementNotes,

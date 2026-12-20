@@ -4,8 +4,11 @@ import { documentHistory } from "./document-history.js";
 import { gid, obj, type DocumentFields, type Param, type Row } from "./document-fields.js";
 import { display, type Lookups } from "./lookups.js";
 import type { Connection } from "../../context.js";
-import { contractCurrencyRef } from "../../tools/currency-kz.js";
+import { contractActiveOn } from "../../odata/contracts.js";
+import { currencyByRef } from "../../tools/currency-kz.js";
 import { activeDocument } from "../../odata/active-documents.js";
+import { EMPTY_GUID, guidValue } from "../../odata/guid.js";
+import { and, buildQuery, cmp, odataGuid } from "../../odata/query.js";
 
 type Choice = { path: string; value: string; label: string; source: string };
 const resolved = (record: Row) =>
@@ -85,6 +88,190 @@ function chooseBoundId(role: string, fields: Row[], lookup: Lookups) {
           : undefined;
 }
 
+/**
+ * Валюта для области истории из договора — только когда её надёжно доказывает
+ * активный договор этого контрагента и этой организации, а пользователь явно
+ * не выбрал иную (проверенная валюта в lookup отсутствует). Только чтение одной
+ * карточки, только для области поиска: команду (resolvedFields, writeWith) не меняет.
+ * Договор без номера («б/н») и элемент «Без договора» — обычные договоры, проверяются
+ * так же; нулевая ссылка сюда не доходит (gid уже пуст).
+ */
+async function historyCurrencyFromContract(
+  conn: Connection,
+  lookup: Lookups,
+  contractId: string | undefined,
+  date: string,
+): Promise<string | undefined> {
+  if (!contractId || lookup.currencyRef || !lookup.party || !lookup.org) return undefined;
+  if (!lookup.available.has("Catalog_ДоговорыКонтрагентов")) return undefined;
+  const card = (await conn.client.getEntity(
+    `Catalog_ДоговорыКонтрагентов(${odataGuid(contractId)})`,
+  )) as Row;
+  const row = obj(card);
+  const valid = (v: unknown): string | undefined => {
+    const id = guidValue(v);
+    return id && id !== EMPTY_GUID ? id : undefined;
+  };
+  if (valid(row.Ref_Key) !== contractId) return undefined;
+  if (row.DeletionMark === true || row.IsFolder === true || row["ЭтоГруппа"] === true) return undefined;
+  if (!contractActiveOn(row, date)) return undefined;
+  if (valid(row["Организация_Key"]) !== lookup.org) return undefined;
+  const owner = valid(row.Owner_Key ?? row["Владелец"] ?? row.Owner);
+  if (!owner || owner !== lookup.party) return undefined;
+  const currencyId = valid(row["ВалютаВзаиморасчетов_Key"]);
+  if (!currencyId) return undefined;
+  // Валюта тоже должна быть активной в справочнике — удалённая не подходит.
+  const active = await currencyByRef(conn, currencyId).catch(() => undefined);
+  if (!active) return undefined;
+  return active.ref;
+}
+
+/** Ключи стороны и валюты для сводки выбора валюты: только опубликованные имена. */
+const overviewPartyKeys = ["Контрагент_Key", "Поставщик_Key", "Покупатель_Key", "Грузополучатель_Key"];
+const overviewCurrencyKeys = ["ВалютаДокумента_Key", "Валюта_Key"];
+const overviewTop = 50;
+
+/**
+ * Строго ограниченная сводка валют прошлых документов той же организации и того же
+ * контрагента — только при явно запрошенном выборе валюты, подтверждённых организации
+ * и стороне и отсутствии достоверного договора. Отбирает только опубликованные
+ * метаданными поля, только даты раньше текущей, только проведённые (где признак
+ * публикуется) и неудалённые — с повторной проверкой условий на клиенте. Ничего не
+ * подставляет: возвращает текст пояснения для причины истории. Персональных данных,
+ * строк и сумм не возвращает и не показывает.
+ */
+async function currencyOverviewForChoice(
+  conn: Connection,
+  lookup: Lookups,
+  set: string,
+  date: string,
+  target: Row,
+): Promise<string | undefined> {
+  const org = lookup.org;
+  const party = lookup.party;
+  const day = date.slice(0, 10);
+  // День — строго календарная дата, иначе литерал в фильтр не собирается.
+  if (!org || !party || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return undefined;
+  // Только уже привязанные к этому контрагенту ключи стороны; чужая сторона — отказ.
+  const bound = overviewPartyKeys.filter((key) => gid(target[key]));
+  if (!bound.length || bound.some((key) => gid(target[key]) !== party)) return undefined;
+  let meta;
+  try {
+    meta = await conn.getMetadata();
+  } catch {
+    return undefined;
+  }
+  const entity = meta.entities.get(set);
+  if (!entity) return undefined;
+  const types = new Map(entity.properties.map((p) => [p.name, p.type]));
+  const publishedGuid = (name: string): boolean => types.get(name) === "Edm.Guid";
+  if (!publishedGuid("Ref_Key") || !publishedGuid("Организация_Key")) return undefined;
+  const dateType = types.get("Date");
+  if (dateType !== "Edm.DateTime" && dateType !== "Edm.DateTimeOffset") return undefined;
+  if (types.get("DeletionMark") !== "Edm.Boolean") return undefined;
+  const currencyKey = overviewCurrencyKeys.find((key) => publishedGuid(key));
+  if (!currencyKey) return undefined;
+  const postedPublished = types.get("Posted") === "Edm.Boolean";
+  const keys = bound.filter((key) => publishedGuid(key));
+  if (!keys.length) return undefined;
+  const literal =
+    dateType === "Edm.DateTimeOffset"
+      ? `datetimeoffset'${day}T00:00:00+05:00'`
+      : `datetime'${day}T00:00:00'`;
+  let page;
+  try {
+    // Путь читаемый (как в documentHistory): реальный клиент нормализует его через
+    // new URL, а проверяющим видно, что сводка держится на своей организации и стороне.
+    page = await conn.client.getCollection(
+      `${set}${decodeURIComponent(
+        buildQuery({
+          select: [
+            "Ref_Key",
+            "Date",
+            ...(postedPublished ? ["Posted"] : []),
+            "DeletionMark",
+            "Организация_Key",
+            currencyKey,
+            ...keys,
+          ],
+          filter: and(
+            cmp("Организация_Key", "eq", odataGuid(org)),
+            ...keys.map((key) => cmp(key, "eq", odataGuid(party))),
+            ...(postedPublished ? [cmp("Posted", "eq", "true")] : []),
+            cmp("DeletionMark", "eq", "false"),
+            cmp("Date", "lt", literal),
+          ),
+          orderby: "Date desc",
+          top: overviewTop,
+        }),
+      )}`,
+    );
+  } catch {
+    return undefined;
+  }
+  const values = Array.isArray(page?.value) ? page.value : [];
+  const counts = new Map<string, number>();
+  let skipped = 0;
+  let examined = 0;
+  for (const value of values) {
+    const row = obj(value);
+    const id = gid(row.Ref_Key);
+    const when = typeof row.Date === "string" ? row.Date : undefined;
+    if (
+      !id ||
+      !when ||
+      when.slice(0, 10) >= day ||
+      gid(row.Организация_Key) !== org ||
+      (postedPublished && row.Posted !== true) ||
+      row.DeletionMark !== false ||
+      !activeDocument(row) ||
+      keys.some((key) => gid(row[key]) !== party)
+    ) {
+      skipped++;
+      continue;
+    }
+    examined++;
+    const cur = gid(row[currencyKey]);
+    if (!cur) {
+      skipped++;
+      continue;
+    }
+    counts.set(cur, (counts.get(cur) ?? 0) + 1);
+  }
+  const ranked = [...counts.entries()].sort(
+    (a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0),
+  );
+  const labeled: Array<{ label: string; documents: number }> = [];
+  let unlabeled = 0;
+  for (const [ref, documents] of ranked) {
+    const info = await currencyByRef(conn, ref).catch(() => undefined);
+    const label =
+      info && (info.name || info.code)
+        ? info.name && info.code
+          ? `${info.name} (${info.code})`
+          : info.name || info.code
+        : undefined;
+    if (label) labeled.push({ label, documents });
+    else unlabeled += documents;
+  }
+  if (!labeled.length && !unlabeled)
+    return (
+      "Прошлых проведённых документов этой организации и контрагента до " +
+      `${day} не найдено — валюту укажите явно, подстановка по чужим данным запрещена.`
+    );
+  let text =
+    `Прошлые проведённые документы этой организации и контрагента — только для выбора валюты ` +
+    `(проверено ${examined} док.): ` +
+    (labeled.length ? labeled.map((c) => `${c.label}: ${c.documents}`).join("; ") + "." : "активных валют нет.");
+  text +=
+    labeled.length > 1
+      ? " Значения расходятся — валюту выберите явно."
+      : " Совпадение прошлых документов валютой не является — валюту подтвердите явно.";
+  if (unlabeled > 0) text += ` Ещё ${unlabeled} док. без активной валюты — пропущены.`;
+  if (skipped > 0) text += ` Неподходящие строки (${skipped}) исключены.`;
+  return text + " В документ ничего не подставлено.";
+}
+
 /** Use resolved references, never names or an ambiguous first candidate, to select comparable records. */
 export async function comparableDocuments(
   conn: Connection,
@@ -109,11 +296,15 @@ export async function comparableDocuments(
   if (schema.action !== "patch" || !target.Date) target.Date = date;
   const current = gid(source?.Ref_Key);
   if (current) target.Ref_Key = current;
+  const ambiguous = ["choose", "not_found", "blocked", "will_create", "probable"];
+  // Без подтверждённой стороны область не сузить — только тогда пустой источник.
+  // Неоднозначная валюта область не расширяет: ниже либо надёжная валюта активного
+  // договора (только для истории), либо точная причина про валюту с узкой областью.
   if (
     fields.some(
       (f) =>
-        ["counterparty", "currency", "buyer", "supplier"].includes(String(f.field)) &&
-        ["choose", "not_found", "blocked", "will_create", "probable"].includes(String(f.status)),
+        ["counterparty", "buyer", "supplier"].includes(String(f.field)) &&
+        ambiguous.includes(String(f.status)),
     )
   ) {
     return documentHistory(conn, set, {}, lookup.limit);
@@ -126,14 +317,30 @@ export async function comparableDocuments(
     const id = chooseBoundId(role, fields, lookup);
     if (id) target[key] = id;
   }
-  // A pending contract may be the very reason the user needs comparable documents.
-  if (!gid(target.ВалютаДокумента_Key) && schema.workflow === "quick-sale") {
-    const currency = await contractCurrencyRef(
-      conn,
-      lookup.available.has("Catalog_ДоговорыКонтрагентов") ? "Catalog_ДоговорыКонтрагентов" : undefined,
-      gid(target.ДоговорКонтрагента_Key),
+  const currencyAmbiguous =
+    !gid(target.ВалютаДокумента_Key) &&
+    (fields.some((f) => String(f.field) === "currency" && ambiguous.includes(String(f.status))) ||
+      !lookup.currencyRef);
+  // Явный запрос выбора валюты: только тогда вспомогательное чтение уместно.
+  const currencyChoiceRequested = fields.some(
+    (f) => String(f.field) === "currency" && ambiguous.includes(String(f.status)),
+  );
+  let currencyOverview: string | undefined;
+  if (currencyAmbiguous) {
+    const proven = await historyCurrencyFromContract(conn, lookup, gid(target.ДоговорКонтрагента_Key), date).catch(
+      () => undefined,
     );
-    if (currency) target.ВалютаДокумента_Key = currency;
+    if (proven) {
+      target.ВалютаДокумента_Key = proven;
+    } else if (currencyChoiceRequested && !gid(target.ВалютаДокумента_Key)) {
+      // Без достоверного договора валюту не подставляем: показываем строго ограниченную
+      // сводку по валютам прошлых документов этой организации и этого контрагента —
+      // только опубликованные поля, до даты документа, posted и DeletionMark явно.
+      // Небезопасного подхвата валюты договора здесь нет (удалось бы — proven выше).
+      currencyOverview = await currencyOverviewForChoice(conn, lookup, set, date, target).catch(
+        () => undefined,
+      );
+    }
   }
   const allLines = Array.isArray(args.lines) ? args.lines : lines;
   if (schema.workflow && allLines.length) {
@@ -151,7 +358,14 @@ export async function comparableDocuments(
     const services = Array.isArray(target.Услуги);
     if (!target.ВидОперации && services && !goods) target.ВидОперации = "Услуги";
   }
-  return documentHistory(conn, set, target, lookup.limit);
+  const history = await documentHistory(conn, set, target, lookup.limit);
+  // Сводка — только пояснение к причине, статус и область не меняет, в рекомендации
+  // и в черновик ничего не подмешивает.
+  if (currencyOverview && history?.documentHistory.status === "insufficient_context") {
+    const reason = history.documentHistory.reason ?? "";
+    history.documentHistory.reason = reason ? `${reason} ${currencyOverview}` : currencyOverview;
+  }
+  return history;
 }
 
 export function sourceDocument(row: Row, set: string) {

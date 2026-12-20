@@ -92,7 +92,13 @@ function bankStore(opts: { ambiguous?: boolean; noPrimaryField?: boolean } = {})
     },
   ];
   store.Catalog_Банки = [
-    { Ref_Key: BANK, Description: 'АО "Банк ЦентрКредит"', БИК: "KCJBKZKX", Город: "Алматы", DeletionMark: false },
+    {
+      Ref_Key: BANK,
+      Description: 'АО "Банк ЦентрКредит"',
+      БИК: "KCJBKZKX",
+      Город: "Алматы",
+      DeletionMark: false,
+    },
     { Ref_Key: BANK2, Description: "Второй банк", БИК: "SECONDXX", DeletionMark: false },
     // БИК не заполнен, порядковый код есть — подменять Code запрещено.
     { Ref_Key: NO_BIK_BANK, Description: "Банк без БИК", Code: "000001", DeletionMark: false },
@@ -103,21 +109,118 @@ function bankStore(opts: { ambiguous?: boolean; noPrimaryField?: boolean } = {})
     { Ref_Key: USD, Code: "840", Description: "USD" },
   ];
   store.Catalog_БанковскиеСчета = [
-    account({ Ref_Key: BANK_ACC, Description: "Основной", НомерСчета: IBAN, Банк_Key: BANK, Owner: BUYER, Owner_Type: "StandardODATA.Catalog_Контрагенты", ВалютаДенежныхСредств_Key: KZT }),
-    account({ Ref_Key: ACC2, Description: "Второй", НомерСчета: "KZ000000000000000001", Банк_Key: BANK2, Owner: BUYER, Owner_Type: "StandardODATA.Catalog_Контрагенты", ВалютаДенежныхСредств_Key: USD }),
-    account({ Ref_Key: DELETED_ACC, Description: "Удалённый", НомерСчета: "KZ000000000000000002", Банк_Key: BANK, Owner: BUYER, Owner_Type: "StandardODATA.Catalog_Контрагенты", ВалютаДенежныхСредств_Key: KZT, DeletionMark: true }),
-    account({ Ref_Key: CLOSED_ACC, Description: "Закрытый", НомерСчета: "KZ000000000000000003", Банк_Key: BANK, Owner: THIRD, Owner_Type: "StandardODATA.Catalog_Контрагенты", ВалютаДенежныхСредств_Key: KZT, ДатаЗакрытия: "2026-01-01T00:00:00" }),
-    account({ Ref_Key: ORG_ACC, Description: "Счёт организации", НомерСчета: "KZ000000000000000004", Банк_Key: BANK, Owner: ORG, Owner_Type: "StandardODATA.Catalog_Организации", ВалютаДенежныхСредств_Key: KZT }),
-    account({ Ref_Key: IND_ACC, Description: "Личный счёт", НомерСчета: "KZ000000000000000005", Банк_Key: BANK2, Owner: INDIVIDUAL, Owner_Type: "StandardODATA.Catalog_ФизическиеЛица", ВалютаДенежныхСредств_Key: KZT }),
-    account({ Ref_Key: NOBANK_ACC, Description: "Без БИК", НомерСчета: "KZ000000000000000006", Банк_Key: NO_BIK_BANK, Owner: THIRD, Owner_Type: "StandardODATA.Catalog_Контрагенты", ВалютаДенежныхСредств_Key: KZT }),
-    account({ Ref_Key: NOCUR_ACC, Description: "Без валюты", НомерСчета: "KZ000000000000000007", Банк_Key: BANK, Owner: THIRD, Owner_Type: "StandardODATA.Catalog_Контрагенты" }),
-    account({ Ref_Key: STRANGE_ACC, Description: "Чужой тип", НомерСчета: "KZ000000000000000008", Банк_Key: BANK, Owner: id(900), Owner_Type: "StandardODATA.Catalog_Некий", ВалютаДенежныхСредств_Key: KZT }),
-    account({ Ref_Key: EMPTY_OWNER_ACC, Description: "Без владельца", НомерСчета: "KZ000000000000000009", Банк_Key: BANK, Owner: "00000000-0000-0000-0000-000000000000", Owner_Type: "StandardODATA.Catalog_Контрагенты", ВалютаДенежныхСредств_Key: KZT }),
-    account({ Ref_Key: SECOND_ORG_ACC, Description: "Счёт второй", НомерСчета: "KZ000000000000000010", Банк_Key: BANK, Owner: ORG2, Owner_Type: "StandardODATA.Catalog_Организации", ВалютаДенежныхСредств_Key: KZT }),
+    account({
+      Ref_Key: BANK_ACC,
+      Description: "Основной",
+      НомерСчета: IBAN,
+      Банк_Key: BANK,
+      Owner: BUYER,
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+      ВалютаДенежныхСредств_Key: KZT,
+    }),
+    account({
+      Ref_Key: ACC2,
+      Description: "Второй",
+      НомерСчета: "KZ000000000000000001",
+      Банк_Key: BANK2,
+      Owner: BUYER,
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+      ВалютаДенежныхСредств_Key: USD,
+    }),
+    account({
+      Ref_Key: DELETED_ACC,
+      Description: "Удалённый",
+      НомерСчета: "KZ000000000000000002",
+      Банк_Key: BANK,
+      Owner: BUYER,
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+      ВалютаДенежныхСредств_Key: KZT,
+      DeletionMark: true,
+    }),
+    account({
+      Ref_Key: CLOSED_ACC,
+      Description: "Закрытый",
+      НомерСчета: "KZ000000000000000003",
+      Банк_Key: BANK,
+      Owner: THIRD,
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+      ВалютаДенежныхСредств_Key: KZT,
+      ДатаЗакрытия: "2026-01-01T00:00:00",
+    }),
+    account({
+      Ref_Key: ORG_ACC,
+      Description: "Счёт организации",
+      НомерСчета: "KZ000000000000000004",
+      Банк_Key: BANK,
+      Owner: ORG,
+      Owner_Type: "StandardODATA.Catalog_Организации",
+      ВалютаДенежныхСредств_Key: KZT,
+    }),
+    account({
+      Ref_Key: IND_ACC,
+      Description: "Личный счёт",
+      НомерСчета: "KZ000000000000000005",
+      Банк_Key: BANK2,
+      Owner: INDIVIDUAL,
+      Owner_Type: "StandardODATA.Catalog_ФизическиеЛица",
+      ВалютаДенежныхСредств_Key: KZT,
+    }),
+    account({
+      Ref_Key: NOBANK_ACC,
+      Description: "Без БИК",
+      НомерСчета: "KZ000000000000000006",
+      Банк_Key: NO_BIK_BANK,
+      Owner: THIRD,
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+      ВалютаДенежныхСредств_Key: KZT,
+    }),
+    account({
+      Ref_Key: NOCUR_ACC,
+      Description: "Без валюты",
+      НомерСчета: "KZ000000000000000007",
+      Банк_Key: BANK,
+      Owner: THIRD,
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+    }),
+    account({
+      Ref_Key: STRANGE_ACC,
+      Description: "Чужой тип",
+      НомерСчета: "KZ000000000000000008",
+      Банк_Key: BANK,
+      Owner: id(900),
+      Owner_Type: "StandardODATA.Catalog_Некий",
+      ВалютаДенежныхСредств_Key: KZT,
+    }),
+    account({
+      Ref_Key: EMPTY_OWNER_ACC,
+      Description: "Без владельца",
+      НомерСчета: "KZ000000000000000009",
+      Банк_Key: BANK,
+      Owner: "00000000-0000-0000-0000-000000000000",
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+      ВалютаДенежныхСредств_Key: KZT,
+    }),
+    account({
+      Ref_Key: SECOND_ORG_ACC,
+      Description: "Счёт второй",
+      НомерСчета: "KZ000000000000000010",
+      Банк_Key: BANK,
+      Owner: ORG2,
+      Owner_Type: "StandardODATA.Catalog_Организации",
+      ВалютаДенежныхСредств_Key: KZT,
+    }),
   ];
   if (opts.ambiguous)
     store.Catalog_БанковскиеСчета!.push(
-      account({ Ref_Key: id(99), Description: "Дубль", НомерСчета: IBAN, Банк_Key: BANK2, Owner: SECOND, Owner_Type: "StandardODATA.Catalog_Контрагенты", ВалютаДенежныхСредств_Key: USD }),
+      account({
+        Ref_Key: id(99),
+        Description: "Дубль",
+        НомерСчета: IBAN,
+        Банк_Key: BANK2,
+        Owner: SECOND,
+        Owner_Type: "StandardODATA.Catalog_Контрагенты",
+        ВалютаДенежныхСредств_Key: USD,
+      }),
     );
   return store;
 }
@@ -305,7 +408,12 @@ describe("lookup по контрагенту", () => {
 
   it("по ссылке, точному названию и БИН с пробелами — тот же контрагент", async () => {
     const { ctx } = ctxOf(bankStore());
-    for (const q of [BUYER, 'ТОО "TRADESPACE"', 'тоо "tradespace"', `${BIN.slice(0, 4)} ${BIN.slice(4, 8)} ${BIN.slice(8)}`]) {
+    for (const q of [
+      BUYER,
+      'ТОО "TRADESPACE"',
+      'тоо "tradespace"',
+      `${BIN.slice(0, 4)} ${BIN.slice(4, 8)} ${BIN.slice(8)}`,
+    ]) {
       const res = await lookup(ctx, { counterparty: q });
       expect(res.body, q).toMatchObject({ status: "found", counterparty: { id: BUYER } });
     }
@@ -386,7 +494,9 @@ describe("неполнота и контракт", () => {
     expect((await lookup(ctx, { iban: " " })).status).toBe(422);
     expect((await lookup(ctx, { iban: IBAN, counterparty: BIN })).status).toBe(422);
     expect((await lookup(ctx, { iban: IBAN, junk: "1" })).status).toBe(422);
-    expect((await dispatch(ctx, { method: "POST", path: "/v1/catalogs/bank-accounts/lookup", body: {} })).status).toBe(405);
+    expect(
+      (await dispatch(ctx, { method: "POST", path: "/v1/catalogs/bank-accounts/lookup", body: {} })).status,
+    ).toBe(405);
   });
 
   it("нет DeletionMark у счетов — incomplete", async () => {
@@ -423,7 +533,11 @@ describe("stored IBAN punctuation and exact selection", () => {
       records[1]!["НомерСчета"] = IBAN + "9";
       const { ctx, f } = ctxOf(store);
       const reply = await lookup(ctx, { iban: IBAN });
-      expect(reply.body).toMatchObject({ status: "found", complete: true, account: { id: BANK_ACC, primary: true } });
+      expect(reply.body).toMatchObject({
+        status: "found",
+        complete: true,
+        account: { id: BANK_ACC, primary: true },
+      });
       expect(f.gets.filter((q) => q.startsWith("Catalog_БанковскиеСчета")).length).toBeLessThanOrEqual(2);
     },
   );

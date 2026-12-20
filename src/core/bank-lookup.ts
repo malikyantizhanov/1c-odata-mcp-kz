@@ -113,8 +113,7 @@ const notPublished = (label: string, candidates: readonly string[]): ProblemErro
   });
 
 /** IBAN/номер счёта к каноническому виду: без пробелов, верхний регистр. */
-export const normalizeAccountNumber = (value: string): string =>
-  value.replace(/\s+/g, "").toUpperCase();
+export const normalizeAccountNumber = (value: string): string => value.replace(/\s+/g, "").toUpperCase();
 
 const accountNumberOf = (row: ODataEntity): string => String(row["НомерСчета"] ?? "");
 
@@ -154,10 +153,17 @@ async function accountMeta(conn: Connection, set: string): Promise<AccountMeta> 
 }
 
 const accountSelect = (meta: AccountMeta): string[] =>
-  ["Ref_Key", "Description", "НомерСчета", meta.ownerField, meta.ownerTypeField, "Банк_Key",
-    "ВалютаДенежныхСредств_Key", "DeletionMark", "ДатаЗакрытия"].filter(
-    (f): f is string => !!f && (f === "Ref_Key" || f === "Description" || meta.props.has(f)),
-  );
+  [
+    "Ref_Key",
+    "Description",
+    "НомерСчета",
+    meta.ownerField,
+    meta.ownerTypeField,
+    "Банк_Key",
+    "ВалютаДенежныхСредств_Key",
+    "DeletionMark",
+    "ДатаЗакрытия",
+  ].filter((f): f is string => !!f && (f === "Ref_Key" || f === "Description" || meta.props.has(f)));
 
 const closedOf = (row: ODataEntity, meta: AccountMeta): string | null => {
   if (!meta.closedField) return null;
@@ -222,8 +228,7 @@ async function describeOwner(
     ctx.limitations.push("Владелец не указан в карточке счёта.");
     return null;
   }
-  const published =
-    ownerType && publishedSet(ctx.available, [ownerType]) ? ownerType : undefined;
+  const published = ownerType && publishedSet(ctx.available, [ownerType]) ? ownerType : undefined;
   if (!published) {
     ctx.limitations.push(
       ownerType
@@ -234,8 +239,12 @@ async function describeOwner(
   }
   const props = (await ctx.conn.getMetadata()).entities.get(published)?.properties.map((p) => p.name) ?? [];
   const has = (name: string): boolean => props.includes(name);
-  const select = ["Ref_Key", "Description", ...(has("DeletionMark") ? ["DeletionMark"] : []),
-    ...(has("IsFolder") ? ["IsFolder"] : [])];
+  const select = [
+    "Ref_Key",
+    "Description",
+    ...(has("DeletionMark") ? ["DeletionMark"] : []),
+    ...(has("IsFolder") ? ["IsFolder"] : []),
+  ];
   const type = ownerResourceType(published) ?? published;
   const fail = (reason: string): BankLookupOwner => {
     ctx.limitations.push(reason);
@@ -297,8 +306,7 @@ async function describeOwner(
   // Физлица и третьи типы: без подтверждённой активной карточки — только id+type; ИИН не отдаём никогда.
   const row = await readOwnerCard(ctx, published, ownerRef, select);
   if (!row) return fail("Карточка владельца не найдена среди опубликованных — реквизиты не раскрываются.");
-  if (row["DeletionMark"] === true)
-    return fail("Владелец помечен на удаление — реквизиты не раскрываются.");
+  if (row["DeletionMark"] === true) return fail("Владелец помечен на удаление — реквизиты не раскрываются.");
   if (has("DeletionMark") && typeof row["DeletionMark"] !== "boolean")
     return fail("Активность владельца не подтверждена — реквизиты не раскрываются.");
   if (published === "Catalog_ФизическиеЛица") {
@@ -330,8 +338,12 @@ async function bankOf(ctx: EnrichContext, cache: BankCache, ref: string): Promis
   }
   if (!cache.rows.has(id) && !cache.filled) {
     const { rows, truncated } = await fetchByKeys(ctx.conn.client, cache.set, [id], {
-      select: ["Ref_Key", "Description", ...(cache.props.has("БИК") ? ["БИК"] : []),
-        ...(cache.props.has("DeletionMark") ? ["DeletionMark"] : [])],
+      select: [
+        "Ref_Key",
+        "Description",
+        ...(cache.props.has("БИК") ? ["БИК"] : []),
+        ...(cache.props.has("DeletionMark") ? ["DeletionMark"] : []),
+      ],
     });
     if (truncated) ctx.limitations.push("Выборка банков усечена — данные неполны.");
     for (const row of rows) {
@@ -418,7 +430,11 @@ export async function lookupBankAccountByIban(
   raw: string,
   opts: { organizationHeader?: string | undefined } = {},
 ): Promise<BankLookupResult> {
-  const base = { resource: "bank-accounts" as const, path: "/v1/catalogs/bank-accounts/lookup" as const, mode: "iban" as const };
+  const base = {
+    resource: "bank-accounts" as const,
+    path: "/v1/catalogs/bank-accounts/lookup" as const,
+    mode: "iban" as const,
+  };
   const trimmed = raw.trim();
   if (!trimmed)
     throw new ProblemError({
@@ -433,9 +449,20 @@ export async function lookupBankAccountByIban(
   if (!set) throw notPublished("Банковские счета", CATALOGS.bankAccounts);
   const meta = await accountMeta(conn, set);
   if (!meta.numberField)
-    return { ...base, status: "incomplete", complete: false, limitations: ["Поле НомерСчета не опубликовано — точный поиск невозможен."] };
+    return {
+      ...base,
+      status: "incomplete",
+      complete: false,
+      limitations: ["Поле НомерСчета не опубликовано — точный поиск невозможен."],
+    };
   if (!meta.deletionField)
-    return { ...base, status: "incomplete", iban, complete: false, limitations: ["Поле DeletionMark не опубликовано — активность счёта не проверить."] };
+    return {
+      ...base,
+      status: "incomplete",
+      iban,
+      complete: false,
+      limitations: ["Поле DeletionMark не опубликовано — активность счёта не проверить."],
+    };
   const select = accountSelect(meta);
   // Account numbers in 1C may be padded or stored in conventional groups of
   // four. Fetch a bounded superset. Only full normalized equality below is proof.
@@ -456,10 +483,21 @@ export async function lookupBankAccountByIban(
   );
   const exact = rows.filter((row) => normalizeAccountNumber(accountNumberOf(row)) === iban);
   if (truncated || rows.length > IBAN_SCAN_ROWS)
-    return { ...base, status: "incomplete", iban, complete: false, limitations: ["Выборка по номеру счёта усечена — полнота не гарантирована."] };
-  if (exact.some((row) => typeof row["DeletionMark"] !== "boolean")
-  )
-    return { ...base, status: "incomplete", iban, complete: false, limitations: ["У найденных строк нет проверяемого DeletionMark — активность не подтвердить."] };
+    return {
+      ...base,
+      status: "incomplete",
+      iban,
+      complete: false,
+      limitations: ["Выборка по номеру счёта усечена — полнота не гарантирована."],
+    };
+  if (exact.some((row) => typeof row["DeletionMark"] !== "boolean"))
+    return {
+      ...base,
+      status: "incomplete",
+      iban,
+      complete: false,
+      limitations: ["У найденных строк нет проверяемого DeletionMark — активность не подтвердить."],
+    };
   const live = exact.filter((row) => row["DeletionMark"] === false && !closedOf(row, meta));
   const hidden = exact.length - live.length;
   if (!live.length) {
@@ -474,7 +512,10 @@ export async function lookupBankAccountByIban(
       status: "ambiguous",
       iban,
       complete: false,
-      candidates: live.map((row) => ({ id: guidValue(row["Ref_Key"])!, name: strOrNull(row["Description"]) ?? "без названия" })),
+      candidates: live.map((row) => ({
+        id: guidValue(row["Ref_Key"])!,
+        name: strOrNull(row["Description"]) ?? "без названия",
+      })),
       limitations: ["Несколько активных счетов с одним номером — уточните по владельцу."],
     };
   const row = live[0]!;
@@ -498,12 +539,16 @@ export async function lookupBankAccountByIban(
   if (!meta.bankField) ctx.limitations.push("Поле Банк_Key не опубликовано — банк не проверялся.");
   const currencySet = publishedSet(available, CATALOGS.currencies);
   const currency = meta.currencyField
-    ? await currencyOf(ctx, { rows: new Map(), set: currencySet, filled: false }, row["ВалютаДенежныхСредств_Key"])
+    ? await currencyOf(
+        ctx,
+        { rows: new Map(), set: currencySet, filled: false },
+        row["ВалютаДенежныхСредств_Key"],
+      )
     : null;
   if (!meta.currencyField) ctx.limitations.push("Поле ВалютаДенежныхСредств_Key не опубликовано.");
   let primary: boolean | null = null;
   if (owner && ownerRef && ownerRef !== EMPTY_GUID) {
-    const ownerSet = publishedSet(available, [ownerTypeOf(row, meta) ?? ""]) ;
+    const ownerSet = publishedSet(available, [ownerTypeOf(row, meta) ?? ""]);
     const ownerRow = ownerSet ? ctx.owners.get(`${ownerSet}/${ownerRef}`) : undefined;
     const ownerProps = ownerSet
       ? new Set((await conn.getMetadata()).entities.get(ownerSet)?.properties.map((p) => p.name) ?? [])
@@ -544,8 +589,14 @@ async function resolveCounterparty(
   if (!set) throw notPublished("Контрагенты", CATALOGS.counterparties);
   const fields = await catalogFields(conn, set);
   const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
-  const select = ["Ref_Key", "Description", fields.inn, "DeletionMark", "IsFolder",
-    ...PRIMARY_ACCOUNT_FIELDS.filter((f) => props.has(f))].filter((f): f is string => !!f && (f === "Ref_Key" || f === "Description" || props.has(f)));
+  const select = [
+    "Ref_Key",
+    "Description",
+    fields.inn,
+    "DeletionMark",
+    "IsFolder",
+    ...PRIMARY_ACCOUNT_FIELDS.filter((f) => props.has(f)),
+  ].filter((f): f is string => !!f && (f === "Ref_Key" || f === "Description" || props.has(f)));
   const describe = (row: ODataEntity): CounterpartyHit => ({
     id: guidValue(row["Ref_Key"])!,
     name: strOrNull(row["Description"]) ?? "без названия",
@@ -569,16 +620,31 @@ async function resolveCounterparty(
       row = undefined;
     }
     if (!row || guidValue(row["Ref_Key"]) !== guid)
-      return { status: "not_found", candidates: [], note: "Контрагент по ссылке не найден среди опубликованных." };
+      return {
+        status: "not_found",
+        candidates: [],
+        note: "Контрагент по ссылке не найден среди опубликованных.",
+      };
     const state = check(row);
     if (state !== true)
-      return { status: "not_found", candidates: [], note: state === "unknown" ? "Активность контрагента не подтверждена (нет DeletionMark)." : "Контрагент помечен на удаление или является группой." };
+      return {
+        status: "not_found",
+        candidates: [],
+        note:
+          state === "unknown"
+            ? "Активность контрагента не подтверждена (нет DeletionMark)."
+            : "Контрагент помечен на удаление или является группой.",
+      };
     return { status: "resolved", hit: describe(row) };
   }
   if (/^\d{12}$/.test(q.replace(/\s+/g, ""))) {
     const bin = q.replace(/\s+/g, "");
     if (!fields.inn)
-      return { status: "incomplete", candidates: [], note: "Поле БИН/ИИН не опубликовано — поиск по БИН невозможен." };
+      return {
+        status: "incomplete",
+        candidates: [],
+        note: "Поле БИН/ИИН не опубликовано — поиск по БИН невозможен.",
+      };
     const { rows, truncated } = await fetchAll(
       conn.client,
       set,
@@ -587,18 +653,40 @@ async function resolveCounterparty(
       BIN_SCAN_ROWS + 1,
     );
     if (truncated || rows.length > BIN_SCAN_ROWS)
-      return { status: "incomplete", candidates: [], note: "Выборка по БИН усечена — полнота не гарантирована." };
+      return {
+        status: "incomplete",
+        candidates: [],
+        note: "Выборка по БИН усечена — полнота не гарантирована.",
+      };
     const live = rows.filter((row) => check(row) === true);
-    if (rows.some((row) => check(row) === "unknown")
-    )
-      return { status: "incomplete", candidates: [], note: "У найденных строк нет проверяемого DeletionMark." };
+    if (rows.some((row) => check(row) === "unknown"))
+      return {
+        status: "incomplete",
+        candidates: [],
+        note: "У найденных строк нет проверяемого DeletionMark.",
+      };
     if (!live.length)
-      return { status: "not_found", candidates: [], note: rows.length ? "Совпадения помечены на удаление или являются группами." : `Контрагента с БИН ${bin} нет среди опубликованных.` };
+      return {
+        status: "not_found",
+        candidates: [],
+        note: rows.length
+          ? "Совпадения помечены на удаление или являются группами."
+          : `Контрагента с БИН ${bin} нет среди опубликованных.`,
+      };
     if (live.length > 1)
-      return { status: "ambiguous", candidates: live.map(describe), note: `БИН ${bin} у нескольких контрагентов — укажите ссылку.` };
+      return {
+        status: "ambiguous",
+        candidates: live.map(describe),
+        note: `БИН ${bin} у нескольких контрагентов — укажите ссылку.`,
+      };
     return { status: "resolved", hit: describe(live[0]!) };
   }
-  if (!q) return { status: "not_found", candidates: [], note: "Пустой запрос: укажите ссылку, БИН или точное название." };
+  if (!q)
+    return {
+      status: "not_found",
+      candidates: [],
+      note: "Пустой запрос: укажите ссылку, БИН или точное название.",
+    };
   const nameFields = ["Description", ...(props.has("НаименованиеПолное") ? ["НаименованиеПолное"] : [])];
   const { rows, truncated } = await fetchAll(
     conn.client,
@@ -612,7 +700,11 @@ async function resolveCounterparty(
     NAME_SCAN_ROWS + 1,
   );
   if (truncated || rows.length > NAME_SCAN_ROWS)
-    return { status: "incomplete", candidates: [], note: "Выборка по названию усечена — полнота не гарантирована." };
+    return {
+      status: "incomplete",
+      candidates: [],
+      note: "Выборка по названию усечена — полнота не гарантирована.",
+    };
   if (rows.some((row) => typeof row["DeletionMark"] !== "boolean" && row["DeletionMark"] !== undefined))
     return { status: "incomplete", candidates: [], note: "У найденных строк нет проверяемого DeletionMark." };
   const key = nameKey(q);
@@ -624,8 +716,16 @@ async function resolveCounterparty(
   );
   if (exact.length === 1) return { status: "resolved", hit: describe(exact[0]!) };
   if (exact.length > 1)
-    return { status: "ambiguous", candidates: exact.map(describe), note: `По названию «${q}» несколько точных совпадений — укажите ссылку или БИН.` };
-  return { status: "not_found", candidates: [], note: `Точного совпадения названия «${q}» нет — проверьте написание или укажите ссылку/БИН.` };
+    return {
+      status: "ambiguous",
+      candidates: exact.map(describe),
+      note: `По названию «${q}» несколько точных совпадений — укажите ссылку или БИН.`,
+    };
+  return {
+    status: "not_found",
+    candidates: [],
+    note: `Точного совпадения названия «${q}» нет — проверьте написание или укажите ссылку/БИН.`,
+  };
 }
 
 /** Активные счета однозначного контрагента с названием банка, БИК и отметкой основного (без N+1). */
@@ -634,15 +734,29 @@ export async function lookupBankAccountsByCounterparty(
   raw: string,
   opts: { organizationHeader?: string | undefined } = {},
 ): Promise<BankLookupResult> {
-  const base = { resource: "bank-accounts" as const, path: "/v1/catalogs/bank-accounts/lookup" as const, mode: "counterparty" as const };
+  const base = {
+    resource: "bank-accounts" as const,
+    path: "/v1/catalogs/bank-accounts/lookup" as const,
+    mode: "counterparty" as const,
+  };
   const available = await conn.available();
   const accountsSet = publishedSet(available, CATALOGS.bankAccounts);
   if (!accountsSet) throw notPublished("Банковские счета", CATALOGS.bankAccounts);
   const meta = await accountMeta(conn, accountsSet);
   if (!meta.deletionField)
-    return { ...base, status: "incomplete", complete: false, limitations: ["Поле DeletionMark не опубликовано — активность счетов не проверить."] };
+    return {
+      ...base,
+      status: "incomplete",
+      complete: false,
+      limitations: ["Поле DeletionMark не опубликовано — активность счетов не проверить."],
+    };
   if (!meta.ownerField)
-    return { ...base, status: "incomplete", complete: false, limitations: ["Поле владельца счетов не опубликовано — отбор по контрагенту невозможен."] };
+    return {
+      ...base,
+      status: "incomplete",
+      complete: false,
+      limitations: ["Поле владельца счетов не опубликовано — отбор по контрагенту невозможен."],
+    };
   const resolved = await resolveCounterparty(conn, available, raw);
   if (resolved.status !== "resolved") {
     const status = resolved.status === "ambiguous" ? "ambiguous" : resolved.status;
@@ -650,15 +764,24 @@ export async function lookupBankAccountsByCounterparty(
       ...base,
       status,
       complete: false,
-      ...(status === "ambiguous" ? { candidates: resolved.candidates.map((c) => ({ id: c.id, name: c.name, ...(c.bin ? { bin: c.bin } : {}) })) } : {}),
+      ...(status === "ambiguous"
+        ? {
+            candidates: resolved.candidates.map((c) => ({
+              id: c.id,
+              name: c.name,
+              ...(c.bin ? { bin: c.bin } : {}),
+            })),
+          }
+        : {}),
       limitations: [resolved.note],
     };
   }
   const { hit } = resolved;
   const cpSet = publishedSet(available, CATALOGS.counterparties)!;
-  const ownerFilter = meta.ownerKind === "key"
-    ? cmp(meta.ownerField, "eq", odataGuid(hit.id))
-    : `${meta.ownerField} eq cast(${odataGuid(hit.id)}, '${cpSet}')`;
+  const ownerFilter =
+    meta.ownerKind === "key"
+      ? cmp(meta.ownerField, "eq", odataGuid(hit.id))
+      : `${meta.ownerField} eq cast(${odataGuid(hit.id)}, '${cpSet}')`;
   const select = accountSelect(meta);
   const { rows, truncated } = await fetchAll(
     conn.client,
@@ -696,7 +819,9 @@ export async function lookupBankAccountsByCounterparty(
       limitations: ["У найденных счетов нет проверяемого DeletionMark — активность не подтвердить."],
     };
   const own = rows.filter(
-    (row) => guidValue(row[meta.ownerField]) === hit.id && (meta.ownerKind === "key" || ownerTypeOf(row, meta) === cpSet),
+    (row) =>
+      guidValue(row[meta.ownerField]) === hit.id &&
+      (meta.ownerKind === "key" || ownerTypeOf(row, meta) === cpSet),
   );
   const closed = own.filter((row) => closedOf(row, meta));
   if (closed.length) ctx.limitations.push(`Скрыто закрытых счетов: ${closed.length}.`);
@@ -722,16 +847,23 @@ export async function lookupBankAccountsByCounterparty(
   if (!bankSet) ctx.limitations.push("Справочник банков не опубликован — название и БИК не проверялись.");
   if (!currencySet) ctx.limitations.push("Справочник валют не опубликован — коды валют не проверялись.");
   const primaryRef = primaryRefOf(hit.row, hit.props);
-  if (primaryRef === undefined) ctx.limitations.push("Поле основного счёта контрагента не опубликовано — основной не отмечен.");
+  if (primaryRef === undefined)
+    ctx.limitations.push("Поле основного счёта контрагента не опубликовано — основной не отмечен.");
   // Один проход пачками: все банки и валюты — по одному запросу, без чтений на строку.
   if (meta.bankField && bankSet) {
-    const keys = [...new Set(live.map((row) => guidValue(row["Банк_Key"])).filter(
-      (k): k is string => !!k && k !== EMPTY_GUID,
-    ))];
+    const keys = [
+      ...new Set(
+        live.map((row) => guidValue(row["Банк_Key"])).filter((k): k is string => !!k && k !== EMPTY_GUID),
+      ),
+    ];
     if (keys.length) {
       const { rows: bankRows, truncated } = await fetchByKeys(ctx.conn.client, bankSet, keys, {
-        select: ["Ref_Key", "Description", ...(bankProps.has("БИК") ? ["БИК"] : []),
-          ...(bankProps.has("DeletionMark") ? ["DeletionMark"] : [])],
+        select: [
+          "Ref_Key",
+          "Description",
+          ...(bankProps.has("БИК") ? ["БИК"] : []),
+          ...(bankProps.has("DeletionMark") ? ["DeletionMark"] : []),
+        ],
       });
       if (truncated) ctx.limitations.push("Выборка банков усечена — данные неполны.");
       for (const row of bankRows) {
@@ -741,11 +873,16 @@ export async function lookupBankAccountsByCounterparty(
     }
     bankCache.filled = true;
   }
-  const currencyKeys = meta.currencyField && currencySet
-    ? [...new Set(live.map((row) => guidValue(row["ВалютаДенежныхСредств_Key"])).filter(
-      (k): k is string => !!k && k !== EMPTY_GUID,
-    ))]
-    : [];
+  const currencyKeys =
+    meta.currencyField && currencySet
+      ? [
+          ...new Set(
+            live
+              .map((row) => guidValue(row["ВалютаДенежныхСредств_Key"]))
+              .filter((k): k is string => !!k && k !== EMPTY_GUID),
+          ),
+        ]
+      : [];
   if (currencyKeys.length) {
     const { rows: curRows, truncated } = await fetchByKeys(ctx.conn.client, currencySet!, currencyKeys, {
       select: ["Ref_Key", "Code", "Description"],

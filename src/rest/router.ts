@@ -867,7 +867,11 @@ async function list(
  * (GUID, БИН или точное название) с банками и отметкой основного. Ровно один из двух параметров;
  * лишние параметры — 422 (тихого расширения отбора нет). Только JSON-примитивы — TOON-кодируется без потерь.
  */
-async function bankLookup(ctx: RestContext, req: RestRequest, warnings: CallWarning[]): Promise<RestResponse> {
+async function bankLookup(
+  ctx: RestContext,
+  req: RestRequest,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
   noParams(req, ["iban", "counterparty"]);
   const q = queryOf(req);
   const iban = String(q.iban ?? "").trim();

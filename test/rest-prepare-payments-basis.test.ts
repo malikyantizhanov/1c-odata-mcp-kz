@@ -44,11 +44,7 @@ function paymentProps(set: string, withBreakdown: boolean): Array<{ name: string
   ];
   const props = names.map((name) => ({
     name,
-    ...(name === "Date"
-      ? { type: "Edm.DateTime" }
-      : name === "СуммаДокумента"
-        ? { type: "Edm.Double" }
-        : {}),
+    ...(name === "Date" ? { type: "Edm.DateTime" } : name === "СуммаДокумента" ? { type: "Edm.Double" } : {}),
   }));
   if (withBreakdown)
     props.push({ name: SECTION, type: `Collection(StandardODATA.${set}_${SECTION}_RowType)` });
@@ -72,7 +68,13 @@ function fixture(opts: {
     ...(store.Catalog_ДоговорыКонтрагентов ?? []),
     ...(opts.extraContracts ?? []),
   ];
-  const entities: Record<string, { properties: Array<{ name: string; type?: string }>; navigations?: Array<{ name: string; toType: string; collection: boolean }> }> = {
+  const entities: Record<
+    string,
+    {
+      properties: Array<{ name: string; type?: string }>;
+      navigations?: Array<{ name: string; toType: string; collection: boolean }>;
+    }
+  > = {
     [paymentSet]: { properties: paymentProps(paymentSet, opts.withBreakdown ?? true) },
     [invoiceSet]: {
       properties: [
@@ -105,7 +107,11 @@ function fixture(opts: {
       ],
       navigations: [
         { name: "СчетНаОплату", toType: "StandardODATA." + invoiceSet, collection: false },
-        { name: "ДоговорКонтрагента", toType: "StandardODATA.Catalog_ДоговорыКонтрагентов", collection: false },
+        {
+          name: "ДоговорКонтрагента",
+          toType: "StandardODATA.Catalog_ДоговорыКонтрагентов",
+          collection: false,
+        },
       ],
     };
   }

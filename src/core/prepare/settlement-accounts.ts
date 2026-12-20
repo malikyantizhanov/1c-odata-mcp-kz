@@ -89,7 +89,9 @@ const chartDead = (card: Row): boolean =>
 
 const parseSum = (value: unknown): bigint | undefined => {
   if (typeof value !== "number" && typeof value !== "string") return undefined;
-  const text = String(value).replace(/[ \u00a0\u202f]/g, "").replace(",", ".");
+  const text = String(value)
+    .replace(/[ \u00a0\u202f]/g, "")
+    .replace(",", ".");
   if (!text || !/^[+-]?\d+(\.\d{1,2})?$/.test(text)) return undefined;
   try {
     return minorUnits(text) ?? undefined;
@@ -123,7 +125,8 @@ export async function applySettlementAccounts(opts: {
   resolvedFields: Row;
 }): Promise<{ hints: SettlementHint[]; notes: string[]; blocked?: SettlementBlock }> {
   const op = typeof opts.operation === "string" ? opts.operation : undefined;
-  const fields = op && BUYER_OPS.has(op) ? BUYER_FIELDS : op && SUPPLIER_OPS.has(op) ? SUPPLIER_FIELDS : undefined;
+  const fields =
+    op && BUYER_OPS.has(op) ? BUYER_FIELDS : op && SUPPLIER_OPS.has(op) ? SUPPLIER_FIELDS : undefined;
   if (!fields || !opts.proofRan || !opts.org) return { hints: [], notes: [] };
   const cols = opts.schema.tables.get(BREAKDOWN);
   if (!cols || !cols.length) return { hints: [], notes: [] };
@@ -148,7 +151,8 @@ export async function applySettlementAccounts(opts: {
 
   const pathFor = (index: number, onec: string): string => {
     const found = cols.find((b) => b.param.onec === onec)?.param.path;
-    const template = typeof found === "string" && found.includes("/*/") ? found : `/draft/tables/${BREAKDOWN}/*/${onec}`;
+    const template =
+      typeof found === "string" && found.includes("/*/") ? found : `/draft/tables/${BREAKDOWN}/*/${onec}`;
     return template.replace("/*/", `/${index}/`);
   };
   const hintSource = "settlement_register";
@@ -164,7 +168,11 @@ export async function applySettlementAccounts(opts: {
         `Укажите ${BU_SETTLE} и ${BU_ADVANCE} в строках расшифровки.`,
     );
   }
-  if (!available.has(SETTLEMENT_REGISTER) || !meta.entities.has(SETTLEMENT_REGISTER) || !available.has(CHART)) {
+  if (
+    !available.has(SETTLEMENT_REGISTER) ||
+    !meta.entities.has(SETTLEMENT_REGISTER) ||
+    !available.has(CHART)
+  ) {
     return block(
       "Счета учёта расчётов (БУ) не подтверждены: регистр «Счета учёта расчётов с контрагентами» или план счетов «Типовой» " +
         `не опубликован в этой базе. Укажите ${BU_SETTLE} и ${BU_ADVANCE} в строках расшифровки.`,
@@ -172,7 +180,11 @@ export async function applySettlementAccounts(opts: {
   }
   const regProps = new Set(meta.entities.get(SETTLEMENT_REGISTER)?.properties.map((p) => p.name) ?? []);
   const keyCols = ["Организация_Key", "Контрагент_Key", "Договор_Key"] as const;
-  if (!keyCols.every((k) => regProps.has(k)) || !regProps.has(fields.settle) || !regProps.has(fields.advance)) {
+  if (
+    !keyCols.every((k) => regProps.has(k)) ||
+    !regProps.has(fields.settle) ||
+    !regProps.has(fields.advance)
+  ) {
     return block(
       "В регистре «Счета учёта расчётов с контрагентами» этой базы нет нужных колонок для этой операции. " +
         `Укажите ${BU_SETTLE} и ${BU_ADVANCE} в строках расшифровки.`,
@@ -189,7 +201,9 @@ export async function applySettlementAccounts(opts: {
       return block("Договор в строке отличается от договора основания. Уточните договор строки.");
     if (effective) effectiveContracts.add(effective);
     if (effectiveContracts.size > 1)
-      return block("В строках разные договоры: одна настройка счетов им не подходит. Уточните счета каждой строки.");
+      return block(
+        "В строках разные договоры: одна настройка счетов им не подходит. Уточните счета каждой строки.",
+      );
   }
   const contractId = effectiveContracts.size === 1 ? [...effectiveContracts][0]! : undefined;
 
@@ -384,7 +398,11 @@ export async function applySettlementAccounts(opts: {
   }
 
   // Сумма взаиморасчётов — только 1:1 при равенстве подтверждённых валют договора и документа; курс не выдумывается.
-  const needSum = published.has(SETTLEMENT_SUM) && !!docCurrency && !!contractCurrency && sameRef(docCurrency, contractCurrency);
+  const needSum =
+    published.has(SETTLEMENT_SUM) &&
+    !!docCurrency &&
+    !!contractCurrency &&
+    sameRef(docCurrency, contractCurrency);
   if (needSum) {
     for (const line of argRows) {
       const pay = parseSum(line[ROW_AMOUNT]);
@@ -393,7 +411,9 @@ export async function applySettlementAccounts(opts: {
       if (cur === undefined || cur === null || cur === "") continue;
       const curSum = parseSum(cur);
       if (curSum === undefined || curSum !== pay)
-        return block("Сумма взаиморасчётов строки расходится с суммой платежа в той же валюте. Сверьте суммы строки.");
+        return block(
+          "Сумма взаиморасчётов строки расходится с суммой платежа в той же валюте. Сверьте суммы строки.",
+        );
     }
   }
 
@@ -409,15 +429,38 @@ export async function applySettlementAccounts(opts: {
   const bodyRows = tablesOf(asRow(opts.writeWith.rest.body));
   const mirror = bodyRows.length === argRows.length ? bodyRows : undefined;
   argRows.forEach((_, i) => {
-    put(argRows, i, BU_SETTLE, settle, "Счёт расчётов из регистра «Счета учёта расчётов с контрагентами». Проверьте перед проведением.");
-    if (advance) put(argRows, i, BU_ADVANCE, advance, "Счёт авансов из регистра «Счета учёта расчётов с контрагентами». Проверьте перед проведением.");
+    put(
+      argRows,
+      i,
+      BU_SETTLE,
+      settle,
+      "Счёт расчётов из регистра «Счета учёта расчётов с контрагентами». Проверьте перед проведением.",
+    );
+    if (advance)
+      put(
+        argRows,
+        i,
+        BU_ADVANCE,
+        advance,
+        "Счёт авансов из регистра «Счета учёта расчётов с контрагентами». Проверьте перед проведением.",
+      );
     if (mirror && mirror[i] !== argRows[i]) {
       if (!norm(mirror[i]![BU_SETTLE])) mirror[i]![BU_SETTLE] = argRows[i]![BU_SETTLE];
       if (advance && !norm(mirror[i]![BU_ADVANCE])) mirror[i]![BU_ADVANCE] = advance;
     }
-    if (needSum && (argRows[i]![SETTLEMENT_SUM] === undefined || argRows[i]![SETTLEMENT_SUM] === null || argRows[i]![SETTLEMENT_SUM] === "")) {
+    if (
+      needSum &&
+      (argRows[i]![SETTLEMENT_SUM] === undefined ||
+        argRows[i]![SETTLEMENT_SUM] === null ||
+        argRows[i]![SETTLEMENT_SUM] === "")
+    ) {
       argRows[i]![SETTLEMENT_SUM] = argRows[i]![ROW_AMOUNT];
-      if (mirror?.[i] && (mirror[i]![SETTLEMENT_SUM] === undefined || mirror[i]![SETTLEMENT_SUM] === null || mirror[i]![SETTLEMENT_SUM] === ""))
+      if (
+        mirror?.[i] &&
+        (mirror[i]![SETTLEMENT_SUM] === undefined ||
+          mirror[i]![SETTLEMENT_SUM] === null ||
+          mirror[i]![SETTLEMENT_SUM] === "")
+      )
         mirror[i]![SETTLEMENT_SUM] = argRows[i]![ROW_AMOUNT];
     }
   });
@@ -434,7 +477,9 @@ export async function applySettlementAccounts(opts: {
   syncContainer(asRow(opts.writeWith.args));
   syncContainer(asRow(opts.writeWith.rest.body));
   (opts.resolvedFields as Row)[BREAKDOWN] = argRows;
-  notes.push("Счета учёта (БУ) предложены из регистра «Счета учёта расчётов с контрагентами». Проверьте перед проведением.");
+  notes.push(
+    "Счета учёта (БУ) предложены из регистра «Счета учёта расчётов с контрагентами». Проверьте перед проведением.",
+  );
   if (needSum) notes.push("Сумма взаиморасчётов подставлена 1:1 — валюты договора и документа совпадают.");
 
   if (needAdvanceNote(advance)) {

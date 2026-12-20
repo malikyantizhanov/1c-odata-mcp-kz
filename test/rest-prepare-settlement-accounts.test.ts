@@ -105,11 +105,7 @@ function fixture(opts: {
     ] as const
   ).map((name) => ({
     name,
-    ...(name === "Date"
-      ? { type: "Edm.DateTime" }
-      : name === "СуммаДокумента"
-        ? { type: "Edm.Double" }
-        : {}),
+    ...(name === "Date" ? { type: "Edm.DateTime" } : name === "СуммаДокумента" ? { type: "Edm.Double" } : {}),
   }));
   const entities: Record<
     string,
@@ -118,7 +114,12 @@ function fixture(opts: {
       navigations?: Array<{ name: string; toType: string; collection: boolean }>;
     }
   > = {
-    [paymentSet]: { properties: [...headerProps, { name: SECTION, type: `Collection(StandardODATA.${paymentSet}_${SECTION}_RowType)` }] },
+    [paymentSet]: {
+      properties: [
+        ...headerProps,
+        { name: SECTION, type: `Collection(StandardODATA.${paymentSet}_${SECTION}_RowType)` },
+      ],
+    },
     [invoiceSet]: {
       properties: [
         "Ref_Key",
@@ -144,9 +145,21 @@ function fixture(opts: {
       properties: rowProps,
       navigations: [
         { name: "СчетНаОплату", toType: "StandardODATA." + invoiceSet, collection: false },
-        { name: "ДоговорКонтрагента", toType: "StandardODATA.Catalog_ДоговорыКонтрагентов", collection: false },
-        { name: "СчетУчетаРасчетовСКонтрагентомБУ", toType: "StandardODATA.ChartOfAccounts_Типовой", collection: false },
-        { name: "СчетУчетаРасчетовПоАвансам", toType: "StandardODATA.ChartOfAccounts_Типовой", collection: false },
+        {
+          name: "ДоговорКонтрагента",
+          toType: "StandardODATA.Catalog_ДоговорыКонтрагентов",
+          collection: false,
+        },
+        {
+          name: "СчетУчетаРасчетовСКонтрагентомБУ",
+          toType: "StandardODATA.ChartOfAccounts_Типовой",
+          collection: false,
+        },
+        {
+          name: "СчетУчетаРасчетовПоАвансам",
+          toType: "StandardODATA.ChartOfAccounts_Типовой",
+          collection: false,
+        },
       ],
     },
   };
@@ -177,7 +190,12 @@ const fullDraft = (invoiceSet: string, extra: Row = {}) => ({
   ...extra,
 });
 
-type WriteBody = { writeWith: { args: Row; rest: { body: Row } }; fieldOptions: Array<{ path: string; value: string; source: string }>; questions: Array<{ field: string; text: string }>; notes: string[] };
+type WriteBody = {
+  writeWith: { args: Row; rest: { body: Row } };
+  fieldOptions: Array<{ path: string; value: string; source: string }>;
+  questions: Array<{ field: string; text: string }>;
+  notes: string[];
+};
 const rowsOf = (body: WriteBody) => (body.writeWith.args.tables?.[SECTION] ?? []) as Row[];
 
 it("fills both БУ accounts from a unanimous outgoing rule, 1:1 settlement sum", async () => {
@@ -235,7 +253,13 @@ it("prefers the contract-specific rule over the general one and ignores a foreig
       outRule(OTHER_SETTLE, OTHER_ADVANCE, { Договор_Key: CONTRACT }),
       outRule(DEAD, DEAD, { Договор_Key: OTHER_CONTRACT }),
     ],
-    chart: [chartRow(SETTLE), chartRow(ADVANCE), chartRow(OTHER_SETTLE), chartRow(OTHER_ADVANCE), chartRow(DEAD)],
+    chart: [
+      chartRow(SETTLE),
+      chartRow(ADVANCE),
+      chartRow(OTHER_SETTLE),
+      chartRow(OTHER_ADVANCE),
+      chartRow(DEAD),
+    ],
   });
   const res = await prepare(fullDraft(invoiceSet));
   expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -279,7 +303,9 @@ it("keeps compatibility when the row schema has no БУ columns", async () => {
   expect(compat.body).toMatchObject({ ready: true });
   const compatRows = ((compat.body as WriteBody).writeWith.args.tables?.[SECTION] ?? []) as Row[];
   expect(compatRows[0]).not.toHaveProperty(BU_SETTLE);
-  expect(((compat.body as WriteBody).fieldOptions ?? []).some((o) => o.source === "settlement_register")).toBe(false);
+  expect(
+    ((compat.body as WriteBody).fieldOptions ?? []).some((o) => o.source === "settlement_register"),
+  ).toBe(false);
 });
 
 it("never overwrites an explicit row account", async () => {

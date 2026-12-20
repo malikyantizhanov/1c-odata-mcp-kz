@@ -67,9 +67,7 @@ function paymentRow(
     via === "line"
       ? [
           { СчетНаОплату_Key: invoiceId, СуммаПлатежа: 500 },
-          ...(extraLineInvoice
-            ? [{ СчетНаОплату_Key: extraLineInvoice, СуммаПлатежа: 1000 }]
-            : []),
+          ...(extraLineInvoice ? [{ СчетНаОплату_Key: extraLineInvoice, СуммаПлатежа: 1000 }] : []),
         ]
       : via === "none"
         ? [{ СчетНаОплату_Key: id(999), СуммаПлатежа: amount }]
@@ -173,9 +171,9 @@ describe("invoice -> payments enrichment", () => {
     expect(byNumber.get("ОР-1")).toMatchObject({ entitySet: incomingReceipt });
     // Направление не перепутано: исходящих платежей и шума нет.
     expect(payments.some((p) => p.entitySet === outgoingOrder)).toBe(false);
-    expect(payments.some((p) => ["ТА-ЖЕ-СУММА", "УДАЛЁН", "ЧУЖ-ОРГ", "ЧУЖ-КП"].includes(p.number as string))).toBe(
-      false,
-    );
+    expect(
+      payments.some((p) => ["ТА-ЖЕ-СУММА", "УДАЛЁН", "ЧУЖ-ОРГ", "ЧУЖ-КП"].includes(p.number as string)),
+    ).toBe(false);
     const check = body.linkedPaymentCheck as Record<string, unknown>;
     expect(check.explanation as string).toMatch(/поручение/i);
     expect(check.explanation as string).not.toMatch(/зачисление подтверждено|списание подтверждено/i);
@@ -225,15 +223,15 @@ describe("invoice -> payments enrichment", () => {
       { method: "GET", path: "/v1/documents/customer-invoices" },
     );
     expect(broad.status).toBe(200);
-    expect((broad.body as Record<string, unknown>)).not.toHaveProperty("linkedPayments");
-    expect((broad.body as Record<string, unknown>)).not.toHaveProperty("linkedPaymentCheck");
+    expect(broad.body as Record<string, unknown>).not.toHaveProperty("linkedPayments");
+    expect(broad.body as Record<string, unknown>).not.toHaveProperty("linkedPaymentCheck");
 
     const projected = await dispatch(
       { conn: f.conn, channel: "http" },
       { method: "GET", path: `/v1/documents/customer-invoices/${id(210)}`, query: { fields: "Number,Date" } },
     );
     expect(projected.status).toBe(200);
-    expect((projected.body as Record<string, unknown>)).not.toHaveProperty("linkedPayments");
+    expect(projected.body as Record<string, unknown>).not.toHaveProperty("linkedPayments");
   });
 
   it("does not issue payment reads on broad lists", async () => {
@@ -278,7 +276,7 @@ describe("invoice -> payments enrichment", () => {
     expect(res.status).toBe(200);
     const body = res.body as Record<string, unknown>;
     expect(body.linkedPaymentCheck).toMatchObject({ status: "found", complete: false });
-    expect(((body.linkedPayments as unknown[]).length)).toBe(3);
+    expect((body.linkedPayments as unknown[]).length).toBe(3);
   });
 
   it("partial backend failure is reported as incomplete, card still reads", async () => {
@@ -323,7 +321,7 @@ describe("invoice -> payments enrichment", () => {
       { method: "GET", path: `/v1/documents/customer-invoices/${id(210)}` },
     );
     expect(res.status).toBe(200);
-    expect((res.body as Record<string, unknown>)).not.toHaveProperty("linkedPayments");
+    expect(res.body as Record<string, unknown>).not.toHaveProperty("linkedPayments");
   });
 
   it("linked payload is TOON-lossless plain JSON", async () => {
@@ -359,10 +357,7 @@ describe("invoice -> payments enrichment", () => {
     const limited = fake1C({
       store: {
         ...store,
-        [incomingOrder]: [
-          headerless,
-          ...(store[incomingOrder] ?? []).slice(1),
-        ],
+        [incomingOrder]: [headerless, ...(store[incomingOrder] ?? []).slice(1)],
       },
       entities: {
         [incomingOrder]: {

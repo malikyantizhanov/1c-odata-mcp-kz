@@ -68,11 +68,7 @@ function paymentProps(set: string, extra: string[] = []): Array<{ name: string; 
   ];
   const props = names.map((name) => ({
     name,
-    ...(name === "Date"
-      ? { type: "Edm.DateTime" }
-      : name === "СуммаДокумента"
-        ? { type: "Edm.Double" }
-        : {}),
+    ...(name === "Date" ? { type: "Edm.DateTime" } : name === "СуммаДокумента" ? { type: "Edm.Double" } : {}),
   }));
   props.push({ name: SECTION, type: `Collection(StandardODATA.${set}_${SECTION}_RowType)` });
   return props;
@@ -114,10 +110,7 @@ function fixture(opts: {
     },
     ...(opts.bankAccounts ?? []),
   ];
-  store.Catalog_Валюты = [
-    ...(store.Catalog_Валюты ?? []),
-    { Ref_Key: USD, Code: "840", Description: "USD" },
-  ];
+  store.Catalog_Валюты = [...(store.Catalog_Валюты ?? []), { Ref_Key: USD, Code: "840", Description: "USD" }];
   store.Catalog_Кассы = [{ Ref_Key: CASHBOX, Description: "Касса", DeletionMark: false }];
   store.Catalog_ДоговорыКонтрагентов = [
     ...(store.Catalog_ДоговорыКонтрагентов ?? []),
@@ -136,10 +129,7 @@ function fixture(opts: {
   ];
   const entities: Record<string, { properties: Array<{ name: string; type?: string }> }> = {
     [paymentSet]: {
-      properties: paymentProps(
-        paymentSet,
-        opts.counterpartyAccount ? ["СчетКонтрагента_Key"] : [],
-      ),
+      properties: paymentProps(paymentSet, opts.counterpartyAccount ? ["СчетКонтрагента_Key"] : []),
     },
     [invoiceSet]: {
       properties: [
@@ -223,18 +213,14 @@ it("suggests the verified org account from a supplier invoice", async () => {
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ СчетНаОплату_Key: INV, СуммаПлатежа: 1500 });
   // The suggestion is marked with its source and stays changeable.
-  const hint = body.fieldOptions.find(
-    (o) => o.source === "verified_basis" && o.value === ORG_ACC,
-  );
+  const hint = body.fieldOptions.find((o) => o.source === "verified_basis" && o.value === ORG_ACC);
   expect(hint?.path).toContain("СчетОрганизации");
   expect(hint?.label).toContain("основани");
   // Alternatives are preserved, the choice is not forced.
   const entry = body.fields.find((f) => f.field === "bank_account");
   expect(entry?.status).toBe("default");
   expect(entry?.guid).toBe(ORG_ACC);
-  expect(entry?.candidates.map((c) => (c as Row).guid)).toEqual(
-    expect.arrayContaining([ORG_ACC, ALT_ACC]),
-  );
+  expect(entry?.candidates.map((c) => (c as Row).guid)).toEqual(expect.arrayContaining([ORG_ACC, ALT_ACC]));
   expect(body.fieldValues.some((v) => v.path === hint?.path)).toBe(true);
   expect(body.notes.some((n) => n.includes("Уточните другой счёт"))).toBe(true);
   // The payment itself is not claimed to have happened.
@@ -267,9 +253,9 @@ it("never overrides an explicit account", async () => {
     fieldOptions: Array<{ source: string; value: string }>;
   };
   expect(body.writeWith.args.fields).toMatchObject({ СчетОрганизации_Key: ALT_ACC });
-  expect(
-    body.fieldOptions.filter((o) => o.source === "verified_basis").map((o) => o.value),
-  ).not.toContain(ORG_ACC);
+  expect(body.fieldOptions.filter((o) => o.source === "verified_basis").map((o) => o.value)).not.toContain(
+    ORG_ACC,
+  );
 });
 
 it.each([
@@ -306,9 +292,9 @@ it.each([
     fieldOptions: Array<{ source: string; value: string }>;
   };
   expect(body.writeWith.args.fields).not.toHaveProperty("СчетОрганизации_Key");
-  expect(
-    body.fieldOptions.filter((o) => o.source === "verified_basis").map((o) => o.value),
-  ).not.toContain(card.Ref_Key);
+  expect(body.fieldOptions.filter((o) => o.source === "verified_basis").map((o) => o.value)).not.toContain(
+    card.Ref_Key,
+  );
 });
 
 it("does not suggest a cash desk structural unit", async () => {
@@ -322,9 +308,7 @@ it("does not suggest a cash desk structural unit", async () => {
     fieldOptions: Array<{ source: string; value: string }>;
   };
   expect(body.writeWith.args.fields).not.toHaveProperty("СчетОрганизации_Key");
-  expect(body.fieldOptions.some((o) => o.source === "verified_basis" && o.value === CASHBOX)).toBe(
-    false,
-  );
+  expect(body.fieldOptions.some((o) => o.source === "verified_basis" && o.value === CASHBOX)).toBe(false);
 });
 
 it("blocks a deleted contract instead of copying it, offering confirmed ones", async () => {
@@ -345,7 +329,9 @@ it("blocks a deleted contract instead of copying it, offering confirmed ones", a
   const res = await prepare(fullDraft(invoiceSet));
   expect(res.body).toMatchObject({ ready: false });
   expect((res.body as { writeWith?: unknown }).writeWith).toBeUndefined();
-  const body = res.body as { questions: Array<{ field: string; text: string; options: Array<{ id: string }> }> };
+  const body = res.body as {
+    questions: Array<{ field: string; text: string; options: Array<{ id: string }> }>;
+  };
   const q = body.questions.find((x) => x.field === "contract");
   expect(q?.text).toContain("не подтверждён");
   expect(q?.options.map((o) => o.id)).toEqual(expect.arrayContaining([CONTRACT2]));

@@ -11,13 +11,26 @@ const source = { СуммаДокумента: 4000, ВидОперации: ope
 describe("Bank copy correction metadata", () => {
   it("tells the agent which fields a tax reallocation needs without exposing document values", async () => {
     const edit = { СуммаДокумента: 2000 };
-    const err = await bankCopyAmounts({} as Connection, kind, source, [row], { ...source, ...edit }, edit)
-      .then(() => undefined, (e: unknown) => e);
+    const err = await bankCopyAmounts(
+      {} as Connection,
+      kind,
+      source,
+      [row],
+      { ...source, ...edit },
+      edit,
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
     const problem = problemDetails(err);
     expect(problem).toMatchObject({
       status: 422,
       field: "fields",
-      suggestion: { kind: "payment_allocation", tax: true, lineFields: ["СуммаПлатежа", "СуммаВзаиморасчетов"] },
+      suggestion: {
+        kind: "payment_allocation",
+        tax: true,
+        lineFields: ["СуммаПлатежа", "СуммаВзаиморасчетов"],
+      },
     });
     expect(JSON.stringify(problem.suggestion)).not.toContain("2000");
   });

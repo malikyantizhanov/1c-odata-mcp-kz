@@ -1,6 +1,6 @@
 import { CATALOGS, DOCUMENTS } from "../../config/mapping.js";
 import type { Connection } from "../../context.js";
-import { contractActiveOn } from "../../odata/contracts.js";
+import { contractActiveOn, counterpartyContracts } from "../../odata/contracts.js";
 import { decimalAmount } from "../../odata/decimal-input.js";
 import { minorUnits } from "../../odata/document-totals.js";
 import { EMPTY_GUID, guidValue, sameRef } from "../../odata/guid.js";
@@ -78,15 +78,30 @@ export interface BasisBlock {
  * `writeWith.rest.body`). Everything else stays untouched:
  * - an explicitly set row, contract or partial amount of the accountant wins;
  *   a conflicting explicit value blocks with a question instead of an overwrite;
+ *   an explicit contract that fails the same proof blocks as unconfirmed;
  * - without a single proven invoice, for another operation kind, with several
  *   allocation rows, with incomplete metadata or a non-Decimal-safe amount
- *   nothing is invented: the caller must ask or offer a typed alternative.
+ *   nothing is invented: the caller must ask or offer a typed alternative;
+ * - when neither the invoice nor the user names a contract, the single
+ *   confirmed compatible contract fills the row as an editable suggestion;
+ *   zero or several confirmed contracts block with a question and variants.
  */
 export interface VerifiedBasisRefs {
   /** Contract from the invoice card, proven in this base (exists, active, same org and counterparty). Absent means: do not copy. */
   contractId?: string | undefined;
   /** The invoice names a contract, but it failed verification (deleted, missing, foreign scope or closed). */
   contractBroken: boolean;
+  /**
+   * The single confirmed compatible contract (same org and counterparty,
+   * active on the date, matching kind and currency) when neither the invoice
+   * nor the user names one. Written as an editable suggestion with its source;
+   * zero or several confirmed contracts mean a question with variants instead.
+   */
+  suggestedContractId?: string | undefined;
+  /** Display name of the suggested contract for user-facing messages. */
+  suggestedContractName?: string | undefined;
+  /** The user's own explicit row contract failed verification in this base. */
+  explicitContractBroken: boolean;
   /** Org bank account from the invoice structural unit, proven in this base. Absent means: no suggestion. */
   bankAccountId?: string | undefined;
   /** Published bank-accounts catalog the suggested account was read from. */
@@ -119,9 +134,12 @@ const closedOn = (row: Row, date: string): boolean => {
 /**
  * Prove the references an invoice card carries for a payment built on it.
  * Reads at most two small cards (the named contract, the named structural unit),
- * never a history scan: the payment-side proof stays a single prepare request.
- * Returns undefined when the proof itself cannot run (no metadata or access);
- * the caller then keeps the previous behaviour instead of inventing a block.
+ * plus the user's own explicit row contract when one is named, plus — only when
+ * neither names a contract — one owner-scoped contract list to find the single
+ * confirmed compatible contract. Never a history scan: the payment-side proof
+ * stays a bounded prepare request. Returns undefined when the proof itself
+ * cannot run (no metadata or access); the caller then keeps the previous
+ * behaviour instead of inventing a block.
  */
 export async function verifyInvoiceBasisRefs(
   conn: Connection,
@@ -133,6 +151,8 @@ export async function verifyInvoiceBasisRefs(
     currencyRef?: string | undefined;
     tengeRef?: string | undefined;
     date: string;
+    /** The user's own explicit row contract from the draft: verified, never overwritten. */
+    explicitContract?: string | undefined;
   },
 ): Promise<VerifiedBasisRefs | undefined> {
   const { invoice, paymentSet, org } = opts;
@@ -152,40 +172,88 @@ export async function verifyInvoiceBasisRefs(
     return undefined;
   }
 
-  const out: VerifiedBasisRefs = { contractBroken: false };
+  const out: VerifiedBasisRefs = { contractBroken: false, explicitContractBroken: false };
 
   const rawContract = validRef(invoice.document["ДоговорКонтрагента_Key"]);
+  const explicitContract = validRef(opts.explicitContract);
   const contractSet = CATALOGS.contracts.find((s) => available.has(s));
-  const contractJob = (async (): Promise<void> => {
-    if (!rawContract || !contractSet) return;
-    const card = await conn.client
-      .getEntity(`${contractSet}(${odataGuid(rawContract)})`)
-      .catch(() => undefined);
-    if (!card || validRef(card.Ref_Key) !== rawContract) {
-      out.contractBroken = true;
-      return;
-    }
+  /** The same proof for the invoice-named and the user-named contract: exists, active, own org and counterparty. */
+  const checkContract = async (ref: string): Promise<boolean> => {
+    if (!contractSet) return false;
+    const card = await conn.client.getEntity(`${contractSet}(${odataGuid(ref)})`).catch(() => undefined);
+    if (!card || validRef(card.Ref_Key) !== ref) return false;
     const row = card as Row;
     if (
       row.DeletionMark === true ||
       row.IsFolder === true ||
       row["ЭтоГруппа"] === true ||
       !contractActiveOn(row, opts.date)
-    ) {
-      out.contractBroken = true;
-      return;
-    }
+    )
+      return false;
     const cardOrg = validRef(row["Организация_Key"]);
-    if (cardOrg && cardOrg !== org) {
-      out.contractBroken = true;
-      return;
-    }
+    const published = (name: string) =>
+      meta.entities.get(contractSet)?.properties?.some((p) => p.name === name);
+    if (published("DeletionMark") && row.DeletionMark !== false) return false;
+    if ((cardOrg || published("Организация_Key")) && cardOrg !== org) return false;
     const cardOwner = validRef(row.Owner_Key ?? row["Владелец"] ?? row.Owner);
-    if (opts.counterparty && cardOwner && cardOwner !== opts.counterparty) {
+    if (
+      opts.counterparty &&
+      (cardOwner || published("Owner_Key") || published("Owner")) &&
+      cardOwner !== opts.counterparty
+    )
+      return false;
+    return true;
+  };
+  const contractJob = (async (): Promise<void> => {
+    if (!rawContract) return;
+    if (await checkContract(rawContract)) out.contractId = rawContract;
+    else {
       out.contractBroken = true;
+      if (rawContract === explicitContract) out.explicitContractBroken = true;
+    }
+  })();
+  const explicitJob = (async (): Promise<void> => {
+    if (!explicitContract || explicitContract === rawContract) return;
+    if (!(await checkContract(explicitContract))) out.explicitContractBroken = true;
+  })();
+  const kind = expectedPaymentOperation(paymentSet) === "ОплатаПоставщику" ? "СПоставщиком" : "СПокупателем";
+  const suggestJob = (async (): Promise<void> => {
+    // A named contract — the invoice's or the user's — always wins over any
+    // search: a suggestion is only admissible when nobody named one.
+    if (rawContract || explicitContract || !opts.counterparty || !contractSet) return;
+    let rows;
+    try {
+      rows = await counterpartyContracts(conn, opts.counterparty, org, contractSet);
+    } catch {
       return;
     }
-    out.contractId = rawContract;
+    // An unpublished owner or a truncated contract card is not proof of a unique match.
+    const suitable = rows.filter((r) => {
+      if (r.DeletionMark !== false || r.IsFolder === true || r["ЭтоГруппа"] === true) return false;
+      if (!contractActiveOn(r, opts.date)) return false;
+      if (r["ВидДоговора"] !== kind) return false;
+      const cardOrg = validRef(r["Организация_Key"]);
+      if (cardOrg !== org) return false;
+      const owner = validRef(r.Owner_Key ?? (r as Row)["Владелец"] ?? (r as Row)["Owner"]);
+      if (!owner || owner !== opts.counterparty) return false;
+      const currency = validRef((r as Row)["ВалютаВзаиморасчетов_Key"]);
+      if (currency && (!opts.currencyRef || !sameRef(currency, opts.currencyRef))) return false;
+      if (
+        !currency &&
+        meta.entities.get(contractSet)?.properties?.some((p) => p.name === "ВалютаВзаиморасчетов_Key")
+      )
+        return false;
+      return true;
+    });
+    // Exactly one confirmed contract is determined, not guessed; zero or
+    // several stay a question with variants — never the first of the list.
+    if (suitable.length !== 1) return;
+    const single = suitable[0]!;
+    const id = validRef(single.Ref_Key);
+    if (!id) return;
+    out.suggestedContractId = id;
+    const name = textOf((single as Row).Description);
+    if (name) out.suggestedContractName = name;
   })();
 
   const rawUnit = validRef(invoice.document[STRUCT_UNIT]);
@@ -201,9 +269,7 @@ export async function verifyInvoiceBasisRefs(
   }
   const bankJob = (async (): Promise<void> => {
     if (nonBank || !rawUnit || !bankSet) return;
-    const card = await conn.client
-      .getEntity(`${bankSet}(${odataGuid(rawUnit)})`)
-      .catch(() => undefined);
+    const card = await conn.client.getEntity(`${bankSet}(${odataGuid(rawUnit)})`).catch(() => undefined);
     if (!card || validRef(card.Ref_Key) !== rawUnit) return;
     const row = card as Row;
     if (
@@ -222,18 +288,15 @@ export async function verifyInvoiceBasisRefs(
       const currency = validRef(row["ВалютаДенежныхСредств_Key"]);
       if (currency) {
         if (opts.currencyRef && currency !== opts.currencyRef) return;
-      } else if (opts.currencyRef && !(opts.tengeRef && sameRef(opts.currencyRef, opts.tengeRef)))
-        return;
+      } else if (opts.currencyRef && !(opts.tengeRef && sameRef(opts.currencyRef, opts.tengeRef))) return;
     }
     out.bankAccountId = rawUnit;
     out.bankAccountSet = bankSet;
-    const name = [textOf(row.Description), textOf(row["НомерСчета"])]
-      .filter(Boolean)
-      .join(" · ");
+    const name = [textOf(row.Description), textOf(row["НомерСчета"])].filter(Boolean).join(" · ");
     if (name) out.bankAccountName = name;
   })();
 
-  await Promise.all([contractJob, bankJob]);
+  await Promise.all([contractJob, explicitJob, suggestJob, bankJob]);
   return out;
 }
 
@@ -276,7 +339,10 @@ export function applyBasisBankAccount(opts: {
   return {
     path: binding.param.path,
     value: id,
-    label: "Счёт организации из проверенного счёта-основания" + basis + ". Уточните другой счёт при необходимости.",
+    label:
+      "Счёт организации из проверенного счёта-основания" +
+      basis +
+      ". Уточните другой счёт при необходимости.",
     source: "verified_basis",
   };
 }
@@ -364,9 +430,15 @@ export function applyInvoiceBreakdown(opts: {
   // A verified contract won the check in this base; a broken one (deleted, missing,
   // foreign scope, closed) must never reach the row. Without verification data the
   // previous behaviour stays: the link the invoice names is copied, never invented.
+  // The user's own explicit row contract is kept when proven, blocked when not;
+  // a conflict is asked about, never overwritten. When nobody named a contract,
+  // the single confirmed compatible one fills the row as an editable suggestion;
+  // zero or several stay a question with variants, never a silent empty row.
   const rawContract = validRef(invoice.document["ДоговорКонтрагента_Key"]);
   const invoiceContract = opts.verified ? opts.verified.contractId : rawContract;
   const contractBroken = opts.verified ? opts.verified.contractBroken : false;
+  const explicitBroken = opts.verified ? opts.verified.explicitContractBroken : false;
+  const suggestedContract = opts.verified?.suggestedContractId;
   const tablesOf = (container: Row): Row | undefined => {
     const tables = asRow(container.tables);
     return BREAKDOWN in tables ? tables : undefined;
@@ -391,7 +463,9 @@ export function applyInvoiceBreakdown(opts: {
   }
   const amountOf = (value: unknown): number | undefined => {
     if (typeof value !== "number" && typeof value !== "string") return undefined;
-    const text = String(value).replace(/[ \u00a0\u202f]/g, "").replace(",", ".");
+    const text = String(value)
+      .replace(/[ \u00a0\u202f]/g, "")
+      .replace(",", ".");
     if (!text || !/^[+-]?\d+(\.\d{1,2})?$/.test(text)) return undefined;
     const cents = minorUnits(text);
     if (cents === undefined || cents < 0n || !Number.isSafeInteger(Number(cents))) return undefined;
@@ -415,6 +489,16 @@ export function applyInvoiceBreakdown(opts: {
     };
   }
   const rowContract = validRef(row[ROW_CONTRACT]);
+  if (explicitBroken) {
+    return {
+      hints: [],
+      blocked: {
+        field: "contract",
+        label: "Договор",
+        text: "Договор строки не подтверждён в этой базе (удалён, не найден, закрыт или относится к другой организации либо контрагенту). Уточните договор строки из подтверждённых вариантов.",
+      },
+    };
+  }
   if (rowContract && invoiceContract && rowContract !== invoiceContract) {
     return {
       hints: [],
@@ -436,7 +520,9 @@ export function applyInvoiceBreakdown(opts: {
     };
   }
   if (!rowInvoice) row[ROW_INVOICE] = basis.id;
-  if (!rowContract && invoiceContract && hasColumn(ROW_CONTRACT)) row[ROW_CONTRACT] = invoiceContract;
+  const fillContract =
+    !rowContract && hasColumn(ROW_CONTRACT) ? (invoiceContract ?? suggestedContract) : undefined;
+  if (fillContract) row[ROW_CONTRACT] = fillContract;
   const rowAmount = amountOf(row[ROW_AMOUNT]);
   if (rowAmount === undefined) {
     if (amount === undefined) {
@@ -466,6 +552,26 @@ export function applyInvoiceBreakdown(opts: {
       label: "Договор из проверенного счёта.",
       source: "verified_basis",
     });
+  if (!rowContract && !invoiceContract && suggestedContract && hasColumn(ROW_CONTRACT))
+    hints.push({
+      path: "/draft/tables/" + BREAKDOWN + "/0/" + ROW_CONTRACT,
+      value: suggestedContract,
+      label: "Единственный действующий договор контрагента в этой базе. Уточните при необходимости.",
+      source: "verified_basis",
+    });
+  // No contract was named or found: the settlement accounts require a row
+  // contract, so a silent empty row must never read as ready — ask with the
+  // confirmed variants instead (seeded by the caller).
+  if (!validRef(row[ROW_CONTRACT]) && hasColumn(ROW_CONTRACT) && opts.verified) {
+    return {
+      hints: [],
+      blocked: {
+        field: "contract",
+        label: "Договор",
+        text: "В счёте-основании договор не указан. Уточните договор строки из подтверждённых вариантов.",
+      },
+    };
+  }
   const rows = [row];
   const put = (container: Row) => {
     const tables = { ...asRow(container.tables) };

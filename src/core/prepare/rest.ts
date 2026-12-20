@@ -11,6 +11,8 @@ import { paymentDraft } from "./payment-draft.js";
 import {
   applyBasisBankAccount,
   applyInvoiceBreakdown,
+  BREAKDOWN as PAYMENT_BREAKDOWN,
+  ROW_CONTRACT as PAYMENT_ROW_CONTRACT,
   verifyInvoiceBasisRefs,
 } from "./payment-basis.js";
 import { applySettlementAccounts } from "./settlement-accounts.js";
@@ -564,9 +566,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         if (!extra.fieldOptions.some((o) => o.path === path && o.value === value))
           extra.fieldOptions.push({ path, value, label: display(h), source: "lookup" });
       }
-      notes.push(
-        "В счёте-основании договор не указан: выберите договор строки из подтверждённых вариантов.",
-      );
+      notes.push("В счёте-основании договор не указан: выберите договор строки из подтверждённых вариантов.");
     };
     if (bankDocument && action === "create" && !validationIssues.length) {
       const source = { ...row(draft.header), ...row(draft.fields), ...row(draft.attributes), ...draft };
@@ -663,18 +663,27 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       ) {
         // Prove what the invoice card carries before it reaches the payment:
         // the named contract and the structural unit that may hold our bank
-        // account. At most two small card reads, never a history scan.
+        // account. The user's own explicit row contract is verified the same
+        // way, never overwritten; when nobody named a contract, one more
+        // owner-scoped read may find the single confirmed compatible one.
+        const draftBreakdown = row(source.tables)[PAYMENT_BREAKDOWN];
+        const draftRows = Array.isArray(draftBreakdown)
+          ? draftBreakdown
+          : Array.isArray(source[PAYMENT_BREAKDOWN])
+            ? (source[PAYMENT_BREAKDOWN] as unknown[])
+            : [];
+        const explicitRowContract =
+          guidValue(row(draftRows[0])[PAYMENT_ROW_CONTRACT]) ?? guidValue(source[PAYMENT_ROW_CONTRACT]);
         const refs = lookup.org
           ? await verifyInvoiceBasisRefs(conn, {
               invoice: verifiedInvoice,
               paymentSet: set,
               org: lookup.org,
-              counterparty:
-                lookup.party ?? guidValue(verifiedInvoice.document.Контрагент_Key) ?? undefined,
-              currencyRef:
-                guidValue(resolvedFields.ВалютаДокумента_Key) ?? lookup.currencyRef ?? undefined,
+              counterparty: lookup.party ?? guidValue(verifiedInvoice.document.Контрагент_Key) ?? undefined,
+              currencyRef: guidValue(resolvedFields.ВалютаДокумента_Key) ?? lookup.currencyRef ?? undefined,
               tengeRef: lookup.tengeRef,
               date,
+              explicitContract: explicitRowContract ?? undefined,
             }).catch(() => undefined)
           : undefined;
         const applied = applyInvoiceBreakdown({
@@ -690,7 +699,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         });
         if (applied.blocked) {
           writeWith = undefined;
-          if (refs?.contractBroken) await suggestRowContracts(check.basis.id, "contract");
+          if (applied.blocked.field === "contract") await suggestRowContracts(check.basis.id, "contract");
           ask(applied.blocked.field, applied.blocked.label, applied.blocked.text);
         } else {
           if (extra) extra.fieldOptions.push(...applied.hints);
@@ -702,9 +711,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
               paymentSet: set,
               bank: { id: refs.bankAccountId, entitySet: refs.bankAccountSet },
               invoiceNumber:
-                typeof check.basis.number === "string" && check.basis.number
-                  ? check.basis.number
-                  : undefined,
+                typeof check.basis.number === "string" && check.basis.number ? check.basis.number : undefined,
               writeWith: writeWith as { args: Row; rest: { body: Row } },
               resolvedFields,
             });
@@ -746,8 +753,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
               schema: parameters,
               operation: resolvedFields.ВидОперации,
               org: lookup.org,
-              counterparty:
-                lookup.party ?? guidValue(verifiedInvoice.document.Контрагент_Key) ?? undefined,
+              counterparty: lookup.party ?? guidValue(verifiedInvoice.document.Контрагент_Key) ?? undefined,
               contractId: refs?.contractId,
               proofRan: refs !== undefined,
               docCurrencyRef:
@@ -1325,9 +1331,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     // Navigation targets may carry the StandardODATA prefix. Strip it so the
     // published entity set matches available sets and reference lookups,
     // including allocation-table columns such as СчетНаОплату.
-    const nav = (
-      table ? (await conn.getMetadata()).entities.get(set + "_" + table) : meta
-    )?.navigations
+    const nav = (table ? (await conn.getMetadata()).entities.get(set + "_" + table) : meta)?.navigations
       ?.find((n) => n.name === onec.replace(/_Key$/, ""))
       ?.toType?.replace(/^StandardODATA\./, "");
     const basis: Record<string, string | undefined> = {

@@ -34,10 +34,32 @@ type Payment = {
   currency?: string;
   posted: boolean;
   deleted: false;
+  /** Счёт, к которому привязан платёж: точная ссылка и вид из основания. */
+  basisRef: string;
+  basisType: string;
+  /** Вид операции 1С (ВидОперации), когда опубликован и заполнен. */
+  operation?: string;
+  /** Номер входящего документа банка, когда опубликован и заполнен. */
+  incomingNumber?: string;
   matchReasons: string[];
   matchedRowCount: number;
   matchedAmount?: number;
 };
+
+export type InvoicePayment = Payment;
+export interface InvoicePaymentCheck {
+  status: "found" | "none" | "incomplete";
+  complete: boolean;
+  needsChoice: boolean;
+  settlementVerified: false;
+  explanation: string;
+  basis: Basis;
+  scope: SearchScope;
+}
+export interface InvoicePaymentsResult {
+  linkedPayments: InvoicePayment[];
+  linkedPaymentCheck: InvoicePaymentCheck;
+}
 type Basis = { id: string; entitySet: string; number: string; date: string };
 type Status = "found" | "none" | "incomplete" | "unverified_basis";
 type SearchScope = { searchedEntitySets: string[]; maxCandidatesPerSet: number; examined: number };
@@ -130,6 +152,9 @@ function paymentProjection(
     parts.length && parts.every((part) => part !== undefined && part >= 0n)
       ? parts.reduce<bigint>((sum, part) => sum + (part ?? 0n), 0n)
       : undefined;
+  const operation = typeof row.ВидОперации === "string" ? row.ВидОперации.trim() : "";
+  const incomingNumber =
+    typeof row.НомерВходящегоДокумента === "string" ? row.НомерВходящегоДокумента.trim() : "";
   return {
     id,
     entitySet: set,
@@ -140,6 +165,10 @@ function paymentProjection(
     ...(typeof row.ВалютаДокументаКод === "string" ? { currency: row.ВалютаДокументаКод } : {}),
     posted: row.Posted,
     deleted: false,
+    basisRef: basis.id,
+    basisType: basis.entitySet,
+    ...(operation ? { operation } : {}),
+    ...(incomingNumber ? { incomingNumber } : {}),
     matchReasons: [
       ...(header ? ["Основание в шапке совпадает по ссылке и виду"] : []),
       ...(matching.length ? ["Ссылка на счёт совпадает в расшифровке платежа"] : []),
@@ -189,6 +218,8 @@ async function paymentsIn(
     ...(header ? [headerBasis, headerType] : []),
     ...(breakdown ? [section] : []),
     ...(props.has("ВалютаДокументаКод") ? ["ВалютаДокументаКод"] : []),
+    ...(props.has("ВидОперации") ? ["ВидОперации"] : []),
+    ...(props.has("НомерВходящегоДокумента") ? ["НомерВходящегоДокумента"] : []),
   ];
   // Typical 1С publications reject composite casts and collection predicates on these resources.
   const page = await conn.client
@@ -351,4 +382,124 @@ export async function findLinkedPayments(
         basis,
         scope,
       );
+}
+
+const invoiceSetsAll: readonly string[] = [...DOCUMENTS.customerInvoice, ...DOCUMENTS.supplierInvoice];
+
+function directionOfInvoice(invoiceEntitySet: string): readonly string[] | undefined {
+  if ((DOCUMENTS.customerInvoice as readonly string[]).includes(invoiceEntitySet)) return DOCUMENTS.bankIn;
+  if ((DOCUMENTS.supplierInvoice as readonly string[]).includes(invoiceEntitySet)) return DOCUMENTS.bankOut;
+  return undefined;
+}
+
+function invoiceExplanation(found: boolean): string {
+  return found
+    ? "Платёж связан со счётом только явной ссылкой: основание в шапке совпадает по ссылке и виду либо ссылка на счёт совпадает в расшифровке платежа. " +
+        "Платёжное поручение — это распоряжение банку, оно не подтверждает зачисление или списание денег и полную оплату счёта; " +
+        "факт движения денег подтверждает только ордер или выписка. Сверьте номер, сумму и статус каждого документа."
+    : "Связь ищется только по явной ссылке на счёт (шапка или строка расшифровки). " +
+        "Совпадение суммы без ссылки связью не считается. " +
+        "Платёжное поручение не заявляет о банковском зачислении или списании.";
+}
+
+/**
+ * Обратное направление findLinkedPayments: для карточки счёта вернуть реальные
+ * связанные платежи всех опубликованных платёжных типов этого направления.
+ * Только чтение, только точные ссылки (шапка ДокументОснование + вид либо
+ * строка РасшифровкаПлатежа со счётом). Собственный счёт организации и сумма
+ * критериями не являются. Удалённые, непроведённые без Posted, чужие
+ * организации/контрагенты исключаются. Никогда не бросает исключение:
+ * при недоступности возвращает incomplete.
+ */
+export async function findPaymentsForInvoice(
+  conn: Connection,
+  invoiceEntitySet: string,
+  invoice: {
+    id: string;
+    organization: string;
+    counterparty: string;
+    currency?: string;
+    number?: string;
+    date?: string;
+  },
+): Promise<InvoicePaymentsResult | undefined> {
+  const direction = directionOfInvoice(invoiceEntitySet);
+  const id = ref(invoice.id);
+  const org = ref(invoice.organization);
+  const cp = ref(invoice.counterparty);
+  if (!direction || !id || !org || !cp) return undefined;
+  const basis: Basis = {
+    id,
+    entitySet: invoiceEntitySet,
+    number: typeof invoice.number === "string" ? invoice.number : "",
+    date: typeof invoice.date === "string" ? invoice.date : "",
+  };
+  const fail = (explanation: string, scope?: SearchScope): InvoicePaymentsResult => ({
+    linkedPayments: [],
+    linkedPaymentCheck: {
+      status: "incomplete",
+      complete: false,
+      needsChoice: false,
+      settlementVerified: false,
+      explanation,
+      basis,
+      ...(scope ? { scope } : {}),
+    } as InvoicePaymentCheck,
+  });
+  let meta;
+  try {
+    meta = await conn.getMetadata();
+  } catch {
+    return fail("Не удалось прочитать описание базы: связанные платежи не подтверждены.");
+  }
+  if (!meta) return fail("Не удалось прочитать описание базы: связанные платежи не подтверждены.");
+  const sets = direction.filter((set) => meta.entities.has(set));
+  const scope: SearchScope = { searchedEntitySets: sets, maxCandidatesPerSet: scopeLimit, examined: 0 };
+  if (!sets.length)
+    return fail("Платёжные документы этого направления не опубликованы в выбранной базе.", scope);
+  let scans;
+  try {
+    scans = await Promise.all(sets.map((set) => paymentsIn(conn, meta, set, basis, org, cp)));
+  } catch {
+    return fail("Не удалось полностью проверить связанные платежи. Сверьте их в журнале 1С.", scope);
+  }
+  scope.examined = scans.reduce((total, scan) => total + scan.examined, 0);
+  const payments = scans.flatMap((scan) => scan.payments).sort((a, b) => b.date.localeCompare(a.date));
+  try {
+    await addCurrencyCodes(conn, meta, payments);
+  } catch {
+    // Коды валют — удобство: скрывать платежи из-за них нельзя.
+  }
+  const complete = scans.length > 0 && scans.every((scan) => scan.complete);
+  if (payments.length)
+    return {
+      linkedPayments: payments,
+      linkedPaymentCheck: {
+        status: "found",
+        complete,
+        needsChoice: false,
+        settlementVerified: false,
+        explanation: invoiceExplanation(true),
+        basis,
+        scope,
+      },
+    };
+  return {
+    linkedPayments: [],
+    linkedPaymentCheck: {
+      status: complete ? "none" : "incomplete",
+      complete,
+      needsChoice: false,
+      settlementVerified: false,
+      explanation: complete
+        ? `${invoiceExplanation(false)} Точные ссылки на этот счёт в проверенных платежах не найдены.`
+        : "Не удалось полностью проверить связанные платежи. Сверьте их в журнале 1С.",
+      basis,
+      scope,
+    },
+  };
+}
+
+export function isInvoiceEntitySet(entitySet: string): boolean {
+  return invoiceSetsAll.some((set) => set === entitySet);
 }

@@ -4,6 +4,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import { guidValue } from "../odata/guid.js";
+import { findPaymentsForInvoice, isInvoiceEntitySet } from "../core/linked-payments.js";
+import { requestOrganization } from "../core/organization.js";
 import { isPaymentHistorySet, type PaymentHistory } from "../core/payment-context.js";
 import { locateRef } from "../odata/locate-ref.js";
 import type { CallWarning } from "../tools/call-log.js";
@@ -459,6 +461,76 @@ async function toolAction(
 
 const ITEM_PARAMS = ["fields", "expand"] as const;
 
+/**
+ * Контракт чтения для агента: вместе с карточкой счёта (GET …/customer-invoices/{id},
+ * …/supplier-invoices/{id}) и с точечным списком по номеру (1 активное совпадение)
+ * отдаются реальные связанные платежи всех опубликованных платёжных типов этого
+ * направления плюс доказательство полноты (scope/complete) или ограничения.
+ *
+ * Бэкенд ради этих данных читает ровно: карточку счёта (уже прочитана), затем
+ * bounded-выборки Document_ПлатежноеПоручениеВходящее +
+ * Document_ПлатежныйОрдерПоступлениеДенежныхСредств для счёта покупателю либо
+ * Document_ПлатежноеПоручениеИсходящее +
+ * Document_ПлатежныйОрдерСписаниеДенежныхСредств для счёта поставщика — фильтр
+ * Организация+Контрагент+DeletionMark=false, top 120 на вид, сортировка
+ * Date desc, Ref_Key asc, без предикатов по сумме и собственному счёту, плюс
+ * справочник Catalog_Валюты для кодов. Ничего поштучно по GUID, никаких широких
+ * чтений на обычных списках. TOON: обычные JSON-примитивы, losslessly кодируются.
+ */
+const INVOICE_RESOURCES = new Set(["customer-invoices", "supplier-invoices"]);
+
+const readApiRef = (value: unknown): string | undefined => {
+  if (typeof value === "string") return guidValue(value) ?? undefined;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const id = (value as Record<string, unknown>).id;
+    if (typeof id === "string") return guidValue(id) ?? undefined;
+  }
+  return undefined;
+};
+
+/** Точное обогащение счёта платежами: без чтений, если счёт не счёт, удалён или без стороны. */
+async function invoicePayments(
+  ctx: RestContext,
+  r: ResourceDef,
+  entitySet: string,
+  data: Record<string, unknown>,
+): Promise<{ linkedPayments: unknown[]; linkedPaymentCheck: unknown } | undefined> {
+  if (!INVOICE_RESOURCES.has(r.name) || !isInvoiceEntitySet(entitySet)) return undefined;
+  if (data.deleted !== false) return undefined;
+  const id = readApiRef(data.id);
+  const org = readApiRef(data.organization);
+  const cp = readApiRef(data.counterparty);
+  if (!id || !org || !cp) return undefined;
+  const header = ctx.organizationHeader?.trim();
+  if (header && header.length) {
+    if (guidValue(header) !== org) {
+      const selected = await requestOrganization(ctx.conn!, { header, required: true }).catch(
+        () => undefined,
+      );
+      if (selected?.organization?.ref !== org) return undefined;
+    }
+  }
+  const currency = readApiRef(data.currency);
+  const found = await findPaymentsForInvoice(requireConn(ctx), entitySet, {
+    id,
+    organization: org,
+    counterparty: cp,
+    ...(currency ? { currency } : {}),
+    ...(typeof data.number === "string" ? { number: data.number } : {}),
+    ...(typeof data.date === "string" ? { date: data.date } : {}),
+  }).catch(() => ({
+    linkedPayments: [],
+    linkedPaymentCheck: {
+      status: "incomplete" as const,
+      complete: false,
+      needsChoice: false,
+      settlementVerified: false,
+      explanation: "Не удалось полностью проверить связанные платежи. Сверьте их в журнале 1С.",
+    },
+  }));
+  return found ?? undefined;
+}
+
 async function entityRoute(
   ctx: RestContext,
   req: RestRequest,
@@ -500,6 +572,24 @@ async function entityRoute(
         fields: q.fields === undefined ? undefined : String(q.fields),
         expand: q.expand === undefined ? undefined : String(q.expand),
       });
+      // Счёт по id: только полная карточка получает платежи; проекции fields и удалённые — без чтений.
+      let invoice: { linkedPayments: unknown[]; linkedPaymentCheck: unknown } | undefined;
+      if (method === "GET" && q.fields === undefined) {
+        try {
+          invoice = await invoicePayments(ctx, r, res.entitySet, res.data);
+        } catch {
+          invoice = {
+            linkedPayments: [],
+            linkedPaymentCheck: {
+              status: "incomplete",
+              complete: false,
+              needsChoice: false,
+              settlementVerified: false,
+              explanation: "Не удалось полностью проверить связанные платежи. Сверьте их в журнале 1С.",
+            },
+          };
+        }
+      }
       return ok(
         {
           resource: res.resource,
@@ -507,6 +597,7 @@ async function entityRoute(
           warnings: [...warnings, ...res.warnings],
           data: res.data,
           ...res.comparison,
+          ...invoice,
         },
         res.etag ? { ETag: res.etag } : {},
       );
@@ -684,6 +775,7 @@ async function list(
   // Only a unique point lookup gets history. Broad lists, continuations
   // and narrow field projections never issue a per-row read.
   let comparison: PaymentHistory | DocumentHistoryResult | undefined;
+  let invoice: { linkedPayments: unknown[]; linkedPaymentCheck: unknown } | undefined;
   const hit = res.data.length === 1 ? res.data[0] : undefined;
   if (
     req.method.toUpperCase() === "GET" &&
@@ -701,7 +793,20 @@ async function list(
   ) {
     try {
       const item = await getResourceItem(core(ctx), r.name, hit.id, { paymentContext: true });
-      if (hit.version === item.data.version && hit.id === item.data.id) comparison = item.comparison;
+      if (hit.version === item.data.version && hit.id === item.data.id) {
+        comparison = item.comparison;
+        // Точечный список по номеру с 1 активным совпадением: то же обогащение, что у карточки.
+        invoice = await invoicePayments(ctx, r, item.entitySet, item.data).catch(() => ({
+          linkedPayments: [],
+          linkedPaymentCheck: {
+            status: "incomplete" as const,
+            complete: false,
+            needsChoice: false,
+            settlementVerified: false,
+            explanation: "Не удалось полностью проверить связанные платежи. Сверьте их в журнале 1С.",
+          },
+        }));
+      }
     } catch {
       comparison = isPaymentHistorySet(res.entitySet)
         ? { similarPayments: [], paymentHistory: { status: "unavailable", needsChoice: true } }
@@ -714,10 +819,24 @@ async function list(
               reason: "Не удалось прочитать документ для сравнения.",
             },
           };
+      if (INVOICE_RESOURCES.has(r.name) && isInvoiceEntitySet(res.entitySet)) {
+        invoice = {
+          linkedPayments: [],
+          linkedPaymentCheck: {
+            status: "incomplete",
+            complete: false,
+            needsChoice: false,
+            settlementVerified: false,
+            explanation:
+              "Не удалось прочитать карточку счёта для проверки платежей. Сверьте оплаты в журнале 1С.",
+          },
+        };
+      }
     }
   }
   return ok({
     ...comparison,
+    ...invoice,
     ...(res.totals ? { totals: res.totals } : {}),
     page: res.page,
     resource: res.resource,

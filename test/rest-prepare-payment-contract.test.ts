@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { dispatch } from "../src/rest/router.js";
-import { baseStore, BUYER, CONTRACT, KZT, ORG, id, type Row, type Store } from "./support/fake-1c.js";
+import { baseStore, BUYER, KZT, ORG, id, type Row, type Store } from "./support/fake-1c.js";
 import { fake1C } from "./support/fake-1c.js";
 
 // Synthetic fixtures only: all ids are GUID-shaped constants, no client data.

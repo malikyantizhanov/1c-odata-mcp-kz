@@ -13,8 +13,10 @@ import {
   applyInvoiceBreakdown,
   BREAKDOWN as PAYMENT_BREAKDOWN,
   ROW_CONTRACT as PAYMENT_ROW_CONTRACT,
+  expectedPaymentOperation,
   verifyInvoiceBasisRefs,
 } from "./payment-basis.js";
+import { assessInvoiceVat } from "./invoice-vat-evidence.js";
 import { applySettlementAccounts } from "./settlement-accounts.js";
 import { minorUnits } from "../../odata/document-totals.js";
 import { checkDraft, checkMapped } from "./draft-check.js";
@@ -834,6 +836,58 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
                 label: "Сумма документа. Остаток к оплате требует сверки.",
                 source: "verified_basis",
               });
+          }
+          // НДС счёта-основания — только справочные варианты в строку
+          // расшифровки: значения не копируются, готовность не меняется.
+          // Доказательство ставки из справочника здесь не грузится, поэтому
+          // без уже загруженных данных предлагается только сумма.
+          if (
+            writeWith &&
+            bankDocument &&
+            action === "create" &&
+            verifiedInvoice &&
+            Array.isArray(resolvedFields["РасшифровкаПлатежа"]) &&
+            resolvedFields["РасшифровкаПлатежа"].length === 1
+          ) {
+            const breakdown = parameters.tables.get("РасшифровкаПлатежа");
+            const columnOf = (onec: string): { path: string; kind: string } | undefined => {
+              const col = breakdown?.find((b) => b.param.onec === onec);
+              if (!col) return undefined;
+              return {
+                path: col.param.path.includes("/*/")
+                  ? col.param.path.replace("/*/", "/0/")
+                  : "/draft/tables/РасшифровкаПлатежа/0/" + onec,
+                kind: col.param.kind,
+              };
+            };
+            const allocationRow = row(resolvedFields["РасшифровкаПлатежа"][0]);
+            const card = verifiedInvoice.document;
+            const cardLines = [
+              ...(Array.isArray(card["Товары"]) ? (card["Товары"] as unknown[]) : []),
+              ...(Array.isArray(card["Услуги"]) ? (card["Услуги"] as unknown[]) : []),
+            ];
+            const paymentCurrency = guidValue(resolvedFields.ВалютаДокумента_Key);
+            const vatEvidence = assessInvoiceVat({
+              document,
+              basisCount: bases?.basisDocuments.length ?? 0,
+              check: bases?.basisCheck ?? { status: "none", complete: false },
+              expectedOperation: expectedPaymentOperation(set),
+              operation: resolvedFields.ВидОперации,
+              paymentAmount: resolvedFields.СуммаДокумента,
+              rowAmount: allocationRow["СуммаПлатежа"],
+              currencyMatch: !!paymentCurrency && paymentCurrency === document.currencyRef,
+              explicitRateRef: allocationRow["СтавкаНДС_Key"],
+              explicitAmount: allocationRow["СуммаНДС"],
+              invoiceLines: cardLines.length ? cardLines : undefined,
+              publishedRateRefs: undefined,
+              rateColumn: columnOf("СтавкаНДС_Key"),
+              amountColumn: columnOf("СуммаНДС"),
+              invoiceLabel: [document.number ? "№ " + document.number : "", document.date?.slice(0, 10)]
+                .filter(Boolean)
+                .join(" от "),
+            });
+            if (vatEvidence.hints.length) extra.fieldOptions.push(...vatEvidence.hints);
+            for (const note of vatEvidence.notes) notes.push(note);
           }
         }
       }

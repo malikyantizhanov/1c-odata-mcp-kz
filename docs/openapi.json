@@ -2715,6 +2715,368 @@
         }
       }
     },
+    "/v1/catalogs/bank-accounts/lookup": {
+      "get": {
+        "operationId": "get_catalogs_bank_accounts_lookup",
+        "tags": [
+          "catalogs"
+        ],
+        "summary": "Банковские реквизиты: счёт по IBAN или счета контрагента",
+        "description": "Прямой путь чтения банковских реквизитов без цепочек поиска. ?iban= — точный счёт по номеру (пробелы и регистр не важны) с владельцем, кодом валюты, БИК и названием банка по активным ссылкам. ?counterparty= — активные счета однозначного контрагента (GUID, БИН или точное название) с банками и отметкой основного. Ровно один параметр; лишние — 422. Владелец-организация вне X-Organization скрыт; реквизиты физлиц/третьих типов без подтверждённой карточки не раскрываются. Неполнота — status incomplete/complete:false с limitations.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "iban",
+            "in": "query",
+            "required": false,
+            "description": "Точный номер счёта (IBAN): пробелы и регистр не важны. Ровно один из iban/counterparty.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "counterparty",
+            "in": "query",
+            "required": false,
+            "description": "Контрагент: GUID, БИН (12 цифр) или точное название. Ровно один из iban/counterparty.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Прямое чтение банковских реквизитов",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "resource": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "iban",
+                        "counterparty"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "found",
+                        "not_found",
+                        "ambiguous",
+                        "incomplete"
+                      ]
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "account": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "iban": {
+                          "type": "string"
+                        },
+                        "primary": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "closed": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "currency": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "code": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "name": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "code",
+                            "name"
+                          ],
+                          "nullable": true
+                        },
+                        "bank": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "bik": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name",
+                            "bik"
+                          ],
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "iban",
+                        "primary",
+                        "closed",
+                        "currency",
+                        "bank"
+                      ],
+                      "nullable": true
+                    },
+                    "owner": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "bin": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type"
+                      ],
+                      "nullable": true
+                    },
+                    "counterparty": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "bin": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type"
+                      ],
+                      "nullable": true
+                    },
+                    "accounts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "iban": {
+                            "type": "string"
+                          },
+                          "primary": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "closed": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "currency": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "code": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "name": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "code",
+                              "name"
+                            ],
+                            "nullable": true
+                          },
+                          "bank": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "bik": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "name",
+                              "bik"
+                            ],
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "iban",
+                          "primary",
+                          "closed",
+                          "currency",
+                          "bank"
+                        ]
+                      }
+                    },
+                    "candidates": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "bin": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name"
+                        ]
+                      }
+                    },
+                    "complete": {
+                      "type": "boolean"
+                    },
+                    "limitations": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "warnings": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "traceId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "resource",
+                    "path",
+                    "mode",
+                    "status",
+                    "complete",
+                    "limitations"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
     "/v1/catalogs/banks": {
       "get": {
         "operationId": "list_catalogs_banks",

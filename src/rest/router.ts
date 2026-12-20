@@ -33,6 +33,7 @@ import {
   type WriteRequest,
 } from "../core/operations.js";
 import { prepareRest } from "../core/prepare/rest.js";
+import { lookupBankAccountByIban, lookupBankAccountsByCounterparty } from "../core/bank-lookup.js";
 import { itemActions } from "../core/workflow-inputs.js";
 import { workflowOf } from "../core/workflows.js";
 import type { OperationStore } from "../core/operation-store.js";
@@ -540,6 +541,14 @@ async function entityRoute(
   warnings: CallWarning[],
 ): Promise<RestResponse> {
   const isGet = method === "GET" || method === "HEAD";
+  // Прямой путь чтения банковских реквизитов (только GET): точный счёт по IBAN
+  // или счета однозначного контрагента — без цепочек поиска и без N+1.
+  // `lookup` не может быть Ref_Key (ссылки — GUID), коллизии с объектом нет.
+  if (r.name === "bank-accounts" && sub.length === 1 && sub[0] === "lookup") {
+    if (!isGet)
+      throw notAllowed(["GET"], `${method} не поддерживается для ${resourcePath(r)}/lookup: только GET.`);
+    return bankLookup(ctx, req, warnings);
+  }
   // Коллекция: GET — список; POST — создание (предпросмотр операции).
   if (!sub.length) {
     if (isGet) return list(ctx, r, req, warnings);
@@ -848,6 +857,40 @@ async function list(
     traceId: ctx.traceId,
     data: res.data,
   });
+}
+
+/**
+ * Прямое чтение банковских реквизитов (только чтение):
+ * `GET /v1/catalogs/bank-accounts/lookup?iban=…` — точный счёт по IBAN (пробелы/регистр не важны)
+ * с владельцем, кодом валюты, БИК и названием банка по активным ссылкам;
+ * `GET /v1/catalogs/bank-accounts/lookup?counterparty=…` — активные счета однозначного контрагента
+ * (GUID, БИН или точное название) с банками и отметкой основного. Ровно один из двух параметров;
+ * лишние параметры — 422 (тихого расширения отбора нет). Только JSON-примитивы — TOON-кодируется без потерь.
+ */
+async function bankLookup(ctx: RestContext, req: RestRequest, warnings: CallWarning[]): Promise<RestResponse> {
+  noParams(req, ["iban", "counterparty"]);
+  const q = queryOf(req);
+  const iban = String(q.iban ?? "").trim();
+  const counterparty = String(q.counterparty ?? "").trim();
+  if ((iban ? 1 : 0) + (counterparty ? 1 : 0) !== 1)
+    throw new ProblemError({
+      code: iban && counterparty ? "conflicting_params" : "invalid_value",
+      what:
+        iban && counterparty
+          ? "Укажите что-то одно: iban или counterparty."
+          : "Нужен один параметр: iban (точный номер счёта) или counterparty (GUID, БИН или точное название).",
+      param: iban && counterparty ? "counterparty" : "iban",
+      allowedValues: ["iban", "counterparty"],
+      hint: "Прямой путь — GET /v1/catalogs/bank-accounts/lookup?iban=… или ?counterparty=…",
+      status: 422,
+    });
+  const conn = requireConn(ctx);
+  const result = iban
+    ? await lookupBankAccountByIban(conn, iban, { organizationHeader: ctx.organizationHeader })
+    : await lookupBankAccountsByCounterparty(conn, counterparty, {
+        organizationHeader: ctx.organizationHeader,
+      });
+  return ok({ ...result, warnings, traceId: ctx.traceId });
 }
 
 async function reportResponse(

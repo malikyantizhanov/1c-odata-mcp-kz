@@ -471,6 +471,122 @@ function entityPaths(params: ParamRegistry, r: ResourceDef): Record<string, Json
   return out;
 }
 
+/**
+ * Прямой путь чтения банковских реквизитов: GET /v1/catalogs/bank-accounts/lookup.
+ * Ровно один параметр — iban (точный номер счёта: пробелы и регистр не важны) или counterparty
+ * (GUID, БИН или точное название контрагента). Ответ — только JSON-примитивы (TOON без потерь):
+ * status found/not_found/ambiguous/incomplete, complete, limitations, а при found — счёт с валютой
+ * (Code/Description из справочника валют) и банком (название и БИК из реквизита БИК) либо список счетов
+ * с отметкой основного. БИК из Code не подставляется; организация-владелец вне X-Organization скрыта.
+ */
+function bankLookupPath(): Record<string, Json> {
+  const owner = {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      type: { type: "string" },
+      name: { type: "string" },
+      bin: { type: "string" },
+    },
+    required: ["id", "type"],
+  };
+  const bank = {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      name: { type: "string" },
+      bik: { type: ["string", "null"] },
+    },
+    required: ["id", "name", "bik"],
+  };
+  const currency = {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      code: { type: ["string", "null"] },
+      name: { type: ["string", "null"] },
+    },
+    required: ["id", "code", "name"],
+  };
+  const account = {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      name: { type: "string" },
+      iban: { type: "string" },
+      primary: { type: ["boolean", "null"] },
+      closed: { type: ["string", "null"] },
+      currency: { ...currency, nullable: true },
+      bank: { ...bank, nullable: true },
+    },
+    required: ["id", "name", "iban", "primary", "closed", "currency", "bank"],
+  };
+  return {
+    "/v1/catalogs/bank-accounts/lookup": {
+      get: {
+        operationId: "get_catalogs_bank_accounts_lookup",
+        tags: ["catalogs"],
+        summary: "Банковские реквизиты: счёт по IBAN или счета контрагента",
+        description:
+          "Прямой путь чтения банковских реквизитов без цепочек поиска. ?iban= — точный счёт по номеру " +
+          "(пробелы и регистр не важны) с владельцем, кодом валюты, БИК и названием банка по активным ссылкам. " +
+          "?counterparty= — активные счета однозначного контрагента (GUID, БИН или точное название) с банками " +
+          "и отметкой основного. Ровно один параметр; лишние — 422. Владелец-организация вне X-Organization скрыт; " +
+          "реквизиты физлиц/третьих типов без подтверждённой карточки не раскрываются. Неполнота — status " +
+          "incomplete/complete:false с limitations.",
+        parameters: [
+          ...HEADERS,
+          query(
+            "iban",
+            "Точный номер счёта (IBAN): пробелы и регистр не важны. Ровно один из iban/counterparty.",
+          ),
+          query(
+            "counterparty",
+            "Контрагент: GUID, БИН (12 цифр) или точное название. Ровно один из iban/counterparty.",
+          ),
+        ],
+        responses: {
+          "200": json(
+            {
+              type: "object",
+              properties: {
+                resource: { type: "string" },
+                path: { type: "string" },
+                mode: { type: "string", enum: ["iban", "counterparty"] },
+                status: { type: "string", enum: ["found", "not_found", "ambiguous", "incomplete"] },
+                iban: { type: "string" },
+                account: { ...account, nullable: true },
+                owner: { ...owner, nullable: true },
+                counterparty: { ...owner, nullable: true },
+                accounts: { type: "array", items: account },
+                candidates: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      id: { type: "string" },
+                      name: { type: "string" },
+                      bin: { type: "string" },
+                    },
+                    required: ["id", "name"],
+                  },
+                },
+                complete: { type: "boolean" },
+                limitations: { type: "array", items: { type: "string" } },
+                warnings: { type: "array", items: { type: "object" } },
+                traceId: { type: "string" },
+              },
+              required: ["resource", "path", "mode", "status", "complete", "limitations"],
+            },
+            "Прямое чтение банковских реквизитов",
+          ),
+          ...ERRORS,
+        },
+      },
+    },
+  };
+}
+
 /** Подресурсы объекта на группу: /v1/{group}/{resource}/{id}/{sub}, resource — перечень ресурсов группы. */
 function subresourcePaths(group: GroupName): Record<string, Json> {
   const resources = RESOURCES.filter((r) => r.group === group && r.wave === 1 && r.methods.includes("get"));
@@ -1366,6 +1482,7 @@ export function buildOpenApi(): Json {
     else if (ENTITY.has(r.kind)) Object.assign(paths, entityPaths(params, r));
     else if (r.kind === "workflow") Object.assign(paths, workflowPath(r));
   }
+  Object.assign(paths, bankLookupPath());
   Object.assign(paths, operationPaths());
   return {
     openapi: "3.1.0",

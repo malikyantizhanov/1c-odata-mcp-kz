@@ -837,6 +837,92 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
                 source: "verified_basis",
               });
           }
+          if (
+            verified?.status === "none" &&
+            verified.complete &&
+            action === "create" &&
+            (bases?.basisDocuments.length ?? 0) === 1 &&
+            typeof document.amount === "number" &&
+            document.amount > 0 &&
+            typeof resolvedFields.СуммаДокумента === "number" &&
+            !resolvedFields.ВидОперации
+          ) {
+            const expectedOp = expectedPaymentOperation(set);
+            if (expectedOp) {
+              const amountCents = minorUnits(document.amount);
+              const resolvedCents = minorUnits(resolvedFields.СуммаДокумента);
+              const amountOk =
+                amountCents !== undefined &&
+                resolvedCents !== undefined &&
+                amountCents === resolvedCents &&
+                decimalAmount(amountCents) === document.amount &&
+                decimalAmount(resolvedCents) === resolvedFields.СуммаДокумента;
+              // The request can contain just the amount and the exact basis.
+              // Use the verified invoice's scope, overlaid by all resolved edits.
+              // An absent or conflicting reference cannot prove the direction.
+              const scope = row(source);
+              const orgOk = !!document.organizationRef && lookup.org === document.organizationRef;
+              const currencyOk =
+                !!document.currencyRef && guidValue(scope.ВалютаДокумента_Key) === document.currencyRef;
+              const partyOk =
+                !!document.counterpartyRef &&
+                guidValue(scope.Контрагент_Key) === document.counterpartyRef &&
+                (!lookup.party || lookup.party === document.counterpartyRef);
+              const opBinding = parameters.header.find(
+                (b) => b.param.onec === "ВидОперации" && b.param.kind === "enum",
+              );
+              const opQuestion = questions.find((q) => q.field === "operation");
+              const opOptions = Array.isArray(opQuestion?.options) ? opQuestion.options : [];
+              const opInQuestion =
+                !!opQuestion &&
+                opOptions.some((o) => row(o).id === expectedOp || row(o).value === expectedOp);
+              const opAllowed = opBinding?.param.allowedValues?.includes(expectedOp);
+              if (
+                amountOk &&
+                orgOk &&
+                currencyOk &&
+                partyOk &&
+                opBinding &&
+                opInQuestion &&
+                opAllowed &&
+                questions.length === 1 &&
+                !possibleDuplicates.length &&
+                bases.basisCheck.complete
+              ) {
+                const hasOpHint = extra.fieldOptions.some(
+                  (o) =>
+                    o.path === opBinding.param.path &&
+                    o.value === expectedOp &&
+                    o.source === "verified_basis",
+                );
+                if (!hasOpHint)
+                  extra.fieldOptions.push({
+                    path: opBinding.param.path,
+                    value: expectedOp,
+                    label: "Вид операции. Направление подтверждено счётом-основанием.",
+                    source: "verified_basis",
+                  });
+                const amountBinding = parameters.header.find(
+                  (b) => b.param.onec === "СуммаДокумента" && b.param.kind === "decimal",
+                );
+                if (amountBinding) {
+                  const hasAmountConfirm = extra.fieldOptions.some(
+                    (o) =>
+                      o.path === amountBinding.param.path &&
+                      o.source === "verified_basis" &&
+                      minorUnits(o.value) === amountCents,
+                  );
+                  if (!hasAmountConfirm)
+                    extra.fieldOptions.push({
+                      path: amountBinding.param.path,
+                      value: document.amount.toFixed(2),
+                      label: "Сумма документа совпадает со счётом-основанием. Оплат не найдено.",
+                      source: "verified_basis",
+                    });
+                }
+              }
+            }
+          }
           // НДС счёта-основания — только справочные варианты в строку
           // расшифровки: значения не копируются, готовность не меняется.
           // Доказательство ставки из справочника здесь не грузится, поэтому

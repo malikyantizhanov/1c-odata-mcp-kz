@@ -8,7 +8,11 @@ import { tradeRequirements } from "./trade-requirements.js";
 import { monthLastDay } from "../../tools/payroll-data.js";
 import { payrollRequirements } from "./payroll-requirements.js";
 import { paymentDraft } from "./payment-draft.js";
-import { applyInvoiceBreakdown } from "./payment-basis.js";
+import {
+  applyBasisBankAccount,
+  applyInvoiceBreakdown,
+  verifyInvoiceBasisRefs,
+} from "./payment-basis.js";
 import { minorUnits } from "../../odata/document-totals.js";
 import { checkDraft, checkMapped } from "./draft-check.js";
 import { decimalAmount, productCents } from "../../odata/decimal-input.js";
@@ -523,6 +527,46 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       : undefined;
     let linked;
     let verifiedInvoice: { entitySet: string; document: Row } | undefined;
+    // Confirmed contracts for the single proven allocation row: the row keeps
+    // no invented contract, but the user sees the active variants to pick from.
+    // A questionKey also seeds the follow-up question with the same options.
+    const suggestRowContracts = async (basisId: string, questionKey?: string): Promise<void> => {
+      if (!parameters || !extra) return;
+      const key = "lines[0].contract";
+      const pick = await lookup.pick("contract", undefined, undefined, key).catch(() => undefined);
+      const hits = [...(pick?.candidates ?? [])];
+      if (!hits.length && pick && guidValue(pick.guid))
+        hits.push({
+          guid: guidValue(pick.guid)!,
+          name: pick.name ?? lookup.known[guidValue(pick.guid)!] ?? guidValue(pick.guid)!,
+          score: 1,
+        });
+      const live = hits.filter((h) => guidValue(h.guid));
+      if (!live.length) return;
+      if (questionKey) {
+        if (!lookup.candidates[questionKey]?.length) lookup.remember(questionKey, live);
+        return;
+      }
+      const col = parameters.tables
+        .get("РасшифровкаПлатежа")
+        ?.find((b) => b.param.onec === "ДоговорКонтрагента_Key");
+      if (!col) return;
+      const table = resolvedFields["РасшифровкаПлатежа"];
+      if (!Array.isArray(table) || table.length !== 1) return;
+      const line = row(table[0]);
+      if (guidValue(line["ДоговорКонтрагента_Key"])) return;
+      const linkedId = guidValue(line["СчетНаОплату_Key"]);
+      if (linkedId && linkedId !== basisId) return;
+      const path = col.param.path.replace("/*/", "/0/");
+      for (const h of live) {
+        const value = guidValue(h.guid)!;
+        if (!extra.fieldOptions.some((o) => o.path === path && o.value === value))
+          extra.fieldOptions.push({ path, value, label: display(h), source: "lookup" });
+      }
+      notes.push(
+        "В счёте-основании договор не указан: выберите договор строки из подтверждённых вариантов.",
+      );
+    };
     if (bankDocument && action === "create" && !validationIssues.length) {
       const source = { ...row(draft.header), ...row(draft.fields), ...row(draft.attributes), ...draft };
       linked = await findLinkedPayments(
@@ -616,6 +660,22 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         parameters &&
         (source.basis !== undefined || source.basisRef !== undefined)
       ) {
+        // Prove what the invoice card carries before it reaches the payment:
+        // the named contract and the structural unit that may hold our bank
+        // account. At most two small card reads, never a history scan.
+        const refs = lookup.org
+          ? await verifyInvoiceBasisRefs(conn, {
+              invoice: verifiedInvoice,
+              paymentSet: set,
+              org: lookup.org,
+              counterparty:
+                lookup.party ?? guidValue(verifiedInvoice.document.Контрагент_Key) ?? undefined,
+              currencyRef:
+                guidValue(resolvedFields.ВалютаДокумента_Key) ?? lookup.currencyRef ?? undefined,
+              tengeRef: lookup.tengeRef,
+              date,
+            }).catch(() => undefined)
+          : undefined;
         const applied = applyInvoiceBreakdown({
           schema: parameters,
           paymentSet: set,
@@ -625,12 +685,59 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
           docAmount: resolvedFields.СуммаДокумента,
           writeWith: writeWith as { args: Row; rest: { body: Row } },
           resolvedFields,
+          verified: refs,
         });
         if (applied.blocked) {
           writeWith = undefined;
+          if (refs?.contractBroken) await suggestRowContracts(check.basis.id, "contract");
           ask(applied.blocked.field, applied.blocked.label, applied.blocked.text);
-        } else if (extra) {
-          extra.fieldOptions.push(...applied.hints);
+        } else {
+          if (extra) extra.fieldOptions.push(...applied.hints);
+          // A proven org account from the invoice is the preferred default:
+          // changeable, marked with its source, alternatives kept.
+          if (writeWith && refs?.bankAccountId && refs?.bankAccountSet && extra) {
+            const hint = applyBasisBankAccount({
+              schema: parameters,
+              paymentSet: set,
+              bank: { id: refs.bankAccountId, entitySet: refs.bankAccountSet },
+              invoiceNumber:
+                typeof check.basis.number === "string" && check.basis.number
+                  ? check.basis.number
+                  : undefined,
+              writeWith: writeWith as { args: Row; rest: { body: Row } },
+              resolvedFields,
+            });
+            if (hint) {
+              extra.fieldOptions.push(hint);
+              const name = refs.bankAccountName ?? hint.value;
+              const entry = fields.find((f) => f.field === "bank_account");
+              if (entry && !guidValue(entry.guid)) {
+                entry.status = "default";
+                entry.guid = hint.value;
+                entry.name = name;
+                entry.note =
+                  "Счёт организации из проверенного счёта-основания. Уточните другой счёт при необходимости.";
+                lookup.known[hint.value] = name;
+              }
+              extra.fieldValues = fieldValuesView(
+                parameters,
+                lookup,
+                fields,
+                lines,
+                draft,
+                date,
+                !!(input.date || declaredDate),
+              );
+              notes.push(
+                "Счёт организации «" +
+                  name +
+                  "» предложен по счёту-основанию. Уточните другой счёт при необходимости.",
+              );
+            }
+          }
+          // No contract was invented for the single proven row: show the
+          // confirmed contracts of this counterparty instead of staying silent.
+          if (writeWith && extra) await suggestRowContracts(check.basis.id);
         }
       }
     }

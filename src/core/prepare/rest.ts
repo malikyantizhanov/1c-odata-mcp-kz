@@ -16,6 +16,7 @@ import {
   expectedPaymentOperation,
   verifyInvoiceBasisRefs,
 } from "./payment-basis.js";
+import { applyBasisCurrency } from "./basis-currency.js";
 import { assessInvoiceVat } from "./invoice-vat-evidence.js";
 import { applySettlementAccounts } from "./settlement-accounts.js";
 import { minorUnits } from "../../odata/document-totals.js";
@@ -707,6 +708,13 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
           ask(applied.blocked.field, applied.blocked.label, applied.blocked.text);
         } else {
           if (extra) extra.fieldOptions.push(...applied.hints);
+          // Snapshot the accountant's own org account before the invoice
+          // suggestion below may fill the same header field.
+          const bankOnec = parameters.header.find((b) => b.key === "bank_account")?.param.onec;
+          const explicitBankAccount =
+            bankOnec && bankOnec !== "СчетКонтрагента_Key"
+              ? (guidValue(resolvedFields[bankOnec]) ?? undefined)
+              : undefined;
           // A proven org account from the invoice is the preferred default:
           // changeable, marked with its source, alternatives kept.
           if (writeWith && refs?.bankAccountId && refs?.bankAccountSet && extra) {
@@ -744,6 +752,60 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
                 "Счёт организации «" +
                   name +
                   "» предложен по счёту-основанию. Уточните другой счёт при необходимости.",
+              );
+            }
+          }
+          // The draft may name the amount, the operation, the counterparty and
+          // the org account but not the currency. The verified invoice proves
+          // it in this base: copy it as a changeable value marked with its
+          // source, into both preview channels and the resolved fields.
+          // A proven mismatch with the named account or contract is asked
+          // about instead; anything unproven stays untouched.
+          if (writeWith && extra) {
+            const currency = await applyBasisCurrency({
+              conn,
+              schema: parameters,
+              paymentSet: set,
+              invoice: verifiedInvoice,
+              operation: resolvedFields.ВидОперации,
+              invoiceNumber:
+                typeof check.basis.number === "string" && check.basis.number ? check.basis.number : undefined,
+              refs: {
+                orgBankAccount: explicitBankAccount,
+                rowContract: explicitRowContract ?? undefined,
+              },
+              knownCurrencyRef: lookup.currencyRef ?? undefined,
+              lookup,
+              writeWith: writeWith as { args: Row; rest: { body: Row } },
+              resolvedFields,
+            }).catch(() => ({ status: "skipped" as const }));
+            if (currency.status === "mismatch") {
+              writeWith = undefined;
+              ask("currency", "Валюта", currency.text);
+            } else if (currency.status === "applied") {
+              extra.fieldOptions.push(currency.hint);
+              const entry = fields.find((f) => f.field === "currency");
+              if (entry && !guidValue(entry.guid)) {
+                entry.status = "default";
+                entry.guid = currency.hint.value;
+                entry.name = currency.name;
+                entry.note =
+                  "Валюта из проверенного счёта-основания. Уточните другую валюту при необходимости.";
+                lookup.known[currency.hint.value] = currency.name;
+              }
+              extra.fieldValues = fieldValuesView(
+                parameters,
+                lookup,
+                fields,
+                lines,
+                draft,
+                date,
+                !!(input.date || declaredDate),
+              );
+              notes.push(
+                "Валюта «" +
+                  currency.name +
+                  "» предложена по счёту-основанию. Уточните другую валюту при необходимости.",
               );
             }
           }

@@ -13,6 +13,7 @@ import {
   applyInvoiceBreakdown,
   verifyInvoiceBasisRefs,
 } from "./payment-basis.js";
+import { applySettlementAccounts } from "./settlement-accounts.js";
 import { minorUnits } from "../../odata/document-totals.js";
 import { checkDraft, checkMapped } from "./draft-check.js";
 import { decimalAmount, productCents } from "../../odata/decimal-input.js";
@@ -733,6 +734,33 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
                   name +
                   "» предложен по счёту-основанию. Уточните другой счёт при необходимости.",
               );
+            }
+          }
+          // Settlement (БУ) accounts are never guessed from codes or history:
+          // only the counterparty-settlements register of this base may suggest
+          // them, after an explicit basis fixed the allocation. A refusal is a
+          // typed question, never a silent ready.
+          if (writeWith && extra) {
+            const settled = await applySettlementAccounts({
+              conn,
+              schema: parameters,
+              operation: resolvedFields.ВидОперации,
+              org: lookup.org,
+              counterparty:
+                lookup.party ?? guidValue(verifiedInvoice.document.Контрагент_Key) ?? undefined,
+              contractId: refs?.contractId,
+              proofRan: refs !== undefined,
+              docCurrencyRef:
+                guidValue(resolvedFields.ВалютаДокумента_Key) ?? lookup.currencyRef ?? undefined,
+              tengeRef: lookup.tengeRef,
+              writeWith: writeWith as { args: Row; rest: { body: Row } },
+              resolvedFields,
+            });
+            if (settled.hints.length) extra.fieldOptions.push(...settled.hints);
+            if (settled.notes.length) notes.push(...settled.notes);
+            if (settled.blocked) {
+              writeWith = undefined;
+              ask(settled.blocked.field, settled.blocked.label, settled.blocked.text);
             }
           }
           // No contract was invented for the single proven row: show the

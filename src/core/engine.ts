@@ -806,7 +806,22 @@ function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | u
   const bad = resolved.filter((x) => x.hit.kind !== "ok").map((x) => x.name);
   if (bad.length) throw headerFieldError(t, bad, collections, "fields");
   const projected = resolved.map((x) => (x.hit as { onec: string }).onec);
-  return [...new Set(["Ref_Key", ...base, ...projected, ...extra])].filter((f) => t.props.has(f));
+  // Typed references are part of a document's identity across turns. Keep both
+  // halves together. A publication may expose only one half of a composite.
+  const links: string[] = [];
+  const typedLink = (field: string) => {
+    if (t.props.has(field) && t.props.has(field + "_Type")) links.push(field, field + "_Type");
+  };
+  if (t.r.name === "e-invoices") {
+    typedLink("СчетФактура");
+    links.push("Направление", "Статус", "РегистрационныйНомер");
+  } else if (t.r.name === "vat-invoices-received" || t.r.name === "vat-invoices-issued") {
+    typedLink("ДокументОснование");
+  }
+  const scalarLinks = links.filter((field) => !collections.has(field));
+  return [...new Set(["Ref_Key", ...base, ...projected, ...extra, ...scalarLinks])].filter((f) =>
+    t.props.has(f),
+  );
 }
 
 function visibleDocument(t: Target, built: Built, row: ODataEntity) {

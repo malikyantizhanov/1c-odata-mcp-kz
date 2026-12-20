@@ -1355,9 +1355,75 @@ function currentAnalytics(type: string, names: string[], row: ODataEntity, heade
   }
 }
 
+/** Итог проверки образца перед подстановкой настроек учёта. */
+export interface AccountingSampleVerdict {
+  ok: boolean;
+  reasons: string[];
+}
+
+/** Валютные реквизиты шапки (ВалютаДокумента_Key, Валюта_Key, …). */
+const CURRENCY_KEY = /^Валюта.*(_Key)?$/;
+
+/**
+ * Совместим ли образец с новым документом для подстановки настроек учёта.
+ * Несовместимый образец (другая организация, операция или валюта) описывает другую
+ * хозяйственную операцию — его счета копировать нельзя. Помеченный на удаление или
+ * непроведённый образец не проверен самой 1С. Явный образец другого вида (через
+ * sampleEntitySet) осознанно описывает другую операцию: его вид операции не входит в
+ * список операций этого вида, поэтому по операции его не бракуем.
+ */
+export function accountingSampleVerdict(
+  sample: ODataEntity,
+  payload: Record<string, unknown>,
+  entitySet?: string,
+): AccountingSampleVerdict {
+  const reasons: string[] = [];
+  if (sample["DeletionMark"] === true) reasons.push("образец помечен на удаление");
+  if (sample["Posted"] === false) reasons.push("образец не проведён");
+  if (
+    !isEmpty(sample["Организация_Key"]) &&
+    !isEmpty(payload["Организация_Key"]) &&
+    !sameRef(sample["Организация_Key"], payload["Организация_Key"])
+  )
+    reasons.push("другая организация");
+  const payloadOp = payload["ВидОперации"];
+  const sampleOp = sample["ВидОперации"];
+  if (
+    typeof payloadOp === "string" &&
+    payloadOp.trim() !== "" &&
+    typeof sampleOp === "string" &&
+    sampleOp.trim() !== "" &&
+    payloadOp !== sampleOp
+  ) {
+    const allowed = entitySet ? KZ_FLOW_BY_SET.get(entitySet)?.enums?.["ВидОперации"] : undefined;
+    if (!allowed || allowed.includes(sampleOp))
+      reasons.push(`вид операции образца «${sampleOp}» отличается от «${payloadOp}»`);
+  }
+  for (const key of Object.keys(payload)) {
+    if (!CURRENCY_KEY.test(key)) continue;
+    const current = payload[key];
+    const fromSample = sample[key];
+    if (!isEmpty(current) && !isEmpty(fromSample) && !sameSampleValue(fromSample, current)) {
+      reasons.push(`валюта образца отличается (${key})`);
+      break;
+    }
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
+/** В документе есть контрагент (включая составной реквизит РКО без _Key). */
+function hasCounterparty(em: EntityMeta, payload: Record<string, unknown>): boolean {
+  return ["Контрагент_Key", "Контрагент", "Покупатель_Key", "Поставщик_Key"].some(
+    (k) => k in payload || em.properties.some((p) => p.name === k),
+  );
+}
+
 /**
  * Подставляет из образца (документ того же вида, рассчитанный и проведённый в 1С) только настройки учёта:
  * счета, субконто, вид учёта НУ, вид операции НДС. Реквизиты по существу (контрагент, суммы, даты) не берутся.
+ * Несовместимый с документом образец (другая организация, операция или валюта, помеченный на удаление или
+ * непроведённый) для автоматической подстановки не используется — такую подстановку 1С не проверяла.
+ * Явный построчный выбор пользователя (serviceSamples/serviceAccounting) применяется и в этом случае.
  */
 export function fillFromSample(
   meta: { entities: Map<string, EntityMeta> },
@@ -1370,6 +1436,15 @@ export function fillFromSample(
   const filled: string[] = [];
   const notes: string[] = [];
   const out: Record<string, unknown> = { ...payload };
+  const verdict = accountingSampleVerdict(sample, out, em.entitySet);
+  // Автоматическая подстановка разрешена только из совместимого образца. Явный построчный
+  // выбор пользователя ниже применяется независимо от этого флага.
+  const autoFromSample = verdict.ok;
+  if (!verdict.ok)
+    notes.push(
+      `Настройки учёта из образца не подставлены: ${verdict.reasons.join("; ")}. ` +
+        "Передайте счета и субконто явно или выберите проведённый образец той же организации, операции и валюты.",
+    );
   const copySetting = (
     row: ODataEntity,
     source: ODataEntity,
@@ -1418,9 +1493,10 @@ export function fillFromSample(
     if (source[typeField] !== undefined) row[typeField] = source[typeField];
     return true;
   };
-  for (const f of setupFields(em)) {
-    if (copySetting(out, sample, f, em, "")) filled.push(f);
-  }
+  if (autoFromSample)
+    for (const f of setupFields(em)) {
+      if (copySetting(out, sample, f, em, "")) filled.push(f);
+    }
   for (const p of em.properties) {
     const m = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(p.type);
     if (!m || !Array.isArray(out[p.name])) continue;
@@ -1433,6 +1509,30 @@ export function fillFromSample(
       // Явный построчный выбор пользователя — вне консенсуса: его нельзя
       // смешивать с непроизвольным переходом на первую строку образца.
       const explicit = p.name === "Услуги" ? serviceSamples[index] : undefined;
+      if (!autoFromSample && explicit === undefined) {
+        const approvedOnly = p.name === "Услуги" ? serviceAccounting[index] : undefined;
+        if (approvedOnly === undefined) {
+          notes.push(
+            `${p.name}, строка ${index + 1}: настройки учёта не подставлены — образец несовместим ` +
+              `с документом (${verdict.reasons.join("; ")}).`,
+          );
+          return row;
+        }
+        // Несовместимый образец: применяем только явно указанные значения строки.
+        const next = { ...row };
+        for (const f of rowFields) {
+          if (!Object.hasOwn(approvedOnly, f)) continue;
+          const approvedStage = /^СубконтоЗатрат(БУ|НУ)[1-3]$/.exec(f)?.[1];
+          if (
+            approvedStage &&
+            !isEmpty(row[`СчетЗатрат${approvedStage}_Key`]) &&
+            row[`СчетЗатрат${approvedStage}_Key`] !== approvedOnly[`СчетЗатрат${approvedStage}_Key`]
+          )
+            continue;
+          if (copySetting(next, approvedOnly, f, rowMeta, `${p.name}, строка ${index + 1}, `)) n++;
+        }
+        return next;
+      }
       let candidates = explicit ? [explicit] : matchingSampleRows(row, sampleRows, p.name);
       // A new service can intentionally use an existing expense profile. Both accounts
       // must already be chosen in that row and every reused slot must agree.
@@ -1773,10 +1873,13 @@ export async function kzCreateNotes(
   const set = em.entitySet;
   const meta = await conn.getMetadata();
   const missing = rowsWithoutAccounts(meta, em, payload);
-  if (missing.length && !opts.sampleUsed) {
+  if (missing.length) {
     notes.push(
-      `В строках ${missing.join(", ")} не задан ни один счёт учёта. 1С при записи через OData счета по умолчанию не подставляет — ` +
-        "передайте sampleRef (проведённый документ того же вида, сделанный в 1С) или поля СчетУчета…/СчетДоходов… явно.",
+      opts.sampleUsed
+        ? `В строках ${missing.join(", ")} не задан ни один счёт учёта. 1С при записи через OData счета по умолчанию не подставляет — ` +
+            "образец их не покрыл: передайте поля явно или выберите проведённый образец той же организации, операции и валюты."
+        : `В строках ${missing.join(", ")} не задан ни один счёт учёта. 1С при записи через OData счета по умолчанию не подставляет — ` +
+            "передайте sampleRef (проведённый документ того же вида, сделанный в 1С) или поля СчетУчета…/СчетДоходов… явно.",
     );
   }
   const headerAcc = accountFields(em).filter((f) => f in payload || em.properties.some((p) => p.name === f));
@@ -1794,9 +1897,12 @@ export async function kzCreateNotes(
       !/ПоВозвратам/.test(f) &&
       !inRows(f),
   );
-  if (emptyHeaderAcc.length && !opts.sampleUsed && "Контрагент_Key" in payload) {
+  if (emptyHeaderAcc.length && hasCounterparty(em, payload)) {
     notes.push(
-      `Не заполнены счета расчётов в шапке: ${emptyHeaderAcc.join(", ")} — проводка может уйти на пустой счёт. Передайте sampleRef или поля явно.`,
+      opts.sampleUsed
+        ? `Не заполнены счета расчётов в шапке: ${emptyHeaderAcc.join(", ")} — проводка может уйти на пустой счёт. ` +
+            "Образец их не покрыл: передайте поля явно или выберите проведённый образец той же организации, операции и валюты."
+        : `Не заполнены счета расчётов в шапке: ${emptyHeaderAcc.join(", ")} — проводка может уйти на пустой счёт. Передайте sampleRef или поля явно.`,
     );
   }
   notes.push(...rowArithmetic(em, payload));

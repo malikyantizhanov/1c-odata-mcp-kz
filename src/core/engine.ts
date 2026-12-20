@@ -5,6 +5,7 @@ import {
 } from "./prepare/document-history.js";
 import { linkedDocuments } from "./prepare/linked-documents.js";
 import { sourcePayment } from "./source-payment.js";
+import { docDate, statementDate } from "../odata/kz-time.js";
 import { activeDocument, documentDeletion, inactiveRefs } from "../odata/active-documents.js";
 import { createHash } from "node:crypto";
 import type { Connection } from "../context.js";
@@ -1772,6 +1773,17 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     }
     const lines = numberLines(mapped.tables);
     const payload = payloadOf(mapped);
+    // Дата документа без времени — день бухгалтера + время Алматы (как docDate у MCP-создания);
+    // голая ДатаВыписки в тот же день — то же время (как у документов из самой 1С). Явное время,
+    // другой день выписки и отсутствующий Date — буквально, без выдумок.
+    if (t.r.kind === "document") {
+      const present = payload["Date"];
+      if (typeof present === "string" && present.trim()) {
+        const when = docDate(present);
+        payload["Date"] = when;
+        if ("ДатаВыписки" in payload) payload["ДатаВыписки"] = statementDate(when, payload["ДатаВыписки"]);
+      }
+    }
     // Черновик по умолчанию: клиентский Posted отклоняется в toOnec, а сервер явно несёт false — и в плане,
     // и в POST. Без него проведение зависело бы от настроек 1С. Только документы с системным булевым Posted
     // в $metadata; справочники, регистры и правки не трогаем.

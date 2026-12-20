@@ -41,3 +41,22 @@ export function docDate(date?: string | null, now: Date = previewDate()): string
   }
   return `${day}T${current.time}`;
 }
+
+/**
+ * Время выписки для платёжного документа: явное время — как есть; голая или
+ * полуночная дата в день начисления — время начисления (так выписывают
+ * бухгалтеры 1С: Date и ДатаВыписки совпадают). Другой день — буквально:
+ * календарный день сохраняем, время не выдумываем.
+ */
+export function statementDate(accrual: unknown, statement: unknown): unknown {
+  if (typeof statement !== "string" || typeof accrual !== "string") return statement;
+  const s = statement.trim();
+  if (!s) return statement;
+  const day = accrual.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || s.slice(0, 10) !== day) return statement;
+  const m = DATE_PART.exec(s);
+  if (!m) return statement;
+  const [, , hh, mm, ss] = m;
+  if (hh !== undefined && !(hh === "00" && mm === "00" && (ss ?? "00") === "00")) return statement;
+  return accrual;
+}

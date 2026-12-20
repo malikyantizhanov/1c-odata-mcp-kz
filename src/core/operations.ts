@@ -359,7 +359,11 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   const previous = idemKeyHash
     ? await store.byKey(connKey, idemKeyHash)
     : await store.recentPreview(connKey, fingerprint);
-  if (previous) return replayPreview(previous, fingerprint, store);
+  // Stateless-хит после изменения объекта — не отдавать старый basisVersion: ниже строится свежий предпросмотр
+  // (старая операция не мутируется, её confirm по-прежнему отклоняется сверкой версии). Повтор с тем же явным
+  // Idempotency-Key — настоящая идемпотентность, возвращается как есть.
+  if (previous && (idemKeyHash || !(await staleVersionedPreview(ctx, previous))))
+    return replayPreview(previous, fingerprint, store);
   await requireKazakhstan(ctx.conn);
   const core: CoreContext = {
     conn: ctx.conn,
@@ -531,6 +535,35 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   };
 }
 
+/**
+ * Stateless-dedupe (без Idempotency-Key, по отпечатку за 10 минут) вернул недавний предпросмотр: убедиться, что
+ * объект в 1С не изменился после него. Версия объекта в отпечаток не входит — одиночный post/unpost без тела и
+ * If-Match даёт тот же отпечаток до и после правки документа, поэтому без этой проверки второй preview после
+ * правки вернул бы старый operationId со старым basisVersion, а confirm — 412 version_mismatch.
+ *
+ * Проверяется только stateless-хит; повтор с тем же явным Idempotency-Key — настоящая идемпотентность и
+ * возвращается как есть (его confirm при уходе версии по-прежнему отклоняется сверкой в executePlan).
+ *
+ * true — хит устарел (версия другая или её не перечитать: объект могли удалить — свежий prepare даст точную
+ * ошибку вместо скрытия её старым preview): строить новый предпросмотр. false — объект тот же, replay прежней
+ * операции. Старая операция не мутируется.
+ */
+async function staleVersionedPreview(ctx: OperationsContext, previous: Operation): Promise<boolean> {
+  const basis = previous.plan.basisVersion;
+  const entitySet = previous.plan.entitySet;
+  const id = previous.plan.id;
+  // Без версии и адреса объекта (create, вложение, инструмент без версии) проверять нечего — replay как раньше.
+  if (!basis || !entitySet || !id) return false;
+  try {
+    const current = await ctx.conn.client.getEntity(
+      `${entitySet}(guid'${id}')?$format=json&$select=Ref_Key,DataVersion`,
+    );
+    return tagOf(entityTag(current)) !== tagOf(basis);
+  } catch {
+    return true;
+  }
+}
+
 /** Тот же запрос — прежняя операция (`replayed: true`); тот же Idempotency-Key с другим запросом — 422. */
 function replayPreview(previous: Operation, fingerprint: string, store: OperationStore): OpResponse {
   if (previous.fingerprint !== fingerprint)
@@ -622,7 +655,9 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
   const previous = idemKeyHash
     ? await store.byKey(connKey, idemKeyHash)
     : await store.recentPreview(connKey, fingerprint);
-  if (previous) return replayPreview(previous, fingerprint, store);
+  // Stateless-хит после изменения объекта — свежий предпросмотр вместо старого basisVersion (как в previewWrite).
+  if (previous && (idemKeyHash || !(await staleVersionedPreview(ctx, previous))))
+    return replayPreview(previous, fingerprint, store);
   await requireKazakhstan(ctx.conn);
   const call = writeCaller(ctx);
   // Организация (DECISIONS #7): поле тела → X-Organization → единственная в базе; несколько — 422 с перечнем.
@@ -799,7 +834,9 @@ export async function previewAttachment(ctx: OperationsContext, req: AttachmentR
   const previous = idemKeyHash
     ? await store.byKey(connKey, idemKeyHash)
     : await store.recentPreview(connKey, fingerprint);
-  if (previous) return replayPreview(previous, fingerprint, store);
+  // Stateless-хит после изменения объекта — свежий предпросмотр вместо старого basisVersion (как в previewWrite).
+  if (previous && (idemKeyHash || !(await staleVersionedPreview(ctx, previous))))
+    return replayPreview(previous, fingerprint, store);
   await requireKazakhstan(ctx.conn);
   const plan = await prepareAttachment(
     { conn: ctx.conn, organizationHeader: ctx.organizationHeader },

@@ -946,6 +946,7 @@ const SCHEMAS: Json = {
       },
       sourceDocument: { type: "object" },
       sourcePayment: { type: "object" },
+      paymentAllocationPreview: { type: "object" },
       similarDocuments: {
         type: "array",
         items: { type: "object", required: ["id", "entitySet", "deleted"] },

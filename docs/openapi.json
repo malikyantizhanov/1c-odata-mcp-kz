@@ -77751,6 +77751,9 @@
           "sourcePayment": {
             "type": "object"
           },
+          "paymentAllocationPreview": {
+            "type": "object"
+          },
           "similarDocuments": {
             "type": "array",
             "items": {

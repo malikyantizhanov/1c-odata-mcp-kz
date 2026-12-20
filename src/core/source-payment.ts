@@ -112,6 +112,20 @@ function lineNumber(n: unknown) {
 
 type CopyDraft = { draft: Row } | { field: "amount" | "lines"; issue: string };
 
+/** The app standard names the allocation table explicitly. Accept that exact
+ * name only when it is proven: it must match the payment breakdown and point
+ * at one unique source row. Any other table keeps the established rejection. */
+function provenPaymentTable(line: Row, rows: unknown): boolean {
+  if (line.table !== breakdownName) return false;
+  if (!Array.isArray(rows) || !rows.length) return false;
+  const numbers = rows.map((entry) => lineNumber(asRow(entry)?.LineNumber));
+  if (numbers.some((n) => !n) || new Set(numbers).size !== numbers.length) return false;
+  const wanted = lineNumber(line.lineNumber);
+  if (wanted === undefined)
+    return !Object.hasOwn(line, "lineNumber") && numbers.length === 1 && Object.hasOwn(line, "amount");
+  return numbers.filter((n) => n === wanted).length === 1;
+}
+
 /** Accept only unambiguous amount aliases. Keep monetary, tax and FX validation in the preview. */
 export function paymentCopyDraft(source: Row, input: Row): CopyDraft {
   const draft = { ...input };
@@ -135,24 +149,32 @@ export function paymentCopyDraft(source: Row, input: Row): CopyDraft {
   const used = new Set<number>();
   for (const value of draft.lines) {
     const line = asRow(value);
-    if (!line || !Object.hasOwn(line, "amount")) {
-      if (line && Object.keys(line).some((key) => !["lineNumber", "fields"].includes(key)))
+    const proven = line && Object.hasOwn(line, "table") && provenPaymentTable(line, rows);
+    // A proven table names this exact breakdown and one unique row. Strip it so
+    // the checks below see the same edit shape; anything else keeps the table
+    // and is rejected by the established unknown-key checks.
+    const edit =
+      proven && line
+        ? (Object.fromEntries(Object.entries(line).filter(([key]) => key !== "table")) as Row)
+        : line;
+    if (!edit || !Object.hasOwn(edit, "amount")) {
+      if (edit && Object.keys(edit).some((key) => !["lineNumber", "fields"].includes(key)))
         return {
           field: "lines",
           issue: "Правки строки передавайте в fields вместе с её lineNumber. Не теряйте остальные реквизиты.",
         };
-      const number = lineNumber(line?.lineNumber);
+      const number = lineNumber(edit?.lineNumber);
       if (number && used.has(number))
         return { field: "lines", issue: "Укажите одну правку для каждой строки исходного платежа." };
       if (number) used.add(number);
-      edits.push(value);
+      edits.push(proven ? edit : value);
       continue;
     }
-    const fields = asRow(line.fields);
+    const fields = asRow(edit.fields);
     const original = Array.isArray(rows) ? rows : [];
     const number = lineNumber(
-      Object.hasOwn(line, "lineNumber")
-        ? line.lineNumber
+      Object.hasOwn(edit, "lineNumber")
+        ? edit.lineNumber
         : original.length === 1 && draft.lines.length === 1
           ? asRow(original[0])?.LineNumber
           : undefined,
@@ -161,9 +183,9 @@ export function paymentCopyDraft(source: Row, input: Row): CopyDraft {
       !number ||
       used.has(number) ||
       original.filter((entry) => lineNumber(asRow(entry)?.LineNumber) === number).length !== 1 ||
-      Object.keys(line).some((key) => !["lineNumber", "amount", "fields"].includes(key)) ||
-      ("fields" in line && !fields) ||
-      !amountFits(line.amount, fields?.СуммаПлатежа)
+      Object.keys(edit).some((key) => !["lineNumber", "amount", "fields"].includes(key)) ||
+      ("fields" in edit && !fields) ||
+      !amountFits(edit.amount, fields?.СуммаПлатежа)
     )
       return {
         field: "lines",
@@ -171,7 +193,7 @@ export function paymentCopyDraft(source: Row, input: Row): CopyDraft {
           "Сверьте sourcePayment.lines. Для каждой правки укажите исходный lineNumber и сумму платежа в fields.СуммаПлатежа. Уточните неоднозначное распределение.",
       };
     used.add(number);
-    edits.push({ lineNumber: number, fields: { ...fields, СуммаПлатежа: line.amount } });
+    edits.push({ lineNumber: number, fields: { ...fields, СуммаПлатежа: edit.amount } });
   }
   draft.lines = edits;
   return { draft };

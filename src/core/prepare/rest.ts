@@ -55,6 +55,7 @@ import { KZ_FLOW_BY_SET } from "../../tools/kz-flow.js";
 import { prepareDocumentDraft, prepareDocSpec } from "./index.js";
 import { Lookups, display, fieldKey, refs, textOf } from "./lookups.js";
 import { applyLineAmounts, paymentCopyDraft, sourcePayment } from "../source-payment.js";
+import { paymentAllocationPreview, type PaymentAllocationPreview } from "../payment-allocation-preview.js";
 import { activeDocument, activeDocuments } from "../../odata/active-documents.js";
 import type { FieldPick } from "./candidates.js";
 
@@ -449,6 +450,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   const bankDocument = isPaymentHistorySet(set);
   const cashDocument = r.name === "cash-payments" || r.name === "cash-receipts";
   let verifiedPaymentSource: Row | undefined;
+  let allocationPreview: PaymentAllocationPreview | undefined;
   let verifiedSource: Row | undefined;
   const resolvedFields: Row = {};
   const showPaymentHistory = bankDocument && ["create", "patch", "copy"].includes(action);
@@ -993,6 +995,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       ...(currentLines ? { currentLines } : {}),
       ...payments,
       ...(verifiedPaymentSource ? { sourcePayment: sourcePayment(set, verifiedPaymentSource) } : {}),
+      ...(allocationPreview ? { paymentAllocationPreview: allocationPreview } : {}),
       ...linked,
       ...bases,
       ...(writeWith ? { writeWith } : {}),
@@ -1323,6 +1326,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       const copy = workflowOf(r.name, "copy");
       if (!copy) throw invalid("Копирование недоступно для этого документа.");
       const normalized = verifiedPaymentSource ? paymentCopyDraft(verifiedPaymentSource, draft) : { draft };
+      if (showPaymentHistory && verifiedPaymentSource)
+        allocationPreview =
+          paymentAllocationPreview(verifiedPaymentSource, "draft" in normalized ? normalized.draft : draft) ??
+          undefined;
       if ("issue" in normalized) {
         ask(
           normalized.field,

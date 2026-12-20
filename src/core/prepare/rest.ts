@@ -8,6 +8,7 @@ import { tradeRequirements } from "./trade-requirements.js";
 import { monthLastDay } from "../../tools/payroll-data.js";
 import { payrollRequirements } from "./payroll-requirements.js";
 import { paymentDraft } from "./payment-draft.js";
+import { applyInvoiceBreakdown } from "./payment-basis.js";
 import { minorUnits } from "../../odata/document-totals.js";
 import { checkDraft, checkMapped } from "./draft-check.js";
 import { decimalAmount, productCents } from "../../odata/decimal-input.js";
@@ -602,6 +603,36 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
           });
         }
       }
+      // A header-only link leaves the contract, the allocation link/amounts,
+      // the currency and the analytics behind. Fill the single proven
+      // allocation row from the verified invoice card; never overwrite the
+      // accountant's explicit rows, contract or partial amount.
+      if (
+        writeWith &&
+        check &&
+        "basis" in check &&
+        check.basis &&
+        verifiedInvoice &&
+        parameters &&
+        (source.basis !== undefined || source.basisRef !== undefined)
+      ) {
+        const applied = applyInvoiceBreakdown({
+          schema: parameters,
+          paymentSet: set,
+          basis: check.basis,
+          invoice: verifiedInvoice,
+          operation: resolvedFields.ВидОперации,
+          docAmount: resolvedFields.СуммаДокумента,
+          writeWith: writeWith as { args: Row; rest: { body: Row } },
+          resolvedFields,
+        });
+        if (applied.blocked) {
+          writeWith = undefined;
+          ask(applied.blocked.field, applied.blocked.label, applied.blocked.text);
+        } else if (extra) {
+          extra.fieldOptions.push(...applied.hints);
+        }
+      }
     }
     let bases;
     if (parameters && !validationIssues.length && lookup.org) {
@@ -1156,9 +1187,14 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       onec = s.onecName ?? s.name;
     if (field === "organization" || s.name === def?.organizationArg) return;
     const label = field === "cash_desk" ? "Касса" : humanLabel(refs[field] ? field : onec);
+    // Navigation targets may carry the StandardODATA prefix. Strip it so the
+    // published entity set matches available sets and reference lookups,
+    // including allocation-table columns such as СчетНаОплату.
     const nav = (
       table ? (await conn.getMetadata()).entities.get(set + "_" + table) : meta
-    )?.navigations?.find((n) => n.name === onec.replace(/_Key$/, ""))?.toType;
+    )?.navigations
+      ?.find((n) => n.name === onec.replace(/_Key$/, ""))
+      ?.toType?.replace(/^StandardODATA\./, "");
     const basis: Record<string, string | undefined> = {
       "snt-import-draft": "purchases",
       "kitting-edvs": "kitting",

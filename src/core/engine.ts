@@ -26,6 +26,7 @@ import { TABLES_FROM } from "../odata/vocab.js";
 import { byLineNumber, entityTag } from "../odata/write-verification.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { collectWarnings, type CallWarning } from "../tools/call-log.js";
+import { ensurePurchaseCurrency } from "../tools/purchase-currency.js";
 import { codeFilterValues } from "../tools/catalog-read.js";
 import { sameDocNumber } from "../tools/print.js";
 import { changedSlotAccount } from "../tools/subconto.js";
@@ -1720,6 +1721,11 @@ function plainBody(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
+/** Системное булево Posted в $metadata (живые базы КЗ: Edm.Boolean у всех видов документов). */
+function booleanPosted(em: EntityMeta | undefined): boolean {
+  return em?.properties.some((p) => p.name === "Posted" && p.type === "Edm.Boolean") ?? false;
+}
+
 /** POST коллекции: черновик (документ никогда не проводится при создании). */
 export async function prepareCreate(ctx: CoreContext, name: string, body: unknown): Promise<WritePlan> {
   const { value, warnings } = await collectWarnings(async () => {
@@ -1741,6 +1747,9 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     // в 1С не уходят; договор сам не подбирается.
     await assertReferenceValues(ctx.conn, t.entitySet, payloadOf(mapped));
     await assertContractExists(ctx.conn, t.entitySet, mapped.fields);
+    // Поступление товаров и услуг: валюта из проверенного договора (не дефолт базы) — до плана и подписи.
+    const purchaseCurrency = await ensurePurchaseCurrency(ctx.conn, t.entitySet, mapped.fields);
+    mapped.fields = purchaseCurrency.payload;
     checkCalculated(t, mapped.tables);
     const rules = additionalCostsRule({
       r: t.r,
@@ -1751,8 +1760,15 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     });
     const similar = t.r.uniqueName ? await checkUniqueName(ctx, t, mapped.fields) : [];
     const lines = numberLines(mapped.tables);
+    const payload = payloadOf(mapped);
+    // Черновик по умолчанию: клиентский Posted отклоняется в toOnec, а сервер явно несёт false — и в плане,
+    // и в POST. Без него проведение зависело бы от настроек 1С. Только документы с системным булевым Posted
+    // в $metadata; справочники, регистры и правки не трогаем.
+    if (t.r.kind === "document" && booleanPosted(t.em)) payload.Posted = false;
     const notes = [
       ...rules,
+      ...purchaseCurrency.notes,
+      ...(purchaseCurrency.mismatch ? [purchaseCurrency.mismatch] : []),
       ...(orgNote ? [orgNote] : []),
       ...(t.r.kind === "document"
         ? ["Документ создаётся непроведённым; проведение — отдельное действие post."]
@@ -1768,11 +1784,20 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
       resource: t.r.name,
       path: t.path,
       entitySet: t.entitySet,
-      payload: payloadOf(mapped),
+      payload,
       steps: [{ op: "create" as const, method: "POST", path: t.path, title: `Создать: ${t.r.title}` }],
       writable: writableDb(ctx),
       ...(t.r.createPreviewOnly ? { previewOnly: true } : {}),
-      warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines, ...similar],
+      warnings: [
+        ...t.warnings,
+        ...offset,
+        ...mapped.warnings,
+        ...lines,
+        ...similar,
+        ...(purchaseCurrency.mismatch
+          ? [{ code: "currency_differs", param: "ВалютаДокумента_Key", detail: purchaseCurrency.mismatch }]
+          : []),
+      ],
       notes,
     };
   });

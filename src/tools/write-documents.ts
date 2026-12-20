@@ -18,6 +18,7 @@ import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { confirmField, createOrPreview, patchLinesOrPreview, resolveOrg } from "./write.js";
 import { isKazakhstan } from "./write-kz.js";
 import { changedSlotAccount, fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
+import { ensurePurchaseCurrency } from "./purchase-currency.js";
 import { fillSettlementRates } from "./settlement-rate.js";
 import { fillLineUnits } from "./line-units.js";
 import { payrollSumNotes } from "./payroll-sums.js";
@@ -302,7 +303,12 @@ export async function prepareDocument(
     serviceAccounting,
     requireServiceArticles,
   }: PrepareDocumentArgs,
-): Promise<{ payload: Record<string, unknown>; notes: string[]; missingArticles: string[] }> {
+): Promise<{
+  payload: Record<string, unknown>;
+  notes: string[];
+  missingArticles: string[];
+  currencyMismatch?: string | undefined;
+}> {
   const em = await documentMeta(conn, entitySet);
   const header = normalizeFields(em, fields, entitySet);
   const hasOrg = em.properties.some((p) => p.name === "Организация_Key");
@@ -385,6 +391,9 @@ export async function prepareDocument(
     if (sample["Posted"] !== true)
       notes.push("Образец не проведён — его счета 1С не проверяла; надёжнее взять проведённый документ.");
   }
+  const purchaseCurrency = await ensurePurchaseCurrency(conn, entitySet, payload);
+  payload = purchaseCurrency.payload;
+  notes.push(...purchaseCurrency.notes);
   const rates = await fillSettlementRates(conn, em, payload);
   payload = rates.payload;
   notes.push(...rates.notes);
@@ -407,7 +416,12 @@ export async function prepareDocument(
     );
   notes.push(...(await kzCreateNotes(conn, em, payload, { sampleUsed: !!sampleRef })));
   notes.push(...vatRateNotes(when, payload, em, await vatRateNames(conn)));
-  return { payload, notes, missingArticles: subconto.missingArticles };
+  return {
+    payload,
+    notes,
+    missingArticles: subconto.missingArticles,
+    currencyMismatch: purchaseCurrency.mismatch,
+  };
 }
 
 /** Параметры изменения документа: общий путь update_document и профильных инструментов (доверенность, комплектация). */

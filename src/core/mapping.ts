@@ -115,6 +115,22 @@ export interface WriteWarning {
   detail?: string;
 }
 
+/** Поле только для чтения (id, posted, deleted, version): 422 — меняются действиями, а не записью полей. */
+export function readOnlyFieldError(key: string, spec: FieldSpec): ProblemError {
+  return new ProblemError({
+    code: "read_only_field",
+    what: `Поле «${key}» нельзя записать напрямую.`,
+    hint:
+      spec.name === "posted"
+        ? "Проведение — POST …/actions/post, отмена — …/actions/unpost."
+        : spec.name === "deleted"
+          ? "Пометка на удаление — DELETE, снять — POST …/actions/restore."
+          : "Служебное поле (id, version) задаёт 1С.",
+    param: key,
+    status: 422,
+  });
+}
+
 /** Ссылка на входе: GUID, {id, type|onecType}, {id, name} → значение для fromReadable ({guid, type}). */
 function refInput(value: unknown): Loose {
   if (value === null || value === undefined || typeof value !== "object" || Array.isArray(value))
@@ -192,7 +208,13 @@ export async function toOnec(
   };
   for (const [key, value] of Object.entries(body)) {
     if (key === "attributes" && isPlainObject(value)) {
-      for (const [k, v] of Object.entries(value)) put(k, v as Loose, `attributes.${k}`);
+      for (const [k, v] of Object.entries(value)) {
+        // Служебное поле нельзя пронести через attributes в обход проверки ниже: Posted извне — отказ,
+        // сервер выставляет его сам (prepareCreate) или действиями post/unpost.
+        const attrSpec = fieldSpecOf(r, k);
+        if (attrSpec?.readOnly) throw readOnlyFieldError(k, attrSpec);
+        put(k, v as Loose, `attributes.${k}`);
+      }
       continue;
     }
     if (key === "tables" && isPlainObject(value)) {
@@ -210,19 +232,7 @@ export async function toOnec(
     }
     const spec = fieldSpecOf(r, key);
     if (spec) {
-      if (spec.readOnly)
-        throw new ProblemError({
-          code: "read_only_field",
-          what: `Поле «${key}» нельзя записать напрямую.`,
-          hint:
-            spec.name === "posted"
-              ? "Проведение — POST …/actions/post, отмена — …/actions/unpost."
-              : spec.name === "deleted"
-                ? "Пометка на удаление — DELETE, снять — POST …/actions/restore."
-                : "Служебное поле (id, version) задаёт 1С.",
-          param: key,
-          status: 422,
-        });
+      if (spec.readOnly) throw readOnlyFieldError(key, spec);
       const onec = onecFieldOf(spec, props);
       if (!onec)
         throw new ProblemError({

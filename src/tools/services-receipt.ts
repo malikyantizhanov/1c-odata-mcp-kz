@@ -350,13 +350,18 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           requireServiceArticles: a.confirm || checkingPreview(),
         });
         notes.push(...prepared.notes);
-        if (!a.confirm && prepared.missingArticles.length)
+        const questions = [
+          ...(prepared.currencyMismatch ? [prepared.currencyMismatch] : []),
+          ...prepared.missingArticles,
+        ];
+        if (prepared.currencyMismatch) notes.push(prepared.currencyMismatch);
+        if (!a.confirm && questions.length)
           return ok({
             dryRun: true,
             ready: false,
             payload: prepared.payload,
             notes,
-            questions: prepared.missingArticles,
+            questions,
           });
         if (!a.settlementAccount && !a.sampleRef)
           notes.push(

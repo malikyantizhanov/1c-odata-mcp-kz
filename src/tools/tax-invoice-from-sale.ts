@@ -27,7 +27,7 @@ import {
   type CurrencyInfo,
   type DocRate,
 } from "./currency-kz.js";
-import { EXCHANGE_FIELDS, fitToMetadata } from "./esf-create.js";
+import { EXCHANGE_FIELDS, fitToMetadata, withUnpostedDraft } from "./esf-create.js";
 import { findSaleByNumber } from "./print-sale.js";
 import { almatyNow, docNumber, subOperationId, subRequestHash, writeBlocked } from "./quick-invoice.js";
 import { isKazakhstan, vatRateRefs } from "./write-kz.js";
@@ -170,7 +170,13 @@ export interface TaxInvoicePlan {
   payload: Record<string, unknown>;
   total: number;
   vat: number;
-  duplicates: Array<{ ref: string; number: string; date: string; posted: boolean; total: number }>;
+  duplicates: Array<{
+    ref: string;
+    number: string;
+    date: string;
+    posted: boolean;
+    total: number;
+  }>;
   view: Record<string, unknown>;
 }
 
@@ -254,7 +260,12 @@ export async function planTaxInvoiceFromSale(
   await requireEntity(conn, DOCUMENTS.issuedInvoice, "Документ «Счёт-фактура выданный»");
   const saleRef = isGuid(input.sale)
     ? guid(input.sale)
-    : (await findSaleByNumber(conn, input.sale, { date: input.saleDate, year: input.saleYear })).ref;
+    : (
+        await findSaleByNumber(conn, input.sale, {
+          date: input.saleDate,
+          year: input.saleYear,
+        })
+      ).ref;
   const sale = await conn.client.getEntity(`${saleSet}(guid'${saleRef}')?$format=json`);
   const number = docNumber(str(sale["Number"]));
   const saleDate = str(sale["Date"]).slice(0, 10);
@@ -329,7 +340,12 @@ export async function planTaxInvoiceFromSale(
   let rate: DocRate = saleRate;
   if (!saleCurrency || saleCurrency.isTenge) {
     rate = { rate: 1, multiplier: 1 };
-    if (saleCurrency) currency = { ...saleCurrency, mode: "basis", source: "валюта реализации — тенге" };
+    if (saleCurrency)
+      currency = {
+        ...saleCurrency,
+        mode: "basis",
+        source: "валюта реализации — тенге",
+      };
   } else {
     let mode: "basis" | "tenge" | undefined = input.currencyMode === "auto" ? undefined : input.currencyMode;
     let source = mode ? "указано (currencyMode)" : "";
@@ -521,7 +537,10 @@ export async function planTaxInvoiceFromSale(
     ВидСчетаФактуры: "Обычный",
     СпособВыставления: "Электронно",
     ...(str(sale["АдресДоставки"])
-      ? { АдресДоставки: sale["АдресДоставки"], ПунктНазначения: sale["АдресДоставки"] }
+      ? {
+          АдресДоставки: sale["АдресДоставки"],
+          ПунктНазначения: sale["АдресДоставки"],
+        }
       : {}),
     ...(refOf(sale["Ответственный_Key"]) ? { Ответственный_Key: sale["Ответственный_Key"] } : {}),
     ...(refOf(sale["СтруктурноеПодразделение_Key"])
@@ -529,7 +548,13 @@ export async function planTaxInvoiceFromSale(
       : {}),
     ДокументОснование: saleRef,
     ДокументОснование_Type: SALE_TYPE,
-    ДокументыОснования: [{ LineNumber: 1, ДокументОснование: saleRef, ДокументОснование_Type: SALE_TYPE }],
+    ДокументыОснования: [
+      {
+        LineNumber: 1,
+        ДокументОснование: saleRef,
+        ДокументОснование_Type: SALE_TYPE,
+      },
+    ],
     Комментарий: comment,
     ...(svc.length ? { Услуги: svc } : {}),
     ...(gds.length ? { Товары: gds } : {}),
@@ -557,7 +582,14 @@ export async function planTaxInvoiceFromSale(
       name: str(buyerCard["Description"]),
       bin: str(buyerCard["ИдентификационныйКодЛичности"]) || undefined,
     },
-    ...(contractRef ? { contract: { ref: contractRef, name: str(contractCard["Description"]) } } : {}),
+    ...(contractRef
+      ? {
+          contract: {
+            ref: contractRef,
+            name: str(contractCard["Description"]),
+          },
+        }
+      : {}),
     ...(pick.ref
       ? {
           bankAccount: {
@@ -686,16 +718,18 @@ export async function taxInvoiceFromSale(
     });
   const opId = input.operationId ?? randomUUID();
   const fitted = await fitToMetadata(conn, INVOICE_OUT, plan.payload, plan.notes);
+  // Непроведённый черновик: Posted=false с предпросмотра до единственного POST, если поле есть в $metadata.
+  const draft = await withUnpostedDraft(conn, INVOICE_OUT, fitted);
   if (!blocked)
     await withWriteOperation(
       subOperationId(opId, "taxInvoice"),
       subRequestHash(requestHash, "taxInvoice"),
-      () => conn.client.prepareCreate(INVOICE_OUT, fitted),
+      () => conn.client.prepareCreate(INVOICE_OUT, draft),
     );
   await conn.client.prepareGroup(opId, requestHash, INVOICE_OUT, [
     { name: "taxInvoice", operationId: subOperationId(opId, "taxInvoice") },
   ]);
-  stageExecution(() => execute(plan, fitted));
+  stageExecution(() => execute(plan, draft));
   return ok({
     dryRun: true,
     ready: true,

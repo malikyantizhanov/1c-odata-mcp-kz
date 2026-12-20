@@ -35,6 +35,11 @@ import {
 import { requestOrganization } from "./organization.js";
 import { cardPostingHints } from "./describe.js";
 import {
+  buildCreateSummaryKnown,
+  describeInvalidCreateReference,
+  findInvalidCreateReference,
+} from "./preview-summary.js";
+import {
   attachmentLocation,
   FILE_CONTENT,
   FILE_CONTENT_TYPE,
@@ -177,6 +182,11 @@ export function connKeyOf(conn: Connection): string {
 }
 
 const OPERATION_ID = /^op_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Внутренний operationId MCP-предпросмотра — корреляция журнала REST с журналом вызовов. Формат UUID, как у
+ * operationId в обеих записях: обычные инструменты выдают randomUUID (v4), групповые сценарии (quick-*) — newCreateId
+ * (детерминированная версия 8, src/odata/write-operation-context.ts). Проверяем только форму UUID, версию не
+ * фиксируем, иначе поле пропадало бы ровно в целевых сценариях. */
+const TOOL_OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,200}$/;
 const iso = (ms: number) => new Date(ms).toISOString();
 const tagOf = (v: string | undefined) => v?.replace(/^W\//, "").replace(/^"|"$/g, "");
@@ -281,7 +291,13 @@ async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Recor
     case "action":
       return plan.action === "restore"
         ? [{ field: "DeletionMark", from: true, to: false }]
-        : [{ field: "Posted", from: plan.action !== "post", to: plan.action === "post" }];
+        : [
+            {
+              field: "Posted",
+              from: plan.action !== "post",
+              to: plan.action === "post",
+            },
+          ];
     default: {
       const current = await conn.client.getEntity(entityPath(plan));
       return payload.flatMap(([field, to]) => {
@@ -344,7 +360,10 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
     : await store.recentPreview(connKey, fingerprint);
   if (previous) return replayPreview(previous, fingerprint, store);
   await requireKazakhstan(ctx.conn);
-  const core: CoreContext = { conn: ctx.conn, organizationHeader: ctx.organizationHeader };
+  const core: CoreContext = {
+    conn: ctx.conn,
+    organizationHeader: ctx.organizationHeader,
+  };
   const plan = await prepare(core, req);
   if (req.warnings?.length) plan.warnings = [...req.warnings, ...plan.warnings];
   const r = getResource(plan.resource)!;
@@ -379,6 +398,23 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
         reason: plan.notes.find((n) => n.includes("DECISIONS #11")) ?? "Только предпросмотр.",
       }
     : writeBlock(ctx, tools);
+  // Generic create: явно недействительная ссылка (пометка на удаление/папка по точной коллекции)
+  // останавливает запись до разрешения: 202 с writeBlocked, confirm откажет без POST/PATCH.
+  // Приоритет — у рабочих блоков доступа (read-only, белый список): они проверяются первыми.
+  let refBlock: { code: string; reason: string } | undefined;
+  if (!block && plan.kind === "create" && plan.payload) {
+    const invalid = await findInvalidCreateReference(ctx.conn, plan.entitySet, plan.payload).catch(
+      () => undefined,
+    );
+    if (invalid) {
+      const text = describeInvalidCreateReference(invalid);
+      refBlock = {
+        code: "invalid_reference",
+        reason: `${text.reason} ${text.hint}`,
+      };
+    }
+  }
+  const effectiveBlock = block ?? refBlock;
   const changes = await changesOf(ctx.conn, plan).catch(() => undefined);
   const now = store.now();
   const id = `op_${randomUUID()}`;
@@ -387,6 +423,17 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   // подсказка, а не расчёт. Пометка, снятие пометки и отмена проведения их не меняют.
   const shapes = plan.kind !== "delete" && (plan.kind !== "action" || plan.action === "post");
   const hints = shapes ? cardPostingHints(r, plan.entitySet) : undefined;
+  // Имена ссылок для утверждаемой карточки generic create — только чтение при формировании ответа
+  // (не команда записи, не пересчёт, не body 1С): card.summary.known = { guid: "имя" }. Остальные виды
+  // карточек (patch/replace/delete/action/tool/attachment) не трогаем; без доказательства имя не выводим.
+  const summaryKnown =
+    plan.kind === "create" && plan.payload && typeof plan.payload === "object"
+      ? await buildCreateSummaryKnown(
+          ctx.conn,
+          plan.entitySet,
+          plan.payload as Record<string, unknown>,
+        ).catch(() => undefined)
+      : undefined;
   const op: Operation = {
     id,
     connKey,
@@ -433,13 +480,14 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
         warnings: plan.warnings,
         ...(repost ? { repost: true, temporarilyUnposted: true } : {}),
         ...(hints ? { postingHints: hints } : {}),
+        ...(summaryKnown && Object.keys(summaryKnown).length ? { summary: { known: summaryKnown } } : {}),
       },
       ...(changes ? { changes } : {}),
       payload: plan.payload ?? {},
       ...(plan.basisVersion ? { basisVersion: plan.basisVersion } : {}),
       ...(repost ? { postedPolicy: "repost" } : {}),
-      writable: !block,
-      ...(block ? { writeBlocked: block } : {}),
+      writable: !effectiveBlock,
+      ...(effectiveBlock ? { writeBlocked: effectiveBlock } : {}),
       equivalentTools: tools,
     },
   };
@@ -478,7 +526,10 @@ function replayPreview(previous: Operation, fingerprint: string, store: Operatio
     });
   return {
     status: previous.status === "preview" ? 202 : 200,
-    headers: { "Content-Type": JSON_TYPE, Location: `/v1/operations/${previous.id}` },
+    headers: {
+      "Content-Type": JSON_TYPE,
+      Location: `/v1/operations/${previous.id}`,
+    },
     body: view(previous, store, { replayed: true }),
   };
 }
@@ -515,10 +566,11 @@ function editHash(tool: string, sc: Record<string, unknown>) {
 function workflowTarget(def: WorkflowDef, args: Record<string, unknown>): WorkflowDef {
   if (def.resource !== "fund-transfer") return def;
   const target = (
-    { opv: "pension-transfers", so: "social-transfers", ep: "single-payment-transfers" } as Record<
-      string,
-      string
-    >
+    {
+      opv: "pension-transfers",
+      so: "social-transfers",
+      ep: "single-payment-transfers",
+    } as Record<string, string>
   )[String(args.fund)];
   return target ? { ...def, target, stepResource: () => target } : def;
 }
@@ -568,7 +620,11 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
     });
     if (org.organization) {
       args[def.organizationArg] = org.organization.ref;
-      organization = { id: org.organization.ref, name: org.organization.name, source: org.source };
+      organization = {
+        id: org.organization.ref,
+        name: org.organization.name,
+        source: org.source,
+      };
     }
   }
   const answer = (body: Record<string, unknown>): OpResponse => ({
@@ -659,7 +715,12 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
       resource: def.resource,
       kind: "tool",
       ...(def.action ? { action: def.action } : {}),
-      ...(c.plannedId ? { plannedId: c.plannedId, location: `${resourcePath(target)}/${c.plannedId}` } : {}),
+      ...(c.plannedId
+        ? {
+            plannedId: c.plannedId,
+            location: `${resourcePath(target)}/${c.plannedId}`,
+          }
+        : {}),
       card: {
         title: c.title,
         steps: c.steps.map((s, i) => ({ n: i + 1, ...s })),
@@ -686,6 +747,7 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
       base: op.database,
       channel: ctx.channel,
       traceId: ctx.traceId,
+      ...(TOOL_OPERATION_ID.test(toolOperationId) ? { toolOperationId } : {}),
     },
     "rest operation",
   );
@@ -826,9 +888,13 @@ function prepare(core: CoreContext, req: WriteRequest): Promise<WritePlan> {
         postedPolicy: req.postedPolicy,
       });
     case "delete":
-      return prepareDelete(core, req.resource, req.id!, { ifMatch: req.ifMatch });
+      return prepareDelete(core, req.resource, req.id!, {
+        ifMatch: req.ifMatch,
+      });
     case "action":
-      return prepareAction(core, req.resource, req.id!, req.action!, { ifMatch: req.ifMatch });
+      return prepareAction(core, req.resource, req.id!, req.action!, {
+        ifMatch: req.ifMatch,
+      });
     case "tool":
     case "attachment":
       throw new ProblemError({
@@ -940,7 +1006,11 @@ function viewLocation(op: Operation): string | undefined {
 
 export async function getOperation(ctx: OperationsContext, id: string): Promise<OpResponse> {
   const op = await requireOp(ctx, id);
-  return { status: 200, headers: { "Content-Type": JSON_TYPE }, body: view(op, storeOf(ctx)) };
+  return {
+    status: 200,
+    headers: { "Content-Type": JSON_TYPE },
+    body: view(op, storeOf(ctx)),
+  };
 }
 
 const LIST_PARAMS = ["status", "limit"];
@@ -1038,7 +1108,11 @@ export async function cancelOperation(ctx: OperationsContext, id: string): Promi
     })) ?? found;
   if (op.damaged) throw damagedProblem(op);
   if (replayed)
-    return { status: 200, headers: { "Content-Type": JSON_TYPE }, body: view(op, store, { replayed: true }) };
+    return {
+      status: 200,
+      headers: { "Content-Type": JSON_TYPE },
+      body: view(op, store, { replayed: true }),
+    };
   if (op.status !== "cancelled")
     throw new ProblemError({
       code: "operation_conflict",
@@ -1052,10 +1126,19 @@ export async function cancelOperation(ctx: OperationsContext, id: string): Promi
     });
   if (op.plan.kind === "attachment") await store.dropBlob(op.id).catch(() => undefined);
   logger.info(
-    { operationId: op.id, status: op.status, base: op.database, traceId: ctx.traceId },
+    {
+      operationId: op.id,
+      status: op.status,
+      base: op.database,
+      traceId: ctx.traceId,
+    },
     "rest operation",
   );
-  return { status: 200, headers: { "Content-Type": JSON_TYPE }, body: view(op, store) };
+  return {
+    status: 200,
+    headers: { "Content-Type": JSON_TYPE },
+    body: view(op, store),
+  };
 }
 
 /**
@@ -1144,7 +1227,42 @@ async function confirmClaimed(
       status: 403,
     });
   const block = writeBlock(ctx, op.tools);
-  if (block) throw new ProblemError({ code: block.code, what: block.reason, status: 403 });
+  if (block)
+    throw new ProblemError({
+      code: block.code,
+      what: block.reason,
+      status: 403,
+    });
+  // Недействительная ссылка, пойманная предпросмотром: подтверждать нечего — отказ без POST/PATCH.
+  const storedBlock = (op.preview as { writeBlocked?: unknown }).writeBlocked;
+  if (
+    storedBlock !== null &&
+    typeof storedBlock === "object" &&
+    (storedBlock as { code?: unknown }).code === "invalid_reference" &&
+    typeof (storedBlock as { reason?: unknown }).reason === "string"
+  )
+    throw new ProblemError({
+      code: "invalid_reference",
+      what: (storedBlock as { reason: string }).reason,
+      hint: "Выберите действующее значение и сделайте новый предпросмотр.",
+      status: 403,
+    });
+  // Пометка могла появиться после предпросмотра: перед записью create перепроверяем ссылки свежим
+  // чтением (пачки по коллекциям, без GET на строку и без полного справочника).
+  if (op.plan.kind === "create" && op.plan.payload) {
+    const invalid = await findInvalidCreateReference(ctx.conn, op.plan.entitySet, op.plan.payload).catch(
+      () => undefined,
+    );
+    if (invalid) {
+      const text = describeInvalidCreateReference(invalid);
+      throw new ProblemError({
+        code: "invalid_reference",
+        what: text.reason,
+        hint: text.hint,
+        status: 403,
+      });
+    }
+  }
   // Замок выполнения: другой процесс на том же томе уже пишет эту операцию — 409, без второй записи.
   const lock = await store.acquire(op.id);
   if (!lock)
@@ -1244,7 +1362,9 @@ async function runTool(
     return toolOutcome(def, plan, await call(plan.name, { ...plan.args, confirm: true }));
   }
   if (retry) {
-    const status = await call("write.operation.status", { operationId: plan.operationId });
+    const status = await call("write.operation.status", {
+      operationId: plan.operationId,
+    });
     const sc = (status.structuredContent ?? {}) as Record<string, unknown>;
     const state = String(sc.status ?? "");
     const steps = Array.isArray(sc.operationSteps)
@@ -1256,7 +1376,10 @@ async function runTool(
       : undefined;
     if (status.isError)
       return def.noToolReplay
-        ? journalOutcome(def, plan, { status: "unverifiable", problem: toolProblem(status).problem.what })!
+        ? journalOutcome(def, plan, {
+            status: "unverifiable",
+            problem: toolProblem(status).problem.what,
+          })!
         : {
             status: "outcome_unknown",
             problem: uncertainProblem(
@@ -1288,13 +1411,17 @@ async function runTool(
         ),
       };
   }
-  const result = await call(plan.name, { ...plan.args, confirm: true, operationId: plan.operationId });
+  const result = await call(plan.name, {
+    ...plan.args,
+    confirm: true,
+    operationId: plan.operationId,
+  });
   if (staleCandidate(result)) {
     // Отказ «нужен новый предпросмотр» без needsNewCard: 412, только если журнал инструмента подтверждает, что
     // ничего не отправлено; иначе — обычный разбор ответа.
-    const status = await call("write.operation.status", { operationId: plan.operationId }).catch(
-      () => undefined,
-    );
+    const status = await call("write.operation.status", {
+      operationId: plan.operationId,
+    }).catch(() => undefined);
     const state = (status?.structuredContent as Record<string, unknown> | undefined)?.status;
     if (status && !status.isError && state === "prepared")
       return { status: "failed", problem: staleProblem(def, textOf(result)) };
@@ -1410,7 +1537,10 @@ async function executeAttachment(ctx: OperationsContext, op: Operation): Promise
 
 async function execute(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
   const started = performance.now();
-  const core: CoreContext = { conn: ctx.conn, organizationHeader: ctx.organizationHeader };
+  const core: CoreContext = {
+    conn: ctx.conn,
+    organizationHeader: ctx.organizationHeader,
+  };
   if (op.plan.kind === "tool") await executeTool(ctx, op, retry);
   else
     try {
@@ -1429,7 +1559,10 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
           outcome: "applied",
           resource: op.plan.resource,
           ...(op.plan.id ? { id: op.plan.id } : {}),
-          steps: op.plan.steps.map((s) => ({ op: s.op, status: "done" as const })),
+          steps: op.plan.steps.map((s) => ({
+            op: s.op,
+            status: "done" as const,
+          })),
           instruction:
             "Запись дошла, но объект за это время менял кто-то ещё (версия сдвинулась больше чем на 1). Откройте объект и проверьте поля" +
             (e.report.differingFields?.length ? `: ${e.report.differingFields.join(", ")}` : "") +
@@ -1492,7 +1625,9 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
       ...(op.problem
         ? {
             errorCode: op.problem.code,
-            errorMessage: sanitize(op.problem.detail ?? op.problem.title, { maxString: 300 }),
+            errorMessage: sanitize(op.problem.detail ?? op.problem.title, {
+              maxString: 300,
+            }),
           }
         : {}),
       database: op.database,
@@ -1622,15 +1757,30 @@ function confirmResponse(op: Operation, replayed: boolean): OpResponse {
     return {
       status: op.problem.status,
       headers: { "Content-Type": PROBLEM_TYPE },
-      body: { ...op.problem, operationId: op.id, operationStatus: op.status, replayed },
+      body: {
+        ...op.problem,
+        operationId: op.id,
+        operationStatus: op.status,
+        replayed,
+      },
     };
-  const base = { operationId: op.id, status: op.status, replayed, resource: r.name };
+  const base = {
+    operationId: op.id,
+    status: op.status,
+    replayed,
+    resource: r.name,
+  };
   // Сценарий без повтора (ЭДВС): журнал инструмента исход не подтвердил — 409, повторной отправки не будет.
   if (op.status === "outcome_unknown" && op.plan.kind === "tool" && op.problem?.code === "operation_conflict")
     return {
       status: 409,
       headers: { "Content-Type": PROBLEM_TYPE },
-      body: { ...op.problem, operationId: op.id, operationStatus: op.status, replayed },
+      body: {
+        ...op.problem,
+        operationId: op.id,
+        operationStatus: op.status,
+        replayed,
+      },
     };
   if (op.status === "outcome_unknown")
     return {

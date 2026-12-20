@@ -150,6 +150,28 @@ export async function fitToMetadata(
   return out;
 }
 
+/**
+ * Непроведённый черновик документа: Posted=false в тело запроса, если поле описано в $metadata как
+ * системное булево (живые базы КЗ: Edm.Boolean у всех видов документов). Вызывать ПОСЛЕ fitToMetadata:
+ * клиентский Posted через атрибуты по-прежнему запрещён, отказ остаётся на проверке выше, а false ставит
+ * сервер сам — с предпросмотра до единственного POST. Без поля в метадате тело не трогаем.
+ */
+export async function withUnpostedDraft(
+  conn: Connection,
+  set: string,
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  let has = false;
+  try {
+    const em = (await conn.getMetadata()).entities.get(set);
+    has = em?.properties.some((p) => p.name === "Posted" && p.type === "Edm.Boolean") ?? false;
+  } catch {
+    return payload;
+  }
+  if (!has) return payload;
+  return { ...payload, Posted: false };
+}
+
 interface Line {
   nomenclature?: string | undefined;
   name: string;
@@ -472,7 +494,8 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
             "Поправить номер, адреса, реквизиты или строки до отправки — write.esf.update_draft.",
         );
         const fitted = await fitToMetadata(conn, set, payload, warnings);
-        return createOrPreview(conn, set, fitted, confirm, [
+        const draft = await withUnpostedDraft(conn, set, fitted);
+        return createOrPreview(conn, set, draft, confirm, [
           ...checks.map((c) => `Проверено: ${c}`),
           ...warnings,
         ]);
@@ -642,7 +665,8 @@ export function registerEsfCreateTools(server: McpServer, ctx: ServerContext): v
             "проведён и не отправлен: подписание ЭЦП и отправка — только в 1С.",
         );
         const fitted = await fitToMetadata(conn, set, payload, warnings);
-        return createOrPreview(conn, set, fitted, confirm, [
+        const draft = await withUnpostedDraft(conn, set, fitted);
+        return createOrPreview(conn, set, draft, confirm, [
           ...checks.map((c) => `Проверено: ${c}`),
           ...warnings,
         ]);

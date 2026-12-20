@@ -1598,6 +1598,7 @@ const PAYROLL: ResourceDef[] = [
   }),
   payrollDoc("dismissals", "Document_УвольнениеИзОрганизаций", "Увольнение", { prod: { read: 3, write: 2 } }),
   payrollDoc("business-trips", "Document_КомандировкиОрганизаций", "Командировки", {
+    aliases: ["Командировка", "КомандировкаОрганизации", "КомандировкаОрганизаций"],
     prod: { read: 2, write: 3 },
   }),
   payrollDoc("accruals", "Document_НачислениеЗарплатыРаботникамОрганизаций", "Начисление зарплаты", {

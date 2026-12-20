@@ -7,6 +7,7 @@ import { combineSections } from "./submitted-lines.js";
 import { tradeRequirements } from "./trade-requirements.js";
 import { monthLastDay } from "../../tools/payroll-data.js";
 import { payrollRequirements } from "./payroll-requirements.js";
+import { HR_ROW_SETS, HR_ROW_TABLE, completeHrRowPair, projectHrDraft } from "./hr-projection.js";
 import { paymentDraft } from "./payment-draft.js";
 import {
   applyBasisBankAccount,
@@ -105,6 +106,10 @@ const aliases: Record<string, string> = {
   "акт выполненных работ": "quick-sale",
   "поступление товаров": "purchases",
   "платежное поручение": "payment-orders-outgoing",
+  командировка: "business-trips",
+  "прием на работу": "hirings",
+  "кадровое перемещение": "transfers",
+  увольнение: "dismissals",
   пко: "cash-receipts",
   рко: "cash-payments",
   "payment-order-outgoing": "payment-orders-outgoing",
@@ -355,6 +360,19 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         )
       : undefined;
   const validationIssues: Issue[] = [...sections.issues];
+  // Кадровые документы: естественные имена (employee/сотрудник, startDate/from, destination/место
+  // назначения…) — в точные реквизиты 1С до построения схемы. Только опубликованные колонки этой базы.
+  if (!def && action === "create" && HR_ROW_SETS.has(set) && metadata.entities.has(set)) {
+    const hrHeader = new Set((metadata.entities.get(set)?.properties ?? []).map((p) => p.name));
+    const hrTables = new Map<string, Set<string>>();
+    for (const t of info.tables) {
+      const cols = metadata.entities.get(`${set}_${t.name}`)?.properties.map((p) => p.name);
+      if (cols) hrTables.set(t.name, new Set(cols));
+    }
+    const projected = projectHrDraft(draft, { header: hrHeader, tables: hrTables }, set);
+    draft = projected.draft;
+    validationIssues.push(...projected.issues);
+  }
   if (
     def?.resource === "reconciliation" &&
     typeof draft.from === "string" &&
@@ -1832,6 +1850,26 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         status: questions.length > before ? "choose" : "found",
         candidates: hits,
       });
+      // Кадровые строки: строго согласованная пара физлицо/сотрудник при единственном
+      // подтверждённом совпадении (исключая удалённых и чужую организацию). Только чтение.
+      if (!def && action === "create" && HR_ROW_SETS.has(set) && table?.name === HR_ROW_TABLE) {
+        const employeeSet = getResource("employees")?.onecNames.find((n) => available.has(n));
+        const individualSet = getResource("individuals")?.onecNames.find((n) => available.has(n));
+        const pair = await completeHrRowPair(conn, lookup, {
+          employeeSet,
+          individualSet,
+          org: lookup.org,
+          row: out,
+          publishedRowCols: new Set(
+            (metadata.entities.get(`${set}_${table.name}`)?.properties ?? []).map((p) => p.name),
+          ),
+          publishedEmployeeCols: new Set(
+            (employeeSet ? (metadata.entities.get(employeeSet)?.properties ?? []) : []).map((p) => p.name),
+          ),
+        });
+        validationIssues.push(...pair.issues);
+        if (pair.changed) Object.assign(lines[lines.length - 1]!, out);
+      }
     }
     if (key === "lines" && def?.resource.startsWith("quick-") && vatOptions) {
       const proposed = converted.map((line, i) => {

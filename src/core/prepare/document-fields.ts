@@ -370,6 +370,12 @@ export function documentFields(
     }
     if (name === "paymentCode" || onec === "КодНазначенияПлатежа")
       param.hint = "Три цифры в виде текста, включая начальные нули.";
+    if (onec === "СтранаНазначения")
+      param.hint =
+        "Место назначения текстом: населённый пункт и/или страна. Город — сюда, не в «Организацию назначения».";
+    if (onec === "ОрганизацияНазначения")
+      param.hint = "Только принимающая организация текстом. Город и страну — в «Страну назначения».";
+    if (onec === "Цель" && table === "РаботникиОрганизации") param.hint = "Цель командировки текстом.";
     if (workflow?.name === "fund-transfer" && name === "kind") param.dependsOn = ["fund"];
     if (name === "allowDuplicate" || name === "createNew")
       param.hint = "Только по явному решению пользователя.";

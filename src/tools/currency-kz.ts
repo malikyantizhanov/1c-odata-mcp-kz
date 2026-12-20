@@ -98,7 +98,7 @@ export async function resolveCurrency(conn: Connection, query: string): Promise<
   return toInfo(hit);
 }
 
-/** Карточка валюты по ссылке; пустая ссылка или нет в справочнике — undefined. */
+/** Карточка валюты по ссылке; пустая ссылка, нет в справочнике или помечена на удаление — undefined. */
 export async function currencyByRef(
   conn: Connection,
   ref: string | undefined,
@@ -106,7 +106,8 @@ export async function currencyByRef(
   if (!refOrNone(ref)) return undefined;
   const rows = await currencyRows(conn);
   const hit = rows.find((r) => low(r["Ref_Key"]) === low(ref));
-  return hit ? toInfo(hit) : undefined;
+  if (!hit || hit["DeletionMark"] === true) return undefined;
+  return toInfo(hit);
 }
 
 /** Валюта взаиморасчётов договора (ВалютаВзаиморасчетов_Key); не прочиталась — undefined. */

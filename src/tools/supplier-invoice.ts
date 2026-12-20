@@ -2579,6 +2579,31 @@ async function supplierInvoice(conn: Connection, a: Input): Promise<CallToolResu
       ...(services.length ? { Услуги: services } : {}),
     },
   });
+  // Доказанное противоречие курса при KZT/KZT — та же блокировка, что у blockers выше:
+  // предпросмотр не готов, подтверждение отказывает до записи. Конфликт явной валюты
+  // с договором — только заметка (явная валюта сохраняется).
+  if (prepared.currencyMismatch) notes.push(prepared.currencyMismatch);
+  if (prepared.rateMismatch) {
+    const message = prepared.rateMismatch;
+    notes.push(...prepared.notes, message);
+    if (a.confirm)
+      throw new ProblemError({
+        code: "precondition_failed",
+        what: `Счёт поставщика не создан: ${message}`,
+        hint: "Ничего не записано. Исправьте причину и сделайте новый предпросмотр.",
+        param: "КурсВзаиморасчетов",
+        status: 409,
+      });
+    return ok({
+      dryRun: true,
+      ready: false,
+      ...summary,
+      blockers: [{ field: "КурсВзаиморасчетов", message }],
+      questions: [{ field: "КурсВзаиморасчетов", text: message }],
+      notes,
+      note: "Предпросмотр: запись невозможна, пока есть blockers. Ничего не создано.",
+    });
+  }
   const result = {
     supplier: supplierView,
     contract: summary.contract,

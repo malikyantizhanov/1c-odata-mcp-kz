@@ -5,6 +5,7 @@ import { logger } from "../logger.js";
 import { isLostWriteResponse, ODataError, UncertainWrite } from "../odata/errors.js";
 import { sanitize } from "../redact.js";
 import { emitConnectorWrite, type CallWarning, type WriteOutcome } from "../tools/call-log.js";
+import { ensureHeaderCurrency } from "../tools/header-currency.js";
 import { uuidV1 } from "../odata/uuid-v1.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { entityTag, WriteReview } from "../odata/write-verification.js";
@@ -414,7 +415,19 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
       };
     }
   }
-  const effectiveBlock = block ?? refBlock;
+  // KZT/KZT с явным курсом/кратностью ≠ 1: предупреждение rate_differs останавливает
+  // запись до разрешения (202 с writeBlocked, confirm 403 без POST/PATCH) — как
+  // недействительная ссылка. Приоритет — у блоков доступа и недействительных ссылок.
+  let rateBlock: { code: string; reason: string } | undefined;
+  if (!block && !refBlock && plan.kind === "create" && plan.warnings?.some((w) => w.code === "rate_differs")) {
+    rateBlock = {
+      code: "rate_differs",
+      reason:
+        "Для расчётов в тенге по тенговому договору курс и кратность должны быть равны 1. " +
+        "Уберите курс и кратность (для тенге всегда 1/1) или исправьте на 1/1 и сделайте новый предпросмотр.",
+    };
+  }
+  const effectiveBlock = block ?? refBlock ?? rateBlock;
   const changes = await changesOf(ctx.conn, plan).catch(() => undefined);
   const now = store.now();
   const id = `op_${randomUUID()}`;
@@ -1233,20 +1246,58 @@ async function confirmClaimed(
       what: block.reason,
       status: 403,
     });
-  // Недействительная ссылка, пойманная предпросмотром: подтверждать нечего — отказ без POST/PATCH.
+  // Недействительная ссылка или KZT/KZT-противоречие, пойманные предпросмотром:
+  // подтверждать нечего — отказ без POST/PATCH, даже если повторное чтение на
+  // confirm тех же сведений уже не даёт (связь пропала, справочник недоступен).
   const storedBlock = (op.preview as { writeBlocked?: unknown }).writeBlocked;
-  if (
-    storedBlock !== null &&
-    typeof storedBlock === "object" &&
-    (storedBlock as { code?: unknown }).code === "invalid_reference" &&
-    typeof (storedBlock as { reason?: unknown }).reason === "string"
-  )
+  const storedCode =
+    storedBlock !== null && typeof storedBlock === "object"
+      ? (storedBlock as { code?: unknown }).code
+      : undefined;
+  const storedReason =
+    storedBlock !== null && typeof storedBlock === "object"
+      ? (storedBlock as { reason?: unknown }).reason
+      : undefined;
+  if ((storedCode === "invalid_reference" || storedCode === "rate_differs") && typeof storedReason === "string")
     throw new ProblemError({
-      code: "invalid_reference",
-      what: (storedBlock as { reason: string }).reason,
-      hint: "Выберите действующее значение и сделайте новый предпросмотр.",
+      code: storedCode,
+      what: storedReason,
+      hint:
+        storedCode === "rate_differs"
+          ? "Уберите курс и кратность (для тенге всегда 1/1) и сделайте новый предпросмотр."
+          : "Выберите действующее значение и сделайте новый предпросмотр.",
       status: 403,
     });
+  // Шапка с курсом взаиморасчётов: доказанное противоречие KZT/KZT, пропущенное
+  // предпросмотром, — отказ до записи (403, без POST). Чтения недоступны — пропускаем.
+  if (op.plan.kind === "create" && op.plan.payload) {
+    const headerCheck = await ensureHeaderCurrency(ctx.conn, op.plan.entitySet, op.plan.payload).catch(
+      () => undefined,
+    );
+    if (headerCheck?.rateMismatch)
+      throw new ProblemError({
+        code: "precondition_failed",
+        what: headerCheck.rateMismatch,
+        hint: "Ничего не записано. Сделайте новый предпросмотр с курсом 1 и кратностью 1 для тенге.",
+        param: "КурсВзаиморасчетов",
+        status: 403,
+      });
+    // Валюта договора изменилась (или договор перепроверен иначе) после показа чистой шапки:
+    // явная валюта подписанной команды теперь противоречит валюте взаиморасчётов.
+    // Подписанную команду не меняем — отказ и новый предпросмотр. Предпросмотр, уже
+    // показавший currency_differs, подтверждает осознанно — его не блокируем.
+    if (
+      headerCheck?.mismatch &&
+      !op.plan.warnings?.some((w) => w.code === "currency_differs")
+    )
+      throw new ProblemError({
+        code: "precondition_failed",
+        what: headerCheck.mismatch,
+        hint: "Валюта договора изменилась после предпросмотра. Ничего не записано. Сделайте новый предпросмотр.",
+        param: "ВалютаДокумента_Key",
+        status: 403,
+      });
+  }
   // Пометка могла появиться после предпросмотра: перед записью create перепроверяем ссылки свежим
   // чтением (пачки по коллекциям, без GET на строку и без полного справочника).
   if (op.plan.kind === "create" && op.plan.payload) {

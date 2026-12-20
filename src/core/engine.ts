@@ -26,7 +26,9 @@ import { TABLES_FROM } from "../odata/vocab.js";
 import { byLineNumber, entityTag } from "../odata/write-verification.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { collectWarnings, type CallWarning } from "../tools/call-log.js";
-import { ensurePurchaseCurrency } from "../tools/purchase-currency.js";
+import { isOwnCurrencyExchange } from "../odata/bank-document-amounts.js";
+import { ensureHeaderCurrency } from "../tools/header-currency.js";
+import { fillSettlementActiveLines, fillSettlementRates } from "../tools/settlement-rate.js";
 import { codeFilterValues } from "../tools/catalog-read.js";
 import { sameDocNumber } from "../tools/print.js";
 import { changedSlotAccount } from "../tools/subconto.js";
@@ -1747,8 +1749,8 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     // в 1С не уходят; договор сам не подбирается.
     await assertReferenceValues(ctx.conn, t.entitySet, payloadOf(mapped));
     await assertContractExists(ctx.conn, t.entitySet, mapped.fields);
-    // Поступление товаров и услуг: валюта из проверенного договора (не дефолт базы) — до плана и подписи.
-    const purchaseCurrency = await ensurePurchaseCurrency(ctx.conn, t.entitySet, mapped.fields);
+    // Шапка с курсом взаиморасчётов: валюта из проверенного договора (не дефолт базы) — до плана и подписи.
+    const purchaseCurrency = await ensureHeaderCurrency(ctx.conn, t.entitySet, mapped.fields);
     mapped.fields = purchaseCurrency.payload;
     checkCalculated(t, mapped.tables);
     const rules = additionalCostsRule({
@@ -1759,6 +1761,15 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
       rows: (mapped.tables.Товары as Row[] | undefined) ?? [],
     });
     const similar = t.r.uniqueName ? await checkUniqueName(ctx, t, mapped.fields) : [];
+    let settlementNotes: string[] = [];
+    if (t.em && Object.keys(mapped.tables).length) {
+      const rates = await fillSettlementRates(ctx.conn, t.em, { ...mapped.fields, ...mapped.tables });
+      for (const tbl of Object.keys(mapped.tables)) {
+        const rows = rates.payload[tbl];
+        if (Array.isArray(rows)) mapped.tables[tbl] = rows;
+      }
+      settlementNotes = rates.notes;
+    }
     const lines = numberLines(mapped.tables);
     const payload = payloadOf(mapped);
     // Черновик по умолчанию: клиентский Posted отклоняется в toOnec, а сервер явно несёт false — и в плане,
@@ -1767,8 +1778,10 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     if (t.r.kind === "document" && booleanPosted(t.em)) payload.Posted = false;
     const notes = [
       ...rules,
+      ...settlementNotes,
       ...purchaseCurrency.notes,
       ...(purchaseCurrency.mismatch ? [purchaseCurrency.mismatch] : []),
+      ...(purchaseCurrency.rateMismatch ? [purchaseCurrency.rateMismatch] : []),
       ...(orgNote ? [orgNote] : []),
       ...(t.r.kind === "document"
         ? ["Документ создаётся непроведённым; проведение — отдельное действие post."]
@@ -1796,6 +1809,9 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
         ...similar,
         ...(purchaseCurrency.mismatch
           ? [{ code: "currency_differs", param: "ВалютаДокумента_Key", detail: purchaseCurrency.mismatch }]
+          : []),
+        ...(purchaseCurrency.rateMismatch
+          ? [{ code: "rate_differs", param: "КурсВзаиморасчетов", detail: purchaseCurrency.rateMismatch }]
           : []),
       ],
       notes,
@@ -1932,6 +1948,45 @@ export async function prepareUpdate(
         rows: Array.isArray(rows) ? (rows as Row[]) : undefined,
       });
     }
+    // Расшифровка (KZT/KZT 1/1): только изменяемые строки присланных частей с курсом,
+    // отсутствующие части, другие таблицы, пустые техстроки и обмен не трогаем.
+    const settlementNotes: string[] = [];
+    if (t.em && Object.keys(mapped.tables).length && opts.mode === "patch") {
+      const candidates: string[] = [];
+      for (const table of Object.keys(mapped.tables)) {
+        if (await settlementTableHasRate(ctx, t.entitySet, table)) candidates.push(table);
+      }
+      if (candidates.length) {
+        const whole = (await readEntity(ctx, t, guid)) as Row;
+        const headerBase = headerOnly({ ...whole, ...mapped.fields });
+        if (!isOwnCurrencyExchange(headerBase["ВидОперации"])) {
+          for (const table of candidates) {
+            const newRows = (mapped.tables[table] ?? []) as Row[];
+            if (!newRows.length) continue;
+            const oldRows = (
+              Array.isArray(whole[table]) ? (whole[table] as unknown[]) : []
+            ).filter(isPlainRow) as Row[];
+            const indices = changedRowIndices(oldRows, newRows);
+            if (!indices.length) continue;
+            if (!indices.some((i) => settlementAmountOf(newRows[i]!) > 0)) continue;
+            // Авто-сумма — только внутри общего метода при доказанной паре KZT/KZT:
+            // прежние строки тех же номеров уходят контекстом, чужие номера не трогаем.
+            const filled = await fillSettlementActiveLines(
+              ctx.conn,
+              t.em,
+              headerBase,
+              table,
+              indices.map((i) => ({ ...newRows[i]! })),
+              indices.map((i) => i + 1),
+              { prevRows: indices.map((i) => oldRows[i]), prevHeader: headerOnly(whole) },
+            );
+            for (let k = 0; k < indices.length; k++) newRows[indices[k]!] = filled.rows[k]!;
+            mapped.tables[table] = newRows;
+            settlementNotes.push(...filled.notes);
+          }
+        }
+      }
+    }
     const lines = numberLines(mapped.tables);
     const obj = objectPath(t, guid);
     const change: WriteStep = { op: "patch", method: "PATCH", path: obj, title: "Изменить поля" };
@@ -1949,7 +2004,7 @@ export async function prepareUpdate(
       posted,
       writable: writableDb(ctx),
       warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
-      notes: [...rules, ...(repost ? [REPOST_NOTE] : [])],
+      notes: [...rules, ...settlementNotes, ...(repost ? [REPOST_NOTE] : [])],
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
@@ -1996,6 +2051,53 @@ const LINE_NUMBER_KEYS = new Set(["LineNumber", "lineNumber", "line_number"]);
 const cleanRow = (row: Row): Row =>
   Object.fromEntries(Object.entries(row).filter(([k]) => !serviceColumn(k)));
 const baseColumn = (k: string) => k.replace(/_(Key|Type)$/, "");
+
+/** Курс взаиморасчётов в строках расшифровки: общий метод — только изменённые активные строки. */
+const SETTLEMENT_RATE = "КурсВзаиморасчетов";
+
+const settlementAmountOf = (row: Row): number =>
+  Number(row["СуммаПлатежа"] ?? row["Сумма"] ?? 0);
+
+const headerOnly = (row: Row): Row =>
+  Object.fromEntries(Object.entries(row).filter(([, v]) => !Array.isArray(v)));
+
+/** У части есть колонка курса взаиморасчётов — только такие части доводит общий метод. */
+async function settlementTableHasRate(
+  ctx: CoreContext,
+  entitySet: string,
+  table: string,
+): Promise<boolean> {
+  const meta = await ctx.conn.getMetadata();
+  const em = meta.entities.get(entitySet);
+  const type = em?.properties.find((p) => p.name === table)?.type ?? "";
+  const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${entitySet}_${table}`;
+  return (meta.entities.get(rowSet)?.properties ?? []).some((p) => p.name === SETTLEMENT_RATE);
+}
+
+/** Индексы строк новой части, отличающихся от старых (без служебных колонок). */
+function changedRowIndices(oldRows: Row[], newRows: Row[]): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < newRows.length; i++) {
+    const prev = oldRows[i];
+    const next = newRows[i]!;
+    if (!prev || !isPlainRow(next)) {
+      out.push(i);
+      continue;
+    }
+    const a = cleanRow(prev);
+    const b = cleanRow(next);
+    let diff = false;
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (k.endsWith("_Type")) continue;
+      if (!sameValue(a[k], b[k])) {
+        diff = true;
+        break;
+      }
+    }
+    if (diff) out.push(i);
+  }
+  return out;
+}
 
 /** Имя табличной части из пути: имя 1С; английское (services, goods) и регистр — с предупреждением. */
 function tableOf(t: Target, given: string): { table: string; warnings: CallWarning[] } {
@@ -2342,6 +2444,39 @@ export async function prepareLines(
           });
         title = `Заменить часть «${table}» целиком`;
         break;
+      }
+    }
+    // Расшифровка (KZT/KZT 1/1): только изменяемые активные строки, другие таблицы не трогаем
+    // (headerOnly — без них), отсутствующие части, пустые техстроки и обмен пропускаем.
+    if (spec.op !== "delete" && t.em && (await settlementTableHasRate(ctx, t.entitySet, table))) {
+      let indices: number[] = [];
+      if (spec.op === "add") indices = next.length ? [next.length - 1] : [];
+      else if (spec.op === "update" && index >= 0) indices = [index];
+      else if (spec.op === "replace")
+        indices = changedRowIndices(
+          old.filter(isPlainRow) as Row[],
+          next.filter(isPlainRow) as Row[],
+        );
+      const headerBase = headerOnly(current as Row);
+      if (indices.length && !isOwnCurrencyExchange(headerBase["ВидОперации"])) {
+        const active = indices.filter((i) => settlementAmountOf(next[i] as Row) > 0);
+        if (active.length) {
+          // Прежние строки тех же номеров — контекстом в общий метод; шапка строковых
+          // правок не меняется, прежняя шапка равна текущей. Добавленная строка прежней
+          // не имеет (undefined) — её доводит обычное заполнение.
+          const oldPlain = old.filter(isPlainRow) as Row[];
+          const filled = await fillSettlementActiveLines(
+            ctx.conn,
+            t.em,
+            headerBase,
+            table,
+            active.map((i) => ({ ...(next[i] as Row) })),
+            active.map((i) => i + 1),
+            { prevRows: active.map((i) => oldPlain[i]), prevHeader: headerBase },
+          );
+          for (let k = 0; k < active.length; k++) next[active[k]!] = filled.rows[k]!;
+          notes.push(...filled.notes);
+        }
       }
     }
     const tables = { [table]: next };

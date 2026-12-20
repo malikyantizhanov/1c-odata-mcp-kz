@@ -18,7 +18,7 @@ import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { confirmField, createOrPreview, patchLinesOrPreview, resolveOrg } from "./write.js";
 import { isKazakhstan } from "./write-kz.js";
 import { changedSlotAccount, fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
-import { ensurePurchaseCurrency } from "./purchase-currency.js";
+import { ensureHeaderCurrency } from "./header-currency.js";
 import { fillSettlementRates } from "./settlement-rate.js";
 import { fillLineUnits } from "./line-units.js";
 import { payrollSumNotes } from "./payroll-sums.js";
@@ -308,6 +308,7 @@ export async function prepareDocument(
   notes: string[];
   missingArticles: string[];
   currencyMismatch?: string | undefined;
+  rateMismatch?: string | undefined;
 }> {
   const em = await documentMeta(conn, entitySet);
   const header = normalizeFields(em, fields, entitySet);
@@ -391,9 +392,9 @@ export async function prepareDocument(
     if (sample["Posted"] !== true)
       notes.push("Образец не проведён — его счета 1С не проверяла; надёжнее взять проведённый документ.");
   }
-  const purchaseCurrency = await ensurePurchaseCurrency(conn, entitySet, payload);
-  payload = purchaseCurrency.payload;
-  notes.push(...purchaseCurrency.notes);
+  const headerCurrency = await ensureHeaderCurrency(conn, entitySet, payload);
+  payload = headerCurrency.payload;
+  notes.push(...headerCurrency.notes);
   const rates = await fillSettlementRates(conn, em, payload);
   payload = rates.payload;
   notes.push(...rates.notes);
@@ -420,7 +421,8 @@ export async function prepareDocument(
     payload,
     notes,
     missingArticles: subconto.missingArticles,
-    currencyMismatch: purchaseCurrency.mismatch,
+    currencyMismatch: headerCurrency.mismatch,
+    rateMismatch: headerCurrency.rateMismatch,
   };
 }
 
@@ -648,17 +650,45 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ServerContext
         const plain = await plainFields(conn, entitySet, fields, tables, false, {
           organization: () => resolveOrg(conn, organization).then((o) => o.key),
         });
-        const { payload, notes, missingArticles } = await prepareDocument(conn, {
-          organization,
-          entitySet,
-          date,
-          fields: plain.fields,
-          tables: plain.tables,
-          sampleRef,
-          sampleEntitySet,
-          requireServiceArticles:
-            (confirm || checkingPreview()) && entitySet === "Document_ПоступлениеТоваровУслуг",
-        });
+        const { payload, notes, missingArticles, currencyMismatch, rateMismatch } = await prepareDocument(
+          conn,
+          {
+            organization,
+            entitySet,
+            date,
+            fields: plain.fields,
+            tables: plain.tables,
+            sampleRef,
+            sampleEntitySet,
+            requireServiceArticles:
+              (confirm || checkingPreview()) && entitySet === "Document_ПоступлениеТоваровУслуг",
+          },
+        );
+        // Доказанное противоречие курса при KZT/KZT: запись неверного запрещена и в
+        // предпросмотре (не готов, с причиной), и при подтверждении (ошибка до записи).
+        if (rateMismatch) {
+          if (!confirm)
+            return ok({
+              dryRun: true,
+              ready: false,
+              payload: payload,
+              notes: [...notes, rateMismatch],
+              questions: [rateMismatch],
+            });
+          throw new InputError(rateMismatch);
+        }
+        // Конфликт явной валюты с договором — вопрос до операции; явная валюта сохраняется.
+        if (currencyMismatch) {
+          notes.push(currencyMismatch);
+          if (!confirm)
+            return ok({
+              dryRun: true,
+              ready: false,
+              payload: payload,
+              notes,
+              questions: [currencyMismatch],
+            });
+        }
         if (!confirm && entitySet === "Document_ПоступлениеТоваровУслуг" && missingArticles.length)
           return ok({ dryRun: true, ready: false, payload: payload, notes, questions: missingArticles });
         notes.push(...payrollSumNotes(entitySet, payload));

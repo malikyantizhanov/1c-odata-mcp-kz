@@ -350,11 +350,15 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           requireServiceArticles: a.confirm || checkingPreview(),
         });
         notes.push(...prepared.notes);
+        // Доказанное противоречие курса при KZT/KZT: подтверждать нечего — отказ до записи.
+        if (prepared.rateMismatch && a.confirm) throw new InputError(prepared.rateMismatch);
         const questions = [
           ...(prepared.currencyMismatch ? [prepared.currencyMismatch] : []),
+          ...(prepared.rateMismatch ? [prepared.rateMismatch] : []),
           ...prepared.missingArticles,
         ];
         if (prepared.currencyMismatch) notes.push(prepared.currencyMismatch);
+        if (prepared.rateMismatch) notes.push(prepared.rateMismatch);
         if (!a.confirm && questions.length)
           return ok({
             dryRun: true,

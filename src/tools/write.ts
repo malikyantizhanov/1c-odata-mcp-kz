@@ -12,6 +12,7 @@ import {
   patchBankPaymentRows,
 } from "./bank-copy-amounts.js";
 import { cashCopyAmounts, cashPaymentRows, cashPaymentSection } from "./cash-copy-amounts.js";
+import { ensureHeaderCurrency } from "./header-currency.js";
 import { draftStatus } from "./edvs-source.js";
 import { EDVS } from "./edvs-plan.js";
 import { importEntities } from "./import-state.js";
@@ -2448,7 +2449,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const bankRows = bank ? bankPaymentRows(entitySet, source, headerOverrides, lines) : undefined;
         const cashRows = cashPaymentRows(entitySet, source, headerOverrides);
         if (confirm && !bank) {
-          const command = await conn.client.copyCommand(copySource);
+          let command = await conn.client.copyCommand(copySource);
+          // Шапка копии из журнала: нулевую заглушку курса чиним, доказанное
+          // противоречие KZT/KZT блокируем до записи.
+          const journalFix = await ensureHeaderCurrency(conn, entitySet, command);
+          if (journalFix.rateMismatch) throw new InputError(journalFix.rateMismatch);
+          command = journalFix.payload;
           if (cashRows)
             cashCopyAmounts(source, cashRows, command, { headerOverrides, lines, preview: false });
           return createOrPreview(conn, entitySet, command, true, undefined, { verifiedContract: true });
@@ -2489,9 +2495,32 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ? await bankCopyAmounts(conn, entitySet, source, bankRows, draft, headerOverrides, lines)
           : undefined;
         const copy = { ...stripForCopy(draft), Posted: false };
+        // Шапка копии: курс из проверенного договора (0/0 из образца чинится в 1/1),
+        // доказанное противоречие KZT/KZT — причина до записи, а не молчаливая копия.
+        const copyFix = await ensureHeaderCurrency(conn, entitySet, copy);
+        const fixedCopy = copyFix.payload;
+        const copyNotes = [
+          ...(bankNotes ?? []),
+          ...copyFix.notes,
+          ...(copyFix.mismatch ? [copyFix.mismatch] : []),
+        ];
+        if (copyFix.rateMismatch) {
+          if (!confirm)
+            return ok({
+              dryRun: true,
+              ready: false,
+              payload: fixedCopy,
+              notes: [...copyNotes, copyFix.rateMismatch],
+              questions: [copyFix.rateMismatch],
+            });
+          throw new InputError(copyFix.rateMismatch);
+        }
         if (confirm) {
-          const command = await conn.client.copyCommand(copySource);
-          const expected = await withOperationMarker(conn, entitySet, { ...copy, Date: command.Date });
+          let command = await conn.client.copyCommand(copySource);
+          const cmdFix = await ensureHeaderCurrency(conn, entitySet, command);
+          if (cmdFix.rateMismatch) throw new InputError(cmdFix.rateMismatch);
+          command = cmdFix.payload;
+          const expected = await withOperationMarker(conn, entitySet, { ...fixedCopy, Date: command.Date });
           if (
             commandDifferences(entitySet, expected, command, metadata).length ||
             commandDifferences(entitySet, command, expected, metadata).length
@@ -2499,9 +2528,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             throw new InputError(
               "Суммы или реквизиты согласованной копии банковского документа изменились. Выполните новый предпросмотр.",
             );
-          return createOrPreview(conn, entitySet, command, true, bankNotes, { verifiedContract: true });
+          return createOrPreview(conn, entitySet, command, true, copyNotes, { verifiedContract: true });
         }
-        return createOrPreview(conn, entitySet, copy, false, bankNotes, {
+        return createOrPreview(conn, entitySet, fixedCopy, false, copyNotes, {
           copySource,
         });
       }),

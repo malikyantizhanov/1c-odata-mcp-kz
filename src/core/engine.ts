@@ -52,7 +52,7 @@ import {
   resourceForEntitySet,
   resourcePath,
 } from "./registry/index.js";
-import type { ActionSpec, FilterSpec, Method, ResourceDef } from "./registry/types.js";
+import type { ActionSpec, FieldSpec, FilterSpec, Method, ResourceDef } from "./registry/types.js";
 import { additionalCostsRule, additionalCostsTouched, rowsMakeTotal } from "./write-rules.js";
 import type { AttachmentPlan } from "./attachments.js";
 
@@ -731,6 +731,68 @@ export interface ListResult {
   data: Array<Record<string, unknown>>;
 }
 
+/**
+ * Проекция `fields` в списке и карточке: единые имена реестра (`number`, `amount`, …) и их однозначные
+ * синонимы (алиасы реестра и имена 1С без учёта регистра и «ё») — по реальным метаданным объекта. Только для
+ * уже поддерживаемых полей: неизвестное, отсутствующее у этого объекта или спорное (два поля на одно имя) —
+ * unknown_field, а не тихий пропуск. Вызов 1С — только опубликованными именами из $metadata.
+ */
+export type HeaderResolution =
+  { kind: "ok"; onec: string } | { kind: "unknown" } | { kind: "ambiguous"; specs: string[] };
+
+export function resolveHeaderField(t: Pick<Target, "r" | "props" | "em">, raw: string): HeaderResolution {
+  const collections = new Set(collectionProps(t.em));
+  const key = nameKey(raw);
+  // Таблица вместо шапки — не поле шапки, даже если имя опубликовано (табличные части — через expand/lines).
+  if (collections.has(raw) || [...collections].some((c) => nameKey(c) === key)) return { kind: "unknown" };
+  // Точное опубликованное имя 1С (включая нестандартные реквизиты шапки) — как есть.
+  if (t.props.has(raw)) return { kind: "ok", onec: raw };
+  const matches = t.r.fields.filter(
+    (spec: FieldSpec) =>
+      nameKey(spec.name) === key ||
+      spec.aliases.some((a) => nameKey(a) === key) ||
+      spec.onec.some((o) => nameKey(o) === key),
+  );
+  if (matches.length > 1) return { kind: "ambiguous", specs: matches.map((m) => m.name) };
+  if (matches.length === 1) {
+    const onec = onecFieldOf(matches[0]!, t.props);
+    if (!onec || collections.has(onec)) return { kind: "unknown" };
+    return { kind: "ok", onec };
+  }
+  // Совместимость: fields=purpose|paymentCode у платёжных документов — реквизит шапки из фильтра.
+  if (key === "purpose" || key === "paymentcode") {
+    const filter = t.r.filters.find((spec) => nameKey(spec.name) === key);
+    const onec = firstPresent(filter?.onec, t.props);
+    if (onec && !collections.has(onec) && (t.props.has(onec) || !t.props.size)) return { kind: "ok", onec };
+    return { kind: "unknown" };
+  }
+  return { kind: "unknown" };
+}
+
+/** Канонические имена полей, реально есть у этого объекта (для подсказки 422 по этому документу). */
+function availableCanonicalFields(t: Pick<Target, "r" | "props">): string[] {
+  return t.r.fields.filter((spec) => onecFieldOf(spec, t.props)).map((spec) => spec.name);
+}
+
+function headerFieldError(
+  t: Target,
+  bad: string[],
+  collections: Set<string>,
+  whatPrefix: string,
+): ProblemError {
+  const available = availableCanonicalFields(t);
+  return new ProblemError({
+    code: "unknown_field",
+    what: `${whatPrefix}: у ${t.entitySet} нет полей шапки ${bad.join(", ")}.`,
+    hint:
+      `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…` +
+      (available.length ? ` Доступно: ${available.join(", ")}.` : ""),
+    param: "fields",
+    allowedValues: [...t.props].filter((p) => !collections.has(p) && !p.endsWith("_Type")),
+    status: 422,
+  });
+}
+
 /** Компактный набор полей списка: общие поля ресурса (не табличные части) — никогда не документ целиком. */
 function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | undefined {
   if (!t.props.size || t.r.kind.endsWith("register")) return undefined;
@@ -740,26 +802,10 @@ function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | u
     return f ? [f, ...(f.endsWith("_Key") || !t.props.has(`${f}_Type`) ? [] : [`${f}_Type`])] : [];
   });
   // Accept the same public field names that GET returns. A missing field must still fail closed.
-  const projected = q.fields.map((name) => {
-    if (t.props.has(name)) return name;
-    const field = t.r.fields.find((spec) => spec.name === name);
-    if (field) return onecFieldOf(field, t.props) ?? name;
-    if (name === "purpose" || name === "paymentCode") {
-      const filter = t.r.filters.find((spec) => spec.name === name);
-      return firstPresent(filter?.onec, t.props) ?? name;
-    }
-    return name;
-  });
-  const bad = projected.filter((n) => !t.props.has(n) || collections.has(n));
-  if (bad.length)
-    throw new ProblemError({
-      code: "unknown_field",
-      what: `fields: у ${t.entitySet} нет полей шапки ${bad.join(", ")}.`,
-      hint: `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…`,
-      param: "fields",
-      allowedValues: [...t.props].filter((p) => !collections.has(p) && !p.endsWith("_Type")),
-      status: 422,
-    });
+  const resolved = q.fields.map((name) => ({ name, hit: resolveHeaderField(t, name) }));
+  const bad = resolved.filter((x) => x.hit.kind !== "ok").map((x) => x.name);
+  if (bad.length) throw headerFieldError(t, bad, collections, "fields");
+  const projected = resolved.map((x) => (x.hit as { onec: string }).onec);
   return [...new Set(["Ref_Key", ...base, ...projected, ...extra])].filter((f) => t.props.has(f));
 }
 
@@ -1167,25 +1213,36 @@ export async function getResourceItem(
             .split(",")
             .map((s) => s.trim())
             .filter(Boolean);
+    const resolvedFields = fields.map((name) => ({ name, hit: resolveHeaderField(t, name) }));
+    const badFields = resolvedFields.filter((x) => x.hit.kind !== "ok").map((x) => x.name);
     if (t.props.size) {
       const badExpand = expand.filter((n) => !collections.includes(n));
-      const badFields = fields.filter((n) => !t.props.has(n));
       if (badExpand.length || badFields.length)
         throw new ProblemError({
           code: "unknown_field",
           what: badExpand.length
             ? `expand: у ${t.entitySet} нет табличных частей ${badExpand.join(", ")}.`
             : `fields: у ${t.entitySet} нет полей ${badFields.join(", ")}.`,
+          hint: badExpand.length
+            ? undefined
+            : (() => {
+                const available = availableCanonicalFields(t);
+                return (
+                  `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…` +
+                  (available.length ? ` Доступно: ${available.join(", ")}.` : "")
+                );
+              })(),
           param: badExpand.length ? "expand" : "fields",
           allowedValues: badExpand.length ? collections : [...t.props].filter((p) => !p.endsWith("_Type")),
           status: 422,
         });
     }
+    const projectedFields = resolvedFields.map((x) => (x.hit as { onec: string }).onec);
     const header = (t.em?.properties ?? []).filter((p) => !collections.includes(p.name)).map((p) => p.name);
     const select = !t.props.size
       ? undefined
       : fields.length
-        ? [...new Set(["Ref_Key", ...fields, ...expand].filter((f) => t.props.has(f)))]
+        ? [...new Set(["Ref_Key", ...projectedFields, ...expand].filter((f) => t.props.has(f)))]
         : [...header, ...expand];
     const bank = isPaymentHistorySet(t.entitySet);
     const withHistory =

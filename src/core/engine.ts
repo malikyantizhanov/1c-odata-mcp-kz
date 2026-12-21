@@ -40,7 +40,7 @@ import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mappi
 import { requestOrganization } from "./organization.js";
 import { isPaymentHistorySet, paymentContext, type PaymentHistory } from "./payment-context.js";
 import { bankCreationResult, needsPaidCheck } from "./bank-paid.js";
-import { breakdownName, specialTables } from "./payment-history-similarity.js";
+import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
 import {
   COUNTERPARTY_TYPES,
   decodeCursor,
@@ -825,6 +825,22 @@ function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | u
     links.push("Направление", "Статус", "РегистрационныйНомер");
   } else if (t.r.name === "vat-invoices-received" || t.r.name === "vat-invoices-issued") {
     typedLink("ДокументОснование");
+  }
+  // Один номер встречается в разных годах. Для выбора образца нужны операция, назначение
+  // и оба счёта (у перевода между своими счетами второй хранится в «СчетКонтрагента»).
+  // В массовых списках и при явном fields сохраняем прежний состав и объём выдачи.
+  if (
+    !q.fields.length &&
+    (q.filters.number || q.filters.numbers || q.filters.incomingNumber) &&
+    isPaymentHistorySet(t.entitySet)
+  ) {
+    links.push(
+      "ВидОперации",
+      "НазначениеПлатежа",
+      ...ownAccountFields,
+      "СчетКонтрагента_Key",
+      "БанковскийСчетКонтрагента_Key",
+    );
   }
   const scalarLinks = links.filter((field) => !collections.has(field));
   return [...new Set(["Ref_Key", ...base, ...projected, ...extra, ...scalarLinks])].filter((f) =>

@@ -8,7 +8,6 @@ const kinds = [
   ["bank-payments", "Document_ПлатежныйОрдерСписаниеДенежныхСредств"],
   ["bank-receipts", "Document_ПлатежныйОрдерПоступлениеДенежныхСредств"],
 ] as const;
-const transfer = "ПереводНаДругойСчет";
 const primary = id(250);
 const secondary = id(251);
 const another = id(252);
@@ -60,14 +59,17 @@ function setup(resource: string, set: string, rows: Row[]) {
 }
 
 describe.each(kinds)("%s numbered payments", (resource, set) => {
+  const incoming = resource === "payment-orders-incoming" || resource === "bank-receipts";
+  const operation = incoming ? "ОплатаПокупателя" : "ПереводНаДругойСчет";
+  const other = incoming ? "ВозвратДенежныхСредствПоставщиком" : "ОплатаПоставщику";
   it("exposes both accounts and purpose for each active candidate without silently choosing one", async () => {
     const { read, f } = setup(resource, set, [
-      payment(0, transfer, secondary),
-      payment(1, "ОплатаПоставщику", another),
-      payment(2, transfer, another),
-      payment(3, transfer, secondary, { DeletionMark: true }),
-      payment(4, transfer, another, { Организация_Key: id(812) }),
-      payment(5, transfer, another, { Number: "ПБ-008711", НомерВходящегоДокумента: "747" }),
+      payment(0, operation, secondary),
+      payment(1, other, another),
+      payment(2, operation, another),
+      payment(3, operation, secondary, { DeletionMark: true }),
+      payment(4, operation, another, { Организация_Key: id(812) }),
+      payment(5, operation, another, { Number: "ПБ-008711", НомерВходящегоДокумента: "747" }),
     ]);
     const got = await read({ number: "871" });
     expect(got.data).toHaveLength(3);
@@ -77,7 +79,7 @@ describe.each(kinds)("%s numbered payments", (resource, set) => {
         number: "ПБ-000871",
         date: 2026 - i + "-06-18T09:00:00",
         attributes: {
-          ВидОперации: i === 1 ? "ОплатаПоставщику" : transfer,
+          ВидОперации: i === 1 ? other : operation,
           НазначениеПлатежа: "Тестовое основание " + i,
           СчетОрганизации_Key: primary,
           СчетКонтрагента_Key: i === 0 ? secondary : another,
@@ -90,15 +92,18 @@ describe.each(kinds)("%s numbered payments", (resource, set) => {
     expect(reads.filter((path) => decodeURIComponent(path).includes("СчетКонтрагента_Key"))).toHaveLength(1);
     expect(got).toMatchObject({ totals: { count: 3, complete: true } });
     expect(f.gets.some((path) => path.startsWith(set + "("))).toBe(false);
-    const filtered = await read({ number: "871", operationKind: transfer, purpose: "основание 2" });
+    const filtered = await read({ number: "871", operationKind: operation, purpose: "основание 2" });
     expect(filtered.data.map((d) => d.id)).toEqual([id(402)]);
     const bank = await read({ incomingNumber: "00747", incomingDate: "2026-06-17" });
     expect(bank.data.map((d) => d.id)).toEqual([id(400)]);
-    expect(bank.data[0]?.attributes).toMatchObject({ ВидОперации: transfer, СчетКонтрагента_Key: secondary });
+    expect(bank.data[0]?.attributes).toMatchObject({
+      ВидОперации: operation,
+      СчетКонтрагента_Key: secondary,
+    });
   });
   it("preserves cursor paging and alternate published account names", async () => {
     const docs = [0, 1].map((i) => {
-      const row: Row = payment(i, transfer, secondary);
+      const row: Row = payment(i, operation, secondary);
       delete row.СчетОрганизации_Key;
       delete row.СчетКонтрагента_Key;
       row.БанковскийСчетОрганизации_Key = primary;
@@ -119,7 +124,7 @@ describe.each(kinds)("%s numbered payments", (resource, set) => {
       });
   });
   it("keeps broad reads and explicit fields compact, omits unavailable properties", async () => {
-    const { read } = setup(resource, set, [payment(0, transfer, another)]);
+    const { read } = setup(resource, set, [payment(0, operation, another)]);
     for (const request of [{}, { number: "871", fields: "Number" }]) {
       const { data } = await read(request);
       expect(data[0]?.attributes?.ВидОперации).toBeUndefined();

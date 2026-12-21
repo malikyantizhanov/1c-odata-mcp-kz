@@ -30,6 +30,7 @@ import { byLineNumber, entityTag } from "../odata/write-verification.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { collectWarnings, type CallWarning } from "../tools/call-log.js";
 import { assertBankDocumentAmounts, isOwnCurrencyExchange } from "../odata/bank-document-amounts.js";
+import { fillPoaSupplier, POA_DOCUMENT, POA_SUPPLIER_FIELDS } from "../tools/poa-supplier.js";
 import { ensureHeaderCurrency } from "../tools/header-currency.js";
 import { fillSettlementActiveLines, fillSettlementRates } from "../tools/settlement-rate.js";
 import { codeFilterValues } from "../tools/catalog-read.js";
@@ -1794,6 +1795,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     await assertContractExists(ctx.conn, t.entitySet, mapped.fields);
     // Шапка с курсом взаиморасчётов: валюта из проверенного договора (не дефолт базы) — до плана и подписи.
     const unitNotes = await fillDocumentUnits(ctx.conn, t.entitySet, mapped);
+    const supplierNotes = await fillPoaSupplier(ctx.conn, t.entitySet, mapped.fields);
     const purchaseCurrency = await ensureHeaderCurrency(ctx.conn, t.entitySet, mapped.fields);
     mapped.fields = purchaseCurrency.payload;
     checkCalculated(t, mapped.tables);
@@ -1842,6 +1844,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
       ...settlementNotes,
       ...unitNotes,
       ...purchaseCurrency.notes,
+      ...supplierNotes,
       ...(purchaseCurrency.mismatch ? [purchaseCurrency.mismatch] : []),
       ...(purchaseCurrency.rateMismatch ? [purchaseCurrency.rateMismatch] : []),
       ...(orgNote ? [orgNote] : []),
@@ -1959,7 +1962,7 @@ export async function prepareUpdate(
     const current =
       policy === "repost" && PAYROLL_SUM_SETS.has(t.entitySet)
         ? await readEntity(ctx, t, id)
-        : await currentState(ctx, t, id);
+        : await currentState(ctx, t, id, t.entitySet === POA_DOCUMENT ? POA_SUPPLIER_FIELDS : []);
     const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
     checkVersion(current, opts.ifMatch);
     const posted = current.Posted === true;
@@ -1999,6 +2002,7 @@ export async function prepareUpdate(
         status: 422,
       });
     checkCalculated(t, mapped.tables);
+    const supplierNotes = await fillPoaSupplier(ctx.conn, t.entitySet, mapped.fields, current);
     // Доп. расходы (PLAN2 PR 7): сумма шапки и распределение строк — после правки, с текущим документом.
     let rules: string[] = [];
     const given = { ...mapped.fields, ...mapped.tables };
@@ -2070,7 +2074,7 @@ export async function prepareUpdate(
       posted,
       writable: writableDb(ctx),
       warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
-      notes: [...rules, ...settlementNotes, ...(repost ? [REPOST_NOTE] : [])],
+      notes: [...rules, ...settlementNotes, ...supplierNotes, ...(repost ? [REPOST_NOTE] : [])],
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };

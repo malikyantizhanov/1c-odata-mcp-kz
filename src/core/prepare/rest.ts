@@ -42,6 +42,7 @@ import { guidValue, EMPTY_GUID } from "../../odata/guid.js";
 import { odataGuid } from "../../odata/query.js";
 import { TRANSFER_BASIS, TRANSFERS } from "../../tools/payroll-write.js";
 import { CATALOG_FIELDS, DOCUMENT_FIELDS } from "../registry/common.js";
+import { isPoaText, POA_DOCUMENT, suggestPoaSupplier } from "../../tools/poa-supplier.js";
 import { CATALOGS } from "../../config/mapping.js";
 import { requiresBankSettlement } from "../../odata/bank-document-amounts.js";
 import { nomenclatureBatch } from "./candidates.js";
@@ -581,6 +582,8 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         ask(issue.path, field?.param.label ?? "Реквизит", issue.message);
       }
     }
+    if (set === POA_DOCUMENT && writeWith)
+      await suggestPoaSupplier(conn, action, writeWith, fields, notes, verifiedSource);
     const payments = await paymentFacts();
     const validInput =
       !validationIssues.length || validationIssues.every((issue) => issue.code === "required");
@@ -1864,7 +1867,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         (def?.resource === "fund-transfer" && field === "period" && !inputFields.basisRef) ||
         (def?.resource === "quick-sale" && !draft.basis && ["counterparty", "lines"].includes(field)));
     if (field === "sample" && !at && action === "create" && props.has("Posted")) return;
-    const given = value !== undefined && value !== null && value !== "";
+    const given = value !== undefined && value !== null && (value !== "" || (!at && isPoaText(set, onec)));
     // Договор для банковских/кассовых операций без расчётной аналитики необязателен:
     // отсутствие выбора — не вопрос, нулевая ссылка — намеренное отсутствие.
     // Живой элемент «Без договора» и «б/н» — обычные ссылки, идут общим путём ниже.

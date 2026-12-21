@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, guard, databaseField, dateField } from "./_shared.js";
+import { poaSupplier } from "./poa-supplier.js";
 import { requireEntity } from "../odata/publication.js";
 import { fetchByKeys } from "../odata/pagination.js";
 import { buildQuery } from "../odata/query.js";
@@ -73,7 +74,7 @@ export async function powerOfAttorneyPrintData(
   const doc = await conn.client.getEntity(`${set}(guid'${docRef}')?$format=json`);
   const orgRef = ref(doc["Организация_Key"]);
   const personRef = ref(doc["ФизЛицо_Key"]);
-  const [org, account, person, counterparty, orgContacts, position] = await Promise.all([
+  const [org, account, person, supplier, orgContacts, position] = await Promise.all([
     entity(conn, "Catalog_Организации", orgRef, [
       "Description",
       "НаименованиеПолное",
@@ -83,7 +84,7 @@ export async function powerOfAttorneyPrintData(
     ]),
     entity(conn, "Catalog_БанковскиеСчета", ref(doc["СтруктурнаяЕдиница_Key"]), ["НомерСчета", "Банк_Key"]),
     entity(conn, "Catalog_ФизическиеЛица", personRef, ["Description", "Пол"]),
-    entity(conn, "Catalog_Контрагенты", ref(doc["Контрагент_Key"]), ["Description", "НаименованиеПолное"]),
+    str(doc["НаПолучениеОт"]) || poaSupplier(conn, doc["Контрагент_Key"]).then((value) => value.name),
     partyContacts(conn, [["Catalog_Организации", orgRef]]),
     orgRef && personRef ? currentPosition(conn, new Map(), orgRef, personRef) : Promise.resolve(undefined),
   ]);
@@ -162,7 +163,7 @@ export async function powerOfAttorneyPrintData(
     bank: str(bank["Description"]) || undefined,
     issuedTo: fio ? issuedToText(fio, str(person["Пол"]), position) : "",
     passport,
-    supplier: str(doc["НаПолучениеОт"]) || str(counterparty["НаименованиеПолное"]) || undefined,
+    supplier,
     basis: typeof doc["ПоДокументу"] === "string" ? doc["ПоДокументу"].trimEnd() || undefined : undefined,
     lines,
     head: str(ipPerson["Description"]) ? shortFio(str(ipPerson["Description"])) : undefined,

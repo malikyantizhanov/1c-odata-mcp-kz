@@ -18,6 +18,7 @@ import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { confirmField, createOrPreview, patchLinesOrPreview, resolveOrg } from "./write.js";
 import { isKazakhstan } from "./write-kz.js";
 import { changedSlotAccount, fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
+import { fillPoaSupplier } from "./poa-supplier.js";
 import { ensureHeaderCurrency } from "./header-currency.js";
 import { fillSettlementRates } from "./settlement-rate.js";
 import { fillLineUnits } from "./line-units.js";
@@ -392,6 +393,7 @@ export async function prepareDocument(
     if (sample["Posted"] !== true)
       notes.push("Образец не проведён — его счета 1С не проверяла; надёжнее взять проведённый документ.");
   }
+  notes.push(...(await fillPoaSupplier(conn, entitySet, payload)));
   const headerCurrency = await ensureHeaderCurrency(conn, entitySet, payload);
   payload = headerCurrency.payload;
   notes.push(...headerCurrency.notes);
@@ -534,7 +536,7 @@ export async function prepareDocumentPatch(
       ...(await normalizeTables(conn, em, tables)),
     })
   ).payload;
-  const notes: string[] = [];
+  const notes = await fillPoaSupplier(conn, entitySet, patch, doc);
   retainEmptyTypes(doc, patch);
   notes.push(...keepRowColumns(em, doc, patch, tables));
   // единица и «К» строк по номенклатуре — после переноса прежних колонок (там могли быть пустая единица и К = 0)

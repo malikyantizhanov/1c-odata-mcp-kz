@@ -1,3 +1,4 @@
+import { BANK_LOOKUP_PATH, BANK_LOOKUP_FILTERS, BANK_LOOKUP_HINT } from "./bank-lookup.js";
 import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import type { EntityMeta } from "../types/odata.js";
@@ -283,6 +284,17 @@ export async function describeResource(name: string | ResourceDef, conn?: Connec
     }));
   return {
     ...summarize(r, available),
+    ...(r.name === "bank-accounts"
+      ? {
+          bankLookup: {
+            method: "GET",
+            path: BANK_LOOKUP_PATH,
+            filters: BANK_LOOKUP_FILTERS,
+            codePublished: props.has("Code"),
+            hint: BANK_LOOKUP_HINT,
+          },
+        }
+      : {}),
     ...(entitySet ? { entitySet } : {}),
     fields: common,
     attributes,

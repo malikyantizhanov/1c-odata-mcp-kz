@@ -64,6 +64,8 @@ export interface Hit {
 }
 
 export interface FieldPick {
+  candidatesComplete?: boolean;
+  candidateCount?: number;
   status: PrepareStatus;
   guid?: string | undefined;
   name?: string | undefined;

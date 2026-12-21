@@ -5,7 +5,9 @@ import { EMPTY_GUID, guidValue, sameRef } from "../../odata/guid.js";
 import { fetchAll, fetchByKeys } from "../../odata/pagination.js";
 import { and, buildQuery, cmp, odataGuid, or } from "../../odata/query.js";
 import type { DocumentFields, Row } from "./document-fields.js";
-import { BREAKDOWN, ROW_AMOUNT } from "./payment-basis.js";
+import { contractActiveOn } from "../../odata/contracts.js";
+import { ownerFieldOf } from "../../odata/owner.js";
+import { BREAKDOWN, ROW_AMOUNT, expectedPaymentOperation } from "./payment-basis.js";
 
 /**
  * Счета учёта расчётов (БУ) в строках платёжки/кассы берутся не из кодов и не
@@ -100,17 +102,7 @@ const parseSum = (value: unknown): bigint | undefined => {
   }
 };
 
-/**
- * Подставляет счета БУ из регистра в уже собранные строки расшифровки.
- * Мутирует только строки (writeWith.args/rest.body/resolvedFields), шапку,
- * суммы и валюту не трогает. Возвращает подсказки для fieldOptions и заметки;
- * blocked означает «не готово»: caller обнуляет writeWith и задаёт вопрос.
- * Не бросает на ожидаемых отказах чтения — они тоже дают blocked, а не
- * ложную готовность. Нейтральный возврат (без blocked и без hints) — когда
- * колонок БУ нет в схеме, операция не расчётная, строк нет или проверка
- * основания не выполнялась: поведение вызывается прежним.
- */
-export async function applySettlementAccounts(opts: {
+type SettlementInput = {
   conn: Connection;
   schema: DocumentFields;
   operation: unknown;
@@ -123,11 +115,131 @@ export async function applySettlementAccounts(opts: {
   tengeRef?: string | undefined;
   writeWith: { args: Row; rest: { body: Row } };
   resolvedFields: Row;
-}): Promise<{ hints: SettlementHint[]; notes: string[]; blocked?: SettlementBlock }> {
+  direct?: { date: string; source: Row };
+};
+
+/** A payment without an invoice needs separate evidence. Never infer a contract or a currency. */
+async function verifiedDirectPayment(opts: SettlementInput, rows: Row[]): Promise<boolean> {
+  if (
+    !opts.direct ||
+    opts.operation !== expectedPaymentOperation(opts.schema.entitySet) ||
+    !norm(opts.org) ||
+    !norm(opts.counterparty) ||
+    !norm(opts.tengeRef) ||
+    !sameRef(opts.docCurrencyRef, opts.tengeRef)
+  )
+    return false;
+  const { source, date } = opts.direct;
+  const linked = (r: Row) =>
+    Object.entries(r).some(
+      ([name, value]) =>
+        /^(?:basis(?:Ref|Document)?|sampleRef|СчетНаОплату(?:_Key)?|ДокументОснование(?:_Key|_Type)?|ДокументРасчетовСКонтрагентом(?:_Key|_Type)?|Сделка(?:_Key|_Type)?)$/i.test(
+          name,
+        ) &&
+        value != null &&
+        value !== "" &&
+        value !== ZERO &&
+        value !== "StandardODATA.Undefined",
+    );
+  if (linked(source) || linked(opts.resolvedFields) || linked(opts.writeWith.args) || rows.some(linked))
+    return false;
+  if (!rows.some((r) => !norm(r[BU_SETTLE]) || !norm(r[BU_ADVANCE]))) return false;
+  const total = parseSum(opts.resolvedFields.СуммаДокумента);
+  const contract = norm(rows[0]?.ДоговорКонтрагента_Key);
+  if (!contract || !total || total <= 0n) return false;
+  let sum = 0n;
+  for (const row of rows) {
+    const payment = parseSum(row[ROW_AMOUNT]);
+    if (
+      norm(row.ДоговорКонтрагента_Key) !== contract ||
+      payment === undefined ||
+      payment <= 0n ||
+      [row.КурсВзаиморасчетов, row.КратностьВзаиморасчетов].some(
+        (v) => v !== undefined && parseSum(v) !== 100n,
+      )
+    )
+      return false;
+    sum += payment;
+  }
+  if (sum !== total) return false;
+  const cols = opts.schema.tables.get(BREAKDOWN);
+  if ([BU_SETTLE, BU_ADVANCE].some((k) => cols?.find((c) => c.param.onec === k)?.param.target !== CHART))
+    return false;
+  const meta = await opts.conn.getMetadata();
+  const available = await opts.conn.available();
+  const contractSet = CATALOGS.contracts.find((s) => available.has(s));
+  if (!contractSet) return false;
+  const owner = ownerFieldOf(meta.entities.get(contractSet)?.properties ?? []);
+  if (!owner) return false;
+  const card = async (set: string, ref: string, more: string[] = []) => {
+    if (!available.has(set)) return;
+    const props = new Set(meta.entities.get(set)?.properties.map((p) => p.name));
+    if (!props.has("Ref_Key") || !props.has("DeletionMark")) return;
+    const select = ["Ref_Key", "DeletionMark", "IsFolder", "ЭтоГруппа", "Организация_Key", ...more].filter(
+      (k) => props.has(k),
+    );
+    const found = await opts.conn.client.getEntity(set + "(" + odataGuid(ref) + ")" + buildQuery({ select }));
+    if (
+      !sameRef(found.Ref_Key, ref) ||
+      found.DeletionMark !== false ||
+      (props.has("IsFolder") && found.IsFolder !== false) ||
+      (props.has("ЭтоГруппа") && found.ЭтоГруппа !== false) ||
+      (norm(found.Организация_Key) && !sameRef(found.Организация_Key, opts.org))
+    )
+      return;
+    return found;
+  };
+  const [organization, party, deal] = await Promise.all([
+    card("Catalog_Организации", opts.org!),
+    card("Catalog_Контрагенты", opts.counterparty!),
+    card(contractSet, contract, [
+      owner.field,
+      owner.field + "_Type",
+      "ВидДоговора",
+      CONTRACT_CURRENCY,
+      "ДатаНачалаДействияДоговора",
+      "ДатаОкончанияДействияДоговора",
+    ]),
+  ]);
+  if (
+    !organization ||
+    !party ||
+    !deal ||
+    !sameRef(deal.Организация_Key, opts.org) ||
+    !sameRef(deal[owner.field], opts.counterparty) ||
+    (owner.kind === "composite" &&
+      String(deal[owner.field + "_Type"]).replace(/^StandardODATA\./, "") !== "Catalog_Контрагенты") ||
+    deal.ВидДоговора !== (opts.operation === "ОплатаПокупателя" ? "СПокупателем" : "СПоставщиком") ||
+    !sameRef(deal[CONTRACT_CURRENCY], opts.tengeRef) ||
+    !contractActiveOn(deal, date)
+  )
+    return false;
+  return ["ДатаНачалаДействияДоговора", "ДатаОкончанияДействияДоговора"].every((k) => {
+    if (!meta.entities.get(contractSet)?.properties.some((p) => p.name === k)) return true;
+    const day = String(deal[k] ?? "").slice(0, 10);
+    const t = new Date(day + "T00:00:00Z");
+    return (
+      /^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(t.valueOf()) && t.toISOString().slice(0, 10) === day
+    );
+  });
+}
+/**
+ * Подставляет счета БУ из регистра в уже собранные строки расшифровки.
+ * Мутирует только строки (writeWith.args/rest.body/resolvedFields), шапку,
+ * суммы и валюту не трогает. Возвращает подсказки для fieldOptions и заметки;
+ * blocked означает «не готово»: caller обнуляет writeWith и задаёт вопрос.
+ * Не бросает на ожидаемых отказах чтения — они тоже дают blocked, а не
+ * ложную готовность. Нейтральный возврат (без blocked и без hints) — когда
+ * колонок БУ нет в схеме, операция не расчётная, строк нет или проверка
+ * основания не выполнялась: поведение вызывается прежним.
+ */
+export async function applySettlementAccounts(
+  opts: SettlementInput,
+): Promise<{ hints: SettlementHint[]; notes: string[]; blocked?: SettlementBlock }> {
   const op = typeof opts.operation === "string" ? opts.operation : undefined;
   const fields =
     op && BUYER_OPS.has(op) ? BUYER_FIELDS : op && SUPPLIER_OPS.has(op) ? SUPPLIER_FIELDS : undefined;
-  if (!fields || !opts.proofRan || !opts.org) return { hints: [], notes: [] };
+  if (!fields || (!opts.proofRan && !opts.direct) || !opts.org) return { hints: [], notes: [] };
   const cols = opts.schema.tables.get(BREAKDOWN);
   if (!cols || !cols.length) return { hints: [], notes: [] };
   const published = new Set(cols.map((b) => b.param.onec));
@@ -143,6 +255,8 @@ export async function applySettlementAccounts(opts: {
   };
   const argRows = tablesOf(asRow(opts.writeWith.args));
   if (!argRows.length) return { hints: [], notes: [] };
+  if (opts.direct && !(await verifiedDirectPayment(opts, argRows).catch(() => false)))
+    return { hints: [], notes: [] };
   const block = (text: string): { hints: SettlementHint[]; notes: string[]; blocked: SettlementBlock } => ({
     hints: [],
     notes: [],
@@ -191,6 +305,11 @@ export async function applySettlementAccounts(opts: {
     );
   }
   const hasKind = regProps.has("ВидРасчетовПоДоговору");
+  const activity = opts.direct ? ["Active", "Активность", "DeletionMark"].filter((n) => regProps.has(n)) : [];
+  if (opts.direct && regProps.has("Period"))
+    return block(
+      "Для периодического регистра нужна проверка настроек на дату документа. Уточните счета расчётов и авансов.",
+    );
 
   // Строки с разными явными договорами одной настройкой не закрываются.
   const effectiveContracts = new Set<string>();
@@ -218,6 +337,7 @@ export async function applySettlementAccounts(opts: {
     "Контрагент_Key",
     "Договор_Key",
     ...(hasKind ? ["ВидРасчетовПоДоговору"] : []),
+    ...activity,
     fields.settle,
     fields.advance,
   ];
@@ -229,6 +349,7 @@ export async function applySettlementAccounts(opts: {
       {
         select,
         filter: and(
+          ...activity.map((k) => k + (k === "DeletionMark" ? " eq false" : " eq true")),
           eqOwn("Организация_Key", opts.org),
           eqOwn("Контрагент_Key", opts.counterparty),
           contractId ? eqOwn("Договор_Key", contractId) : cmp("Договор_Key", "eq", zeroLit),
@@ -249,6 +370,18 @@ export async function applySettlementAccounts(opts: {
         `Укажите ${BU_SETTLE} и ${BU_ADVANCE} в строках расшифровки.`,
     );
   }
+  if (
+    opts.direct &&
+    rules.some(
+      (r) =>
+        keyCols.some((k) => !guidValue(r[k])) ||
+        activity.some((k) => r[k] !== (k !== "DeletionMark")) ||
+        (hasKind && typeof r.ВидРасчетовПоДоговору !== "string"),
+    )
+  )
+    return block(
+      "В регистре не удалось подтвердить область действия настроек. Проверьте счета расчётов и авансов.",
+    );
   const applicable = rules.filter((r) => {
     const org = norm(r["Организация_Key"]);
     if (org && org !== opts.org) return false;
@@ -264,7 +397,10 @@ export async function applySettlementAccounts(opts: {
   let contractCurrency: string | undefined;
   const needCurrency =
     published.has(SETTLEMENT_SUM) || applicable.some((r) => hasKind && vidOf(r) !== KIND_DEFAULT);
-  if (needCurrency && contractId) {
+  if (opts.direct) {
+    contractCurrency = opts.tengeRef;
+    concrete = KIND_REGULATED;
+  } else if (needCurrency && contractId) {
     const contractSet = CATALOGS.contracts.find((s) => available.has(s));
     const contractProps = contractSet
       ? new Set(meta.entities.get(contractSet)?.properties.map((p) => p.name) ?? [])
@@ -322,9 +458,14 @@ export async function applySettlementAccounts(opts: {
     const refs = [...new Set(list.flatMap((p) => [p.settle, p.advance]).filter((v): v is string => !!v))];
     if (!refs.length) return list.map((p) => ({ ...p, ok: !!p.settle }));
     const chartProps = new Set(meta.entities.get(CHART)?.properties.map((p) => p.name) ?? []);
-    const selectChart = ["Ref_Key", "DeletionMark", "IsFolder", "ЭтоГруппа", "Забалансовый"].filter(
-      (n) => n === "Ref_Key" || chartProps.has(n),
-    );
+    const selectChart = [
+      "Ref_Key",
+      "DeletionMark",
+      "IsFolder",
+      "ЭтоГруппа",
+      "Забалансовый",
+      ...(opts.direct ? ["ЗапретитьИспользоватьВПроводках"] : []),
+    ].filter((n) => n === "Ref_Key" || chartProps.has(n));
     let cards: Row[];
     try {
       const page = await fetchByKeys(opts.conn.client, CHART, refs, {
@@ -336,7 +477,14 @@ export async function applySettlementAccounts(opts: {
     } catch {
       return list.map((p) => ({ ...p, ok: false }));
     }
-    const dead = new Map(cards.map((c) => [norm(c.Ref_Key), chartDead(c)]));
+    const dead = new Map(
+      cards.map((c) => [
+        norm(c.Ref_Key),
+        chartDead(c) ||
+          (!!opts.direct &&
+            (c.DeletionMark !== false || selectChart.some((k) => k !== "Ref_Key" && c[k] !== false))),
+      ]),
+    );
     return list.map((p) => ({
       ...p,
       ok: !!p.settle && dead.get(p.settle) === false && (p.advance ? dead.get(p.advance) === false : true),

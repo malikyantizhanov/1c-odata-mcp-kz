@@ -2721,8 +2721,8 @@
         "tags": [
           "catalogs"
         ],
-        "summary": "Банковские реквизиты: счёт по IBAN или счета контрагента",
-        "description": "Прямой путь чтения банковских реквизитов без цепочек поиска. ?iban= — точный счёт по номеру (пробелы и регистр не важны) с владельцем, кодом валюты, БИК и названием банка по активным ссылкам. ?counterparty= — активные счета однозначного контрагента (GUID, БИН или точное название) с банками и отметкой основного. Ровно один параметр; лишние — 422. Владелец-организация вне X-Organization скрыт; реквизиты физлиц/третьих типов без подтверждённой карточки не раскрываются. Неполнота — status incomplete/complete:false с limitations.",
+        "summary": "Банковские счета по точному коду 1С, полному IBAN или контрагенту",
+        "description": "Общий поиск по полному iban или контрагенту. Точный поиск по code или iban в области организации либо контрагента требует currency. Сохраняйте ведущие нули. Окончание номера и БИК не заменяют код. При неполноте, нескольких совпадениях и недействующих счетах выбор не подтверждается.",
         "parameters": [
           {
             "$ref": "#/components/parameters/XOneCConnection"
@@ -2734,7 +2734,34 @@
             "name": "iban",
             "in": "query",
             "required": false,
-            "description": "Точный номер счёта (IBAN): пробелы и регистр не важны. Ровно один из iban/counterparty.",
+            "description": "Полный IBAN, без учёта регистра и пробелов. Не передавайте вместе с code.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "description": "Синоним iban только для полного номера счёта.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "description": "Точный Code банковского счёта в 1С, строкой с ведущими нулями.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization",
+            "in": "query",
+            "required": false,
+            "description": "GUID организации-владельца, альтернативно X-Organization. Для точного поиска с currency.",
             "schema": {
               "type": "string"
             }
@@ -2743,7 +2770,25 @@
             "name": "counterparty",
             "in": "query",
             "required": false,
-            "description": "Контрагент: GUID, БИН (12 цифр) или точное название. Ровно один из iban/counterparty.",
+            "description": "Отдельный поиск по GUID, БИН или точному названию. Для точного поиска счёта в валюте нужен GUID владельца.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "description": "GUID валюты для точного поиска code или iban у выбранного владельца.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "description": "Дата действия счёта в формате YYYY-MM-DD. По умолчанию текущий день Алматы.",
             "schema": {
               "type": "string"
             }
@@ -2767,8 +2812,16 @@
                       "type": "string",
                       "enum": [
                         "iban",
-                        "counterparty"
+                        "counterparty",
+                        "code"
                       ]
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "date": {
+                      "type": "string",
+                      "format": "date"
                     },
                     "status": {
                       "type": "string",
@@ -2793,6 +2846,15 @@
                         },
                         "iban": {
                           "type": "string"
+                        },
+                        "code": {
+                          "type": "string"
+                        },
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "deleted": {
+                          "type": "boolean"
                         },
                         "primary": {
                           "type": [
@@ -2924,6 +2986,15 @@
                           },
                           "iban": {
                             "type": "string"
+                          },
+                          "code": {
+                            "type": "string"
+                          },
+                          "active": {
+                            "type": "boolean"
+                          },
+                          "deleted": {
+                            "type": "boolean"
                           },
                           "primary": {
                             "type": [

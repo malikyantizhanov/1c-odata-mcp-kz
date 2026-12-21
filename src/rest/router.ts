@@ -33,7 +33,14 @@ import {
   type WriteRequest,
 } from "../core/operations.js";
 import { prepareRest } from "../core/prepare/rest.js";
-import { lookupBankAccountByIban, lookupBankAccountsByCounterparty } from "../core/bank-lookup.js";
+import {
+  BANK_LOOKUP_FILTERS,
+  BANK_LOOKUP_HINT,
+  fullIban,
+  lookupBankAccountByIban,
+  lookupBankAccountsByCounterparty,
+  lookupScopedBankAccount,
+} from "../core/bank-lookup.js";
 import { itemActions } from "../core/workflow-inputs.js";
 import { workflowOf } from "../core/workflows.js";
 import type { OperationStore } from "../core/operation-store.js";
@@ -312,7 +319,13 @@ async function route(ctx: RestContext, req: RestRequest): Promise<RestResponse> 
         noParams(req);
         if (!tail.length)
           throw notFound("Укажите ресурс: /v1/schema/{resource}.", { details: { useEndpoint: "/v1" } });
-        return ok(await describeResource(tail.join("/"), ctx.conn));
+        const schema = tail.join("/");
+        return ok(
+          await describeResource(
+            /^(?:catalogs\/)?bank-accounts\/lookup$/.test(schema) ? "bank-accounts" : schema,
+            ctx.conn,
+          ),
+        );
       });
     case "operations":
       return operations(ctx, req, method, tail);
@@ -872,26 +885,59 @@ async function bankLookup(
   req: RestRequest,
   warnings: CallWarning[],
 ): Promise<RestResponse> {
-  noParams(req, ["iban", "counterparty"]);
+  noParams(req, BANK_LOOKUP_FILTERS);
   const q = queryOf(req);
-  const iban = String(q.iban ?? "").trim();
-  const counterparty = String(q.counterparty ?? "").trim();
-  if ((iban ? 1 : 0) + (counterparty ? 1 : 0) !== 1)
+  const reject = (param: string, what: string, code = "invalid_value"): never => {
     throw new ProblemError({
-      code: iban && counterparty ? "conflicting_params" : "invalid_value",
-      what:
-        iban && counterparty
-          ? "Укажите что-то одно: iban или counterparty."
-          : "Нужен один параметр: iban (точный номер счёта) или counterparty (GUID, БИН или точное название).",
-      param: iban && counterparty ? "counterparty" : "iban",
-      allowedValues: ["iban", "counterparty"],
-      hint: "Прямой путь — GET /v1/catalogs/bank-accounts/lookup?iban=… или ?counterparty=…",
+      code,
+      param,
+      what,
+      hint: BANK_LOOKUP_HINT,
+      allowedValues: BANK_LOOKUP_FILTERS,
       status: 422,
     });
+  };
+  const value = (name: string): string | undefined => {
+    if (!Object.hasOwn(q, name)) return;
+    const raw = q[name];
+    if (typeof raw !== "string" || !raw.trim())
+      return reject(name, "Укажите параметр одной непустой строкой. " + BANK_LOOKUP_HINT);
+    return raw.trim();
+  };
+  const code = value("code"),
+    account = value("account"),
+    rawIban = value("iban"),
+    counterparty = value("counterparty");
+  const organization = value("organization"),
+    currency = value("currency"),
+    date = value("date");
+  const iban = rawIban ?? account;
+  if ((rawIban && account) || (code && iban))
+    reject("iban", "Код счёта в 1С и полный IBAN задаются раздельно.", "conflicting_params");
+  if (iban && !fullIban(iban))
+    reject(account ? "account" : "iban", "Для номера счёта нужен полный IBAN. " + BANK_LOOKUP_HINT);
   const conn = requireConn(ctx);
+  if (code || organization || currency || date) {
+    if ((!code && !iban) || !currency) return reject("currency", BANK_LOOKUP_HINT);
+    const result = await lookupScopedBankAccount(conn, {
+      selector: code ? { code } : { iban: iban! },
+      organization,
+      counterparty,
+      currency,
+      date,
+      organizationHeader: ctx.organizationHeader,
+    });
+    return ok({ ...result, warnings, traceId: ctx.traceId });
+  }
+  if (!!iban === !!counterparty)
+    reject(
+      iban ? "counterparty" : "iban",
+      "Для общего поиска укажите iban или counterparty. " + BANK_LOOKUP_HINT,
+      iban ? "conflicting_params" : "invalid_value",
+    );
   const result = iban
     ? await lookupBankAccountByIban(conn, iban, { organizationHeader: ctx.organizationHeader })
-    : await lookupBankAccountsByCounterparty(conn, counterparty, {
+    : await lookupBankAccountsByCounterparty(conn, counterparty!, {
         organizationHeader: ctx.organizationHeader,
       });
   return ok({ ...result, warnings, traceId: ctx.traceId });

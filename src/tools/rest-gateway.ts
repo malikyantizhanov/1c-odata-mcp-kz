@@ -176,7 +176,13 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
       const query: Record<string, unknown> = Object.fromEntries(
         Object.entries((args.query as Record<string, unknown> | undefined) ?? {}).map(([k, v]) => [
           k,
-          Array.isArray(v) ? v.map(String) : typeof v === "string" ? v : String(v),
+          k === "code" && /(?:^|\/)bank-accounts\/lookup\/?(?:\?|$)/.test(String(args.path))
+            ? v
+            : Array.isArray(v)
+              ? v.map(String)
+              : typeof v === "string"
+                ? v
+                : String(v),
         ]),
       );
       // Агент часто пишет фильтры прямо в путь (…/sales?from=…): они не теряются — добавляются к query
@@ -251,7 +257,10 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
           ? apiIndex()
           : GROUPS.some((g) => g.name === raw)
             ? await groupIndex(raw, conn)
-            : await describeResource(raw.split("/").pop()!, conn);
+            : await describeResource(
+                /^(?:catalogs\/)?bank-accounts\/lookup$/.test(raw) ? "bank-accounts" : raw.split("/").pop()!,
+                conn,
+              );
         return toToolResult({ status: 200, headers: {}, body });
       } catch (e) {
         return toToolResult(problemResponse(e, ""));

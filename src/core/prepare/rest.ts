@@ -708,6 +708,27 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         },
       }));
       const check = linked?.linkedPaymentCheck;
+      if (!linked && !verifiedInvoice && writeWith && extra && parameters) {
+        const settled = await applySettlementAccounts({
+          conn,
+          schema: parameters,
+          operation: resolvedFields.ВидОперации,
+          org: lookup.org,
+          counterparty: lookup.party,
+          docCurrencyRef: guidValue(resolvedFields.ВалютаДокумента_Key) ?? lookup.currencyRef,
+          tengeRef: lookup.tengeRef,
+          proofRan: false,
+          direct: { source, date },
+          resolvedFields,
+          writeWith: writeWith as { args: Row; rest: { body: Row } },
+        });
+        extra.fieldOptions.push(...settled.hints);
+        notes.push(...settled.notes);
+        if (settled.blocked) {
+          writeWith = undefined;
+          ask(settled.blocked.field, settled.blocked.label, settled.blocked.text);
+        }
+      }
       const invoiceCurrency = guidValue(verifiedInvoice?.document.ВалютаДокумента_Key);
       if (
         invoiceCurrency &&
@@ -1316,6 +1337,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         "Счёт поставщика",
         "Не удалось подтвердить счёт поставщика. Уточните реквизиты получателя.",
       );
+    }
+    for (const entry of fields) {
+      if (entry.candidatesComplete === false && typeof entry.note === "string")
+        notes.push(String(entry.label ?? "Банковский счёт") + " — " + entry.note);
     }
     return {
       ready: !!writeWith,
@@ -2061,7 +2086,9 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         guid: contractGuid,
         name: contractStatus === pick.status ? pick.name : undefined,
         candidates: contractCandidates,
-        note: contractNote,
+        ...(pick.candidatesComplete !== undefined ? { candidatesComplete: pick.candidatesComplete } : {}),
+        ...(pick.candidateCount !== undefined ? { candidateCount: pick.candidateCount } : {}),
+        note: pick.candidatesComplete === false ? pick.note : contractNote,
         ...(!isRef && given ? { value } : {}),
       });
     }

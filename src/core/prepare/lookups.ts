@@ -1,3 +1,4 @@
+import { BANK_LOOKUP_PATH, OWNER_ACCOUNTS_LIMIT } from "../bank-lookup.js";
 import type { Connection } from "../../context.js";
 import { ownerFieldOf, ownerFilter, sameOwner } from "../../odata/owner.js";
 import { guidValue, sameRef, EMPTY_GUID } from "../../odata/guid.js";
@@ -216,7 +217,14 @@ export class Lookups {
         : undefined,
       searchText ? or(...searchFields.map((f) => cmp(f, "eq", odataString(searchText)))) : undefined,
     );
-    const take = operation ? 30 : Math.max(2, this.limit);
+    // The displayed options are not the search horizon. Filter the bounded owner set
+    // for currency and activity before deciding if a single account is safe to default.
+    const take =
+      closeDate && owner && !id && !searchText
+        ? Math.min(OWNER_ACCOUNTS_LIMIT, this.conn.behavior.maxRows)
+        : operation
+          ? 30
+          : Math.max(2, this.limit);
     const select = [...props].filter(
       (k) =>
         [
@@ -235,6 +243,7 @@ export class Lookups {
           "НомерДоговора",
           "НомерСчета",
           "ДатаЗакрытия",
+          "ДатаОткрытия",
           "ВалютаДенежныхСредств_Key",
           "ИдентификационныйКодЛичности",
           "ИдентификационныйНомер",
@@ -275,6 +284,10 @@ export class Lookups {
                   .split(".")
                   .at(-1) === expectedType))) &&
           (!id || (guid ? guidValue(r.Ref_Key) === guid : (r.Number ?? r.Code) === id)) &&
+          (!closeDate ||
+            !props.has("ДатаОткрытия") ||
+            !r.ДатаОткрытия ||
+            String(r.ДатаОткрытия).slice(0, 10) <= closeDate) &&
           (!closeDate ||
             !props.has("ДатаЗакрытия") ||
             !r.ДатаЗакрытия ||
@@ -342,19 +355,28 @@ export class Lookups {
           : undefined;
     const isBank = field === "bank_account" || field === "counterparty_bank_account";
     let requiredOwnerType: string | undefined;
-    if (isCash || verifyPayee) {
+    if (isCash || isBank) {
       const published = (await this.conn.getMetadata()).entities.get(set ?? "");
       const props = new Set(published?.properties.map((p) => p.name));
       const ownerField = ownerFieldOf(published?.properties ?? []);
-      if (verifyPayee && ownerField?.kind === "composite") requiredOwnerType = ownerField.field + "_Type";
+      if (isBank && ownerField?.kind === "composite") requiredOwnerType = ownerField.field + "_Type";
+      if (isBank && (!ownerField || (requiredOwnerType && !props.has(requiredOwnerType)))) {
+        return {
+          status: q ? "not_found" : "missing",
+          candidates: this.remember(path, []),
+          candidatesComplete: false,
+          note: "Не удалось подтвердить тип владельца счёта в этой базе. Уточните реквизиты.",
+        };
+      }
       if (
-        !this.org ||
-        !owner ||
-        !ownerField ||
-        !props.has("DeletionMark") ||
-        (ownerField.kind === "composite" && !props.has(ownerField.field + "_Type")) ||
-        !props.has("ВалютаДенежныхСредств_Key") ||
-        !this.currencyRef
+        (isCash || verifyPayee) &&
+        (!this.org ||
+          !owner ||
+          !ownerField ||
+          !props.has("DeletionMark") ||
+          (ownerField.kind === "composite" && !props.has(ownerField.field + "_Type")) ||
+          !props.has("ВалютаДенежныхСредств_Key") ||
+          !this.currencyRef)
       )
         return {
           status: "missing",
@@ -444,7 +466,7 @@ export class Lookups {
             : [];
         // Усечённая выдача без точного совпадения — недостоверное «не найдено»: выбор/уточнение,
         // а не создание дубля.
-        const uncertain = Boolean(truncated && ((q && !match.length) || (verifyPayee && !guid)));
+        const uncertain = Boolean(truncated && ((q && !match.length) || isBank));
         pick = {
           status:
             match.length === 1 && !uncertain
@@ -460,6 +482,24 @@ export class Lookups {
             : {}),
           candidates: q ? match : hits,
         };
+        if (isBank) {
+          const count = pick.candidates.length;
+          const shown = Math.min(count, this.limit);
+          pick.candidatesComplete = !truncated && shown === count;
+          if (!truncated) pick.candidateCount = count;
+          if (!pick.candidatesComplete) {
+            const scope = field === "bank_account" ? "organization" : "counterparty";
+            pick.note =
+              (truncated
+                ? "Выборка банковских счетов неполная."
+                : "Показано " + shown + " из " + count + " подходящих банковских счетов.") +
+              " Не выбирайте первый. Для точного поиска GET " +
+              BANK_LOOKUP_PATH +
+              " с code (строка с ведущими нулями) или полным iban, " +
+              scope +
+              " и currency по ссылкам, date — дата операции.";
+          }
+        }
       }
     }
     if (field === "counterparty" && pick.guid && pick.status === "found") this.party = pick.guid;

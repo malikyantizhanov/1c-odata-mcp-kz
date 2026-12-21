@@ -7,7 +7,9 @@ import { nameKey } from "../odata/name-match.js";
 import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { publicationHelp } from "../odata/publication.js";
-import { ownerFieldOf } from "../odata/owner.js";
+import { ownerFieldOf, ownerFilter } from "../odata/owner.js";
+import { kzNow } from "../odata/kz-time.js";
+import { z } from "zod";
 import type { ODataEntity } from "../types/odata.js";
 import { requestOrganization } from "./organization.js";
 
@@ -57,6 +59,9 @@ export interface BankLookupCurrency {
 }
 
 export interface BankLookupAccount {
+  code?: string;
+  active?: boolean;
+  deleted?: boolean;
   id: string;
   name: string;
   /** Номер счёта как хранится в 1С. */
@@ -72,7 +77,9 @@ export interface BankLookupAccount {
 export interface BankLookupResult {
   resource: "bank-accounts";
   path: "/v1/catalogs/bank-accounts/lookup";
-  mode: "iban" | "counterparty";
+  mode: "iban" | "counterparty" | "code";
+  code?: string;
+  date?: string;
   status: BankLookupStatus;
   /** Нормализованный IBAN (режим iban). */
   iban?: string | undefined;
@@ -94,7 +101,7 @@ export interface BankLookupResult {
 /** Сколько строк читать при точном поиске: точное совпадение одно, лишние — неоднозначность. */
 const IBAN_SCAN_ROWS = 12;
 /** Потолок счетов одного владельца: больше — incomplete, а не обрезанный список. */
-const OWNER_ACCOUNTS_LIMIT = 50;
+export const OWNER_ACCOUNTS_LIMIT = 50;
 /** Потолок выборки по БИН: больше одного активного — неоднозначность. */
 const BIN_SCAN_ROWS = 7;
 /** Потолок кандидатов по названию до точной сверки. */
@@ -424,6 +431,17 @@ function toAccount(
   };
 }
 
+function ibanFilter(trimmed: string) {
+  const iban = normalizeAccountNumber(trimmed);
+  // Account numbers in 1C may be padded or stored in conventional groups of
+  // four. Fetch a bounded superset. Only full normalized equality below is proof.
+  const formatted = iban.match(/.{1,4}/g)?.join(" ");
+  const variants = [...new Set([iban, trimmed, formatted].filter((v): v is string => !!v))];
+  const predicate = (value: string) =>
+    iban.length >= 12 ? contains("НомерСчета", value) : cmp("НомерСчета", "eq", odataString(value));
+  return or(...variants.map(predicate));
+}
+
 /** Точный счёт по IBAN: нормализация (пробелы/регистр), проверка активности, раскрытие связей. */
 export async function lookupBankAccountByIban(
   conn: Connection,
@@ -464,17 +482,12 @@ export async function lookupBankAccountByIban(
       limitations: ["Поле DeletionMark не опубликовано — активность счёта не проверить."],
     };
   const select = accountSelect(meta);
-  // Account numbers in 1C may be padded or stored in conventional groups of
-  // four. Fetch a bounded superset. Only full normalized equality below is proof.
-  const formatted = iban.match(/.{1,4}/g)?.join(" ");
-  const variants = [...new Set([iban, trimmed, formatted].filter((v): v is string => !!v))];
-  const predicate = (value: string) =>
-    iban.length >= 12 ? contains("НомерСчета", value) : cmp("НомерСчета", "eq", odataString(value));
+  const numberFilter = ibanFilter(trimmed);
   const { rows, truncated } = await fetchAll(
     conn.client,
     set,
     {
-      filter: or(...variants.map(predicate)),
+      filter: numberFilter,
       select,
       orderby: "Ref_Key",
     },
@@ -915,5 +928,293 @@ export async function lookupBankAccountsByCounterparty(
     accounts,
     complete: ctx.limitations.length === 0,
     limitations: ctx.limitations,
+  };
+}
+
+export const BANK_LOOKUP_PATH = "/v1/catalogs/bank-accounts/lookup";
+export const BANK_LOOKUP_FILTERS = [
+  "iban",
+  "account",
+  "counterparty",
+  "code",
+  "organization",
+  "currency",
+  "date",
+] as const;
+export const BANK_LOOKUP_HINT =
+  "Для точного поиска передайте code строкой с ведущими нулями или полный iban, " +
+  "currency (ссылка валюты), дату date ГГГГ-ММ-ДД и владельца: organization или counterparty (ссылка). " +
+  "Код 1С, БИК и последние цифры счёта не являются IBAN.";
+
+export function fullIban(input: string): boolean {
+  const value = normalizeAccountNumber(input);
+  return /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(value) && (!value.startsWith("KZ") || value.length === 20);
+}
+
+function invalidSelector(param: string, what: string): never {
+  throw new ProblemError({ code: "invalid_value", what, param, hint: BANK_LOOKUP_HINT, status: 422 });
+}
+
+type ScopedLookup = {
+  selector: { code: string } | { iban: string };
+  currency: string;
+  date?: string | undefined;
+  organization?: string | undefined;
+  counterparty?: string | undefined;
+  organizationHeader?: string | undefined;
+};
+
+function calendarField(value: unknown): string | null | undefined {
+  if (
+    value === null ||
+    value === "" ||
+    (typeof value === "string" && /^0001-01-01(?:T00:00:00(?:\.0+)?)?$/.test(value))
+  )
+    return null;
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d\d-\d\d(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.0+)?)?$/.test(value)
+  )
+    return;
+  const day = value.slice(0, 10);
+  return z.iso.date().safeParse(day).success ? day : undefined;
+}
+
+/** Exact Code/IBAN in a typed owner + currency scope. No search in arbitrary owner catalogs. */
+export async function lookupScopedBankAccount(
+  conn: Connection,
+  input: ScopedLookup,
+): Promise<BankLookupResult> {
+  const { selector } = input;
+  const code = "code" in selector ? selector.code : undefined;
+  const iban = "iban" in selector ? normalizeAccountNumber(selector.iban) : undefined;
+  if (code !== undefined && (!/^[\p{L}\p{N}_./-]{1,64}$/u.test(code) || fullIban(code)))
+    invalidSelector("code", "Укажите точный код банковского счёта в 1С, сохранив все ведущие нули.");
+  if (iban !== undefined && !fullIban(iban)) invalidSelector("iban", "Нужен полный IBAN.");
+  const day = input.date ?? kzNow().date;
+  if (!z.iso.date().safeParse(day).success || day.startsWith("0001-"))
+    invalidSelector("date", "Укажите дату операции ГГГГ-ММ-ДД.");
+  const currencyRef = guidValue(input.currency);
+  if (!currencyRef || currencyRef === EMPTY_GUID)
+    invalidSelector("currency", "Нужна ссылка на валюту платежа в текущей базе.");
+  if (input.organization && input.counterparty)
+    invalidSelector("organization", "Укажите ровно одного владельца счёта.");
+  let scope = guidValue(input.organizationHeader);
+  if (input.organizationHeader && !scope) {
+    try {
+      scope = guidValue(
+        (await requestOrganization(conn, { header: input.organizationHeader, required: true })).organization
+          ?.ref,
+      );
+    } catch {
+      invalidSelector("X-Organization", "Не удалось подтвердить выбранную организацию.");
+    }
+  }
+  if (input.organizationHeader && (!scope || scope === EMPTY_GUID))
+    invalidSelector("X-Organization", "Неверная область организации.");
+  const ownerSet = input.counterparty ? "Catalog_Контрагенты" : "Catalog_Организации";
+  const ownerRef = guidValue(input.counterparty ?? input.organization ?? scope);
+  if (!ownerRef || ownerRef === EMPTY_GUID)
+    invalidSelector(
+      input.counterparty ? "counterparty" : "organization",
+      "Нужна точная ссылка владельца счёта.",
+    );
+  if (!input.counterparty && scope && scope !== ownerRef)
+    invalidSelector("organization", "Выбранная организация не совпадает с областью запроса.");
+  const base: BankLookupResult = {
+    resource: "bank-accounts",
+    path: BANK_LOOKUP_PATH,
+    mode: code !== undefined ? "code" : "iban",
+    date: day,
+    ...(code !== undefined ? { code } : { iban }),
+    status: "not_found",
+    complete: true,
+    limitations: [],
+  };
+  const incomplete = (text: string): BankLookupResult => ({
+    ...base,
+    status: "incomplete",
+    complete: false,
+    limitations: [text],
+  });
+  const available = await conn.available();
+  const accounts = publishedSet(available, CATALOGS.bankAccounts);
+  if (!accounts) throw notPublished("Банковские счета", CATALOGS.bankAccounts);
+  const meta = await accountMeta(conn, accounts);
+  const entities = (await conn.getMetadata()).entities;
+  const header = entities.get(accounts);
+  const keyOwner = header?.navigations
+    ?.find((n) => n.name === meta.ownerField.replace(/_Key$/, "") && !n.collection)
+    ?.toType.replace(/^StandardODATA\./, "");
+  const typedOwner = meta.ownerTypeField ? meta.props.has(meta.ownerTypeField) : keyOwner === ownerSet;
+  if (
+    !meta.numberField ||
+    !meta.deletionField ||
+    !meta.currencyField ||
+    !meta.closedField ||
+    !meta.ownerField ||
+    !typedOwner ||
+    !meta.props.has("Code") ||
+    !meta.props.has("Ref_Key")
+  )
+    return incomplete("В публикации не хватает полей для проверки счёта, владельца, валюты и даты закрытия.");
+  const ctx: EnrichContext = {
+    conn,
+    available,
+    meta,
+    limitations: [],
+    organizationHeader: input.organizationHeader,
+    owners: new Map(),
+  };
+  const propsOf = (set: string) => new Set(entities.get(set)?.properties.map((p) => p.name) ?? []);
+  // An explicitly selected company still scopes a counterparty lookup. Do not
+  // trust an arbitrary header reference or an omitted organization column.
+  if (input.counterparty && scope) {
+    const orgSet = "Catalog_Организации";
+    const props = propsOf(orgSet);
+    if (!available.has(orgSet) || !props.has("DeletionMark"))
+      return incomplete("Не удалось подтвердить выбранную организацию.");
+    const keys = ["DeletionMark", "IsFolder", "ЭтоГруппа"].filter((key) => props.has(key));
+    const org = await readOwnerCard(ctx, orgSet, scope, ["Ref_Key", ...keys]);
+    if (!org || keys.some((key) => org[key] !== false))
+      return incomplete("Не удалось подтвердить выбранную организацию.");
+  }
+  const inOrganization = (row: ODataEntity, props: ReadonlySet<string>) => {
+    if (!props.has("Организация_Key")) return true;
+    const org = guidValue(row.Организация_Key);
+    return !!org && (org === EMPTY_GUID || org === (input.counterparty ? scope : ownerRef));
+  };
+  const ownerProps = propsOf(ownerSet);
+  if (!available.has(ownerSet) || !ownerProps.has("DeletionMark"))
+    return incomplete("Владелец счёта не проверен в этой базе.");
+  const card = await readOwnerCard(
+    ctx,
+    ownerSet,
+    ownerRef,
+    [
+      "Ref_Key",
+      "Description",
+      "DeletionMark",
+      "IsFolder",
+      "ЭтоГруппа",
+      "Организация_Key",
+      ...PRIMARY_ACCOUNT_FIELDS,
+    ].filter((k) => ownerProps.has(k)),
+  );
+  if (
+    !card ||
+    card.DeletionMark !== false ||
+    (ownerProps.has("IsFolder") && card.IsFolder !== false) ||
+    (ownerProps.has("ЭтоГруппа") && card.ЭтоГруппа !== false) ||
+    !inOrganization(card, ownerProps)
+  )
+    return incomplete("Не удалось подтвердить действующего владельца счёта в этой организации.");
+  const ownerClause = await ownerFilter(conn, accounts, ownerRef, ownerSet);
+  if (!ownerClause?.filter) return incomplete("Нет подтверждённого отбора по владельцу.");
+  const flags = ["IsFolder", "ЭтоГруппа", "ЗапретитьИспользоватьВПроводках"].filter((k) => meta.props.has(k));
+  const extra = ["Code", "ДатаОткрытия", "Организация_Key", ...flags].filter((k) => meta.props.has(k));
+  const criteria =
+    "code" in selector ? cmp("Code", "eq", odataString(selector.code)) : ibanFilter(selector.iban);
+  const filter = and(
+    criteria,
+    ownerClause.filter,
+    cmp("ВалютаДенежныхСредств_Key", "eq", odataGuid(currencyRef)),
+    "DeletionMark eq false",
+    ...flags.map((k) => k + " eq false"),
+  );
+  const { rows, truncated } = await fetchAll(
+    conn.client,
+    accounts,
+    {
+      filter,
+      select: [...new Set([...accountSelect(meta), ...extra])].filter((k) => meta.props.has(k)),
+      orderby: "Ref_Key",
+    },
+    conn.behavior.pageSize,
+    IBAN_SCAN_ROWS + 1,
+  );
+  if (truncated || rows.length > IBAN_SCAN_ROWS)
+    return incomplete("Выборка усечена. Уточните владельца или полный номер счёта.");
+  const live: ODataEntity[] = [];
+  for (const row of rows) {
+    if (row.DeletionMark === true || flags.some((k) => row[k] === true)) continue;
+    if (
+      row.DeletionMark !== false ||
+      flags.some((k) => row[k] !== false) ||
+      !guidValue(row.Ref_Key) ||
+      guidValue(row.Ref_Key) === EMPTY_GUID ||
+      !guidValue(row[meta.ownerField]) ||
+      !guidValue(row.ВалютаДенежныхСредств_Key) ||
+      (meta.ownerTypeField && !ownerTypeOf(row, meta))
+    )
+      return incomplete("Не подтверждены активность, владелец или валюта счёта.");
+    if (
+      guidValue(row[meta.ownerField]) !== ownerRef ||
+      (meta.ownerTypeField && ownerTypeOf(row, meta) !== ownerSet) ||
+      guidValue(row.ВалютаДенежныхСредств_Key) !== currencyRef
+    )
+      continue;
+    if (!inOrganization(row, meta.props)) continue;
+    if (code !== undefined ? row.Code !== code : normalizeAccountNumber(accountNumberOf(row)) !== iban)
+      continue;
+    const closed = calendarField(row.ДатаЗакрытия);
+    const opened = meta.props.has("ДатаОткрытия") ? calendarField(row.ДатаОткрытия) : null;
+    if (closed === undefined || opened === undefined)
+      return incomplete("Не удалось проверить даты действия счёта.");
+    if ((closed && closed <= day) || (opened && opened > day)) continue;
+    live.push(row);
+  }
+  if (!live.length) return base;
+  if (live.length !== 1)
+    return {
+      ...base,
+      status: "ambiguous",
+      complete: false,
+      limitations: ["Найдено несколько действующих счетов. Уточните полный номер и перепроверьте владельца."],
+    };
+  const row = live[0]!;
+  if (typeof row.Code !== "string" || !row.Code.trim() || !fullIban(accountNumberOf(row)))
+    return incomplete("Нет кода или номера в карточке счёта.");
+  const currencySet = publishedSet(available, CATALOGS.currencies);
+  if (!currencySet) return incomplete("Не опубликован справочник валют.");
+  const currencyProps = propsOf(currencySet);
+  const cur = await readOwnerCard(
+    ctx,
+    currencySet,
+    currencyRef,
+    ["Ref_Key", "Code", "Description", "DeletionMark", "IsFolder"].filter((k) => currencyProps.has(k)),
+  );
+  if (!cur || cur.IsFolder === true || (currencyProps.has("DeletionMark") && cur.DeletionMark !== false))
+    return incomplete("Не подтверждена валюта банковского счёта.");
+  const bankSet = publishedSet(available, CATALOGS.banks);
+  const confirmedBank =
+    meta.bankField && bankSet && guidValue(row.Банк_Key)
+      ? await bankOf(
+          ctx,
+          { rows: new Map(), props: propsOf(bankSet), set: bankSet, filled: false },
+          String(row.Банк_Key),
+        )
+      : null;
+  const bank = ctx.limitations.length ? null : confirmedBank;
+  const primary = primaryRefOf(card, ownerProps);
+  const currency = { id: currencyRef, code: strOrNull(cur.Code), name: strOrNull(cur.Description) };
+  return {
+    ...base,
+    status: "found",
+    owner: {
+      id: ownerRef,
+      type: ownerResourceType(ownerSet)!,
+      ...(strOrNull(card.Description) ? { name: strOrNull(card.Description)! } : {}),
+    },
+    account: {
+      ...toAccount(ctx, row, {
+        bank,
+        currency,
+        primary: primary ? primary === guidValue(row.Ref_Key) : null,
+      }),
+      code: row.Code,
+      deleted: false,
+      active: true,
+    },
   };
 }

@@ -473,11 +473,7 @@ function entityPaths(params: ParamRegistry, r: ResourceDef): Record<string, Json
 
 /**
  * Прямой путь чтения банковских реквизитов: GET /v1/catalogs/bank-accounts/lookup.
- * Ровно один параметр — iban (точный номер счёта: пробелы и регистр не важны) или counterparty
- * (GUID, БИН или точное название контрагента). Ответ — только JSON-примитивы (TOON без потерь):
- * status found/not_found/ambiguous/incomplete, complete, limitations, а при found — счёт с валютой
- * (Code/Description из справочника валют) и банком (название и БИК из реквизита БИК) либо список счетов
- * с отметкой основного. БИК из Code не подставляется; организация-владелец вне X-Organization скрыта.
+ * По полному IBAN, по контрагенту или по точному коду/номеру в области владельца и валюты.
  */
 function bankLookupPath(): Record<string, Json> {
   const owner = {
@@ -514,6 +510,9 @@ function bankLookupPath(): Record<string, Json> {
       id: { type: "string" },
       name: { type: "string" },
       iban: { type: "string" },
+      code: { type: "string" },
+      active: { type: "boolean" },
+      deleted: { type: "boolean" },
       primary: { type: ["boolean", "null"] },
       closed: { type: ["string", "null"] },
       currency: { ...currency, nullable: true },
@@ -526,24 +525,25 @@ function bankLookupPath(): Record<string, Json> {
       get: {
         operationId: "get_catalogs_bank_accounts_lookup",
         tags: ["catalogs"],
-        summary: "Банковские реквизиты: счёт по IBAN или счета контрагента",
+        summary: "Банковские счета по точному коду 1С, полному IBAN или контрагенту",
         description:
-          "Прямой путь чтения банковских реквизитов без цепочек поиска. ?iban= — точный счёт по номеру " +
-          "(пробелы и регистр не важны) с владельцем, кодом валюты, БИК и названием банка по активным ссылкам. " +
-          "?counterparty= — активные счета однозначного контрагента (GUID, БИН или точное название) с банками " +
-          "и отметкой основного. Ровно один параметр; лишние — 422. Владелец-организация вне X-Organization скрыт; " +
-          "реквизиты физлиц/третьих типов без подтверждённой карточки не раскрываются. Неполнота — status " +
-          "incomplete/complete:false с limitations.",
+          "Общий поиск по полному iban или контрагенту. Точный поиск по code или iban в области организации либо контрагента требует currency. " +
+          "Сохраняйте ведущие нули. Окончание номера и БИК не заменяют код. При неполноте, нескольких совпадениях и недействующих счетах выбор не подтверждается.",
         parameters: [
           ...HEADERS,
+          query("iban", "Полный IBAN, без учёта регистра и пробелов. Не передавайте вместе с code."),
+          query("account", "Синоним iban только для полного номера счёта."),
+          query("code", "Точный Code банковского счёта в 1С, строкой с ведущими нулями."),
           query(
-            "iban",
-            "Точный номер счёта (IBAN): пробелы и регистр не важны. Ровно один из iban/counterparty.",
+            "organization",
+            "GUID организации-владельца, альтернативно X-Organization. Для точного поиска с currency.",
           ),
           query(
             "counterparty",
-            "Контрагент: GUID, БИН (12 цифр) или точное название. Ровно один из iban/counterparty.",
+            "Отдельный поиск по GUID, БИН или точному названию. Для точного поиска счёта в валюте нужен GUID владельца.",
           ),
+          query("currency", "GUID валюты для точного поиска code или iban у выбранного владельца."),
+          query("date", "Дата действия счёта в формате YYYY-MM-DD. По умолчанию текущий день Алматы."),
         ],
         responses: {
           "200": json(
@@ -552,7 +552,9 @@ function bankLookupPath(): Record<string, Json> {
               properties: {
                 resource: { type: "string" },
                 path: { type: "string" },
-                mode: { type: "string", enum: ["iban", "counterparty"] },
+                mode: { type: "string", enum: ["iban", "counterparty", "code"] },
+                code: { type: "string" },
+                date: { type: "string", format: "date" },
                 status: { type: "string", enum: ["found", "not_found", "ambiguous", "incomplete"] },
                 iban: { type: "string" },
                 account: { ...account, nullable: true },

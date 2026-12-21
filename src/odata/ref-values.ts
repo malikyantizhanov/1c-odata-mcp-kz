@@ -9,6 +9,7 @@ import {
   counterpartyContracts,
   matchesContractKind,
 } from "./contracts.js";
+import { assertDocumentDimensions } from "./document-dimensions.js";
 import { ODataError } from "./errors.js";
 import { EMPTY_GUID, guidValue } from "./guid.js";
 import { buildQuery } from "./query.js";
@@ -74,7 +75,7 @@ export async function assertReferenceValues(
   const meta = await conn.getMetadata().catch(() => undefined);
   if (!meta) return;
   const bad = badValues(meta.entities, entitySet, payload);
-  if (!bad.length) return;
+  if (!bad.length) return assertDocumentDimensions(conn, meta.entities, entitySet, payload, context);
   const contract = bad.find((b) => b.field === "ДоговорКонтрагента_Key" && b.param === b.field);
   if (contract) {
     const cp = guidValue(payload["Контрагент_Key"]) ?? guidValue(context["Контрагент_Key"]);

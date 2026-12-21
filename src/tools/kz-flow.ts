@@ -1444,6 +1444,7 @@ export function fillFromSample(
   // Исключение относится только к строкам и не распространяется на счета расчётов.
   const serviceProfile =
     sample["DeletionMark"] === false &&
+    !isEmpty(out["Организация_Key"]) &&
     sameRef(sample["Организация_Key"], out["Организация_Key"]) &&
     (isEmpty(sample["ВидОперации"]) || sample["ВидОперации"] === out["ВидОперации"]);
   if (!verdict.ok)

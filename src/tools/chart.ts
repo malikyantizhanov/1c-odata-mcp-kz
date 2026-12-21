@@ -5,13 +5,16 @@ import { InputError } from "../errors.js";
 import { CHART_CANDIDATES } from "../odata/accounting.js";
 import { ODataError } from "../odata/errors.js";
 import { checkNewCatalogName } from "../odata/catalog-names.js";
-import { fetchAll, fetchMatches } from "../odata/pagination.js";
+import { fetchAll } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, odataGuid } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok } from "./_shared.js";
 import { clean, confirmField, createOrPreview } from "./write.js";
+import { invalidateSubcontoKinds, subcontoKinds, type SubcontoKind } from "../odata/subconto-kinds.js";
+
+export { subcontoKinds, odataTypeOf, type SubcontoKind } from "../odata/subconto-kinds.js";
 
 /**
  * План счетов (ChartOfAccounts_Типовой): счета, субсчета (Parent_Key), признаки валютного,
@@ -21,80 +24,6 @@ import { clean, confirmField, createOrPreview } from "./write.js";
 
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const isRef = (v: unknown): v is string => typeof v === "string" && v !== "" && v !== EMPTY_GUID;
-
-/** Вид субконто: наименование и допустимые типы значений в нотации OData (Catalog_X, Document_X, перечисление X). */
-export interface SubcontoKind {
-  ref: string;
-  name: string;
-  /** Имена сущностей OData: Catalog_Контрагенты, Document_ГТДИмпорт, ВидыПлатежейВБюджетИФонды (перечисление). */
-  types: string[];
-  /** Сырые имена типов 1С из ValueType (CatalogRef.Контрагенты, EnumRef.…, String…). */
-  rawTypes: string[];
-}
-
-/** CatalogRef.X → Catalog_X; DocumentRef.X → Document_X; EnumRef.X → X (перечисление); примитивы — как есть. */
-export function odataTypeOf(raw: string): {
-  entity: string;
-  kind: "catalog" | "document" | "enum" | "other";
-} {
-  const m = /^(\w+)Ref\.(.+)$/.exec(raw);
-  if (!m) return { entity: raw, kind: "other" };
-  const [, prefix, name] = m;
-  if (prefix === "Catalog") return { entity: `Catalog_${name}`, kind: "catalog" };
-  if (prefix === "Document") return { entity: `Document_${name}`, kind: "document" };
-  if (prefix === "Enum") return { entity: name!, kind: "enum" };
-  return { entity: `${prefix}_${name}`, kind: "other" };
-}
-
-const kindsCache = new WeakMap<object, Promise<Map<string, SubcontoKind>>>();
-
-/** Все виды субконто базы (планы видов характеристик «ВидыСубконто…»), Ref_Key в нижнем регистре → вид. */
-export function subcontoKinds(conn: Connection): Promise<Map<string, SubcontoKind>> {
-  const cached = kindsCache.get(conn);
-  if (cached) return cached;
-  const p = (async () => {
-    const out = new Map<string, SubcontoKind>();
-    const sets = [...(await conn.available())].filter(
-      (s) => s.startsWith("ChartOfCharacteristicTypes_") && s.includes("Субконто"),
-    );
-    for (const set of sets) {
-      const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
-      const fields = ["Ref_Key", "Description", "PredefinedDataName", "DeletionMark", "IsFolder"];
-      const select = fields.filter((f) => props.has(f) || f === "Ref_Key");
-      const read = (columns: string[]) =>
-        fetchMatches(
-          conn.client,
-          set,
-          { select: columns, filter: "", required: ["Ref_Key"] },
-          conn.behavior.pageSize,
-        );
-      const rows = props.has("ValueType")
-        ? await read([...select, "ValueType"]).catch((error: unknown) => {
-            if (!(error instanceof ODataError) || !(error.kind === "bad_request" || error.deterministic))
-              throw error;
-            return read(select);
-          })
-        : await read(select);
-      for (const r of rows) {
-        if (r.DeletionMark === true || r.IsFolder === true) continue;
-        const vt = r["ValueType"] as { Types?: unknown } | undefined;
-        const rawTypes = Array.isArray(vt?.Types) ? vt!.Types.map(String) : [];
-        out.set(String(r["Ref_Key"]).toLowerCase(), {
-          ref: String(r["Ref_Key"]),
-          name: String(r["Description"] || r["PredefinedDataName"] || ""),
-          rawTypes,
-          types: rawTypes.map((t) => odataTypeOf(t).entity),
-        });
-      }
-    }
-    return out;
-  })();
-  kindsCache.set(conn, p);
-  void p.catch(() => {
-    if (kindsCache.get(conn) === p) kindsCache.delete(conn);
-  });
-  return p;
-}
 
 export interface AccountSubconto {
   index: number;
@@ -197,14 +126,14 @@ const chartCache = new WeakMap<object, ChartEntry>();
 /** Explicit invalidation, including related subconto definitions; only this connection is affected. */
 export function invalidateChart(conn: Connection): void {
   chartCache.delete(conn);
-  kindsCache.delete(conn);
+  invalidateSubcontoKinds(conn);
 }
 
 /** Bounded snapshot; concurrent readers share an in-flight refresh. Failed refresh never serves stale rows. */
 export function loadChart(conn: Connection, refresh = false): Promise<ChartSnapshot> {
   const cached = chartCache.get(conn);
   if (cached && (cached.pending || (!refresh && Date.now() < cached.expiresAt))) return cached.promise;
-  kindsCache.delete(conn);
+  invalidateSubcontoKinds(conn);
   const entry: ChartEntry = {
     promise: undefined as unknown as Promise<ChartSnapshot>,
     expiresAt: 0,

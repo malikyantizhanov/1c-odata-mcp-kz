@@ -19,6 +19,7 @@ import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { locateRef } from "../odata/locate-ref.js";
 import { ownerFilter, sameOwner } from "../odata/owner.js";
 import { publicationHelp } from "../odata/publication.js";
+import { assertDocumentDimensions, touchesDimensions } from "../odata/document-dimensions.js";
 import { assertContractExists, assertReferenceValues } from "../odata/ref-values.js";
 import { nameKey } from "../odata/name-match.js";
 import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
@@ -2393,6 +2394,15 @@ export async function prepareLines(
           });
         requireAmounts(table, position!, patch, prev, amountColumns);
         const merged = mergeRow(prev, patch);
+        // A cell edit often omits the account preserved on the existing line.
+        if (touchesDimensions(patch))
+          await assertDocumentDimensions(
+            ctx.conn,
+            (await ctx.conn.getMetadata()).entities,
+            t.entitySet,
+            { [table]: [merged] },
+            current,
+          );
         next[index] = merged;
         changes.push(...cellChanges(table, position!, cleanRow(prev), merged));
         const nom = Object.keys(patch).find((k) => baseColumn(k) === "Номенклатура");

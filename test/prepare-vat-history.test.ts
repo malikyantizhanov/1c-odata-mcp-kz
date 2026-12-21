@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { Connection } from "../src/context.js";
-import { vatHistory } from "../src/core/prepare/vat-history.js";
+import { latestInvoiceVat, vatHistory } from "../src/core/prepare/vat-history.js";
 import type { EntityMeta, MetaProperty } from "../src/types/odata.js";
 
 type Row = Record<string, unknown>;
@@ -334,4 +334,28 @@ it("не подтверждает ставку, если у одной реал�
     expect(v?.complete).toBe(false);
     expect(v?.confirmed).toBeUndefined();
   }
+});
+
+it("uses the last active customer invoice across buyers, including unposted documents", async () => {
+  const invoice = "Document_СчетНаОплатуПокупателю";
+  const row = (n: number, time: string, rate: string) => ({
+    Ref_Key: gid(n),
+    Date: time,
+    Posted: false,
+    DeletionMark: false,
+    Организация_Key: ORG,
+    Контрагент_Key: gid(n + 100),
+    Услуги: [{ СтавкаНДС_Key: rate }],
+  });
+  const { conn } = setup(
+    [{ ...metaFor(), entitySet: invoice }],
+    [
+      row(20, "2026-12-21T09:00:00", RATE_A),
+      row(21, "2026-12-21T10:00:00", RATE_B),
+      { ...row(22, "2026-12-21T11:00:00", RATE_A), DeletionMark: true },
+      { ...row(23, "2026-12-21T12:00:00", RATE_A), Организация_Key: gid(55) },
+      row(24, "2026-12-22T00:00:00", RATE_A),
+    ],
+  );
+  expect(await latestInvoiceVat(conn, ORG, "2026-12-21", [RATE_A, RATE_B])).toBe(RATE_B);
 });

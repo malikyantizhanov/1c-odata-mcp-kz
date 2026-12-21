@@ -5,6 +5,7 @@
  * с единицей измерения из карточки номенклатуры. Форма каждого объекта сверена с документами,
  * созданными в самой 1С:Fresh.kz.
  */
+import { latestInvoiceVat } from "../core/prepare/vat-history.js";
 import type { Connection } from "../context.js";
 import type { MetadataMap } from "../types/odata.js";
 import { InputError } from "../errors.js";
@@ -192,6 +193,7 @@ async function vatIndex(conn: Connection, requireActive: boolean): Promise<Map<s
       documentDeletion(row) === true ||
       flags.some((f) => row[f] !== false) ||
       (percent && row.Ставка != null && Number(row.Ставка) !== Number(percent.replace(",", "."))) ||
+      (name === "16%" && (row.ДляОсвобожденногоОборота === true || row.МестоРеализацииНеРК === true)) ||
       specialMismatch ||
       (signatures.has(id) && signatures.get(id) !== signature)
     ) {
@@ -223,13 +225,22 @@ export async function availableVatChoices(
 export async function availableVatRates(
   conn: Connection,
   rates: readonly string[],
-  options: { suggestions?: boolean } = {},
+  options: { suggestions?: boolean; invoice?: { organization: string; date: string } | undefined } = {},
 ): Promise<Map<string, string>> {
   const index = await vatIndex(conn, !!options.suggestions);
   const out = new Map<string, string>();
   for (const rate of rates) {
     const hits = index.get(vatKey(rate)) ?? [];
-    const id = hits.length === 1 ? hits[0]!.guid : hits.length ? null : undefined;
+    let id = hits.length === 1 ? hits[0]!.guid : hits.length ? null : undefined;
+    if (id === null && vatKey(rate) === "16%" && options.invoice) {
+      id =
+        (await latestInvoiceVat(
+          conn,
+          options.invoice.organization,
+          options.invoice.date,
+          hits.map((hit) => hit.guid),
+        ).catch(() => undefined)) ?? null;
+    }
     if (id) out.set(rate, id);
     else if (!options.suggestions) {
       if (id === null) throw new InputError(`Несколько действующих ставок НДС «${rate}». Уточните ставку.`);
@@ -334,6 +345,7 @@ export async function kzInvoiceRows(
   conn: Connection,
   lines: KzInvoiceLine[],
   sumIncludesVat: boolean,
+  invoice?: { organization: string; date: string },
 ): Promise<{
   goods: Array<Record<string, unknown>>;
   services: Array<Record<string, unknown>>;
@@ -352,7 +364,7 @@ export async function kzInvoiceRows(
   // Без НДС у всех строк — документ без учёта НДС, как у неплательщиков: ставка в строках пустая.
   const withVat = lines.some((l) => !isWithoutVat(l.vatRate));
   const vatRefs = withVat
-    ? await vatRateRefs(conn, [...new Set(lines.map((l) => l.vatRate))])
+    ? await availableVatRates(conn, [...new Set(lines.map((l) => l.vatRate))], { invoice })
     : new Map<string, string>();
   const fallbackUnit = lines.some((l) => {
     const item = items.get(l.nomenclatureRef.replace(/[{}]/g, ""));

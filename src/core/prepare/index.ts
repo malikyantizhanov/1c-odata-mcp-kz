@@ -1049,6 +1049,7 @@ async function prepare(conn: Connection, input: PrepareInput): Promise<DocumentP
       ? await lineRatePicks(
           conn,
           {
+            invoice: spec.kind === "invoice",
             organization: orgPick.status === "found" ? orgRef : undefined,
             counterparty: cpPick?.status === "found" ? cpRef : undefined,
             currency: currency?.guid,

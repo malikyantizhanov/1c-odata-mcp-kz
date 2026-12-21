@@ -6,7 +6,7 @@ import {
 } from "./prepare/document-history.js";
 import { linkedDocuments } from "./prepare/linked-documents.js";
 import { sourcePayment } from "./source-payment.js";
-import { docDate, statementDate } from "../odata/kz-time.js";
+import { applyStatementDate, docDate } from "../odata/kz-time.js";
 import { activeDocument, documentDeletion, inactiveRefs } from "../odata/active-documents.js";
 import { createHash } from "node:crypto";
 import type { Connection } from "../context.js";
@@ -40,7 +40,7 @@ import { changedSlotAccount } from "../tools/subconto.js";
 import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mapping.js";
 import { requestOrganization } from "./organization.js";
 import { isPaymentHistorySet, paymentContext, type PaymentHistory } from "./payment-context.js";
-import { bankCreationResult, needsPaidCheck } from "./bank-paid.js";
+import { bankCreationResult, needsBankReadback } from "./bank-paid.js";
 import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
 import {
   COUNTERPARTY_TYPES,
@@ -1818,16 +1818,15 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     }
     const lines = numberLines(mapped.tables);
     const payload = payloadOf(mapped);
-    // Дата документа без времени — день бухгалтера + время Алматы (как docDate у MCP-создания);
-    // голая ДатаВыписки в тот же день — то же время (как у документов из самой 1С). Явное время,
-    // другой день выписки и отсутствующий Date — буквально, без выдумок.
+    // Время документа задаём независимо от точности отдельного поля выписки.
     if (t.r.kind === "document") {
-      const present = payload["Date"];
-      if (typeof present === "string" && present.trim()) {
-        const when = docDate(present);
-        payload["Date"] = when;
-        if ("ДатаВыписки" in payload) payload["ДатаВыписки"] = statementDate(when, payload["ДатаВыписки"]);
-      }
+      const present = payload.Date;
+      if (typeof present === "string" && present.trim()) payload.Date = docDate(present);
+      const attrs = isPlainRow(input.attributes) ? input.attributes : {};
+      applyStatementDate(t.entitySet, payload, {
+        date: present,
+        statement: input.ДатаВыписки ?? attrs.ДатаВыписки,
+      });
     }
     // Черновик по умолчанию: клиентский Posted отклоняется в toOnec, а сервер явно несёт false — и в плане,
     // и в POST. Без него проведение зависело бы от настроек 1С. Только документы с системным булевым Posted
@@ -2807,7 +2806,7 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
       steps: [{ op: "create", status: "done" }],
       data: toApi(r, created, props),
     };
-    if (!needsPaidCheck(plan)) return result;
+    if (!needsBankReadback(plan)) return result;
     const assigned = guidValue(plan.payload?.Ref_Key);
     const row =
       assigned && sameRef(created.Ref_Key, assigned)

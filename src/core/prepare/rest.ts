@@ -37,13 +37,13 @@ import type { Connection } from "../../context.js";
 import { ProblemError } from "../../errors.js";
 import { withReadOnlyCall } from "../../odata/read-only-scope.js";
 import { withReadScope } from "../../odata/read-scope.js";
-import { kzNow } from "../../odata/kz-time.js";
+import { applyStatementDate, kzNow } from "../../odata/kz-time.js";
 import { guidValue, EMPTY_GUID } from "../../odata/guid.js";
 import { odataGuid } from "../../odata/query.js";
 import { TRANSFER_BASIS, TRANSFERS } from "../../tools/payroll-write.js";
 import { CATALOG_FIELDS, DOCUMENT_FIELDS } from "../registry/common.js";
 import { isPoaText, POA_DOCUMENT, suggestPoaSupplier } from "../../tools/poa-supplier.js";
-import { CATALOGS } from "../../config/mapping.js";
+import { CATALOGS, isBankVoucher } from "../../config/mapping.js";
 import { requiresBankSettlement } from "../../odata/bank-document-amounts.js";
 import { nomenclatureBatch } from "./candidates.js";
 import { findCatalogEntity } from "./resolve.js";
@@ -2396,6 +2396,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         const args = workflowArgs(def, body);
         preview(def.tool, args, args);
       } else {
+        if (action === "create" && isBankVoucher(set)) applyStatementDate(set, body);
         const mapped = await toOnec(conn, r, set, body, {
           editing: action === "patch",
         });

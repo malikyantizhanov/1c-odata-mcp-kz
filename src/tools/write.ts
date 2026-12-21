@@ -30,7 +30,7 @@ import { analyticsFields, applyLineAnalytics, type LineAnalytics } from "./line-
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, fail, guard, databaseField, organizationField, shortList } from "./_shared.js";
-import { CATALOGS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
+import { CATALOGS, DOCUMENTS, isBankVoucher, resolveEntity } from "../config/mapping.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
 import { ensurePublished, requireEntity } from "../odata/publication.js";
 import { KZ_FLOW_BY_SET, kzFlowPostingWarnings } from "./kz-flow.js";
@@ -97,7 +97,7 @@ import { PAYROLL_SUM_SETS, payrollPostRefusal, payrollReflectionHint } from "./p
 import { buildPreviewView, documentCard, readDocumentCard } from "./preview-view.js";
 import { findDocumentByNumber } from "./print.js";
 import { notWritableMessage } from "../write-status.js";
-import { docDate, kzNow } from "../odata/kz-time.js";
+import { applyStatementDate, docDate, kzNow } from "../odata/kz-time.js";
 import { documentPostedProblem } from "./problem.js";
 import { setDeletionMark } from "../core/engine.js";
 
@@ -2518,6 +2518,20 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
         const draft = { ...payload, ...headerOverrides };
+        if (isBankVoucher(entitySet)) {
+          // На другом дне старая банковская отметка не является фактом новой операции.
+          // Явные значения (включая false и очистку) и точную копию сохраняем.
+          const oldDay = String(source.Date ?? "").slice(0, 10);
+          if (
+            /^\d{4}-\d{2}-\d{2}$/.test(oldDay) &&
+            oldDay !== "0001-01-01" &&
+            oldDay !== copyDate.slice(0, 10)
+          ) {
+            for (const key of ["Оплачено", "ДатаВыписки"])
+              if (!Object.hasOwn(headerOverrides, key)) delete draft[key];
+          }
+          applyStatementDate(entitySet, draft);
+        }
         if (cashRows) cashCopyAmounts(source, cashRows, draft, { headerOverrides, lines });
         const bankNotes = bankRows
           ? await bankCopyAmounts(conn, entitySet, source, bankRows, draft, headerOverrides, lines)

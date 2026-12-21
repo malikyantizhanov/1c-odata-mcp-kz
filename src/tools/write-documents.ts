@@ -31,7 +31,7 @@ import {
   resolveAccountCodes,
   vatRateNotes,
 } from "./kz-flow.js";
-import { docDate, statementDate } from "../odata/kz-time.js";
+import { applyStatementDate, docDate } from "../odata/kz-time.js";
 
 /**
  * Общая запись документов казахстанской базы: создать, изменить шапку и табличные части. Проведение —
@@ -419,10 +419,7 @@ export async function prepareDocument(
     );
   notes.push(...(await kzCreateNotes(conn, em, payload, { sampleUsed: !!sampleRef })));
   notes.push(...vatRateNotes(when, payload, em, await vatRateNames(conn)));
-  // Голая ДатаВыписки в день начисления — время начисления (как у документов из самой 1С).
-  // normalizeFields выше даёт ей T00:00:00, явное время и другой день — без изменений.
-  if ("ДатаВыписки" in payload)
-    payload["ДатаВыписки"] = statementDate(payload["Date"], payload["ДатаВыписки"]);
+  applyStatementDate(entitySet, payload, { date, statement: fields.ДатаВыписки });
   return {
     payload,
     notes,

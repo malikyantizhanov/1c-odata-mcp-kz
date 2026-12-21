@@ -22,6 +22,18 @@ export const CATALOGS = {
   nomenclatureGroups: ["Catalog_НоменклатурныеГруппы"],
 } as const;
 
+// Платёжные ордера КЗ имеют отдельную календарную дату выписки. Не путать с поручениями.
+const INCOMING_INSTRUCTION = "Document_ПлатежноеПоручениеВходящее";
+const OUTGOING_INSTRUCTION = "Document_ПлатежноеПоручениеИсходящее";
+const RECEIPT_ORDER = "Document_ПлатежныйОрдерПоступлениеДенежныхСредств";
+const PAYMENT_ORDER = "Document_ПлатежныйОрдерСписаниеДенежныхСредств";
+export function isBankInstruction(entitySet: string): boolean {
+  return entitySet === INCOMING_INSTRUCTION || entitySet === OUTGOING_INSTRUCTION;
+}
+export function isBankVoucher(entitySet: string): boolean {
+  return entitySet === RECEIPT_ORDER || entitySet === PAYMENT_ORDER;
+}
+
 export const DOCUMENTS = {
   sales: ["Document_РеализацияТоваровУслуг", "Document_РеализацияТоваровИУслуг"],
   customerInvoice: ["Document_СчетНаОплатуПокупателю", "Document_СчетПокупателю"],
@@ -31,8 +43,8 @@ export const DOCUMENTS = {
   returnToSupplier: ["Document_ВозвратТоваровПоставщику"],
   // Казахстан: банк — платёжные поручения и платёжные ордера (у каждого свой набор полей, их
   // учитывают инструменты по метаданным).
-  bankIn: ["Document_ПлатежноеПоручениеВходящее", "Document_ПлатежныйОрдерПоступлениеДенежныхСредств"],
-  bankOut: ["Document_ПлатежноеПоручениеИсходящее", "Document_ПлатежныйОрдерСписаниеДенежныхСредств"],
+  bankIn: [INCOMING_INSTRUCTION, RECEIPT_ORDER],
+  bankOut: [OUTGOING_INSTRUCTION, PAYMENT_ORDER],
   cashIn: ["Document_ПриходныйКассовыйОрдер"],
   cashOut: ["Document_РасходныйКассовыйОрдер"],
   // Счета-фактуры на основании реализации или поступления.

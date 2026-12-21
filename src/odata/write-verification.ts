@@ -1,3 +1,4 @@
+import { isBankVoucher } from "../config/mapping.js";
 import { documentAmounts } from "./document-totals.js";
 import { EMPTY_GUID, guidOf, isEmptyReferenceValue, isReferenceType, sameRef } from "./guid.js";
 import { createHash } from "node:crypto";
@@ -403,9 +404,12 @@ export function verifyCreated(
       actualValues,
       differingFields: [...changed],
       ...(notCompared.length ? { notCompared, comparisonIncomplete: true } : {}),
-      problem: notCompared.length
-        ? "1С вернула не все реквизиты для сверки. Зависимые записи остановлены. Проверьте документ в 1С."
-        : "По назначенной ссылке найден объект с другими реквизитами. Зависимые записи остановлены. Сверьте объект в 1С.",
+      problem:
+        isBankVoucher(entitySet) && changed.has("ДатаВыписки")
+          ? "Дата и время выписки в 1С не подтверждены. Сверьте платёжный ордер в 1С. Не создавайте его повторно."
+          : notCompared.length
+            ? "1С вернула не все реквизиты для сверки. Зависимые записи остановлены. Проверьте документ в 1С."
+            : "По назначенной ссылке найден объект с другими реквизитами. Зависимые записи остановлены. Сверьте объект в 1С.",
     });
   }
   return confirmedCreation(command);

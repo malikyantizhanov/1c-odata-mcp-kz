@@ -1,3 +1,4 @@
+import { isBankVoucher } from "../config/mapping.js";
 import { assertBankDocumentAmounts } from "./bank-document-amounts.js";
 import { sameRef } from "./guid.js";
 import { notePreviewRead } from "./preview-reads.js";
@@ -367,10 +368,12 @@ export class ODataClient {
             missingFields(expected, created) || missingDocumentTotal(entitySet, expected, created, metadata);
           const post = verifyCreated(entitySet, refKey, short ? {} : expected, created, metadata);
           // Для квитанции create_document читаем всю карточку здесь, до успеха в журнале.
-          // Полный POST остаётся доказательством, если дополнительное чтение недоступно.
-          if (short || onVerified) {
+          // У ордера с датой выписки обработчик 1С может сбросить время после ответа-эха.
+          // Это относится и к копии, у которой нет отдельной квитанции create_document.
+          const verifyStatement = isBankVoucher(entitySet) && Object.hasOwn(expected, "ДатаВыписки");
+          if (short || onVerified || verifyStatement) {
             const actual = await this.readAssigned(entitySet, refKey).catch(() =>
-              short ? undefined : created,
+              short || verifyStatement ? undefined : created,
             );
             if (!actual) throw new UnconfirmedCreate(entitySet, refKey, undefined);
             const check =

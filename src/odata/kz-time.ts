@@ -1,3 +1,4 @@
+import { isBankInstruction, isBankVoucher } from "../config/mapping.js";
 import { previewDate } from "./write-operation-context.js";
 
 /**
@@ -74,4 +75,45 @@ export function dayDate(date?: string | null, now: Date = previewDate()): string
   const m = DATE_PART.exec(s);
   if (!m) return s; // не дата — пусть её отвергнет проверка 1С с понятной ошибкой
   return `${m[1]}T00:00:00`;
+}
+
+// OData KZ returns a local wall-clock time. Do not assume a zone or truncate nonzero fractions.
+export function localSecond(value: unknown): string | undefined {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.0+)?$/.test(value)
+  )
+    return;
+  const second = value.slice(0, 19);
+  const date = new Date(second + "Z");
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 19) === second ? second : undefined;
+}
+
+/** У ордеров день выписки независим от времени документа. Пустое значение не порождает дату. */
+export function applyStatementDate(
+  entitySet: string,
+  fields: Record<string, unknown>,
+  source?: { date: unknown; statement: unknown },
+): void {
+  if (!Object.hasOwn(fields, "ДатаВыписки")) return;
+  const value = fields.ДатаВыписки;
+  if (isBankVoucher(entitySet)) {
+    if (typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value))
+      fields.ДатаВыписки = value + "T00:00:00";
+    return;
+  }
+  // Только две локальные метки из исходной команды доказывают отдельную полночь
+  // выписки. После дополнения голой даты в normalizeFields это уже неразличимо.
+  if (source && isBankInstruction(entitySet)) {
+    const when = localSecond(source.date);
+    if (
+      when &&
+      !when.endsWith("T00:00:00") &&
+      when === localSecond(fields.Date) &&
+      source.statement === value &&
+      localSecond(source.statement)
+    )
+      return;
+  }
+  fields.ДатаВыписки = statementDate(fields.Date, value);
 }

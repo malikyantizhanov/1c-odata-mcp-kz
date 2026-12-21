@@ -33,6 +33,7 @@ import { assertBankDocumentAmounts, isOwnCurrencyExchange } from "../odata/bank-
 import { ensureHeaderCurrency } from "../tools/header-currency.js";
 import { fillSettlementActiveLines, fillSettlementRates } from "../tools/settlement-rate.js";
 import { codeFilterValues } from "../tools/catalog-read.js";
+import { PAYROLL_SUM_SETS, payrollPostRefusal } from "../tools/payroll-sums.js";
 import { sameDocNumber } from "../tools/print.js";
 import { changedSlotAccount } from "../tools/subconto.js";
 import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mapping.js";
@@ -1732,6 +1733,28 @@ function booleanPosted(em: EntityMeta | undefined): boolean {
   return em?.properties.some((p) => p.name === "Posted" && p.type === "Edm.Boolean") ?? false;
 }
 
+/** У REST и MCP одна проверка сумм. У перепроведения проверяем результат правки до отмены проведения. */
+function assertPayrollPosting(entitySet: string, current: ODataEntity, patch?: Row): void {
+  if (!PAYROLL_SUM_SETS.has(entitySet)) return;
+  const refusal = payrollPostRefusal(entitySet, patch ? { ...current, ...patch } : current);
+  if (refusal)
+    throw new ProblemError({
+      code: "payroll_amounts_missing",
+      what: refusal,
+      status: 422,
+    });
+}
+
+/** Для пустого расчётного документа не полагаемся на настройку проведения по умолчанию в базе. */
+function assertUnpostedPayrollDraft(entitySet: string, payload: Row): void {
+  if (payload.Posted !== false && PAYROLL_SUM_SETS.has(entitySet) && payrollPostRefusal(entitySet, payload))
+    throw new ProblemError({
+      code: "unposted_draft_unavailable",
+      what: "Не удалось подтвердить создание непроведённого черновика. Проверьте поле проведения в схеме документа.",
+      status: 422,
+    });
+}
+
 /** POST коллекции: черновик (документ никогда не проводится при создании). */
 export async function prepareCreate(ctx: CoreContext, name: string, body: unknown): Promise<WritePlan> {
   const { value, warnings } = await collectWarnings(async () => {
@@ -1792,6 +1815,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     // и в POST. Без него проведение зависело бы от настроек 1С. Только документы с системным булевым Posted
     // в $metadata; справочники, регистры и правки не трогаем.
     if (t.r.kind === "document" && booleanPosted(t.em)) payload.Posted = false;
+    assertUnpostedPayrollDraft(t.entitySet, payload);
     // Банковская сверка — до подписания готового плана (как в старом write.ts и
     // OData-клиенте): конфликт сумм — штатный 422 уже на предпросмотре (зелёной
     // карточки 202 не будет, confirm подтверждать нечего, в 1С — ноль POST),
@@ -1916,7 +1940,10 @@ export async function prepareUpdate(
         param: "If-Match",
         status: 428,
       });
-    const current = await currentState(ctx, t, id);
+    const current =
+      policy === "repost" && PAYROLL_SUM_SETS.has(t.entitySet)
+        ? await readEntity(ctx, t, id)
+        : await currentState(ctx, t, id);
     const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
     checkVersion(current, opts.ifMatch);
     const posted = current.Posted === true;
@@ -2013,6 +2040,7 @@ export async function prepareUpdate(
     const obj = objectPath(t, guid);
     const change: WriteStep = { op: "patch", method: "PATCH", path: obj, title: "Изменить поля" };
     const repost = posted && policy === "repost";
+    if (repost) assertPayrollPosting(t.entitySet, current, payloadOf(mapped));
     return {
       kind: opts.mode,
       resource: t.r.name,
@@ -2546,7 +2574,10 @@ export async function prepareLines(
         `Расчётные колонки части «${table}» не меняются: пересчёт делает 1С (действие calculate, onec-calc).`,
       );
     const repost = posted && policy === "repost";
-    if (repost) notes.push(REPOST_NOTE);
+    if (repost) {
+      assertPayrollPosting(t.entitySet, current, payload);
+      notes.push(REPOST_NOTE);
+    }
     const obj = objectPath(t, guid);
     return {
       kind: "patch" as const,
@@ -2661,7 +2692,11 @@ export async function prepareAction(
       param: "action",
       status: 501,
     });
-  const current = await currentState(ctx, t, id);
+  // Для расчётного документа версия и суммы должны относиться к одной записи, включая все строки.
+  const current =
+    action.name === "post" && PAYROLL_SUM_SETS.has(t.entitySet)
+      ? await readEntity(ctx, t, id)
+      : await currentState(ctx, t, id);
   const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
   checkVersion(current, opts.ifMatch);
   const obj = objectPath(t, guid);
@@ -2695,7 +2730,9 @@ export async function prepareAction(
           hint: "Снимите пометку: POST …/actions/restore.",
           status: 409,
         });
-      return current.Posted === true ? done("Документ уже проведён.") : step("post", "Провести");
+      if (current.Posted === true) return done("Документ уже проведён.");
+      assertPayrollPosting(t.entitySet, current);
+      return step("post", "Провести");
     case "unpost":
       return current.Posted === true ? step("unpost", "Отменить проведение") : done("Документ не проведён.");
     case "restore":
@@ -2734,6 +2771,7 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
   const r = getResource(plan.resource)!;
   const { conn } = ctx;
   if (plan.kind === "create") {
+    assertUnpostedPayrollDraft(plan.entitySet, plan.payload ?? {});
     const created = await conn.client.create<ODataEntity>(
       plan.entitySet,
       (plan.payload ?? {}) as ODataEntity,
@@ -2760,12 +2798,13 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
   const id = plan.id!;
   const entityPath = `${plan.entitySet}(guid'${id}')`;
   // Версия зафиксирована в предпросмотре: изменилась — 412, ничего не пишем.
-  if (plan.basisVersion) {
+  const payrollPost = PAYROLL_SUM_SETS.has(plan.entitySet) && plan.steps.some((s) => s.op === "post");
+  if (plan.basisVersion || payrollPost) {
     const now = await conn.client.getEntity(
-      `${entityPath}${buildQuery({ select: ["Ref_Key", "DataVersion"] })}`,
+      entityPath + buildQuery(payrollPost ? {} : { select: ["Ref_Key", "DataVersion"] }),
     );
     const tag = entityTag(now);
-    if (tag && tagOf(tag) !== tagOf(plan.basisVersion))
+    if (plan.basisVersion && tag && tagOf(tag) !== tagOf(plan.basisVersion))
       throw new ProblemError({
         code: "version_mismatch",
         what: "Объект изменился после предпросмотра.",
@@ -2773,6 +2812,8 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
         details: { currentVersion: tag, basisVersion: plan.basisVersion },
         status: 412,
       });
+    // Включая старые предпросмотры и публикации без DataVersion.
+    if (payrollPost) assertPayrollPosting(plan.entitySet, now, plan.payload);
   }
   const steps: WriteResult["steps"] = plan.steps.map((s) => ({ op: s.op, status: "skipped" }));
   let posted = plan.posted;
@@ -2780,6 +2821,9 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
   for (const [i, step] of plan.steps.entries()) {
     try {
       if (step.op === "unpost" || step.op === "post") {
+        // После PATCH 1С могла изменить суммы. Не проводим пустой результат даже в составном плане.
+        if (payrollPost && step.op === "post" && i > 0)
+          assertPayrollPosting(plan.entitySet, await conn.client.getEntity(entityPath + buildQuery({})));
         // If-Match клиента — только у одиночного действия (в repost версия меняется между шагами).
         await conn.client.action(
           `${entityPath}/${step.op === "post" ? "Post" : "Unpost"}`,

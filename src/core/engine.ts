@@ -37,6 +37,7 @@ import { changedSlotAccount } from "../tools/subconto.js";
 import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mapping.js";
 import { requestOrganization } from "./organization.js";
 import { isPaymentHistorySet, paymentContext, type PaymentHistory } from "./payment-context.js";
+import { bankCreationResult, needsPaidCheck } from "./bank-paid.js";
 import { breakdownName, specialTables } from "./payment-history-similarity.js";
 import {
   COUNTERPARTY_TYPES,
@@ -1511,7 +1512,7 @@ export interface WritePlan {
 }
 
 export interface WriteResult {
-  outcome: "applied" | "already_applied" | "incomplete";
+  outcome: "applied" | "already_applied" | "incomplete" | "applied_with_conflict";
   resource: string;
   id?: string;
   posted?: boolean;
@@ -2737,7 +2738,7 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
     const props = new Set(
       ((await conn.getMetadata()).entities.get(plan.entitySet)?.properties ?? []).map((p) => p.name),
     );
-    return {
+    const result: WriteResult = {
       outcome: "applied",
       resource: plan.resource,
       id: String(guidValue(created.Ref_Key) ?? created.Ref_Key),
@@ -2745,6 +2746,13 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
       steps: [{ op: "create", status: "done" }],
       data: toApi(r, created, props),
     };
+    if (!needsPaidCheck(plan)) return result;
+    const assigned = guidValue(plan.payload?.Ref_Key);
+    const row =
+      assigned && sameRef(created.Ref_Key, assigned)
+        ? await conn.client.readAssigned(plan.entitySet, assigned).catch(() => undefined)
+        : undefined;
+    return bankCreationResult(plan, result, row);
   }
   const id = plan.id!;
   const entityPath = `${plan.entitySet}(guid'${id}')`;

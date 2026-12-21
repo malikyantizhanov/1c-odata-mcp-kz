@@ -11,6 +11,7 @@ import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { entityTag, WriteReview } from "../odata/write-verification.js";
 import type { ODataEntity } from "../types/odata.js";
 import { isKazakhstan } from "../tools/write-kz.js";
+import { bankCreationResult } from "./bank-paid.js";
 import { ADMIN_HINT, notWritableMessage, readOnlyMessage } from "../write-status.js";
 import {
   executePlan,
@@ -1760,13 +1761,17 @@ async function reconcile(conn: Connection, op: Operation): Promise<WriteResult |
   if (plan.kind === "create") {
     const found = await conn.client.readAssigned(plan.entitySet, op.plannedId!);
     if (!found) return undefined;
-    return {
-      outcome: "applied",
-      resource: plan.resource,
-      id: op.plannedId!,
-      ...(r.kind === "document" ? { posted: found.Posted === true } : {}),
-      steps: [{ op: "create", status: "done" }],
-    };
+    return bankCreationResult(
+      plan,
+      {
+        outcome: "applied",
+        resource: plan.resource,
+        id: op.plannedId!,
+        ...(r.kind === "document" ? { posted: found.Posted === true } : {}),
+        steps: [{ op: "create", status: "done" }],
+      },
+      found,
+    );
   }
   const current: ODataEntity = await conn.client.getEntity(entityPath(plan));
   const tag = entityTag(current);

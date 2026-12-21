@@ -57,10 +57,18 @@ interface EntityMeta {
 }
 
 function targetOf(em: EntityMeta, base: string, given?: string): string | undefined {
-  if (given) return given.replace(/^StandardODATA\./, "");
-  return (
-    em.navigations?.find((n) => n.name === base)?.toType ?? COMMON_TARGETS[base] ?? accountChartTarget(base)
-  );
+  const published = em.navigations?.find((n) => n.name === base)?.toType?.replace(/^StandardODATA\./, "");
+  const declared = given?.replace(/^StandardODATA\./, "");
+  if (published?.startsWith("Catalog_") && declared && declared !== published)
+    throw new ProblemError({
+      code: "invalid_reference_type",
+      param: base,
+      what: "Поле «" + base + "» ссылается на другой справочник этой базы.",
+      hint: "Проверьте тип ссылки в описании поля и повторите предпросмотр.",
+      details: { expectedEntitySet: published },
+      status: 422,
+    });
+  return declared ?? published ?? COMMON_TARGETS[base] ?? accountChartTarget(base);
 }
 
 /** Найденная ссылка: guid, название в справочнике и точно ли совпало (точное название, БИН). */
@@ -429,7 +437,21 @@ async function field(
   }
   const obj = typeof value === "object" ? value : undefined;
   const text = obj ? (obj.guid ?? obj.ref ?? obj.id ?? obj.name ?? obj.code ?? "") : String(value);
-  const target = targetOf(em, base, obj?.type);
+  // Для составной ссылки тип может находиться и перед значением в JSON. Не заменяем
+  // его эвристикой по названию поля. Навигацию конкретной таблицы клиент не меняет.
+  const hint = refField === base ? input[base + "_Type"] : undefined;
+  const discriminator = typeof hint === "string" ? hint.replace(/^StandardODATA\./, "") : undefined;
+  const explicit = obj?.type?.replace(/^StandardODATA\./, "");
+  const declared = discriminator?.startsWith("Catalog_") ? discriminator : undefined;
+  if (declared && explicit && explicit !== declared)
+    throw new ProblemError({
+      code: "invalid_reference_type",
+      param,
+      what: where + ", поле «" + base + "»: переданы два разных типа ссылки.",
+      hint: "Укажите один тип и выберите элемент соответствующего справочника.",
+      status: 422,
+    });
+  const target = targetOf(em, base, declared ?? explicit);
   let guid: string;
   const given = guidValue(text);
   if (given) guid = given;

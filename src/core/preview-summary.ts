@@ -1,4 +1,6 @@
 import type { Connection } from "../context.js";
+import { ProblemError } from "../errors.js";
+import type { WritePlan } from "./engine.js";
 import { guidOf, guidValue, sameRef } from "../odata/guid.js";
 import { fetchByKeys } from "../odata/pagination.js";
 import type { MetadataMap, ODataEntity } from "../types/odata.js";
@@ -47,6 +49,7 @@ interface CreateReferenceSlot {
   field: string;
   table?: string | undefined;
   rowNumber?: number | undefined;
+  boundCatalog?: boolean;
 }
 
 /**
@@ -67,7 +70,7 @@ function collectCreateReferenceSlots(
   const rowMetaOf = (table: string): ReturnType<NonNullable<typeof meta>["entities"]["get"]> => {
     const prop = em?.properties.find((p) => p.name === table);
     const set = prop ? rowEntitySet(prop.type) : undefined;
-    return set ? meta?.entities.get(set) : undefined;
+    return meta?.entities.get(set ?? entitySet + "_" + table);
   };
   const headerTarget = (name: string): string | undefined => {
     const base = name.replace(/_Key$/, "");
@@ -82,9 +85,10 @@ function collectCreateReferenceSlots(
   const push = (
     target: string | undefined,
     value: unknown,
-    loc: { field: string; table?: string; rowNumber?: number },
+    loc: { field: string; table?: string; rowNumber?: number; boundCatalog?: boolean },
   ): void => {
     if (!target || !isGuid(value)) return;
+    target = target.replace(/^StandardODATA\./, "");
     if (ownRef && sameRef(value, ownRef)) return;
     const ref = guidOf(value);
     if (ownRef && ref === ownRef) return;
@@ -103,6 +107,7 @@ function collectCreateReferenceSlots(
     const cols: string[] = [];
     for (const r of rows) for (const k of Object.keys(r)) if (!cols.includes(k)) cols.push(k);
     const rm = rowMetaOf(name);
+    const columns = new Map(rm?.properties.map((prop) => [prop.name, prop.type]));
     const indices = new Map(cols.map((c, i) => [c, i]));
     rows.forEach((r, ri) => {
       const row = cols.map((c) => r[c]);
@@ -113,20 +118,88 @@ function collectCreateReferenceSlots(
         const loc = { field: c, table: name, rowNumber: ri + 1 };
         if (c.endsWith("_Key")) {
           const base = c.slice(0, -4);
-          push(
-            rm?.navigations?.find((n) => n.name === base)?.toType ??
-              COMMON_TARGETS[base] ??
-              accountChartTarget(base),
-            value,
-            loc,
-          );
+          const nav = rm?.navigations?.find((n) => n.name === base && !n.collection)?.toType;
+          const boundCatalog = !!nav && columns.get(c) === "Edm.Guid";
+          push(nav ?? COMMON_TARGETS[base] ?? accountChartTarget(base), value, { ...loc, boundCatalog });
         } else if (c !== "Ref_Key") {
-          push(typedTarget(c, row, indices), value, loc);
+          const boundCatalog = columns.has(c) && columns.has(c + "_Type");
+          push(typedTarget(c, row, indices), value, { ...loc, boundCatalog });
         }
       });
     });
   }
   return slots;
+}
+
+/**
+ * Новые ссылки строк должны быть подтверждены в своём справочнике. Имя поля и подпись
+ * того же GUID из другого справочника не подтверждают тип. Это отдельное условие записи:
+ * отсутствие доступа или строки не означает, что сам объект удалён.
+ */
+async function assertTypedRowCatalogs(
+  conn: Connection,
+  plan: WritePlan,
+  checked: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<void> {
+  if (
+    !["create", "patch", "replace"].includes(plan.kind) ||
+    !plan.entitySet.startsWith("Document_") ||
+    plan.lines?.op === "delete" ||
+    !plan.payload ||
+    !Object.values(plan.payload).some((v) => Array.isArray(v) && v.length)
+  )
+    return;
+  const meta = await conn.getMetadata();
+  const slots = (row: ODataEntity) =>
+    collectCreateReferenceSlots(plan.entitySet, row, meta).filter(
+      (s) => s.boundCatalog && s.target.startsWith("Catalog_") && TYPE_NAME.test(s.target),
+    );
+  let changed = slots(plan.payload);
+  if (!changed.length) return;
+  if (plan.id && plan.kind !== "create") {
+    // Правка строки отправляет таблицу целиком. Проверяем новую ячейку, не трогаем
+    // неизменённые ссылки и не разрешаем перенос старого ключа в другую строку.
+    const before = await conn.client.getEntity(plan.entitySet + "(guid'" + plan.id + "')?$format=json");
+    const key = (s: CreateReferenceSlot) => JSON.stringify([s.table, s.rowNumber, s.field, s.target, s.ref]);
+    const unchanged = new Set(slots(before).map(key));
+    changed = changed.filter((slot) => !unchanged.has(key(slot)));
+  }
+  const groups = new Map<string, CreateReferenceSlot[]>();
+  for (const slot of changed) {
+    const group = groups.get(slot.target) ?? [];
+    group.push(slot);
+    groups.set(slot.target, group);
+  }
+  for (const [target, group] of groups) {
+    const properties = meta.entities.get(target)?.properties;
+    const columns = new Set(properties?.map((p) => p.name));
+    const verified = new Set(checked.get(target));
+    if (!checked.has(target) && columns.has("Ref_Key")) {
+      const select = ["Ref_Key", "DeletionMark", "IsFolder"].filter((name) => columns.has(name));
+      const result = await fetchByKeys(
+        conn.client,
+        target,
+        group.map((s) => s.ref),
+        { select },
+      ).catch(() => undefined);
+      for (const row of result?.truncated ? [] : (result?.rows ?? [])) {
+        const ref = guidValue(row.Ref_Key);
+        if (ref && row.DeletionMark !== true && row.IsFolder !== true) verified.add(ref);
+      }
+    }
+    const missing = group.find((s) => !verified.has(s.ref));
+    if (missing)
+      throw new ProblemError({
+        code: "invalid_reference",
+        status: 422,
+        param: `${missing.table}[${missing.rowNumber! - 1}].${missing.field}`,
+        what:
+          `Таблица «${humanize(missing.table!)}», строка ${missing.rowNumber}, поле «${humanize(missing.field)}». ` +
+          `Не удалось подтвердить действующий элемент справочника «${humanize(target.slice(8))}» в этой базе.`,
+        hint: "Проверьте справочник, выберите существующий элемент и повторите предпросмотр.",
+        details: { expectedEntitySet: target },
+      });
+  }
 }
 
 /**
@@ -149,10 +222,27 @@ export interface InvalidCreateReference {
   target: string;
 }
 
+/** Один набор адресных чтений на предпросмотр или подтверждение. Между ними не кэшируем. */
+export async function checkDocumentReferences(
+  conn: Connection,
+  plan: WritePlan,
+): Promise<InvalidCreateReference | undefined> {
+  const checked = new Map<string, Set<string>>();
+  if (plan.kind === "create" && plan.payload) {
+    const invalid = await findInvalidCreateReference(conn, plan.entitySet, plan.payload, checked).catch(
+      () => undefined,
+    );
+    if (invalid) return invalid;
+  }
+  await assertTypedRowCatalogs(conn, plan, checked);
+  return undefined;
+}
+
 export async function findInvalidCreateReference(
   conn: Connection,
   entitySet: string,
   payload: Record<string, unknown>,
+  checked?: Map<string, Set<string>>,
 ): Promise<InvalidCreateReference | undefined> {
   const meta = await conn.getMetadata().catch(() => undefined);
   if (!meta) return undefined;
@@ -174,12 +264,14 @@ export async function findInvalidCreateReference(
     const flags = ["DeletionMark", "IsFolder"].filter((f) => has.has(f));
     if (!flags.length) continue; // флагов нет — доказать недействительность нечем
     let rows: ODataEntity[];
+    const verified = new Set<string>();
+    checked?.set(target, verified);
     try {
-      rows = (
-        await fetchByKeys(conn.client, target, [...refs], {
-          select: ["Ref_Key", ...flags],
-        })
-      ).rows;
+      const result = await fetchByKeys(conn.client, target, [...refs], {
+        select: ["Ref_Key", ...flags],
+      });
+      rows = result.rows;
+      if (result.truncated) checked?.delete(target);
     } catch {
       continue; // ошибка чтения — не доказательство, цель не роняем
     }
@@ -195,6 +287,7 @@ export async function findInvalidCreateReference(
         targets.set(ref, target);
       } else {
         alive.add(ref);
+        verified.add(ref);
       }
     }
   }

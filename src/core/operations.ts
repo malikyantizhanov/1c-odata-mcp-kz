@@ -37,9 +37,9 @@ import {
 import { requestOrganization } from "./organization.js";
 import { cardPostingHints } from "./describe.js";
 import {
+  checkDocumentReferences,
   buildCreateSummaryKnown,
   describeInvalidCreateReference,
-  findInvalidCreateReference,
 } from "./preview-summary.js";
 import {
   attachmentLocation,
@@ -408,10 +408,8 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   // останавливает запись до разрешения: 202 с writeBlocked, confirm откажет без POST/PATCH.
   // Приоритет — у рабочих блоков доступа (read-only, белый список): они проверяются первыми.
   let refBlock: { code: string; reason: string } | undefined;
-  if (!block && plan.kind === "create" && plan.payload) {
-    const invalid = await findInvalidCreateReference(ctx.conn, plan.entitySet, plan.payload).catch(
-      () => undefined,
-    );
+  if (!block) {
+    const invalid = await checkDocumentReferences(ctx.conn, plan);
     if (invalid) {
       const text = describeInvalidCreateReference(invalid);
       refBlock = {
@@ -1343,10 +1341,8 @@ async function confirmClaimed(
   }
   // Пометка могла появиться после предпросмотра: перед записью create перепроверяем ссылки свежим
   // чтением (пачки по коллекциям, без GET на строку и без полного справочника).
-  if (op.plan.kind === "create" && op.plan.payload) {
-    const invalid = await findInvalidCreateReference(ctx.conn, op.plan.entitySet, op.plan.payload).catch(
-      () => undefined,
-    );
+  if (!op.attempts) {
+    const invalid = await checkDocumentReferences(ctx.conn, op.plan);
     if (invalid) {
       const text = describeInvalidCreateReference(invalid);
       throw new ProblemError({
@@ -1640,6 +1636,19 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
     try {
       const reconciled = retry ? await reconcile(ctx.conn, op) : undefined;
       if (reconciled) op.reconciled = true;
+      else if (retry) {
+        // Сначала досверяем прежнюю попытку, проверяем ссылки только перед фактическим повтором.
+        const invalid = await checkDocumentReferences(ctx.conn, op.plan);
+        if (invalid) {
+          const text = describeInvalidCreateReference(invalid);
+          throw new ProblemError({
+            code: "invalid_reference",
+            what: text.reason,
+            hint: text.hint,
+            status: 403,
+          });
+        }
+      }
       const result =
         reconciled ??
         (op.plan.kind === "attachment" ? await executeAttachment(ctx, op) : await executePlan(core, op.plan));

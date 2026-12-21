@@ -1,3 +1,9 @@
+import { MemoryOperationStore } from "../src/core/operation-store.js";
+import { toolWriteCaller } from "../src/rest/tool-caller.js";
+import { dispatch } from "../src/rest/router.js";
+import { EMPTY_GUID } from "../src/odata/guid.js";
+import { SETTLEMENT_REGISTER } from "../src/core/prepare/settlement-accounts.js";
+import { SALE_ADVANCE, SALE_SETTLEMENT } from "../src/tools/sale-settlement-accounts.js";
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -616,5 +622,254 @@ describe("quick_sale: без основания", () => {
     expect(f.posts[0]!.body).toMatchObject({ Контрагент_Key: BUYER, СуммаДокумента: 1000000 });
     expect(f.posts[0]!.body).not.toHaveProperty("ДокументОснование");
     expect(done).not.toHaveProperty("pdf");
+  });
+});
+
+describe("quick_sale settlements for services invoiced to a buyer", () => {
+  const AR = id(920);
+  const ADV = id(921);
+  const OTHER_AR = id(922);
+  const CHART = "ChartOfAccounts_Типовой";
+  const REQUEST = { basis: INVOICE, date: "2026-10-08", print: "none" };
+  const rule = (over: Row = {}) => ({
+    Организация_Key: ORG,
+    Контрагент_Key: BUYER,
+    Договор_Key: CONTRACT,
+    ВидРасчетовПоДоговору: "РасчетыВВалютеРегламентированногоУчета",
+    СчетУчетаРасчетовСПокупателем_Key: AR,
+    СчетУчетаАвансовПолученных_Key: ADV,
+    DeletionMark: false,
+    ...over,
+  });
+  const sale = (over: Row = {}) => ({
+    Ref_Key: SALE18,
+    Number: "12",
+    Date: "2026-10-07T12:00:00",
+    Posted: true,
+    DeletionMark: false,
+    ДокументОснование: INVOICE,
+    ДокументОснование_Type: BASIS_TYPE,
+    Организация_Key: ORG,
+    Контрагент_Key: BUYER,
+    ДоговорКонтрагента_Key: CONTRACT,
+    ВалютаДокумента_Key: KZT,
+    ВидОперации: "Услуги",
+    СуммаДокумента: 20,
+    [SALE_SETTLEMENT]: AR,
+    [SALE_ADVANCE]: ADV,
+    Услуги: [serviceRow(20)],
+    ...over,
+  });
+  async function fixture(rules?: Row[], history: Row[] = []) {
+    const store = saleStore();
+    store[SALE_SET] = history;
+    if (rules) store[SETTLEMENT_REGISTER] = rules;
+    store[CHART] = [AR, ADV, OTHER_AR].map((Ref_Key) => ({ Ref_Key, DeletionMark: false }));
+    store.Document_СчетНаОплатуПокупателю![0]!.СуммаДокумента = 20;
+    store.Document_СчетНаОплатуПокупателю![0]!.Услуги = [
+      serviceRow(10),
+      { ...serviceRow(10), LineNumber: 2 },
+    ];
+    const f = await withSaleMeta(fake1C({ store, honorSelect: true, printToDisk: false }));
+    const em = (await f.conn.getMetadata()).entities.get(SALE_SET)!;
+    for (const name of [
+      "Контрагент_Key",
+      "ДоговорКонтрагента_Key",
+      "ВалютаДокумента_Key",
+      "ДокументОснование",
+      "ДокументОснование_Type",
+      "ВидОперации",
+      SALE_SETTLEMENT,
+      SALE_ADVANCE,
+    ])
+      em.properties.push({ name, type: name.endsWith("_Key") ? "Edm.Guid" : "Edm.String", nullable: false });
+    for (const name of [SALE_SETTLEMENT, SALE_ADVANCE])
+      em.navigations.push({
+        name: name.replace(/_Key$/, ""),
+        toType: "StandardODATA." + CHART,
+        collection: false,
+      });
+    return f;
+  }
+
+  it("chooses the current contract rule, signs both references and writes those exact references", async () => {
+    const f = await fixture([
+      rule({ Period: "2026-01-01T00:00:00", СчетУчетаРасчетовСПокупателем_Key: OTHER_AR }),
+      rule({ Period: "2026-10-01T00:00:00" }),
+      rule({ Period: "2026-10-09T00:00:00", СчетУчетаРасчетовСПокупателем_Key: OTHER_AR }),
+      rule({
+        Period: "2026-10-01T00:00:00",
+        Договор_Key: EMPTY_GUID,
+        СчетУчетаРасчетовСПокупателем_Key: OTHER_AR,
+      }),
+      rule({
+        Period: "2026-10-01T00:00:00",
+        Организация_Key: id(923),
+        СчетУчетаРасчетовСПокупателем_Key: OTHER_AR,
+      }),
+      rule({
+        Period: "2026-10-07T00:00:00",
+        DeletionMark: true,
+        СчетУчетаРасчетовСПокупателем_Key: OTHER_AR,
+      }),
+      rule({
+        Period: "2026-10-07T00:00:00",
+        ВидРасчетовПоДоговору: "РасчетыВИностраннойВалюте",
+        СчетУчетаРасчетовСПокупателем_Key: OTHER_AR,
+      }),
+    ]);
+    const preview = sc(await quick(f, REQUEST));
+    expect(preview).toMatchObject({ ready: true, payload: { [SALE_SETTLEMENT]: AR, [SALE_ADVANCE]: ADV } });
+    expect(preview.payload.Услуги).toHaveLength(2);
+    expect(f.posts).toHaveLength(0);
+    const confirmed = await quick(f, { ...REQUEST, confirm: true, operationId: preview.operationId });
+    expect(sc(confirmed)).toMatchObject({ created: true, sale: { posted: false } });
+    expect(f.posts[0]?.body).toMatchObject({ [SALE_SETTLEMENT]: AR, [SALE_ADVANCE]: ADV });
+  });
+
+  it("requires a fresh approval if the selected accounts change", async () => {
+    const f = await fixture([rule()]);
+    const preview = sc(await quick(f, REQUEST));
+    f.store[SETTLEMENT_REGISTER]![0]!.СчетУчетаРасчетовСПокупателем_Key = OTHER_AR;
+    const confirmed = await quick(f, { ...REQUEST, confirm: true, operationId: preview.operationId });
+    expect(confirmed.isError).toBe(true);
+    expect(f.posts).toHaveLength(0);
+  });
+
+  it("uses a general rule without a contract, including an intentionally empty advance", async () => {
+    const f = await fixture(
+      [rule(), rule({ Договор_Key: EMPTY_GUID, СчетУчетаАвансовПолученных_Key: EMPTY_GUID })],
+      [sale({ ДоговорКонтрагента_Key: EMPTY_GUID })],
+    );
+    f.store.Document_СчетНаОплатуПокупателю![0]!.ДоговорКонтрагента_Key = EMPTY_GUID;
+    const preview = sc(await quick(f, REQUEST));
+    expect(preview).toMatchObject({ ready: true, payload: { [SALE_SETTLEMENT]: AR } });
+    expect(preview.payload).not.toHaveProperty(SALE_ADVANCE);
+    expect(preview.payload).not.toHaveProperty("ДоговорКонтрагента_Key");
+  });
+
+  it("explains a conflicting rule and creates neither a preview operation nor a document", async () => {
+    const f = await fixture([rule(), rule({ СчетУчетаРасчетовСПокупателем_Key: OTHER_AR })], [sale()]);
+    const preview = sc(await quick(f, REQUEST));
+    expect(preview).toMatchObject({
+      ready: false,
+      choices: [expect.objectContaining({ field: "settlementAccounts" })],
+    });
+    expect(preview).not.toHaveProperty("operationId");
+    expect(f.posts).toHaveLength(0);
+  });
+
+  it("queues a REST operation only after valid accounts are confirmed in the preview", async () => {
+    const f = await fixture([rule(), rule({ СчетУчетаРасчетовСПокупателем_Key: OTHER_AR })]);
+    const ctx = {
+      conn: f.conn,
+      channel: "http" as const,
+      operations: new MemoryOperationStore(),
+      confirm: { configured: true, authorized: true },
+      callWriteTool: toolWriteCaller(f.conn),
+    };
+    const request = { method: "POST", path: "/v1/workflows/quick-sale", body: REQUEST };
+    const blocked = await dispatch(ctx, request);
+    expect(blocked.status, JSON.stringify(blocked.body)).toBe(200);
+    expect(blocked.body).toMatchObject({
+      status: "needs_input",
+      questions: [expect.objectContaining({ field: "settlementAccounts" })],
+    });
+    expect(blocked.body).not.toHaveProperty("operationId");
+    expect((await dispatch(ctx, { method: "GET", path: "/v1/operations" })).body).toMatchObject({ data: [] });
+
+    f.store[SETTLEMENT_REGISTER]!.pop();
+    const prepared = await dispatch(ctx, request);
+    expect(prepared.status, JSON.stringify(prepared.body)).toBe(202);
+    expect(f.posts).toHaveLength(0);
+    const { operationId } = prepared.body as { operationId: string };
+    const confirmed = await dispatch(ctx, { method: "POST", path: `/v1/operations/${operationId}/confirm` });
+    expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(201);
+    expect(f.posts[0]?.body).toMatchObject({ [SALE_SETTLEMENT]: AR, [SALE_ADVANCE]: ADV });
+  });
+
+  it("uses posted history only when scope matches and the account is active", async () => {
+    const f = await fixture(undefined, [
+      sale(),
+      sale({
+        Ref_Key: id(924),
+        DeletionMark: true,
+        [SALE_SETTLEMENT]: OTHER_AR,
+      }),
+      sale({
+        Ref_Key: id(925),
+        ДокументОснование: OTHER_INVOICE,
+        [SALE_SETTLEMENT]: OTHER_AR,
+      }),
+      sale({
+        Ref_Key: id(926),
+        Posted: false,
+        [SALE_SETTLEMENT]: OTHER_AR,
+      }),
+    ]);
+    const preview = sc(await quick(f, REQUEST));
+    expect(preview).toMatchObject({ ready: true, payload: { [SALE_SETTLEMENT]: AR, [SALE_ADVANCE]: ADV } });
+    f.store[CHART]![0]!.DeletionMark = true;
+    expect(sc(await quick(f, REQUEST))).toMatchObject({ ready: false });
+  });
+
+  it("refuses to post an existing affected draft in MCP and REST", async () => {
+    const f = await fixture(undefined, [
+      sale({ Posted: false, [SALE_SETTLEMENT]: EMPTY_GUID, [SALE_ADVANCE]: EMPTY_GUID }),
+    ]);
+    const args = { entitySet: SALE_SET, ref: SALE18, post: true };
+    expect(sc(await f.call("write.document.post_document", args))).toMatchObject({
+      ready: false,
+      postingBlocked: "missing_sale_settlement_account",
+    });
+    expect((await f.call("write.document.post_document", { ...args, confirm: true })).isError).toBe(true);
+    const result = await dispatch(
+      { conn: f.conn, channel: "http" },
+      {
+        method: "POST",
+        path: `/v1/documents/sales/${SALE18}/actions/post`,
+      },
+    );
+    expect(result.status, JSON.stringify(result.body)).toBe(409);
+    expect(f.store[SALE_SET]![0]!.Posted).toBe(false);
+    expect(f.actions).toHaveLength(0);
+  });
+
+  it("checks the draft again at REST confirmation even if the version did not change", async () => {
+    const f = await fixture(undefined, [sale({ Posted: false })]);
+    const ctx = {
+      conn: f.conn,
+      channel: "http" as const,
+      operations: new MemoryOperationStore(),
+      confirm: { configured: true, authorized: true },
+    };
+    const preview = await dispatch(ctx, {
+      method: "POST",
+      path: `/v1/documents/sales/${SALE18}/actions/post`,
+    });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(202);
+    f.store[SALE_SET]![0]![SALE_SETTLEMENT] = EMPTY_GUID;
+    const { operationId } = preview.body as { operationId: string };
+    const confirmed = await dispatch(ctx, { method: "POST", path: `/v1/operations/${operationId}/confirm` });
+    expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(409);
+    expect(confirmed.body).toMatchObject({ code: "missing_sale_settlement_account" });
+    expect(f.actions).toHaveLength(0);
+    expect(f.store[SALE_SET]![0]!.Posted).toBe(false);
+  });
+
+  it.each([
+    { [SALE_SETTLEMENT]: AR, [SALE_ADVANCE]: EMPTY_GUID },
+    { [SALE_SETTLEMENT]: EMPTY_GUID, ВидОперации: "ПродажаКомиссия" },
+    { [SALE_SETTLEMENT]: EMPTY_GUID, ДокументОснование: EMPTY_GUID },
+  ])("keeps posting other cases with an empty optional account", async (over) => {
+    const f = await fixture(undefined, [sale({ Posted: false, ...over })]);
+    const result = await f.call("write.document.post_document", {
+      entitySet: SALE_SET,
+      ref: SALE18,
+      post: true,
+      confirm: true,
+    });
+    expect(sc(result)).toMatchObject({ done: true });
+    expect(f.store[SALE_SET]![0]!.Posted).toBe(true);
   });
 });

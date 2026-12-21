@@ -1,3 +1,9 @@
+import {
+  missingSaleSettlement,
+  SALE,
+  SALE_SETTLEMENT_REQUIRED,
+  salePostingFields,
+} from "../tools/sale-settlement-accounts.js";
 import { fillDocumentUnits } from "./document-units.js";
 import {
   documentHistory,
@@ -2677,6 +2683,16 @@ export async function prepareDelete(
   };
 }
 
+function assertSalePosting(fields: string[], current: ODataEntity): void {
+  if (fields.length && missingSaleSettlement(current))
+    throw new ProblemError({
+      code: "missing_sale_settlement_account",
+      what: SALE_SETTLEMENT_REQUIRED,
+      hint: "Заполните счёт расчётов в черновике 1С и затем получите новый предпросмотр.",
+      status: 409,
+    });
+}
+
 /** POST /{id}/actions/{name}: post, unpost, restore — ядро; прочие — профильные инструменты или onec-calc. */
 export async function prepareAction(
   ctx: CoreContext,
@@ -2711,11 +2727,15 @@ export async function prepareAction(
       param: "action",
       status: 501,
     });
+  const saleFields =
+    action.name === "post" && t.entitySet === SALE
+      ? salePostingFields(await ctx.conn.getMetadata(), t.entitySet)
+      : [];
   // Для расчётного документа версия и суммы должны относиться к одной записи, включая все строки.
   const current =
     action.name === "post" && PAYROLL_SUM_SETS.has(t.entitySet)
       ? await readEntity(ctx, t, id)
-      : await currentState(ctx, t, id);
+      : await currentState(ctx, t, id, saleFields);
   const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
   checkVersion(current, opts.ifMatch);
   const obj = objectPath(t, guid);
@@ -2751,6 +2771,7 @@ export async function prepareAction(
         });
       if (current.Posted === true) return done("Документ уже проведён.");
       assertPayrollPosting(t.entitySet, current);
+      assertSalePosting(saleFields, current);
       return step("post", "Провести");
     case "unpost":
       return current.Posted === true ? step("unpost", "Отменить проведение") : done("Документ не проведён.");
@@ -2818,9 +2839,22 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
   const entityPath = `${plan.entitySet}(guid'${id}')`;
   // Версия зафиксирована в предпросмотре: изменилась — 412, ничего не пишем.
   const payrollPost = PAYROLL_SUM_SETS.has(plan.entitySet) && plan.steps.some((s) => s.op === "post");
-  if (plan.basisVersion || payrollPost) {
+  const explicitSalePost = plan.kind === "action" && plan.action === "post" && plan.entitySet === SALE;
+  const saleFields = explicitSalePost ? salePostingFields(await conn.getMetadata(), plan.entitySet) : [];
+  if (plan.basisVersion || payrollPost || saleFields.length) {
     const now = await conn.client.getEntity(
-      entityPath + buildQuery(payrollPost ? {} : { select: ["Ref_Key", "DataVersion"] }),
+      entityPath +
+        buildQuery(
+          payrollPost
+            ? {}
+            : {
+                select: saleFields.length
+                  ? ["Ref_Key", "DataVersion", "Posted", ...saleFields].filter(
+                      (name) => name !== "DataVersion" || plan.basisVersion !== undefined,
+                    )
+                  : ["Ref_Key", "DataVersion"],
+              },
+        ),
     );
     const tag = entityTag(now);
     if (plan.basisVersion && tag && tagOf(tag) !== tagOf(plan.basisVersion))
@@ -2833,6 +2867,7 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
       });
     // Включая старые предпросмотры и публикации без DataVersion.
     if (payrollPost) assertPayrollPosting(plan.entitySet, now, plan.payload);
+    assertSalePosting(saleFields, now);
   }
   const steps: WriteResult["steps"] = plan.steps.map((s) => ({ op: s.op, status: "skipped" }));
   let posted = plan.posted;

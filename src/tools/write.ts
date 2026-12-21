@@ -1,3 +1,9 @@
+import {
+  missingSaleSettlement,
+  SALE,
+  SALE_SETTLEMENT_REQUIRED,
+  salePostingFields,
+} from "./sale-settlement-accounts.js";
 import { activeDocument } from "../odata/active-documents.js";
 import { assertBankDocumentAmounts } from "../odata/bank-document-amounts.js";
 import { checkNewCatalogName } from "../odata/catalog-names.js";
@@ -2074,6 +2080,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             );
         };
         if (guardedImport && !confirm) verifyImport(await conn.client.getEntity(docPath));
+        const saleFields =
+          post && entitySet === SALE ? salePostingFields(await conn.getMetadata(), entitySet) : [];
         const action = post ? "Post" : "Unpost";
         const path = `${entitySet}(guid'${guid}')/${action}?$format=json`;
         if (!confirm) {
@@ -2094,8 +2102,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           }
           const missing = post && (await missingContract(conn, entitySet, guid));
           const payroll = post ? await payrollRefusal(conn, entitySet, guid) : {};
+          const saleRefusal =
+            saleFields.length &&
+            missingSaleSettlement(
+              await conn.client.getEntity(
+                `${entitySet}(guid'${guid}')${buildQuery({ select: ["Posted", ...saleFields] })}`,
+              ),
+            );
           const refusal = payroll.refusal;
           if (missing) notes.push(missing);
+          if (saleRefusal) notes.push(SALE_SETTLEMENT_REQUIRED);
           if (refusal) notes.push(refusal);
           else if (payroll.reflection) notes.push(payroll.reflection);
           return ok({
@@ -2108,12 +2124,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 }
               : refusal
                 ? { ready: false, postingBlocked: "payroll" }
-                : {}),
+                : saleRefusal
+                  ? { ready: false, postingBlocked: "missing_sale_settlement_account" }
+                  : {}),
             database: conn.cfg.name,
             willCall: `${entitySet}(${guid})/${action}`,
             ...(target.found ? { ref: guid, foundByNumber: target.found } : {}),
             ...(notes.length ? { notes } : {}),
-            note: "Предпросмотр. Чтобы применить, повторите с confirm=true.",
+            note: saleRefusal
+              ? "Заполните счёт расчётов в черновике 1С и повторите предпросмотр."
+              : "Предпросмотр. Чтобы применить, повторите с confirm=true.",
           });
         }
         if (post) {
@@ -2126,6 +2146,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         // (напр. платёжка без «Оплачено» записывается без проведения). Успех — только по Posted.
         const before = await conn.client.getEntity(docPath);
         if (guardedImport) verifyImport(before);
+        if (saleFields.length && missingSaleSettlement(before)) return fail(SALE_SETTLEMENT_REQUIRED);
         const { response: raw, actual: after } = await verifiedWrite({
           path,
           before,

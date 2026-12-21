@@ -18,7 +18,7 @@ import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operat
 import { WriteReview } from "../odata/write-verification.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ownerFieldOf } from "../odata/owner.js";
-import type { ContractAutoSelected } from "../odata/contracts.js";
+import { contractActiveOn, type ContractAutoSelected } from "../odata/contracts.js";
 import type { CounterpartyMatch } from "../odata/fuzzy.js";
 import { databaseField, dateField, guard, ok, organizationField } from "./_shared.js";
 import { isKazakhstan, isSpecialNonRkVat } from "./write-kz.js";
@@ -48,6 +48,7 @@ import {
   type QuickPlan,
 } from "./quick-invoice.js";
 import { docDate } from "../odata/kz-time.js";
+import { SALE, SALE_ADVANCE, SALE_SETTLEMENT, saleSettlementAccounts } from "./sale-settlement-accounts.js";
 
 /**
  * Реализация товаров и услуг «в один вызов» (Казахстан): на основании счёта на оплату покупателю или напрямую
@@ -594,6 +595,7 @@ async function saleContract(
   ref: string | undefined,
   buyer: string,
   org: string,
+  date?: string,
 ) {
   if (!ref) return;
   const props = (await conn.getMetadata()).entities.get(set)?.properties ?? [];
@@ -606,6 +608,7 @@ async function saleContract(
     "DeletionMark",
     "НомерДоговора",
     "ДатаДоговора",
+    ...(date ? ["ДатаНачалаДействияДоговора", "ДатаОкончанияДействияДоговора"] : []),
   ];
   if (owner) {
     select.push(owner.field);
@@ -620,6 +623,7 @@ async function saleContract(
   if (
     !sameRef(card.Организация_Key, org) ||
     card.DeletionMark === true ||
+    !contractActiveOn(card, date) ||
     (owner && !sameRef(card[owner.field], buyer)) ||
     (owner &&
       card[owner.field + "_Type"] &&
@@ -742,6 +746,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
   let invoicePlan: QuickPlan | undefined;
   const createdNom = new Map<Record<string, unknown>, string>();
   let basisWarehouse: string | undefined;
+  let settlementInTenge = false;
 
   if (input.basis) {
     const invoiceSet = await requireEntity(
@@ -771,15 +776,39 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       // Не даём «висящим» отказам стать unhandled rejection, если ниже будет InputError.
       dupP.catch(() => undefined);
     }
+    const checkSettlement =
+      saleSet === SALE &&
+      services.length > 0 &&
+      !goods.length &&
+      em.properties.some((p) => p.name === SALE_SETTLEMENT);
+    const deletionField = (set: string) =>
+      checkSettlement && meta.entities.get(set)?.properties.some((p) => p.name === "DeletionMark")
+        ? ["DeletionMark"]
+        : [];
+    const orgDeletion = deletionField("Catalog_Организации");
+    const buyerDeletion = deletionField("Catalog_Контрагенты");
     const [orgCard, buyerCard, checkedContract] = await Promise.all([
-      readOpt(conn, "Catalog_Организации", orgRef, ["Description"]),
+      readOpt(conn, "Catalog_Организации", orgRef, ["Description", ...orgDeletion]),
       readOpt(conn, "Catalog_Контрагенты", buyerRef, [
         "Description",
         "ИдентификационныйКодЛичности",
         "ГосударственноеУчреждение",
+        ...buyerDeletion,
       ]),
-      saleContract(conn, "Catalog_ДоговорыКонтрагентов", contractRef, buyerRef, orgRef),
+      saleContract(
+        conn,
+        "Catalog_ДоговорыКонтрагентов",
+        contractRef,
+        buyerRef,
+        orgRef,
+        checkSettlement ? dateTime.slice(0, 10) : undefined,
+      ),
     ]);
+    if (
+      (orgDeletion.length && orgCard.DeletionMark !== false) ||
+      (buyerDeletion.length && buyerCard.DeletionMark !== false)
+    )
+      throw new InputError("Не удалось подтвердить, что организация и покупатель счёта действуют.");
     const contractCard: ODataEntity = checkedContract?.card ?? {};
     basisInfo = {
       ref: basisRef,
@@ -812,6 +841,7 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
       currencyByRef(conn, basisCurrencyRef).catch(() => undefined),
       orgBankAccountsWithCurrency(conn, orgRef),
     ]);
+    settlementInTenge = docCurrency?.isTenge === true;
     if (currency && basisCurrencyRef && !sameRef(currency, basisCurrencyRef))
       warnings.push(
         `Валюта счёта-основания № ${docNumber(str(basis["Number"]))} (${basisCurrency?.name ?? basisCurrencyRef}) не совпадает ` +
@@ -1057,14 +1087,28 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
   }
 
   // Образцы счетов учёта, дубли, группы номенклатуры — параллельно (в режиме «на основании» уже запущены).
-  const [candidates, dupRes, groupRows] = await Promise.all([
+  const [candidates, dupRes, groupRows, settlement] = await Promise.all([
     candidatesP,
     dupP ??
       (buyer
         ? dupsFor({ buyerRef: buyer.ref, orgRef: org.ref, total, basisRef: basisInfo?.ref })
         : Promise.resolve({ duplicates: [] as DuplicateSale[], notes: [] as string[] })),
     groupsP ?? groupsFor([...services, ...goods]),
+    choices.length
+      ? { status: "skip" as const }
+      : saleSettlementAccounts(conn, em, header, settlementInTenge),
   ]);
+  if (settlement.status === "ok") {
+    filled.push(`счета расчётов с покупателем — из ${settlement.source}`);
+  } else if (settlement.status === "blocked") {
+    choices.push({
+      field: "settlementAccounts",
+      reason: settlement.reason,
+      options: [],
+      howTo:
+        "Проверьте настройки счетов расчётов с покупателем и авансов в 1С, затем повторите предпросмотр.",
+    });
+  }
   notes.unshift(...dupRes.notes);
   const groups = new Map(
     groupRows
@@ -1479,6 +1523,11 @@ export async function planQuickSale(conn: Connection, input: QuickSaleInput): Pr
         "Образец счетов учёта не проведён (проведённой реализации с такими строками нет) — счета взяты из неё; " +
           "1С проверит их при проведении.",
       );
+  }
+  if (settlement.status === "ok") {
+    // Для счетов расчётов приоритет у проверенной пары, включая пустой аванс.
+    delete payload[SALE_ADVANCE];
+    Object.assign(payload, settlement.fields);
   }
   // Субконто по позиции строки.
   if (Array.isArray(payload["Услуги"]))
@@ -1940,8 +1989,10 @@ export function registerQuickSaleTool(server: McpServer, ctx: ServerContext): vo
         "нет, несколько под contract (среди договоров любого вида) или он не найден, договоров «С покупателем» нет, а " +
         "есть другие — варианты в choices, договор сам не выбирается; новый «Договор б/н» — contract «б/н»). Это и есть путь для актов услуг в базе РК " +
         "(АктОбОказанииПроизводственныхУслуг там нет). Счета учёта, вид " +
-        "учёта НУ и субконто — из последней реализации той же организации с такими строками (1С через OData их не " +
-        "подставляет). confirm=false (по умолчанию) — план: что заполнено и откуда, итоги, notes, operationId; ничего " +
+        "учёта НУ и субконто — из последней реализации той же организации с такими строками. Счета расчётов по услугам " +
+        "на основании счёта — из настроек расчётов на дату реализации или подтверждённой истории этого счёта. " +
+        "Если счета расчётов не подтверждены, реализация не готова к созданию. Счета строк 1С через OData не " +
+        "подставляет. confirm=false (по умолчанию) — план: что заполнено и откуда, итоги, notes, operationId; ничего " +
         "не пишет. План проверяет дубли: реализации на основании того же счёта и реализации того же покупателя за тот же " +
         "день на ту же сумму (помеченные на удаление не считаются) — possibleDuplicates (номер, дата, ref, сумма, posted, " +
         "reason). Покажите список до подтверждения. При его изменении нужен новый план и новое согласие. confirm=true с тем же operationId и " +

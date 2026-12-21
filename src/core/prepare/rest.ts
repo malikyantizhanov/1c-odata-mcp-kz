@@ -536,6 +536,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     });
   };
   let writeWith: Row | undefined;
+  let pendingPayee: { value: unknown; required: boolean } | undefined;
   let currentLines: Row | undefined;
   let possibleDuplicates: Row[] = [];
   const bankDocument = isPaymentHistorySet(set);
@@ -1023,6 +1024,54 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
               );
             }
           }
+          // A supplier (or currency) derived from the invoice was unavailable in the
+          // first lookup. Resolve only that missing bank field in the verified scope.
+          const payee = parameters.header.find((b) => b.key === "counterparty_bank_account");
+          const recipient = fields.find((f) => f.field === "counterparty_bank_account");
+          const accountKey = payee?.param.onec;
+          if (
+            pendingPayee &&
+            writeWith &&
+            extra &&
+            r.name === "payment-orders-outgoing" &&
+            resolvedFields.ВидОперации === "ОплатаПоставщику" &&
+            payee &&
+            accountKey === "СчетКонтрагента_Key" &&
+            recipient?.status === "missing" &&
+            lookup.party &&
+            lookup.currencyRef &&
+            !resolvedFields[accountKey]
+          ) {
+            const pick = await lookup.pick(
+              payee.key,
+              pendingPayee.value,
+              payee.param.target ?? undefined,
+              payee.key,
+              undefined,
+              true,
+            );
+            Object.assign(recipient, pick, { note: pick.note });
+            if (pick.status === "found" && pick.guid) {
+              row(row(writeWith.args).fields)[accountKey] = pick.guid;
+              row(row(writeWith.rest).body)[accountKey] = pick.guid;
+              resolvedFields[accountKey] = pick.guid;
+              pendingPayee = undefined;
+            }
+            extra.fieldOptions.push(
+              ...collectOptions(parameters, lookup, fields, lines, draft).filter(
+                (o) => o.path === payee.param.path,
+              ),
+            );
+            extra.fieldValues = fieldValuesView(
+              parameters,
+              lookup,
+              fields,
+              lines,
+              draft,
+              date,
+              !!(input.date || declaredDate),
+            );
+          }
           // Settlement (БУ) accounts are never guessed from codes or history:
           // only the counterparty-settlements register of this base may suggest
           // them, after an explicit basis fixed the allocation. A refusal is a
@@ -1258,6 +1307,15 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
           }
         }
       }
+    }
+    // Never drop an explicit or mandatory account when the basis did not resolve.
+    if (writeWith && pendingPayee?.required) {
+      writeWith = undefined;
+      ask(
+        "counterparty_bank_account",
+        "Счёт поставщика",
+        "Не удалось подтвердить счёт поставщика. Уточните реквизиты получателя.",
+      );
     }
     return {
       ready: !!writeWith,
@@ -1887,6 +1945,13 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       !["contract", "bank_account", "counterparty_bank_account", "currency", "vat_rate"].includes(field)
     )
       return;
+    const invoicePayee =
+      field === "counterparty_bank_account" &&
+      !at &&
+      action === "create" &&
+      r.name === "payment-orders-outgoing" &&
+      (source.basis !== undefined || source.basisRef !== undefined);
+    const deferPayee = invoicePayee && (!lookup.party || !lookup.currencyRef);
     let pick: FieldPick = {
       status: given ? "found" : "missing",
       candidates: [],
@@ -1901,6 +1966,9 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       );
       if (match) value = match;
       else pick.status = given ? "not_found" : "choose";
+    } else if (deferPayee) {
+      pendingPayee = { value, required: !!needed || given };
+      pick.status = "missing";
     } else if (isRef) {
       pick = await lookup.pick(
         targetOfPair === "Catalog_ФизическиеЛица" ? "person" : field,
@@ -1908,6 +1976,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         ref,
         key,
         field === "nomenclature" ? batch.get(textOf(value)) : undefined,
+        invoicePayee,
       );
       if (
         field === "contract" &&
@@ -1957,7 +2026,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         if (showPaymentHistory) resolvedPaymentFields[onec] = value;
         if (parameters) resolvedFields[mapped?.param.onec || onec] = value;
       }
-    } else if ((needed || given) && !(contractScope && !contractNeeded && (!given || explicitNoContract)))
+    } else if (
+      !deferPayee &&
+      (needed || given) &&
+      !(contractScope && !contractNeeded && (!given || explicitNoContract))
+    )
       ask(key, label);
     if (!at) {
       let contractStatus = pick.status;

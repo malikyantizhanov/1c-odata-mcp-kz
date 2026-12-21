@@ -320,6 +320,7 @@ export class Lookups {
     ref = refs[field],
     path = field,
     batch?: FieldPick,
+    verifyPayee = false,
   ): Promise<FieldPick> {
     const q = textOf(raw);
     const set =
@@ -340,12 +341,15 @@ export class Lookups {
           ? "Catalog_Контрагенты"
           : undefined;
     const isBank = field === "bank_account" || field === "counterparty_bank_account";
-    if (isCash) {
+    let requiredOwnerType: string | undefined;
+    if (isCash || verifyPayee) {
       const published = (await this.conn.getMetadata()).entities.get(set ?? "");
       const props = new Set(published?.properties.map((p) => p.name));
       const ownerField = ownerFieldOf(published?.properties ?? []);
+      if (verifyPayee && ownerField?.kind === "composite") requiredOwnerType = ownerField.field + "_Type";
       if (
         !this.org ||
+        !owner ||
         !ownerField ||
         !props.has("DeletionMark") ||
         (ownerField.kind === "composite" && !props.has(ownerField.field + "_Type")) ||
@@ -355,7 +359,9 @@ export class Lookups {
         return {
           status: "missing",
           candidates: this.remember(path, []),
-          note: "Для выбора кассы укажите организацию и валюту. Нужны опубликованные владелец и валюта кассы.",
+          note: verifyPayee
+            ? "Не удалось подтвердить владельца и валюту банковского счёта поставщика."
+            : "Для выбора кассы укажите организацию и валюту. Нужны опубликованные владелец и валюта кассы.",
         };
     }
     let pick: FieldPick = { status: q ? "not_found" : "missing", candidates: [] };
@@ -420,7 +426,11 @@ export class Lookups {
           .filter((r) =>
             isCash
               ? sameRef(r.ВалютаДенежныхСредств_Key, this.currencyRef)
-              : !isBank || this.bankCurrencyOk(r),
+              : !isBank ||
+                (this.bankCurrencyOk(r) &&
+                  (!verifyPayee || Object.hasOwn(r, "ВалютаДенежныхСредств_Key")) &&
+                  (!requiredOwnerType ||
+                    String(r[requiredOwnerType] ?? "").replace(/^StandardODATA\./, "") === ownerType)),
           )
           .map((r) => this.hit(r))
           .filter((h) => h.guid && h.guid !== EMPTY_GUID);
@@ -434,7 +444,7 @@ export class Lookups {
             : [];
         // Усечённая выдача без точного совпадения — недостоверное «не найдено»: выбор/уточнение,
         // а не создание дубля.
-        const uncertain = Boolean(truncated && q && !match.length);
+        const uncertain = Boolean(truncated && ((q && !match.length) || (verifyPayee && !guid)));
         pick = {
           status:
             match.length === 1 && !uncertain

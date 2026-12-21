@@ -1,3 +1,4 @@
+import { fillDocumentUnits } from "./document-units.js";
 import {
   documentHistory,
   isDocumentHistorySet,
@@ -1753,6 +1754,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     await assertReferenceValues(ctx.conn, t.entitySet, payloadOf(mapped));
     await assertContractExists(ctx.conn, t.entitySet, mapped.fields);
     // Шапка с курсом взаиморасчётов: валюта из проверенного договора (не дефолт базы) — до плана и подписи.
+    const unitNotes = await fillDocumentUnits(ctx.conn, t.entitySet, mapped);
     const purchaseCurrency = await ensureHeaderCurrency(ctx.conn, t.entitySet, mapped.fields);
     mapped.fields = purchaseCurrency.payload;
     checkCalculated(t, mapped.tables);
@@ -1798,6 +1800,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     const notes = [
       ...rules,
       ...settlementNotes,
+      ...unitNotes,
       ...purchaseCurrency.notes,
       ...(purchaseCurrency.mismatch ? [purchaseCurrency.mismatch] : []),
       ...(purchaseCurrency.rateMismatch ? [purchaseCurrency.rateMismatch] : []),

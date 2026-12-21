@@ -60,6 +60,7 @@ import { describeResource } from "../describe.js";
 import { workflowOf, workflowArgs, workflowBodySchema, workflowPath } from "../workflows.js";
 import { aliasFor, keyOf, normalizeWorkflow } from "../normalize-workflow.js";
 import { humanError, humanLabel } from "../human-errors.js";
+import { fillDocumentUnits } from "../document-units.js";
 import { toOnec } from "../mapping.js";
 import { assertReferenceValues, assertContractExists } from "../../odata/ref-values.js";
 import { itemActions } from "../workflow-inputs.js";
@@ -2332,6 +2333,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         if (validationIssues.length) return finish();
         await assertReferenceValues(conn, set, { ...mapped.fields, ...mapped.tables }, current);
         await assertContractExists(conn, set, mapped.fields, current);
+        if (action === "create") {
+          const unitNotes = await fillDocumentUnits(conn, set, mapped, lookup.org);
+          notes.push(...unitNotes);
+          if (unitNotes.length && body.tables) body.tables = mapped.tables;
+        }
         if (showPaymentHistory && action === "create" && paymentSource) {
           paymentSource = async () => ({
             ...resolvedPaymentFields,

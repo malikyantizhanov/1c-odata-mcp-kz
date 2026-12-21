@@ -1098,6 +1098,7 @@ export async function createOrPreview(
     steps?: string[];
     copySource?: string;
     verifiedContract?: boolean;
+    draftOnly?: boolean;
     documentReceipt?: boolean;
     findExisting?: () => Promise<ODataEntity | undefined>;
   } = {},
@@ -1110,10 +1111,14 @@ export async function createOrPreview(
   payload = await withOperationMarker(conn, entitySet, contract.payload);
   if (!confirm && conn.client.previewCommand) payload = await conn.client.previewCommand(entitySet, payload);
   await assertBankDocumentAmounts(entitySet, payload, (path) => conn.client.getEntity(path));
-  const allNotes = [...(notes ?? []), ...contract.notes];
+  const contractNotes =
+    options.draftOnly && contract.missingContractKind
+      ? ["Договор в счёте останется пустым. Счёт сохраняется без проведения."]
+      : contract.notes;
+  const allNotes = [...(notes ?? []), ...contractNotes];
   const extra = {
     ...(allNotes.length ? { notes: allNotes } : {}),
-    ...(contract.missingContractKind
+    ...(contract.missingContractKind && !options.draftOnly
       ? { postingBlocked: "missing_contract", contractKind: contract.missingContractKind }
       : {}),
     ...(contract.contractAutoSelected ? { contractAutoSelected: contract.contractAutoSelected } : {}),
@@ -1999,7 +2004,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           : [
               "У организации нет банковского счёта — в счёте не будет реквизитов для оплаты. Добавьте счёт в 1С.",
             ];
-        return createOrPreview(conn, set, payload, confirm, notes);
+        return createOrPreview(conn, set, payload, confirm, notes, { draftOnly: true });
       }),
   );
 
@@ -2824,7 +2829,10 @@ export const salesCreateInvoiceInput = {
   database: databaseField,
   organization: organizationField,
   counterpartyRef: z.string().describe("Ref_Key контрагента-покупателя"),
-  contractRef: z.string().optional().describe("Ref_Key договора (необязательно)"),
+  contractRef: z
+    .string()
+    .optional()
+    .describe(`Ref_Key договора (необязательно). Чтобы оставить договор пустым, передайте ${EMPTY_REF}.`),
   date: z.string().optional().describe("Дата документа YYYY-MM-DD (по умолчанию сегодня)"),
   sumIncludesVat: z.boolean().default(true).describe("Сумма включает НДС"),
   orgBankAccount: orgBankAccountField,

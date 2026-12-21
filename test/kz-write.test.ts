@@ -260,6 +260,29 @@ describe("счёт на оплату в казахстанской базе", ()
     expect(onTop).toMatchObject({ СуммаВключаетНДС: false, СуммаДокумента: 11600 });
   });
 
+  it.each([undefined, "00000000-0000-0000-0000-000000000000"])(
+    "предпросмотр счёта без договора допускает сохранение черновика (%s)",
+    async (contractRef) => {
+      const result = await preview("write.sales.create_invoice", {
+        counterpartyRef: BUYER,
+        contractRef,
+        sumIncludesVat: true,
+        lines: [{ nomenclatureRef: GOODS, quantity: 1, price: 99000, vatRate: "16%" }],
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+      expect(result.structuredContent).not.toHaveProperty("postingBlocked");
+      expect(payloadOf(result)).toMatchObject({
+        Posted: false,
+        СуммаДокумента: 99000,
+        Товары: [{ СтавкаНДС_Key: VAT16, СуммаНДС: 13655.17 }],
+      });
+      expect(payloadOf(result)["ДоговорКонтрагента_Key"]).toBe(contractRef);
+      expect(result.structuredContent?.notes).toContain(
+        "Договор в счёте останется пустым. Счёт сохраняется без проведения.",
+      );
+    },
+  );
+
   it("ставка, которой нет в справочнике базы, — понятная ошибка", async () => {
     const res = await preview("write.sales.create_invoice", {
       counterpartyRef: BUYER,

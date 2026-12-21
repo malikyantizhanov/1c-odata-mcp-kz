@@ -4,7 +4,7 @@ import { availableVatChoices, isSpecialNonRkVat, vatKey, type VatRateChoice } fr
 import type { FieldPick } from "./candidates.js";
 import { obj, type DocumentFields, type Row, type Issue } from "./document-fields.js";
 import { keyOf } from "../normalize-workflow.js";
-import { vatHistory } from "./vat-history.js";
+import { latestInvoiceVat, vatHistory } from "./vat-history.js";
 
 export type RateOptions = Map<string, VatRateChoice[]>;
 type InputLine = {
@@ -14,6 +14,7 @@ type InputLine = {
   kind: "service" | "goods";
 };
 type Scope = {
+  invoice?: boolean;
   organization: string | undefined;
   counterparty: string | undefined;
   currency: string | undefined;
@@ -89,8 +90,24 @@ export async function lineRatePicks(conn: Connection, scope: Scope, rows: InputL
     kind: r.kind,
     candidates: r.selected ? [] : groups[i]!.map((c) => c.guid),
   }));
+  const ambiguous = groups.find(
+    (group, i) => !rows[i]?.selected && group.length > 1 && vatKey(group[0]!.name) === "16%",
+  );
+  const recent =
+    scope.invoice && organization && ambiguous
+      ? await latestInvoiceVat(
+          conn,
+          organization,
+          date,
+          ambiguous.map((c) => c.guid),
+        ).catch(() => undefined)
+      : undefined;
   const history =
-    organization && counterparty && currency && eligible.some((x) => x.item && x.candidates.length > 1)
+    !recent &&
+    organization &&
+    counterparty &&
+    currency &&
+    eligible.some((x) => x.item && x.candidates.length > 1)
       ? await vatHistory(conn, { organization, counterparty, currency, date, lines: eligible }).catch(
           () => [],
         )
@@ -101,8 +118,11 @@ export async function lineRatePicks(conn: Connection, scope: Scope, rows: InputL
     // Спецрежим историей не подставляется (только прямое указание или явная ссылка): дубли — на уточнение.
     const historic =
       !row.selected && seen?.complete ? options.find((o) => o.guid === guidValue(seen.confirmed)) : undefined;
+    const latest = options.find((c) => c.guid === recent);
     const preferred =
-      row.selected ?? (historic && !isSpecialNonRkVat(historic.name) ? seen!.confirmed : undefined);
+      row.selected ??
+      latest?.guid ??
+      (historic && !isSpecialNonRkVat(historic.name) ? seen!.confirmed : undefined);
     const chosen = preferred
       ? options.find((o) => o.guid === guidValue(preferred))
       : options.length === 1
@@ -134,10 +154,11 @@ export async function lineRatePicks(conn: Connection, scope: Scope, rows: InputL
       candidates: hits,
       ...(options.length > 1 && !row.selected
         ? {
-            note:
-              "Ставка " +
-              vatKey(chosen.name) +
-              " выбрана по согласующимся проведённым реализациям этой позиции.",
+            note: latest
+              ? "Ставка выбрана по последнему счёту организации с НДС 16%."
+              : "Ставка " +
+                vatKey(chosen.name) +
+                " выбрана по согласующимся проведённым реализациям этой позиции.",
           }
         : {}),
     };

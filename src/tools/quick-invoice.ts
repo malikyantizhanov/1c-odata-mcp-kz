@@ -50,7 +50,7 @@ import {
   tengeRef,
   unitRef,
   vatPercent,
-  vatRateRefs,
+  availableVatRates,
   availableVatChoices,
   type VatRateChoice as VatChoice,
 } from "./write-kz.js";
@@ -999,7 +999,9 @@ export async function planQuickInvoice(
     ]),
     // Старый ввод без явного выбора — только существующий vatRateRefs, без дополнительной выборки.
     // Явно выбранные ставки уже проверены выше и в общей карте не нуждаются (там дубль — ошибка).
-    withVat && plainRates.length ? vatRateRefs(conn, plainRates) : Promise.resolve(new Map<string, string>()),
+    withVat && plainRates.length
+      ? availableVatRates(conn, plainRates, opts.forSale ? {} : { invoice: { organization: orgRef, date } })
+      : Promise.resolve(new Map<string, string>()),
     needCreateUnit ? unitRef(conn) : Promise.resolve(undefined),
     // Для реализации (quick_sale) дубли ищутся среди реализаций — там своя проверка.
     buyerRes.buyer && !opts.forSale

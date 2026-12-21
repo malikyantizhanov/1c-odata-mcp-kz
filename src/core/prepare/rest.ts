@@ -2257,6 +2257,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       const picks = await lineRatePicks(
         conn,
         {
+          invoice: def?.resource === "quick-invoice",
           organization: lookup.org,
           counterparty: lookup.party,
           currency: lookup.currencyRef,

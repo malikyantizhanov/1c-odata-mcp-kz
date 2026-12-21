@@ -1978,7 +1978,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         );
         const org = await resolveOrg(conn, organization);
         const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
-        const kz = await kzInvoiceRows(conn, lines, sumIncludesVat);
+        const kz = await kzInvoiceRows(conn, lines, sumIncludesVat, {
+          organization: org.key,
+          date: date ?? kzNow().date,
+        });
         const payload = clean({
           Date: docDate(date),
           Posted: false,

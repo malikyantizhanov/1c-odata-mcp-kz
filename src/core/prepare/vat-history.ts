@@ -1,3 +1,4 @@
+import { DOCUMENTS } from "../../config/mapping.js";
 import type { Connection } from "../../context.js";
 import { activeDocuments } from "../../odata/active-documents.js";
 import { EMPTY_GUID, guidValue } from "../../odata/guid.js";
@@ -276,4 +277,61 @@ export async function vatHistory(
       complete && !blocked && single !== undefined && (counts[single] ?? 0) >= 2 ? single : undefined;
     return confirmed === undefined ? { counts, complete } : { confirmed, counts, complete };
   });
+}
+
+/** Ordinary 16% only. Invoices can be issued without posting. */
+export async function latestInvoiceVat(
+  conn: Connection,
+  organization: string,
+  date: string,
+  candidates: string[],
+): Promise<string | undefined> {
+  const org = cleanGuid(organization);
+  const day = moment(date.slice(0, 10));
+  if (!org || day === undefined || candidates.length < 2) return;
+  const until = day + dayMs;
+  const meta = await conn.getMetadata();
+  const name = DOCUMENTS.customerInvoice.find((key) => meta.entities.has(key));
+  if (!name) return;
+  const entity = meta.entities.get(name)!;
+  const fields = new Map(entity.properties.map((p) => [p.name, p.type]));
+  const type = fields.get("Date");
+  if (!type || !fields.has("DeletionMark") || !fields.has("Организация_Key")) return;
+  const tables = [SERVICE_TABLE, GOODS_TABLE].filter((key) => fields.has(key));
+  if (!tables.length) return;
+  const allowed = new Set(candidates.map(cleanGuid).filter(Boolean));
+  for (let skip = 0; skip < (conn.behavior?.maxRows ?? historyLimit); skip += historyLimit) {
+    const query = buildQuery({
+      filter: and(
+        cmp("Организация_Key", "eq", odataGuid(org)),
+        cmp("DeletionMark", "eq", "false"),
+        cmp("Date", "lt", dateLiteral(until, type)),
+      ),
+      select: ["Date", "Ref_Key", "DeletionMark", "Организация_Key", ...tables],
+      orderby: "Date desc,Ref_Key desc",
+      top: historyLimit,
+      skip,
+    });
+    const page = await conn.client.getCollection<Row>(name + query);
+    const rows = page.value ?? [];
+    const active = rows.filter(
+      (r) =>
+        cleanGuid(r.Ref_Key) &&
+        r.DeletionMark === false &&
+        cleanGuid(r.Организация_Key) === org &&
+        (moment(r.Date) ?? Infinity) < until,
+    );
+    active.sort((a, b) => moment(b.Date)! - moment(a.Date)!);
+    for (const row of active) {
+      for (const table of tables) {
+        const lines = row[table];
+        if (!Array.isArray(lines)) continue;
+        for (const line of lines) {
+          const ref = cleanGuid(asRow(line)?.СтавкаНДС_Key);
+          if (ref && allowed.has(ref)) return ref;
+        }
+      }
+    }
+    if (rows.length < historyLimit) break;
+  }
 }

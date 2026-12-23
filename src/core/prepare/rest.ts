@@ -51,6 +51,7 @@ import { findCatalogEntity } from "./resolve.js";
 import {
   getResource,
   type ResourceDef,
+  resolveCandidates,
   resolveResource,
   resourcePath,
   resourceForEntitySet,
@@ -119,6 +120,10 @@ const aliases: Record<string, string> = {
   "счет на оплату": "quick-invoice",
   "акт выполненных работ": "quick-sale",
   "поступление товаров": "purchases",
+  receipt: "purchases",
+  "goods-receipt": "purchases",
+  "supplier-receipt": "purchases",
+  "purchase-receipt": "purchases",
   "платежное поручение": "payment-orders-outgoing",
   командировка: "business-trips",
   "прием на работу": "hirings",
@@ -262,7 +267,12 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     .toLowerCase()
     .replaceAll("ё", "е")
     .replace(/^\/?v1\//, "");
-  const name = aliases[raw] ?? raw;
+  // «purchase», «sales_invoice»: то же имя ресурса в единственном числе или с подчёркиванием.
+  const name =
+    [raw, raw.replaceAll("_", "-")]
+      .flatMap((n) => [n, n + "s", n.replace(/y$/, "ies")])
+      .map((n) => aliases[n] ?? n)
+      .find((n) => getResource(n)) ?? raw;
   const available = await conn.available();
   const native = /^(Document|Catalog)_[\p{L}\d_]+$/u.test(requested) && available.has(requested);
   const doc = requested.startsWith("Document_");
@@ -289,11 +299,14 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     resolveResource(name, { allowFuzzy: false })?.resource ??
     getResource(aliases[prepareDocSpec(requested)?.kind ?? ""] ?? "") ??
     custom;
-  if (!first)
+  if (!first) {
+    const near = resolveCandidates(raw).map((c) => `${c.name} (${c.title})`);
     throw invalid(
-      "Вид документа или справочник не найден. Уточните ресурс в /v1/schema/documents или /v1/schema/catalogs. " +
-        "Для счёта покупателю — quick-invoice, поставщика — supplier-invoice, перечисления в фонды — fund-transfer.",
+      `Вид документа или справочник «${requested}» не найден. ` +
+        (near.length ? `Похожие: ${near.join(", ")}. ` : "") +
+        "Можно передать название документа из 1С: «Поступление товаров и услуг».",
     );
+  }
   const fundEntry =
     first.name === "fund-transfer"
       ? Object.entries(TRANSFERS).find(([fund, entry]) =>

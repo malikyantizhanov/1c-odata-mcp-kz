@@ -1,3 +1,4 @@
+import { prepareRest } from "../src/core/prepare/rest.js";
 import type { DocumentPreparation } from "../src/core/prepare/index.js";
 import { describe, expect, it } from "vitest";
 import {
@@ -394,5 +395,85 @@ describe("строгая проверка счёта и статьи образ�
     const articleGets = f.gets.filter((g) => g.startsWith("Catalog_СтатьиЗатрат"));
     expect(chartGets).toHaveLength(1);
     expect(articleGets).toHaveLength(1);
+  });
+});
+
+describe("поступление без строк: входящие ЭСФ поставщика", () => {
+  const ESF = "Document_ЭСФ";
+  const SF = "Document_СчетФактураПолученный";
+  const esf = (n: number, day: string, extra: Row = {}): Row => ({
+    Ref_Key: id(n),
+    Number: String(n),
+    Date: day + "T00:00:00",
+    DeletionMark: false,
+    Организация_Key: ORG,
+    Контрагент_Key: SUPPLIER,
+    Направление: "Входящий",
+    СуммаДокумента: 1000 + n,
+    СчетФактура: "",
+    СчетФактура_Type: "StandardODATA.Undefined",
+    РегистрационныйНомер: "ESF-" + n,
+    ДатаОборота: day + "T00:00:00",
+    Статус: "Доставленный",
+    Состояние: "ПринятОтПоставщика",
+    ...extra,
+  });
+  const invoice = (n: number, basis: string): Row => ({
+    Ref_Key: id(n),
+    Posted: true,
+    DeletionMark: false,
+    Организация_Key: ORG,
+    ДокументОснование: basis,
+    ДокументОснование_Type: basis ? "StandardODATA." + RECEIPT : "StandardODATA.Undefined",
+    ДокументыОснования: [],
+  });
+  const linked = (n: number) => ({ СчетФактура: id(n), СчетФактура_Type: "StandardODATA." + SF });
+
+  it("возвращает ЭСФ без поступления вместо вопроса о строках", async () => {
+    const store = storeWith([receipt(300, [svcLine(SERVICE, ACC_7210, ART)])]);
+    store[SF] = [invoice(701, id(300)), invoice(702, "")];
+    store[ESF] = [
+      esf(601, "2026-11-20", linked(701)), // уже с поступлением
+      esf(602, "2026-12-03"),
+      esf(603, "2026-12-01", linked(702)), // счёт-фактура есть, поступления нет
+      esf(604, "2026-12-02", { Контрагент_Key: id(1) }),
+      esf(605, "2026-12-02", { Направление: "Исходящий" }),
+    ];
+    const f = fake1C({ store, readOnly: false });
+    const body = { target: "purchases", organization: ORG, date: DATE };
+    const data = (await prepareRest(f.conn, {
+      ...body,
+      draft: { counterparty: SUPPLIER },
+    })) as unknown as Row;
+    expect((data.incomingEsf as Row).items).toEqual([
+      expect.objectContaining({ id: id(602), number: "602", amount: 1602, registrationNumber: "ESF-602" }),
+      expect.objectContaining({ id: id(603) }),
+    ]);
+    const questions = data.questions as Row[];
+    expect(questions[0]).toMatchObject({ field: "incomingEsf", text: "По какой ЭСФ оформить поступление?" });
+    expect(questions.map((q) => q.field)).not.toContain("lines");
+    expect(data.ready).toBe(false);
+
+    // Строки названы — человек оформляет вручную, журнал ЭСФ не читаем.
+    const manual = (await prepareRest(f.conn, {
+      ...body,
+      draft: {
+        counterparty: SUPPLIER,
+        lines: [{ kind: "service", nomenclature: SERVICE, quantity: 1, price: 5 }],
+      },
+    })) as unknown as Row;
+    expect(manual.incomingEsf).toBeUndefined();
+  });
+
+  it("база без ЭСФ и поставщик без ЭСФ — прежний вопрос о строках", async () => {
+    const f = fake1C({ store: storeWith([]), readOnly: false });
+    const data = (await prepareRest(f.conn, {
+      target: "purchases",
+      organization: ORG,
+      date: DATE,
+      draft: { counterparty: SUPPLIER },
+    })) as unknown as Row;
+    expect(data.incomingEsf).toBeUndefined();
+    expect((data.questions as Row[]).map((q) => q.field)).toContain("lines");
   });
 });

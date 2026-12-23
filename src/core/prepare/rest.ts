@@ -9,6 +9,7 @@ import {
   pointer,
   type Issue,
 } from "./document-fields.js";
+import { incomingEsfWithoutReceipt } from "./incoming-esf.js";
 import { linkedDocuments } from "./linked-documents.js";
 import { combineSections } from "./submitted-lines.js";
 import { tradeRequirements } from "./trade-requirements.js";
@@ -50,6 +51,7 @@ import { findCatalogEntity } from "./resolve.js";
 import {
   getResource,
   type ResourceDef,
+  resolveCandidates,
   resolveResource,
   resourcePath,
   resourceForEntitySet,
@@ -118,6 +120,10 @@ const aliases: Record<string, string> = {
   "счет на оплату": "quick-invoice",
   "акт выполненных работ": "quick-sale",
   "поступление товаров": "purchases",
+  receipt: "purchases",
+  "goods-receipt": "purchases",
+  "supplier-receipt": "purchases",
+  "purchase-receipt": "purchases",
   "платежное поручение": "payment-orders-outgoing",
   командировка: "business-trips",
   "прием на работу": "hirings",
@@ -261,7 +267,12 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     .toLowerCase()
     .replaceAll("ё", "е")
     .replace(/^\/?v1\//, "");
-  const name = aliases[raw] ?? raw;
+  // «purchase», «sales_invoice»: то же имя ресурса в единственном числе или с подчёркиванием.
+  const name =
+    [raw, raw.replaceAll("_", "-")]
+      .flatMap((n) => [n, n + "s", n.replace(/y$/, "ies")])
+      .map((n) => aliases[n] ?? n)
+      .find((n) => getResource(n)) ?? raw;
   const available = await conn.available();
   const native = /^(Document|Catalog)_[\p{L}\d_]+$/u.test(requested) && available.has(requested);
   const doc = requested.startsWith("Document_");
@@ -288,11 +299,14 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     resolveResource(name, { allowFuzzy: false })?.resource ??
     getResource(aliases[prepareDocSpec(requested)?.kind ?? ""] ?? "") ??
     custom;
-  if (!first)
+  if (!first) {
+    const near = resolveCandidates(raw).map((c) => `${c.name} (${c.title})`);
     throw invalid(
-      "Вид документа или справочник не найден. Уточните ресурс в /v1/schema/documents или /v1/schema/catalogs. " +
-        "Для счёта покупателю — quick-invoice, поставщика — supplier-invoice, перечисления в фонды — fund-transfer.",
+      `Вид документа или справочник «${requested}» не найден. ` +
+        (near.length ? `Похожие: ${near.join(", ")}. ` : "") +
+        "Можно передать название документа из 1С: «Поступление товаров и услуг».",
     );
+  }
   const fundEntry =
     first.name === "fund-transfer"
       ? Object.entries(TRANSFERS).find(([fund, entry]) =>
@@ -1329,6 +1343,40 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         }
       }
     }
+    // Поступление без строк: сначала смотрим, не лежит ли в базе ЭСФ поставщика — в ней уже есть строки, НДС и договор.
+    const incomingEsf =
+      (r.name === "purchases" || def?.resource === "services-receipt") &&
+      action === "create" &&
+      !writeWith &&
+      !draft.basis &&
+      lookup.org &&
+      lookup.party &&
+      ![draft.lines, draft.items, draft.rows, draft.services, draft.goods, draft.Товары, draft.Услуги].some(
+        (rows) => Array.isArray(rows) && rows.length,
+      )
+        ? await incomingEsfWithoutReceipt(conn, {
+            party: lookup.party,
+            organization: lookup.org,
+            date,
+          }).catch(() => undefined)
+        : undefined;
+    if (incomingEsf?.items.length) {
+      const options = incomingEsf.items.map((esf) => ({
+        id: esf.id,
+        label: `ЭСФ № ${esf.number} от ${esf.date}, ${esf.amount}`,
+      }));
+      const at = questions.findIndex((q) => q.field === "lines" || q.field === "services");
+      questions.splice(at < 0 ? 0 : at, at < 0 ? 0 : 1);
+      questions.unshift({
+        field: "incomingEsf",
+        label: "Входящая ЭСФ",
+        text:
+          options.length === 1
+            ? `Оформить поступление по ${options[0]!.label}?`
+            : "По какой ЭСФ оформить поступление?",
+        options,
+      });
+    }
     // Never drop an explicit or mandatory account when the basis did not resolve.
     if (writeWith && pendingPayee?.required) {
       writeWith = undefined;
@@ -1346,6 +1394,14 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       ready: !!writeWith,
       nextStep: writeWith ? "write_preview" : missing ? "create_missing" : "ask_user",
       target,
+      ...(incomingEsf?.items.length
+        ? {
+            incomingEsf: {
+              ...incomingEsf,
+              hint: "У поставщика есть входящие ЭСФ без поступления. Строки, НДС, договор и дату бери из ЭСФ, у человека их не спрашивай.",
+            },
+          }
+        : {}),
       ...(possibleDuplicates.length
         ? {
             possibleDuplicates,

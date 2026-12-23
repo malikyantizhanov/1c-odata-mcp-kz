@@ -65,6 +65,23 @@ describe("read.catalog.list_catalog", () => {
     expect(rowsOf(res)[0]).toMatchObject({ ref: expect.any(String), isFolder: false, deletionMark: false });
   });
 
+  it("refs — названия известных ссылок одним запросом, вместе с группой и помеченным на удаление", async () => {
+    const { call, gets } = setup();
+    const res = await call("read.catalog.list_catalog", {
+      entitySet: "Catalog_СтатьиЗатрат",
+      refs: [A.bank, A.folder, A.deleted.toUpperCase(), A.bank],
+      limit: 1,
+    });
+    expect(
+      Object.fromEntries(rowsOf(res).map((r) => [r["name"], [r["isFolder"], r["deletionMark"]]])),
+    ).toEqual({
+      "Комиссия банка": [false, false],
+      "Прочие группы": [true, false],
+      "Прочие старые": [false, true],
+    });
+    expect(gets.filter((path) => path.includes("Catalog_СтатьиЗатрат"))).toHaveLength(1);
+  });
+
   it("includeFolders / includeDeleted возвращают скрытое", async () => {
     const { call } = setup();
     const res = await call("read.catalog.list_catalog", {

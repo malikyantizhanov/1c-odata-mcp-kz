@@ -389,7 +389,7 @@ describe("реестр ресурсов /v1", () => {
     expect(filters("intangible-acceptance")).toContain("intangibleAsset");
     expect(filters("price-settings")).toEqual(expect.arrayContaining(["priceType", "item"]));
     const item = getResource("goods-transfers")!.filters.find((f) => f.name === "item")!;
-    expect(item).toMatchObject({ rows: ["Товары"], onec: ["Номенклатура_Key"], ref: "items" });
+    expect(item).toMatchObject({ rows: ["Товары", "Услуги"], onec: ["Номенклатура_Key"], ref: "items" });
     expect(getResource("fixed-asset-acceptance")!.tables).toEqual(["ОС"]);
     expect(resolveResource("Document_ПеремещениеТоваров")?.resource.name).toBe("goods-transfers");
     expect(resolveResource("Catalog_НомераГТД")?.resource.name).toBe("customs-numbers");

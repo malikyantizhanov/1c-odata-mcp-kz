@@ -92,6 +92,8 @@ export interface FilterSpec {
    */
   arg?: string;
   argValues?: Readonly<Record<string, string>>;
+  /** Предел числового параметра (limit отчёта): больше — урезается с предупреждением limit_capped. */
+  max?: number;
   /** Обязательный параметр отчёта: без него — 422 до вызова 1С. */
   required?: boolean;
   /**

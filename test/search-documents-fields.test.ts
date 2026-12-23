@@ -65,6 +65,63 @@ describe("search_documents: поля и отборы", () => {
     expect(res["filterNotes"].join(" ")).toContain("НетТакогоПоля");
   });
 
+  it("itemRef: документы, в строках товаров или услуг которых есть номенклатура, — новые первыми", async () => {
+    const PURCHASE = "Document_ПоступлениеТоваровУслуг";
+    const [rent, water] = [id(801), id(802)];
+    const receipt = (n: number, services: string[], goods: string[] = []) => ({
+      ...pp(n, n * 100, ""),
+      Услуги: services.map((ref, i) => ({ LineNumber: String(i + 1), Номенклатура_Key: ref })),
+      Товары: goods.map((ref, i) => ({ LineNumber: String(i + 1), Номенклатура_Key: ref })),
+    });
+    const receipts = [
+      receipt(1, [rent]),
+      receipt(2, [water]),
+      receipt(3, [], [rent]),
+      receipt(4, [rent, water]),
+    ];
+    const store = baseStore();
+    store[PURCHASE] = receipts;
+    const part = (table: "Услуги" | "Товары") =>
+      receipts.flatMap((d) => d[table].map((row) => ({ Ref_Key: d.Ref_Key, ...row })));
+    store[`${PURCHASE}_Услуги`] = part("Услуги");
+    store[`${PURCHASE}_Товары`] = part("Товары");
+    const row = { properties: ["Ref_Key", "LineNumber", "Номенклатура_Key"].map((name) => ({ name })) };
+    const f = fake1C({
+      store,
+      entities: {
+        [PURCHASE]: {
+          properties: [
+            ...[
+              "Ref_Key",
+              "Number",
+              "Date",
+              "Posted",
+              "DeletionMark",
+              "СуммаДокумента",
+              "Контрагент_Key",
+            ].map((name) => ({ name })),
+            ...["Услуги", "Товары"].map((name) => ({
+              name,
+              type: `Collection(StandardODATA.${PURCHASE}_${name}_RowType)`,
+            })),
+          ],
+        },
+        [`${PURCHASE}_Услуги`]: row,
+        [`${PURCHASE}_Товары`]: row,
+      },
+    });
+    const found = async (itemRef: string) =>
+      sc(await f.call("read.document.search_documents", { entitySet: PURCHASE, itemRef }))
+        .rows.map((r: { ref: string }) => r.ref)
+        .sort();
+    expect(await found(rent)).toEqual([id(501), id(503), id(504)]);
+    expect(await found(water)).toEqual([id(502), id(504)]);
+    expect(await found(id(803))).toEqual([]);
+    // В документе нет строк с номенклатурой — отказ, а не все документы.
+    const none = await docs().call("read.document.search_documents", { entitySet: PP, itemRef: rent });
+    expect(none.isError).toBe(true);
+  });
+
   it("постранично: nextOffset, пока есть следующие", async () => {
     const f = docs();
     const first = sc(await f.call("read.document.search_documents", { entitySet: PP, limit: 2 }));

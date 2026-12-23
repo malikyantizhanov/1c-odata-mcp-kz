@@ -175,6 +175,41 @@ describe("ЭСФ, цены, банк", () => {
     expect(paths.filter((p) => p.startsWith(receipt))).toHaveLength(1);
   });
 
+  it.each([
+    [{ Number: "00000000185", Posted: false }, { Number: "201", Posted: true }, "счёт-фактура № 00000000185"],
+    [{ Number: "185", Posted: true }, { Number: "201", Posted: false }, "поступление № 201"],
+  ])("журнал ЭСФ называет непроведённый документ связки", async (invoice, goods, notPosted) => {
+    const sf = "Document_СчетФактураПолученный";
+    const receipt = "Document_ПоступлениеТоваровУслуг";
+    const { conn } = connection({
+      Document_ЭСФ: [{ Ref_Key: PERSON, СчетФактура: OWNER, СчетФактура_Type: "StandardODATA." + sf }],
+      [sf]: [
+        {
+          Ref_Key: OWNER,
+          ...invoice,
+          ДокументОснование: FILE,
+          ДокументОснование_Type: "StandardODATA." + receipt,
+          ДокументыОснования: [],
+        },
+      ],
+      [receipt]: [{ Ref_Key: FILE, ...goods }],
+    });
+    const fields = (...names: string[]) => ({ properties: names.map((name) => ({ name })) });
+    const ctx = {
+      ...conn,
+      getMetadata: async () => ({
+        entities: new Map([
+          ["ChartOfAccounts_Типовой", { properties: [] }],
+          ["Document_ЭСФ", fields("СчетФактура", "СчетФактура_Type")],
+          [sf, fields("ДокументОснование", "ДокументОснование_Type", "ДокументыОснования")],
+          [receipt, fields("Posted")],
+        ]),
+      }),
+    };
+    const result = data(await call(ctx, "read.esf.list_esf", { receiptStatus: true, limit: 10 }));
+    expect(result.esf).toMatchObject([{ receiptLinked: true, receiptPosted: false, notPosted }]);
+  });
+
   it("цены: срез последних на наборе записей регистра, подчинённого регистратору", async () => {
     const { conn, paths } = connection({
       "InformationRegister_ЦеныНоменклатуры_RecordType/SliceLast": [

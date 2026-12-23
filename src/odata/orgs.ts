@@ -59,8 +59,33 @@ export const orgKey = (s: string): string =>
  * Бросает понятную ошибку, если ничего не найдено или найдено неоднозначно.
  */
 export async function resolveOrganization(conn: Connection, query: string): Promise<Organization> {
+  const held = known.get(conn.client);
+  if (held && held.until > Date.now()) {
+    try {
+      return pick(await held.all, query);
+    } catch {
+      // Организацию могли завести или переименовать только что: отказ выносим по свежему списку.
+    }
+  }
+  const all = listOrganizations(conn);
+  known.set(conn.client, { all, until: Date.now() + KNOWN_MS });
+  try {
+    return pick(await all, query);
+  } catch (e) {
+    known.delete(conn.client);
+    throw e;
+  }
+}
+
+/**
+ * Название организации приходит почти с каждым вызовом, а список их не меняется. План по двенадцати ЭСФ читал его
+ * 47 раз (24.12.2026). list_organizations и записи этой памятью не пользуются.
+ */
+const KNOWN_MS = 60_000;
+const known = new WeakMap<object, { all: Promise<Organization[]>; until: number }>();
+
+function pick(all: Organization[], query: string): Organization {
   const q = query.trim();
-  const all = await listOrganizations(conn);
   const guid = GUID_RE.exec(q)?.[1]?.toLowerCase();
   if (guid) {
     const hit = all.find((o) => o.ref.toLowerCase() === guid);

@@ -151,8 +151,12 @@ describe("list", () => {
     });
     expect(third.page.hasMore).toBe(false);
     expect(new Set([first, second, third].map((p) => p.data[0]!.id)).size).toBe(3);
+    // Отборы уже в курсоре: достаточно его одного (прод: повтор без фильтров — 422); другие отборы — отказ.
+    const alone = await listResource(ctx, "sales", { limit: 1, cursor: first.page.nextCursor });
+    expect(alone.data).toEqual(second.data);
+    expect(alone.appliedFilters).toMatchObject({ deleted: "include" });
     await expect(
-      listResource(ctx, "sales", { limit: 1, cursor: first.page.nextCursor }),
+      listResource(ctx, "sales", { limit: 1, deleted: "exclude", cursor: first.page.nextCursor }),
     ).rejects.toMatchObject({
       problem: { code: "cursor_mismatch" },
     });
@@ -174,6 +178,31 @@ describe("list", () => {
     const res = await listResource(ctx, "sales", { counterparty: "240440007327" });
     expect(res.appliedFilters.counterparty).toMatchObject({ id: BUYER, matchedBy: "bin" });
     expect(res.data).toHaveLength(2);
+  });
+
+  it("один БИН у двух карточек — документы обеих и предупреждение, а не отказ", async () => {
+    const { ctx, f } = setup();
+    const card = f.store["Catalog_Контрагенты"]!.find((row) => row["Ref_Key"] === BUYER)!;
+    f.store["Catalog_Контрагенты"]!.push({ ...card, Ref_Key: id(777), Description: "TRADESPACE (дубль)" });
+    const doc = f.store["Document_РеализацияТоваровУслуг"]!.find((row) => row["Ref_Key"] === DOC.posted)!;
+    f.store["Document_РеализацияТоваровУслуг"]!.push({ ...doc, Ref_Key: id(778), Контрагент_Key: id(777) });
+    const res = await listResource(ctx, "sales", { counterparty: "240440007327" });
+    expect(res.data).toHaveLength(3);
+    expect(res.warnings).toContainEqual(expect.objectContaining({ code: "several_counterparties" }));
+    expect(res.appliedFilters.counterparty).toMatchObject({ all: [{ id: BUYER }, { id: id(777) }] });
+  });
+
+  it("limit больше предела — предел и предупреждение; лишнее имя в fields — остальные поля и предупреждение", async () => {
+    const { ctx } = setup();
+    const res = await listResource(ctx, "sales", { limit: 900, fields: "Комментарий,ДатаОплаты" });
+    expect(res.page.limit).toBe(500);
+    expect(res.warnings.map((w) => w.code)).toEqual(
+      expect.arrayContaining(["limit_capped", "unknown_field"]),
+    );
+    expect(res.warnings.find((w) => w.code === "unknown_field")!.detail).toContain("ДатаОплаты");
+    await expect(listResource(ctx, "sales", { fields: "ДатаОплаты" })).rejects.toMatchObject({
+      problem: { code: "unknown_field" },
+    });
   });
 
   it("контрагент по названию: одно совпадение — id; несколько — 422 со списком", async () => {

@@ -77,8 +77,6 @@ import { safeFetch } from "./safe-fetch.js";
 
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
 const READ_METHODS = new Set(["GET", "HEAD"]);
-/** Карточки, которые создание прочитало из 1С сразу после записи. */
-const freshlyRead = new WeakSet<object>();
 
 type ImportBasisState = ReturnType<typeof import("../tools/import-state.js").importBasisState>;
 
@@ -414,7 +412,6 @@ export class ODataClient {
             const check =
               actual === created ? post : verifyCreated(entitySet, refKey, expected, actual, metadata);
             onVerified?.(check);
-            if (actual !== created) freshlyRead.add(actual);
             return actual as T;
           }
         }
@@ -621,11 +618,6 @@ export class ODataClient {
     const command = await this.writeJournal.command(entry);
     if (!command) throw new InputError("Не найден снимок команды. Получите новый предпросмотр.");
     return command;
-  }
-
-  /** Документ, который создание уже перечитало из 1С целиком: второе чтение подряд вернёт то же самое. */
-  readAfterCreate(row: ODataEntity): boolean {
-    return freshlyRead.has(row);
   }
 
   async readAssigned(entitySet: string, refKey: string): Promise<ODataEntity | undefined> {

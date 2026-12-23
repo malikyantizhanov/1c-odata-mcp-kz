@@ -22,6 +22,7 @@ import { callRegisteredTool } from "./gateway.js";
  */
 
 import { prepareRequest } from "../core/prepare/rest.js";
+import { listGuide, OBJECT_PATHS } from "../core/registry/guide.js";
 export const ONEC_PREPARE = "onec.prepare";
 export const ONEC_REQUEST = "onec.request";
 export const ONEC_SCHEMA = "onec.schema";
@@ -139,11 +140,13 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
           .trim()
           .default("GET")
           .describe("HTTP-метод: GET; POST/PUT/PATCH/DELETE — только предпросмотр записи"),
-        path: z.string().trim().min(1).max(500).describe("Путь: /v1/documents/sales, /v1/reports/debtors…"),
-        query: z
-          .record(z.string(), queryValue)
-          .optional()
-          .describe("Параметры запроса (фильтры, limit, cursor)"),
+        path: z
+          .string()
+          .trim()
+          .min(1)
+          .max(500)
+          .describe(`Путь: /v1/documents/sales, /v1/reports/debtors… ${OBJECT_PATHS}`),
+        query: z.record(z.string(), queryValue).optional().describe(listGuide()),
         body: z
           .record(z.string(), z.unknown())
           .optional()

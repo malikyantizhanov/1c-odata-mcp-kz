@@ -149,6 +149,27 @@ const register = (
     opts,
   );
 
+/**
+ * Любой опубликованный справочник, документ или регистр, которого нет в реестре (эквайринг, страны мира, сертификаты,
+ * объекты доработанных конфигураций): читается под именем 1С с общими отборами, сортировкой и полями. Прод 17–23.12.2026:
+ * объект опубликован, а агент отвечал «нет доступа к ресурсу». Имя части документа (`Document_X_Товары`) — не объект.
+ */
+export function publishedObject(entitySet: string): ResourceDef | undefined {
+  const [, prefix, name] =
+    /^(Catalog|ChartOfCharacteristicTypes|ChartOfCalculationTypes|Document|InformationRegister|AccumulationRegister)_([^_]+)$/.exec(
+      entitySet,
+    ) ?? [];
+  if (!prefix || !name) return undefined;
+  const words = name.replace(/([а-яёa-z0-9])([А-ЯЁA-Z])/g, "$1 $2");
+  const opts: Opts = { readOnlyNote: "Объект вне справочника API: по имени 1С он только читается." };
+  if (prefix === "Document") return document(entitySet, entitySet, words, { ...opts, methods: RO });
+  if (prefix === "InformationRegister")
+    return register("information-register", entitySet, entitySet, words, opts);
+  if (prefix === "AccumulationRegister")
+    return register("accumulation-register", entitySet, entitySet, words, opts);
+  return catalog(entitySet, entitySet, words, { ...opts, methods: RO });
+}
+
 /** Отчёт (только GET) или сценарий — обёртка над MCP-инструментом. */
 const wrapped = (
   kind: "report" | "workflow" | "system",
@@ -262,9 +283,9 @@ const DF = {
 const RF = {
   item: rowFilter(
     "item",
-    ["Товары"],
+    ["Товары", "Услуги"],
     ["Номенклатура_Key"],
-    "Номенклатура в строках «Товары»: id",
+    "Номенклатура в строках товаров и услуг: id или название",
     ["nomenclature", "номенклатура", "товар"],
     { ref: "items" },
   ),
@@ -553,7 +574,7 @@ const DOCUMENTS: ResourceDef[] = [
     prod: { read: 239, write: 205 },
     aliases: ["Document_РеализацияТоваровИУслуг", "РеализацияТоваровУслуг", "Реализация"],
     tables: ["Товары", "Услуги"],
-    extraFilters: [DF.warehouse, DF.operationKind],
+    extraFilters: [DF.warehouse, DF.operationKind, RF.item],
     extraActions: [A.createBasedOn],
     ...print("invoice-waybill", "service-act"),
     tools: ["write.sales.quick_sale", "read.document.print_sale", "write.sales.tax_invoice_from_sale"],
@@ -562,7 +583,7 @@ const DOCUMENTS: ResourceDef[] = [
     prod: { read: 367, write: 162 },
     aliases: ["Document_ПоступлениеТоваровИУслуг", "ПоступлениеТоваровУслуг", "Поступление"],
     tables: ["Товары", "Услуги"],
-    extraFilters: [DF.incomingNumber, DF.warehouse, DF.operationKind],
+    extraFilters: [DF.incomingNumber, DF.warehouse, DF.operationKind, RF.item],
     extraActions: [A.createBasedOn],
   }),
   document("customer-invoices", "Document_СчетНаОплатуПокупателю", "Счёт на оплату покупателю", {
@@ -574,6 +595,7 @@ const DOCUMENTS: ResourceDef[] = [
       "СчетНаОплатуПокупателя",
     ],
     tables: ["Товары", "Услуги"],
+    extraFilters: [RF.item],
     extraActions: [A.createBasedOn],
     ...print("invoice"),
     tools: ["write.sales.quick_invoice", "write.sales.create_invoice", "read.document.print_invoice"],
@@ -581,7 +603,7 @@ const DOCUMENTS: ResourceDef[] = [
   document("supplier-invoices", "Document_СчетНаОплатуПоставщика", "Счёт на оплату поставщика", {
     prod: { read: 219, write: 208 },
     tables: ["Товары", "Услуги"],
-    extraFilters: [DF.incomingNumber, DF.incomingDate],
+    extraFilters: [DF.incomingNumber, DF.incomingDate, RF.item],
     tools: ["write.purchase.create_supplier_invoice"],
     writeNotes: [
       "Новый счёт поставщика — POST /v1/workflows/supplier-invoice (поля тела и где взять их значения — GET /v1/schema/supplier-invoice, x-values): поставщик, договор, номенклатура, ставки НДС, валюта и счёт организации (СтруктурнаяЕдиница) ищутся по справочникам, строки товаров и услуг — вместе, суммы и НДС считает коннектор; синонимы полей принимаются.",
@@ -590,6 +612,7 @@ const DOCUMENTS: ResourceDef[] = [
   document("customer-returns", "Document_ВозвратТоваровОтПокупателя", "Возврат товаров от покупателя", {
     prod: { read: 1, write: 0 },
     tables: ["Товары"],
+    extraFilters: [RF.item],
   }),
   document(
     "payment-orders-outgoing",
@@ -753,11 +776,12 @@ const DOCUMENTS: ResourceDef[] = [
   document("vat-invoices-received", "Document_СчетФактураПолученный", "Счёт-фактура полученный", {
     prod: { read: 72, write: 97 },
     tables: ["ДокументыОснования", "Товары", "Услуги"],
-    extraFilters: [DF.incomingNumber],
+    extraFilters: [DF.incomingNumber, RF.item],
   }),
   document("vat-invoices-issued", "Document_СчетФактураВыданный", "Счёт-фактура выданный", {
     prod: { read: 12, write: 22 },
     tables: ["ДокументыОснования"],
+    extraFilters: [RF.item],
     ...print("tax-invoice"),
     tools: ["write.sales.tax_invoice_from_sale", "read.document.print_tax_invoice"],
   }),
@@ -1105,11 +1129,20 @@ const RP = {
   asOf: param("asOf", "date", "asOf", "На конец даты (YYYY-MM-DD); без параметра — текущее", [
     "onDate",
     "balanceDate",
+    "date",
+    "to",
     "на",
     "дата",
   ]),
-  limit: (description = "Сколько строк вернуть") =>
-    param("limit", "number", "limit", description, ["per_page", "perPage", "top", "pageSize"]),
+  limit: (description = "Сколько строк вернуть", max?: number) =>
+    param(
+      "limit",
+      "number",
+      "limit",
+      max ? `${description} (не больше ${max})` : description,
+      ["per_page", "perPage", "top", "pageSize"],
+      max ? { max } : {},
+    ),
   cursor: param("cursor", "string", undefined, "Продолжение из page.nextCursor", ["nextCursor", "pageToken"]),
   counterparty: (required = false) =>
     param(
@@ -1162,7 +1195,8 @@ const REPORTS: ResourceDef[] = [
         "account",
         "string",
         "account",
-        "Код счёта или префикс субсчетов («1210», «31»)",
+        "Код счёта или префикс субсчетов («1210», «31»); несколько — через запятую («1010,1030,6010»): по каждому " +
+          "свой блок",
         ["accountCode", "счет", "счёт", "codePrefix"],
         { required: true },
       ),
@@ -1179,7 +1213,7 @@ const REPORTS: ResourceDef[] = [
         ["analytics", "поаналитике"],
       ),
       param("currency", "string", "currency", "Только строки в этой валюте (840 или USD)", ["валюта"]),
-      RP.limit("Строк аналитики на страницу при byAnalytics=true"),
+      RP.limit("Строк аналитики на страницу при byAnalytics=true", 1000),
       RP.cursor,
     ],
   }),
@@ -1199,7 +1233,7 @@ const REPORTS: ResourceDef[] = [
       RP.to(),
       RP.subconto,
       RP.organization,
-      RP.limit("Сколько последних документов вернуть"),
+      RP.limit("Сколько последних документов вернуть", 200),
     ],
   }),
   report(
@@ -1220,7 +1254,7 @@ const REPORTS: ResourceDef[] = [
           ["advances", "withAdvances", "авансы"],
           { default: "true" },
         ),
-        RP.limit("Сколько контрагентов в блоке (по умолчанию 100)"),
+        RP.limit("Сколько контрагентов в блоке (по умолчанию 100)", 1000),
         RP.cursor,
       ],
       description:
@@ -1241,7 +1275,7 @@ const REPORTS: ResourceDef[] = [
         ["advances", "withAdvances", "авансы"],
         { default: "true" },
       ),
-      RP.limit("Сколько контрагентов в блоке (по умолчанию 100)"),
+      RP.limit("Сколько контрагентов в блоке (по умолчанию 100)", 1000),
       RP.cursor,
     ],
     description: "Долг поставщикам — 3310, авансы выданные — 1610, отдельными блоками, без взаимозачёта.",
@@ -1253,7 +1287,7 @@ const REPORTS: ResourceDef[] = [
       RP.from(false),
       RP.to(false),
       RP.organization,
-      RP.limit("Сколько документов вернуть"),
+      RP.limit("Сколько документов вернуть", 500),
     ],
   }),
   report("supplier-history", "История поставщика", ["read.counterparty.get_supplier_history"], {
@@ -1263,13 +1297,13 @@ const REPORTS: ResourceDef[] = [
       RP.from(false),
       RP.to(false),
       RP.organization,
-      RP.limit("Сколько документов вернуть"),
+      RP.limit("Сколько документов вернуть", 500),
     ],
   }),
   report("inventory", "Остатки товаров", ["read.analytics.get_inventory"], {
     prod: { read: 16, write: 0 },
     paged: true,
-    filters: [RP.asOf, RP.organization, RP.limit("Сколько позиций вернуть"), RP.cursor],
+    filters: [RP.asOf, RP.organization, RP.limit("Сколько позиций вернуть", 1000), RP.cursor],
   }),
   report("revenue", "Выручка за период", ["read.analytics.get_sales"], {
     filters: [RP.from(), RP.to(), RP.organization],
@@ -1284,7 +1318,7 @@ const REPORTS: ResourceDef[] = [
       RP.counterpartyType,
       RP.contract,
       RP.groupBy(["counterparty", "month", "contract", "total"], "counterparty"),
-      RP.limit("Сколько групп вернуть"),
+      RP.limit("Сколько групп вернуть", 1000),
     ],
   }),
   report("purchases-breakdown", "Закупки в разрезе", ["read.analytics.get_purchases_breakdown"], {
@@ -1297,7 +1331,7 @@ const REPORTS: ResourceDef[] = [
       RP.counterpartyType,
       RP.contract,
       RP.groupBy(["counterparty", "month", "contract", "total"], "counterparty"),
-      RP.limit("Сколько групп вернуть"),
+      RP.limit("Сколько групп вернуть", 1000),
     ],
   }),
   report("payments-breakdown", "Платежи в разрезе", ["read.analytics.get_payments_breakdown"], {
@@ -1340,7 +1374,7 @@ const REPORTS: ResourceDef[] = [
       RP.from(false),
       RP.to(false),
       RP.organization,
-      RP.limit("Сколько событий вернуть"),
+      RP.limit("Сколько событий вернуть", 1000),
     ],
   }),
   report("currency-rates", "Курсы валют на дату", ["read.currency.get_rates"], {
@@ -1411,7 +1445,7 @@ const REPORTS: ResourceDef[] = [
       { ...RP.counterparty(), description: "Поставщик: id" },
       param("includeOffset", "boolean", "includeOffset", "Показать и отнесённые ЭСФ", ["withOffset"]),
       RP.organization,
-      RP.limit("Максимум строк в каждой группе"),
+      RP.limit("Максимум строк в каждой группе", 500),
     ],
   }),
   report("regulated", "Регламентированные отчёты (ФНО)", ["read.reports.regulated_report"], {
@@ -1423,7 +1457,7 @@ const REPORTS: ResourceDef[] = [
         "форма",
       ]),
       param("section", "string", "section", "Только этот раздел (приложение), «200.01»", ["раздел"]),
-      RP.limit("Сколько отчётов в списке"),
+      RP.limit("Сколько отчётов в списке", 200),
     ],
   }),
 ];

@@ -114,7 +114,7 @@ describe("фильтры списков: синонимы с прода", () => 
   it.each([
     [{ from: "2026-13-01" }, "invalid_value"],
     [{ from: "2026-12-01", to: "2026-11-01" }, "invalid_value"],
-    [{ limit: "501" }, "invalid_value"],
+    [{ limit: "0" }, "invalid_value"],
     [{ posted: "maybe" }, "invalid_value"],
     [{ amountMin: "много" }, "invalid_value"],
     [{ deleted: "all" }, "invalid_value"],

@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import { EMPTY_GUID } from "../src/odata/guid.js";
-import { verifyCreated, WriteReview } from "../src/odata/write-verification.js";
+import {
+  commandDifferences,
+  verifyCreated,
+  WriteReview,
+  type StoredValue,
+} from "../src/odata/write-verification.js";
 import { id } from "./support/fake-1c.js";
 
 const ref = id(161);
@@ -97,7 +102,49 @@ it("проверяет явно отправленную пустую табли
   expect(() => verifyCreated(payment, ref, header, { ...saved([]), Услуги: [line] })).toThrow(WriteReview);
 });
 
-it("возвращает реквизиты созданного документа и фактические скаляры при усечении входящего номера", () => {
+it("усечённый 1С входящий номер и округлённая цена — тот же документ, другие значения остаются расхождением", () => {
+  const set = "Document_ПоступлениеТоваровУслуг";
+  const command = {
+    СуммаДокумента: 1252.09,
+    СуммаВключаетНДС: true,
+    НомерВходящегоДокумента: "AKT-000140000002-261104-45",
+    Услуги: [
+      { LineNumber: 1, Содержание: "Аренда", Цена: 40.1875, Сумма: 401.88 },
+      { LineNumber: 2, Содержание: "Связь", Цена: 425.105, Сумма: 850.21 },
+    ],
+  };
+  const actual = (change: object = {}, row: object = {}) => ({
+    Ref_Key: ref,
+    СуммаДокумента: 1252.09,
+    СуммаВключаетНДС: true,
+    НомерВходящегоДокумента: "AKT-000140000002-261104-4",
+    Услуги: [
+      { LineNumber: "2", Содержание: "Связь", Цена: 425.11, Сумма: 850.21 },
+      { LineNumber: "1", Содержание: "Аренда ", Цена: 40.19, Сумма: 401.88, ...row },
+    ],
+    ...change,
+  });
+  expect(verifyCreated(set, ref, command, actual()).ok).toBe(true);
+  const stored: StoredValue[] = [];
+  expect(commandDifferences(set, command, actual(), undefined, undefined, command, stored)).toEqual([]);
+  expect(stored.map((v) => v.field)).toEqual([
+    "НомерВходящегоДокумента",
+    "Услуги[1].Содержание",
+    "Услуги[1].Цена",
+    "Услуги[2].Цена",
+  ]);
+  for (const [change, row, field] of [
+    [{ НомерВходящегоДокумента: "AKT-000140000002-261104-9" }, {}, "НомерВходящегоДокумента"],
+    [{ НомерВходящегоДокумента: "AKT" }, {}, "НомерВходящегоДокумента"],
+    [{ НомерВходящегоДокумента: "" }, {}, "НомерВходящегоДокумента"],
+    [{}, { Цена: 40.2 }, "Услуги[1].Цена"],
+    [{}, { Цена: 40 }, "Услуги[1].Цена"],
+    [{}, { Сумма: 401.89 }, "Услуги[1].Сумма"],
+  ] as const)
+    expect(commandDifferences(set, command, actual(change, row))).toEqual([field]);
+});
+
+it("возвращает реквизиты созданного документа и фактические скаляры при другом содержании", () => {
   const full = "ACT-123456789012345678901234567890";
   const short = full.slice(0, 25);
   const date = "2026-12-18T14:30:00";
@@ -120,8 +167,8 @@ it("возвращает реквизиты созданного докумен�
         number: "000141",
         date,
         posted: false,
-        differingFields: ["НомерВходящегоДокумента", "Комментарий", "Услуги[1].Содержание"],
-        actualValues: { НомерВходящегоДокумента: short, Комментарий: null },
+        differingFields: ["Комментарий", "Услуги[1].Содержание"],
+        actualValues: { Комментарий: null },
       }),
     }),
   );

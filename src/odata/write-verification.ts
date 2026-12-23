@@ -101,6 +101,36 @@ export function expectedFields(fields: object): ExpectedFields {
   );
 }
 
+/** Значение, которое 1С привела к своему хранению: длинная строка обрезана, лишние знаки числа округлены. */
+export interface StoredValue {
+  field: string;
+  sent: unknown;
+  stored: unknown;
+}
+
+const MIN_CUT_TEXT = 8;
+
+/**
+ * Длину строк и точность чисел 1С хранит по типу реквизита, а $metadata их часто не называет: вх. номер в 26 знаков
+ * записывается первыми 25, цена 40,1875 — как 40,19. Это тот же документ, а не чужой. Другой текст, короткий
+ * остаток и число, которое не получается округлением отправленного, остаются расхождением.
+ */
+function storedAs(sent: unknown, got: unknown, type?: string): boolean {
+  if (sent == null || got == null || typeof sent === "boolean" || typeof got === "boolean") return false;
+  const normalized = (v: unknown) => typeof v === "string" && /^-?\d+e-?\d+$/.test(v);
+  const text = typeof sent === "string" && typeof got === "string" && !(normalized(sent) && normalized(got));
+  if (type === "Edm.String" || (!type && text)) {
+    if (typeof sent !== "string" || typeof got !== "string") return false;
+    const kept = got.trimEnd();
+    if (sent.trimEnd() === kept) return true;
+    return kept.length >= MIN_CUT_TEXT && !isGuidText(sent) && sent.slice(0, got.length).trimEnd() === kept;
+  }
+  const amount = decimal(got);
+  return [2, 3].some((scale) => decimal(sent, scale) === amount);
+}
+
+const isGuidText = (value: string) => /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(value);
+
 function differences(
   expected: ExpectedFields,
   actual: Row,
@@ -108,6 +138,9 @@ function differences(
   missing?: string[],
   set = "",
   metadata?: MetadataMap,
+  /** Отправленные значения той же формы, что expected: без них доступны только отпечатки. */
+  sent?: Row,
+  stored?: StoredValue[],
 ): string[] {
   const properties = metadata?.entities.get(set)?.properties;
   const changed: string[] = [];
@@ -139,12 +172,35 @@ function differences(
           const item = numbered ? positions.get(String(row.LineNumber)) : got[i];
           const path = key + "[" + (i + 1) + "]";
           if (!item || typeof item !== "object") changed.push(path);
-          else changed.push(...differences(row, item, path + ".", missing, section, metadata));
+          else
+            changed.push(
+              ...differences(
+                row,
+                item,
+                path + ".",
+                missing,
+                section,
+                metadata,
+                (sent?.[name] as Row[] | undefined)?.[i],
+                stored,
+              ),
+            );
         });
       }
     } else if (digest(got, value) !== value) {
       if (emptyRefHashes.has(value) && isEmptyReferenceValue(got) && referenceField(name, actual, properties))
         continue;
+      const type = properties?.find((p) => p.name === name)?.type;
+      if (
+        sent &&
+        name !== "Ref_Key" &&
+        !referenceField(name, actual, properties) &&
+        !dateTypes.has(type ?? "") &&
+        storedAs(sent[name], got, type)
+      ) {
+        stored?.push({ field: key, sent: sent[name], stored: got });
+        continue;
+      }
       changed.push(key);
     }
   }
@@ -318,10 +374,11 @@ export function commandDifferences(
   metadata?: MetadataMap,
   missing?: string[],
   submitted: Row = command,
+  stored?: StoredValue[],
 ) {
   const sent = normalizeEntity(entitySet, command, metadata, { submitted: true, shape: submitted });
   const read = normalizeEntity(entitySet, actual, metadata, { shape: submitted });
-  return differences(expectedFields(sent), read, "", missing, entitySet, metadata);
+  return differences(expectedFields(sent), read, "", missing, entitySet, metadata, sent, stored);
 }
 
 /** Даже при наличии самой таблицы ответ может содержать лишь ключи строк. */

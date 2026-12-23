@@ -188,6 +188,14 @@ describe("Подготовка REST", () => {
     expect(p.candidates.sample).toHaveLength(1);
     expect((await dispatch(ctx, p.writeWith.rest)).status).toBe(202);
   });
+  it("вид документа — в единственном числе и привычным словом, а при опечатке с похожими названиями", async () => {
+    const { prepare } = fixture();
+    for (const target of ["purchase", "goods-receipt", "supplier_receipt", "Поступление товаров и услуг"])
+      expect((await prepare({ target, draft: { counterparty: BIN } })).target.resource).toBe("purchases");
+    await expect(prepare({ target: "purchasez", draft: {} })).rejects.toThrow(
+      /«purchasez» не найден.*purchases/,
+    );
+  });
   it("справочник, алиасы и шлюз", async () => {
     const { prepare, ctx, f } = fixture();
     const p = await prepare({

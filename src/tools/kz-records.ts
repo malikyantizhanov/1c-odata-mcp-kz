@@ -20,11 +20,11 @@ import { InputError } from "../errors.js";
 const GUID = z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID");
 const guidOf = (s: string) => s.trim().replace(/[{}]/g, "").toLowerCase();
 
-const INVOICE = "Document_СчетФактураПолученный";
+export const INVOICE = "Document_СчетФактураПолученный";
 const RECEIPT = "Document_ПоступлениеТоваровУслуг";
 const emptyGuid = "00000000-0000-0000-0000-000000000000";
 
-function documentRef(row: ODataEntity, field: string, entity: string): string | null | undefined {
+export function documentRef(row: ODataEntity, field: string, entity: string): string | null | undefined {
   if (!(field in row)) return undefined;
   const value = guidOf(String(row[field] ?? ""));
   if (!value || value === emptyGuid) return null;
@@ -34,12 +34,13 @@ function documentRef(row: ODataEntity, field: string, entity: string): string | 
     : undefined;
 }
 
-async function receiptStatuses(
+/** Полученный счёт-фактура → указано ли в нём поступление, проведена ли пара и какой документ не проведён. */
+export async function receiptStatuses(
   conn: Connection,
   refs: (string | null | undefined)[],
   org: string | undefined,
 ) {
-  const status = new Map<string, { receiptLinked: boolean; receiptPosted?: boolean }>();
+  const status = new Map<string, { receiptLinked: boolean; receiptPosted?: boolean; notPosted?: string }>();
   if (!refs.some(Boolean)) return status;
   const meta = await conn.getMetadata();
   const fields = ["ДокументОснование", "ДокументОснование_Type", "ДокументыОснования"];
@@ -50,7 +51,7 @@ async function receiptStatuses(
     org ? cmp("Организация_Key", "eq", odataGuid(org)) : undefined,
   );
   const invoices = await fetchByKeys(conn.client, INVOICE, refs, {
-    select: ["Ref_Key", "Posted", ...fields],
+    select: ["Ref_Key", "Number", "Posted", ...fields],
     filter,
   });
   const bases = new Map<string, string[]>();
@@ -64,17 +65,28 @@ async function receiptStatuses(
     status.set(key, { receiptLinked: found.length > 0 });
     if (found.length && row.Posted === true) bases.set(key, found);
     else if (!found.length || row.Posted === false)
-      status.set(key, { receiptLinked: !!found.length, receiptPosted: false });
+      status.set(key, {
+        receiptLinked: !!found.length,
+        receiptPosted: false,
+        ...(found.length ? { notPosted: `счёт-фактура № ${String(row.Number ?? "").trim()}` } : {}),
+      });
   }
   if (!meta.entities.has(RECEIPT) || !bases.size) return status;
   const docs = await fetchByKeys(conn.client, RECEIPT, [...bases.values()].flat(), {
-    select: ["Ref_Key", "Posted"],
+    select: ["Ref_Key", "Number", "Posted"],
     filter,
   });
-  const posted = new Map(docs.rows.map((row) => [guidOf(String(row.Ref_Key)), row.Posted]));
+  const receipts = new Map(docs.rows.map((row) => [guidOf(String(row.Ref_Key)), row]));
   for (const [key, links] of bases) {
-    if (links.every((ref) => typeof posted.get(ref) === "boolean"))
-      status.set(key, { receiptLinked: true, receiptPosted: links.every((ref) => posted.get(ref) === true) });
+    if (!links.every((ref) => typeof receipts.get(ref)?.Posted === "boolean")) continue;
+    const open = links.map((ref) => receipts.get(ref)!).filter((row) => row.Posted !== true);
+    status.set(key, {
+      receiptLinked: true,
+      receiptPosted: !open.length,
+      ...(open.length
+        ? { notPosted: open.map((row) => `поступление № ${String(row.Number ?? "").trim()}`).join(", ") }
+        : {}),
+    });
   }
   return status;
 }

@@ -130,16 +130,20 @@ const filter = (
 
 /** Фильтры, общие для всех списков. */
 export const PAGE_FILTERS: readonly FilterSpec[] = [
-  filter("limit", "number", "special", "Сколько строк вернуть (1–500, по умолчанию 50)", [
-    "per_page",
-    "perPage",
-    "pageSize",
-    "page_size",
-    "top",
-    "$top",
-    "maxResults",
-  ]),
-  filter("cursor", "string", "special", "Продолжение списка из page.nextCursor", ["nextCursor", "pageToken"]),
+  filter(
+    "limit",
+    "number",
+    "special",
+    "Сколько строк вернуть (1–500, по умолчанию 50; больше — вернётся 500)",
+    ["per_page", "perPage", "pageSize", "page_size", "top", "$top", "maxResults"],
+  ),
+  filter(
+    "cursor",
+    "string",
+    "special",
+    "Продолжение списка из page.nextCursor: отборы, сортировка и поля уже внутри, повторять их не нужно",
+    ["nextCursor", "pageToken"],
+  ),
   filter("offset", "number", "special", "Устаревший алиас продолжения (используйте cursor)", [
     "skip",
     "$skip",
@@ -160,7 +164,13 @@ export const PAGE_FILTERS: readonly FilterSpec[] = [
     "поля",
     "extraFields",
   ]),
-  filter("ids", "guid-list", "special", "Только эти id (через запятую, до 20)", ["refs", "keys"]),
+  filter("ids", "guid-list", "special", "Только эти id (через запятую, до 100), одним запросом к 1С", [
+    "id",
+    "ref",
+    "refs",
+    "keys",
+    "Ref_Key",
+  ]),
 ];
 
 /** Документы (план §2.2): общие фильтры. */
@@ -285,10 +295,17 @@ export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
   filter("amount", "number", "eq", "Сумма документа точно", ["sum", "сумма", "СуммаДокумента"], {
     onec: ["СуммаДокумента", "СуммаОперации"],
   }),
-  filter("currency", "ref", "eq", "Валюта документа: id", ["валюта", "ВалютаДокумента_Key"], {
-    onec: ["ВалютаДокумента_Key"],
-    ref: "currencies",
-  }),
+  filter(
+    "currency",
+    "ref",
+    "eq",
+    "Валюта документа: код (USD, 840) или id",
+    ["валюта", "ВалютаДокумента_Key"],
+    {
+      onec: ["ВалютаДокумента_Key"],
+      ref: "currencies",
+    },
+  ),
   filter(
     "comment",
     "text",

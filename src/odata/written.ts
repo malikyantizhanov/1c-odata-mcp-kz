@@ -36,6 +36,11 @@ export function writtenObjects(): WrittenObject[] {
   return [...(scope.getStore()?.values() ?? [])];
 }
 
+/** Объект, уже прочитанный целиком после последней записи в него: второе чтение подряд вернёт то же самое. */
+export function seenAfterWrite(entitySet: string, ref: string): Record<string, unknown> | undefined {
+  return scope.getStore()?.get(`${entitySet}:${guidOf(ref)}`)?.seen;
+}
+
 /** Полное чтение объекта после записи (без $select) засчитывается проверке операции. */
 export function noteRead(path: string, row: unknown): void {
   const store = scope.getStore();

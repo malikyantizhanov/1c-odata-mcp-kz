@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { operationStatusSchema } from "../src/schemas/output.js";
 import { createServer } from "../src/mcp/server.js";
+import { RESOURCES } from "../src/core/registry/index.js";
 
 /**
  * Тексты, которые при релизе расходились с кодом: число инструментов в README / package.json /
@@ -43,6 +44,19 @@ describe("документация совпадает с кодом", () => {
       "onec.request",
       "onec.schema",
     ]);
+  });
+
+  it("предел limit отчёта в реестре — тот же, что в схеме его инструмента", () => {
+    const limits = RESOURCES.filter((r) => r.tools?.length).flatMap((r) => {
+      const spec = r.filters.find((f) => f.name === "limit" && f.arg);
+      return spec ? [[r.name, spec.max, manifest.tools.find((t) => t.name === r.tools![0])] as const] : [];
+    });
+    expect(limits.length).toBeGreaterThan(5);
+    for (const [name, max, tool] of limits)
+      expect([name, max]).toEqual([
+        name,
+        (tool!.inputSchema.properties!["limit"] as { maximum?: number }).maximum,
+      ]);
   });
 
   it("manifest.json: тот же состав инструментов, что регистрирует сервер", () => {

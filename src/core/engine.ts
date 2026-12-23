@@ -24,6 +24,7 @@ import { ODataError } from "../odata/errors.js";
 import { documentAmounts } from "../odata/document-totals.js";
 import { EMPTY_GUID, guidValue, sameRef } from "../odata/guid.js";
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import { refsByRows, ROW_FILTER_SCAN_ROWS, rowFilterTargets } from "./row-filter.js";
 import { locateRef } from "../odata/locate-ref.js";
 import { ownerFilter, sameOwner } from "../odata/owner.js";
 import { publicationHelp } from "../odata/publication.js";
@@ -46,7 +47,7 @@ import { COUNTERPARTY_KINDS, counterpartyRefsByKind, type CounterpartyKind } fro
 import { TABLES_FROM } from "../odata/vocab.js";
 import { byLineNumber, entityTag } from "../odata/write-verification.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
-import { collectWarnings, type CallWarning } from "../tools/call-log.js";
+import { collectWarnings, noteCallWarning, type CallWarning } from "../tools/call-log.js";
 import { assertBankDocumentAmounts, isOwnCurrencyExchange } from "../odata/bank-document-amounts.js";
 import { fillPoaSupplier, POA_DOCUMENT, POA_SUPPLIER_FIELDS } from "../tools/poa-supplier.js";
 import { ensureHeaderCurrency } from "../tools/header-currency.js";
@@ -60,10 +61,12 @@ import { requestOrganization } from "./organization.js";
 import { isPaymentHistorySet, paymentContexts, type PaymentHistory } from "./payment-context.js";
 import { paymentFields } from "./payment-history.js";
 import { bankCreationResult, needsBankReadback } from "./bank-paid.js";
+import { seenAfterWrite } from "../odata/written.js";
 import type { WriteCheck } from "./readback.js";
 import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
 import {
   COUNTERPARTY_TYPES,
+  continuation,
   decodeCursor,
   encodeCursor,
   firstPresent,
@@ -75,6 +78,8 @@ import {
 } from "./query.js";
 import {
   getResource,
+  objectResource,
+  similarObjects,
   publishedEntitySet,
   resolveCandidates,
   resolveResource,
@@ -179,6 +184,8 @@ export function requireResource(
         },
       ],
     };
+  const object = objectResource(name);
+  if (object) return { r: object, warnings: [] };
   const candidates = hit ? [hit.resource] : resolveCandidates(name);
   throw new ProblemError({
     code: "resource_unknown",
@@ -215,6 +222,20 @@ async function target(ctx: CoreContext, name: string, method: Method | "action")
   if (method === "action" && !r.actions.length) throw methodNotAllowed(r, "action");
   const available = await ctx.conn.available();
   const published = publishedEntitySet(r, available);
+  if (!published && !getResource(r.name)) {
+    const similar = [...resolveCandidates(r.name).map(resourcePath), ...similarObjects(r.name, available)];
+    throw new ProblemError({
+      code: "resource_unknown",
+      what: `Объекта «${r.name}» нет ни в API, ни в составе OData этой базы.`,
+      hint: similar.length
+        ? `Похожие: ${similar.join(", ")}.`
+        : "Поиск по имени 1С или по-русски — GET /v1/resolve?name=…",
+      param: "resource",
+      allowedValues: similar,
+      details: { useEndpoint: "/v1/resolve" },
+      status: 404,
+    });
+  }
   if (!published) {
     const missing = [{ label: r.title, candidates: r.onecNames }];
     throw new ProblemError({
@@ -302,6 +323,8 @@ function literal(field: string, value: string, em: EntityMeta | undefined): stri
 
 interface Built {
   filter: string;
+  /** Отбор по ссылкам (ids, строки табличных частей): документы читаются по ним, остальные условия — в filter. */
+  refs?: Set<string>;
   client: Array<(row: ODataEntity) => boolean>;
   select: Set<string>;
   applied: Record<string, unknown>;
@@ -315,6 +338,10 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
   const client: Built["client"] = [];
   const select = new Set<string>();
   const applied: Record<string, unknown> = {};
+  let refs: Set<string> | undefined;
+  const only = (found: Set<string>) => {
+    refs = refs ? new Set([...refs].filter((ref) => found.has(ref))) : found;
+  };
   const has = (f: string) => props.size === 0 || props.has(f);
   const dateField = r.kind === "document" ? "Date" : "Period";
   const f = q.filters;
@@ -353,15 +380,17 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     const field = firstPresent(["Контрагент_Key", "Контрагент"], props)!;
     const resolved = await resolveCounterpartyRef(ctx, f.counterparty);
     const guid = resolved.id;
-    if (field.endsWith("_Key")) parts.push(cmp(field, "eq", odataGuid(guid)));
+    const cards = resolved.twins?.map((c) => c.id) ?? [guid];
+    if (field.endsWith("_Key")) parts.push(or(...cards.map((id) => cmp(field, "eq", odataGuid(id)))));
     else {
       select.add(field);
-      client.push((row) => sameRef(row[field], guid));
+      client.push((row) => cards.some((id) => sameRef(row[field], id)));
     }
     applied.counterparty = {
       id: guid,
       ...(resolved.name ? { name: resolved.name } : {}),
       ...(resolved.matchedBy ? { matchedBy: resolved.matchedBy } : {}),
+      ...(resolved.twins ? { all: resolved.twins } : {}),
     };
   }
   if (f.counterpartyType) {
@@ -498,19 +527,19 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     "recorder",
     ...(r.name === "employees" ? (["status"] as const) : []),
   ]);
-  for (const [name, value] of Object.entries(f)) {
+  for (const [name, given] of Object.entries(f)) {
     if (SPECIAL.has(name)) continue;
     const spec = r.filters.find((s) => s.name === name);
+    const named =
+      spec?.type === "ref" && spec.ref && !guidValue(given)
+        ? await resolveNamedRef(ctx, spec, given)
+        : undefined;
+    const value = named?.id ?? given;
     // Колонка табличной части (PLAN2 PR 6): в шапке её нет — документы по строкам части.
     if (spec?.rows && !(props.size && firstPresent(spec.onec, props))) {
-      const refs = await refsByRows(ctx, t, spec, value);
-      if (refs.size <= ROW_FILTER_KEYS)
-        parts.push(
-          refs.size
-            ? or(...[...refs].map((ref) => cmp("Ref_Key", "eq", odataGuid(ref))))
-            : cmp("Ref_Key", "eq", odataGuid(EMPTY_GUID)),
-        );
-      else client.push((row) => refs.has(guidValue(row["Ref_Key"]) ?? ""));
+      const found = await documentsByRows(ctx, t, spec, value);
+      if (found.size <= ROW_FILTER_KEYS) only(found);
+      else client.push((row) => found.has(guidValue(row["Ref_Key"]) ?? ""));
       applied[name] = value;
       continue;
     }
@@ -565,56 +594,25 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     applied[field] = value;
   }
   if (q.ids.length) {
-    parts.push(or(...q.ids.map((id) => cmp("Ref_Key", "eq", odataGuid(id)))));
+    only(new Set(q.ids));
     applied.ids = q.ids;
   }
-  return { filter: and(...parts), client, select, applied };
+  return { filter: and(...parts), client, select, applied, ...(refs ? { refs } : {}) };
 }
 
-/** Сколько документов фильтра по строкам уходит в 1С отбором по Ref_Key; больше — отбор на коннекторе. */
-const ROW_FILTER_KEYS = 20;
-/** Потолок строк табличной части для фильтра по строкам: больше — 422, а не неполный список. */
-export const ROW_FILTER_SCAN_ROWS = 5_000;
+/** Сколько документов отбора по строкам читается по ссылкам; больше — страницами с проверкой на коннекторе. */
+const ROW_FILTER_KEYS = 1_000;
 
-/**
- * Часть и колонка фильтра по строкам (PLAN2 PR 6) по $metadata: первая часть из `rows`, у строки которой есть колонка
- * из `onec`. Метаданных объекта нет — первые кандидаты. Нет такой части или колонки — undefined (фильтр неприменим).
- */
-export function rowFilterTarget(
-  entities: ReadonlyMap<string, EntityMeta>,
-  entitySet: string,
-  em: EntityMeta | undefined,
-  spec: FilterSpec,
-): { table: string; rowSet: string; column: string } | undefined {
-  const tables = spec.rows ?? [];
-  if (!em?.properties.length) {
-    const [table] = tables;
-    const column = spec.onec?.[0];
-    return table && column ? { table, rowSet: `${entitySet}_${table}`, column } : undefined;
-  }
-  for (const table of tables) {
-    const type = em.properties.find((p) => p.name === table)?.type ?? "";
-    if (!type.startsWith("Collection(")) continue;
-    const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${entitySet}_${table}`;
-    const column = firstPresent(
-      spec.onec,
-      new Set((entities.get(rowSet)?.properties ?? []).map((p) => p.name)),
-    );
-    if (column) return { table, rowSet, column };
-  }
-  return undefined;
-}
-
-/** Ref_Key документов, в строках части которых есть значение фильтра (набор строк `<Объект>_<Часть>`). */
-async function refsByRows(
+/** Ref_Key документов, в строках частей которых есть значение фильтра (наборы строк `<Объект>_<Часть>`). */
+async function documentsByRows(
   ctx: CoreContext,
   t: Target,
   spec: FilterSpec,
   value: string,
 ): Promise<Set<string>> {
   const { entities } = await ctx.conn.getMetadata();
-  const target = rowFilterTarget(entities, t.entitySet, t.em, spec);
-  if (!target)
+  const targets = rowFilterTargets(entities, t.entitySet, t.em, spec);
+  if (!targets.length)
     throw new ProblemError({
       code: "unknown_filter",
       what:
@@ -625,33 +623,46 @@ async function refsByRows(
       details: { useEndpoint: `/v1/schema/${t.r.name}` },
       status: 422,
     });
-  const { rows } = await fetchAll(
-    ctx.conn.client,
-    target.rowSet,
-    {
-      filter: cmp(target.column, "eq", literal(target.column, value, entities.get(target.rowSet))),
-      select: ["Ref_Key"],
-    },
-    1000,
-    ROW_FILTER_SCAN_ROWS + 1,
+  const { refs, tooMany } = await refsByRows(ctx.conn.client, targets, (x) =>
+    cmp(x.column, "eq", literal(x.column, value, entities.get(x.rowSet))),
   );
-  if (rows.length > ROW_FILTER_SCAN_ROWS)
+  if (tooMany)
     throw new ProblemError({
       code: "invalid_value",
       what:
-        `Фильтр «${spec.name}»: значение есть больше чем в ${ROW_FILTER_SCAN_ROWS} строках «${target.table}» — ` +
+        `Фильтр «${spec.name}»: значение есть больше чем в ${ROW_FILTER_SCAN_ROWS} строках «${tooMany}» — ` +
         "отбор не выполнен, чтобы не отдать неполный список.",
       hint:
         "Отберите документы другими фильтрами (from, to, warehouse…) и смотрите строки — GET …/{id}/lines/" +
-        target.table,
+        tooMany,
       param: spec.name,
       status: 422,
     });
-  return new Set(rows.map((row) => guidValue(row["Ref_Key"])).filter((ref): ref is string => !!ref));
+  return refs;
+}
+
+/** Строки выборки по условию $orderby: «Поле desc,Поле». Пачки по ссылкам приходят каждая в своём порядке. */
+function sorted(rows: ODataEntity[], orderby: string): ODataEntity[] {
+  const terms = orderby.split(",").map((term) => {
+    const [field, dir] = term.trim().split(" ");
+    return { field: field!, sign: dir === "desc" ? -1 : 1 };
+  });
+  return [...rows].sort((a, b) => {
+    for (const { field, sign } of terms) {
+      if (!field) continue;
+      const x = a[field] ?? "";
+      const y = b[field] ?? "";
+      const by = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+      if (by) return by * sign;
+    }
+    return 0;
+  });
 }
 
 interface ResolvedCounterparty {
   id: string;
+  /** Один БИН у нескольких карточек (дубли справочника): документы есть у каждой — отбор по всем. */
+  twins?: Array<{ id: string; name?: string }>;
   name?: string;
   matchedBy?: "bin" | "name";
 }
@@ -663,20 +674,30 @@ async function resolveCounterpartyRef(ctx: CoreContext, raw: string): Promise<Re
   if (/^\d{12}$/.test(raw)) {
     const rows = await counterpartyLookup(ctx, {
       filter: cmp("ИдентификационныйКодЛичности", "eq", odataString(raw)),
-      top: 5,
+      top: 20,
     });
-    if (rows.length === 1) {
-      const id = String(guidValue(rows[0]!.Ref_Key) ?? rows[0]!.Ref_Key);
-      return { id, name: String(rows[0]!.Description ?? "") || undefined, matchedBy: "bin" };
+    const cards = rows.map((row) => ({
+      id: String(guidValue(row.Ref_Key) ?? row.Ref_Key),
+      name: String(row.Description ?? "") || undefined,
+    }));
+    if (cards.length) {
+      if (cards.length > 1)
+        noteCallWarning({
+          code: "several_counterparties",
+          param: "counterparty",
+          detail:
+            `БИН/ИИН ${raw} у ${cards.length} карточек контрагента: ` +
+            cards.map((c) => `«${c.name ?? c.id}» (${c.id})`).join("; ") +
+            ". Отобраны документы всех.",
+        });
+      return { ...cards[0]!, matchedBy: "bin", ...(cards.length > 1 ? { twins: cards } : {}) };
     }
     throw new ProblemError({
-      code: rows.length ? "ambiguous_reference" : "ref_not_found",
-      what: rows.length ? `БИН/ИИН ${raw} у нескольких контрагентов.` : `Контрагента с БИН/ИИН ${raw} нет.`,
-      hint: rows.length
-        ? "Передайте id контрагента."
-        : "Проверьте БИН или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
+      code: "ref_not_found",
+      what: `Контрагента с БИН/ИИН ${raw} нет.`,
+      hint: "Проверьте БИН или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
       param: "counterparty",
-      details: { candidates: rows.map((r) => ({ id: r.Ref_Key, name: r.Description })) },
+      details: { candidates: [] },
       status: 422,
     });
   }
@@ -713,6 +734,56 @@ async function resolveCounterpartyRef(ctx: CoreContext, raw: string): Promise<Re
         ...(r.ИдентификационныйКодЛичности ? { bin: r.ИдентификационныйКодЛичности } : {}),
       })),
     },
+    status: 422,
+  });
+}
+
+/** Ссылка отбора кодом или названием: «USD», «840», «Основной склад» — ровно одна карточка справочника. */
+async function resolveNamedRef(
+  ctx: CoreContext,
+  spec: FilterSpec,
+  value: string,
+): Promise<{ id: string; name: string }> {
+  const r = getResource(spec.ref!)!;
+  const { entities } = await ctx.conn.getMetadata();
+  const set = publishedEntitySet(r, await ctx.conn.available());
+  const props = new Set((set ? entities.get(set)?.properties : undefined)?.map((p) => p.name) ?? []);
+  const has = (name: string) => !props.size || props.has(name);
+  const rows = set
+    ? ((
+        await ctx.conn.client.getCollection<ODataEntity>(
+          set +
+            buildQuery({
+              select: ["Ref_Key", "Description", "Code"].filter(has),
+              filter: and(
+                or(
+                  contains("Description", value),
+                  has("Code") ? cmp("Code", "eq", odataString(value)) : undefined,
+                ),
+                has("DeletionMark") ? cmp("DeletionMark", "eq", "false") : undefined,
+              ),
+              top: 20,
+            }),
+        )
+      ).value ?? [])
+    : [];
+  const same = rows.filter(
+    (row) => nameKey(String(row.Description ?? "")) === nameKey(value) || row.Code === value,
+  );
+  const hits = same.length ? same : rows;
+  const card = (row: ODataEntity) => ({
+    id: String(guidValue(row.Ref_Key) ?? row.Ref_Key),
+    name: String(row.Description ?? ""),
+  });
+  if (hits.length === 1) return card(hits[0]!);
+  throw new ProblemError({
+    code: hits.length ? "ambiguous_reference" : "ref_not_found",
+    what: hits.length
+      ? `${spec.name} «${value}»: подходит несколько карточек (${hits.length}).`
+      : `${spec.name} «${value}»: карточки с таким кодом или названием нет.`,
+    hint: hits.length ? "Передайте id из candidates." : `Список — GET ${resourcePath(r)}?q=…`,
+    param: spec.name,
+    details: { candidates: hits.map(card) },
     status: 422,
   });
 }
@@ -803,22 +874,33 @@ function availableCanonicalFields(t: Pick<Target, "r" | "props">): string[] {
   return t.r.fields.filter((spec) => onecFieldOf(spec, t.props)).map((spec) => spec.name);
 }
 
-function headerFieldError(
-  t: Target,
-  bad: string[],
-  collections: Set<string>,
-  whatPrefix: string,
-): ProblemError {
+/**
+ * Лишнее имя в fields: остальные поля отдаём, а про это говорим прямо — в warnings, с настоящими именами. Когда ни
+ * одного из запрошенных полей нет, отвечать нечем — 422.
+ */
+function unknownHeaderFields(t: Target, bad: string[], asked: number): void {
+  if (!bad.length) return;
+  const collections = new Set(collectionProps(t.em));
   const available = availableCanonicalFields(t);
-  return new ProblemError({
+  const tables = bad.filter((name) => [...collections].some((c) => nameKey(c) === nameKey(name)));
+  const what = `fields: у ${t.entitySet} нет полей шапки ${bad.join(", ")}.`;
+  const hint =
+    (tables.length ? `Табличная часть — GET ${t.path}/{id}?expand=${tables.join(",")}. ` : "") +
+    `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…` +
+    (available.length ? ` Доступно: ${available.join(", ")}.` : "");
+  if (bad.length === asked)
+    throw new ProblemError({
+      code: "unknown_field",
+      what,
+      hint,
+      param: "fields",
+      allowedValues: [...t.props].filter((p) => !collections.has(p) && !p.endsWith("_Type")),
+      status: 422,
+    });
+  noteCallWarning({
     code: "unknown_field",
-    what: `${whatPrefix}: у ${t.entitySet} нет полей шапки ${bad.join(", ")}.`,
-    hint:
-      `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…` +
-      (available.length ? ` Доступно: ${available.join(", ")}.` : ""),
     param: "fields",
-    allowedValues: [...t.props].filter((p) => !collections.has(p) && !p.endsWith("_Type")),
-    status: 422,
+    detail: `${what} Остальные поля отданы. ${hint}`,
   });
 }
 
@@ -830,11 +912,11 @@ function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | u
     const f = onecFieldOf(spec, t.props);
     return f ? [f, ...(f.endsWith("_Key") || !t.props.has(`${f}_Type`) ? [] : [`${f}_Type`])] : [];
   });
-  // Accept the same public field names that GET returns. A missing field must still fail closed.
+  // Принимаем те же имена, что отдаёт GET. Несуществующее поле не пропадает молча: оно названо в warnings.
   const resolved = q.fields.map((name) => ({ name, hit: resolveHeaderField(t, name) }));
   const bad = resolved.filter((x) => x.hit.kind !== "ok").map((x) => x.name);
-  if (bad.length) throw headerFieldError(t, bad, collections, "fields");
-  const projected = resolved.map((x) => (x.hit as { onec: string }).onec);
+  unknownHeaderFields(t, bad, q.fields.length);
+  const projected = resolved.flatMap((x) => (x.hit.kind === "ok" ? [x.hit.onec] : []));
   // Typed references are part of a document's identity across turns. Keep both
   // halves together. A publication may expose only one half of a composite.
   const links: string[] = [];
@@ -888,6 +970,19 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     const maxRows = ctx.conn.behavior.maxRows;
     const scanLimit = built.client.length ? maxRows : q.limit;
     const rows: ODataEntity[] = [];
+    // Отбор по ссылкам: сколько помещается в адрес — одним запросом, остальное пачками; порядок и страница — здесь.
+    const orderFields = (order.orderby ?? "").split(",").map((x) => x.trim().split(" ")[0]!);
+    const byRefs = built.refs
+      ? sorted(
+          (
+            await fetchByKeys(ctx.conn.client, t.entitySet, built.refs, {
+              ...(built.filter ? { filter: built.filter } : {}),
+              ...(select ? { select: [...new Set([...select, ...orderFields.filter(Boolean)])] } : {}),
+            })
+          ).rows,
+          order.orderby ?? "",
+        )
+      : undefined;
     const blockedRefs = new Set<string | undefined>();
     const onlyActive =
       t.r.kind === "document" && built.applied.deleted === "exclude" && t.props.has("DeletionMark");
@@ -904,7 +999,10 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
         skip: q.offset + consumed,
         top,
       });
-      const batch = (await ctx.conn.client.getCollection<ODataEntity>(t.entitySet + query)).value ?? [];
+      const batch =
+        byRefs?.slice(q.offset + consumed, q.offset + consumed + top) ??
+        (await ctx.conn.client.getCollection<ODataEntity>(t.entitySet + query)).value ??
+        [];
       if (onlyActive) {
         const blocked = inactiveRefs(batch);
         for (const id of blocked) if (id) blockedRefs.add(id);
@@ -963,6 +1061,7 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
             t,
             built,
             !hasMore && q.offset === 0 && !built.client.length ? rows : undefined,
+            byRefs,
           )
         : undefined;
     if (totals && !totals.complete)
@@ -988,7 +1087,7 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
         limit: q.limit,
         hasMore,
         complete: !hasMore,
-        ...(hasMore ? { nextCursor: encodeCursor(next, hash) } : {}),
+        ...(hasMore ? { nextCursor: encodeCursor(next, hash, continuation(q)) } : {}),
       },
       appliedFilters: built.applied,
       sort: order.applied,
@@ -1015,6 +1114,7 @@ async function documentTotals(
   t: Target,
   built: Built,
   pageRows: ODataEntity[] | undefined,
+  allRows?: ODataEntity[],
 ): Promise<ListTotals> {
   const amountField = firstPresent(["СуммаДокумента", "СуммаОперации"], t.props);
   const currencyField = firstPresent(["ВалютаДокумента_Key"], t.props);
@@ -1023,13 +1123,15 @@ async function documentTotals(
     const select = [
       ...new Set(["Ref_Key", amountField, currencyField, ...built.select].filter((f): f is string => !!f)),
     ].filter((f) => !t.props.size || t.props.has(f));
-    const scanned = await fetchAll(
-      ctx.conn.client,
-      t.entitySet,
-      { ...(built.filter ? { filter: built.filter } : {}), select },
-      Math.min(1000, TOTALS_SCAN_ROWS),
-      TOTALS_SCAN_ROWS + 1,
-    );
+    const scanned = allRows
+      ? { rows: allRows }
+      : await fetchAll(
+          ctx.conn.client,
+          t.entitySet,
+          { ...(built.filter ? { filter: built.filter } : {}), select },
+          Math.min(1000, TOTALS_SCAN_ROWS),
+          TOTALS_SCAN_ROWS + 1,
+        );
     if (scanned.rows.length > TOTALS_SCAN_ROWS) return { complete: false };
     const blocked =
       built.applied.deleted === "exclude" && t.props.has("DeletionMark")
@@ -1391,23 +1493,13 @@ export async function getResourceItem(
     const badFields = resolvedFields.filter((x) => x.hit.kind !== "ok").map((x) => x.name);
     if (t.props.size) {
       const badExpand = expand.filter((n) => !collections.includes(n));
-      if (badExpand.length || badFields.length)
+      if (!badExpand.length) unknownHeaderFields(t, badFields, fields.length);
+      else
         throw new ProblemError({
           code: "unknown_field",
-          what: badExpand.length
-            ? `expand: у ${t.entitySet} нет табличных частей ${badExpand.join(", ")}.`
-            : `fields: у ${t.entitySet} нет полей ${badFields.join(", ")}.`,
-          hint: badExpand.length
-            ? undefined
-            : (() => {
-                const available = availableCanonicalFields(t);
-                return (
-                  `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…` +
-                  (available.length ? ` Доступно: ${available.join(", ")}.` : "")
-                );
-              })(),
-          param: badExpand.length ? "expand" : "fields",
-          allowedValues: badExpand.length ? collections : [...t.props].filter((p) => !p.endsWith("_Type")),
+          what: `expand: у ${t.entitySet} нет табличных частей ${badExpand.join(", ")}.`,
+          param: "expand",
+          allowedValues: collections,
           status: 422,
         });
     }
@@ -2938,9 +3030,8 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
     const assigned = guidValue(plan.payload?.Ref_Key);
     const row =
       assigned && sameRef(created.Ref_Key, assigned)
-        ? conn.client.readAfterCreate(created)
-          ? created
-          : await conn.client.readAssigned(plan.entitySet, assigned).catch(() => undefined)
+        ? ((seenAfterWrite(plan.entitySet, assigned) as ODataEntity | undefined) ??
+          (await conn.client.readAssigned(plan.entitySet, assigned).catch(() => undefined)))
         : undefined;
     return bankCreationResult(plan, result, row);
   }

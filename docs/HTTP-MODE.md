@@ -25,6 +25,7 @@ docker run -d --name onec-connector -e MCP_HTTP_TOKEN=<случайная стр
 | `READ_ONLY` | `true` | Запрет записи для всех баз; запись включается только явно `READ_ONLY=false` |
 | `ODATA_HTTP_WRITE_TOOLS` | — (пусто) | Пишущие инструменты общего режима через запятую, напр. `write.sales.quick_invoice,write.sales.quick_sale`; пусто — ни одного |
 | `ODATA_RETRIES` | `1` | Повторы запросов к 1С при сбоях |
+| `ODATA_HEDGE_MS` | `6000` | Через сколько мс тишины 1С послать запасной запрос на чтение и взять первый ответ; `0` — не посылать. Записи не дублируются |
 | `ODATA_WRITE_JOURNAL_DIR`, `ODATA_CACHE_DIR` | `/data/…` | Журнал записи и кеш `$metadata` — на томе `/data` |
 | `MCP_LOG_STDERR` | `1` | Логи в stderr (`docker logs`), а не в файл, как под stdio-клиентом. Вне Docker процессу без TTY (systemd, pm2, стенд `live-rest`) тоже нужна, иначе лог — в `<tmpdir>/1c-odata-mcp/server.log` |
 | `ODATA_REST_ENABLED` | `false` | `true` — поднять REST `/v1` (чтение; запись — предпросмотр + confirm бэкендом) в этом же процессе за тем же ключом `MCP_HTTP_TOKEN`; выключен — `/v1` отдаёт 404. Подробно — [REST.md](REST.md) |

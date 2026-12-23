@@ -54,6 +54,8 @@ export interface Behavior {
    * не хватило (11.12.2026). Не меньше timeoutMs.
    */
   writeTimeoutMs?: number;
+  /** Через сколько мс тишины послать запасной запрос на чтение (hedge.ts). 0 или нет — не посылать. */
+  hedgeMs?: number;
   retries: number;
   pageSize: number;
   maxRows: number;
@@ -131,6 +133,7 @@ export const URL_CREDENTIALS_MESSAGE =
 const BehaviorSchema = z.object({
   ODATA_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   ODATA_WRITE_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+  ODATA_HEDGE_MS: z.coerce.number().int().min(0).default(6_000),
   ODATA_RETRIES: z.coerce.number().int().min(0).max(10).default(3),
   ODATA_PAGE_SIZE: z.coerce.number().int().positive().max(5_000).default(100),
   ODATA_MAX_ROWS: z.coerce.number().int().positive().max(100_000).default(1_000),
@@ -308,6 +311,7 @@ function behaviorOf(b: z.infer<typeof BehaviorSchema>): Behavior {
   return {
     timeoutMs: b.ODATA_TIMEOUT_MS,
     writeTimeoutMs: b.ODATA_WRITE_TIMEOUT_MS,
+    hedgeMs: b.ODATA_HEDGE_MS,
     retries: b.ODATA_RETRIES,
     pageSize: b.ODATA_PAGE_SIZE,
     maxRows: b.ODATA_MAX_ROWS,

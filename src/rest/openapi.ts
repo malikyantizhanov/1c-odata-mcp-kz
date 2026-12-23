@@ -1,3 +1,4 @@
+import { BULK_READS_MAX } from "../core/bulk-read.js";
 import { SIMILAR_DOCS_MAX } from "../core/engine.js";
 import { z } from "zod";
 import { prepareRequest } from "../core/prepare/rest.js";
@@ -373,6 +374,68 @@ function operationPaths(): Record<string, Json> {
           content: { "application/json": { schema: ref("OperationListRequest") } },
         },
         responses: { "200": json(ref("OperationList")), ...ERRORS },
+      },
+    },
+    "/v1/read": {
+      post: {
+        operationId: "read_lists",
+        tags: ["operations"],
+        summary: "Много списков 1С целиком за один вызов (бэкенд)",
+        description:
+          "Списки читаются одновременно, каждый — целиком, без страниц. Имена полей и значения — как в 1С. " +
+          "complete: false — список неполный; error — этот список не прочитан, остальные действительны.",
+        parameters: [{ $ref: "#/components/parameters/XOneCConnection" }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["reads"],
+                additionalProperties: false,
+                properties: {
+                  reads: {
+                    type: "array",
+                    minItems: 1,
+                    maxItems: BULK_READS_MAX,
+                    items: {
+                      type: "object",
+                      required: ["key", "entity"],
+                      additionalProperties: false,
+                      properties: {
+                        key: { type: "string", description: "Имя списка в ответе" },
+                        entity: { type: "string", description: "Набор 1С: Catalog_Контрагенты" },
+                        select: {
+                          type: "array",
+                          items: { type: "string" },
+                          description: "Поля; нет в этой базе — в missingFields. Без select — все",
+                        },
+                        where: {
+                          type: "object",
+                          additionalProperties: true,
+                          description: "Поле = значение или массив значений (массив — у одного поля)",
+                        },
+                        from: { type: "string", format: "date" },
+                        to: { type: "string", format: "date" },
+                        includeDeleted: { type: "boolean", default: false },
+                        sort: { type: "string", description: "Date или -Date; только вместе с top" },
+                        top: { type: "integer", minimum: 1 },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": json({
+            type: "object",
+            required: ["data"],
+            properties: { data: { type: "object", additionalProperties: { type: "object" } } },
+          }),
+          ...ERRORS,
+        },
       },
     },
     "/v1/tools": {

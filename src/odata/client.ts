@@ -72,6 +72,7 @@ import {
   WriteReview,
   type WriteReport,
 } from "./write-verification.js";
+import { hedged } from "./hedge.js";
 import { safeFetch } from "./safe-fetch.js";
 
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
@@ -124,8 +125,18 @@ export class ODataClient {
 
   /** Запрос к 1С. В общем HTTP-режиме (safeNetwork) — с проверкой адреса и без перенаправлений (safe-fetch.ts). */
   private send(url: string, init: RequestInit): Promise<Response> {
-    if (!READ_METHODS.has(init.method ?? "GET")) noteWriteAttempt();
-    return this.behavior.safeNetwork ? safeFetch(url, init) : fetch(url, init);
+    const go = (signal?: AbortSignal | null): Promise<Response> => {
+      const request = signal ? { ...init, signal } : init;
+      return this.behavior.safeNetwork ? safeFetch(url, request) : fetch(url, request);
+    };
+    if (!READ_METHODS.has(init.method ?? "GET")) {
+      noteWriteAttempt();
+      return go();
+    }
+    const { hedgeMs } = this.behavior;
+    return hedgeMs
+      ? hedged(go, hedgeMs, init.signal, () => logger.warn({ url, afterMs: hedgeMs }, "odata hedge"))
+      : go();
   }
 
   /** Журнал операций записи создаётся при первом обращении: чтению и read-only он не нужен. */

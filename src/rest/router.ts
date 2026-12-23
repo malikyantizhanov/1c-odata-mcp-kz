@@ -11,6 +11,7 @@ import { requestOrganization } from "../core/organization.js";
 import { isPaymentHistorySet } from "../core/payment-context.js";
 import { locateRef } from "../odata/locate-ref.js";
 import type { CallWarning } from "../tools/call-log.js";
+import { bulkRead } from "../core/bulk-read.js";
 import {
   getResourceItem,
   similarDocs,
@@ -307,6 +308,13 @@ async function route(ctx: RestContext, req: RestRequest): Promise<RestResponse> 
       if (method !== "POST") throw notAllowed(["POST"], "Для подготовки нужен POST.");
       noParams(req);
       return ok(await prepareRest(requireConn(ctx), req.body, ctx.organizationHeader));
+    case "read":
+      // Много списков 1С целиком за один вызов: для серверных сценариев. Модели закрыт — ответ на мегабайты.
+      if (tail.length || ctx.channel === "gateway")
+        throw notFound("Пакетное чтение недоступно.", { useEndpoint: "/v1" });
+      if (method !== "POST") throw notAllowed(["POST"], "Для пакетного чтения нужен POST.");
+      noParams(req);
+      return ok({ data: await bulkRead(requireConn(ctx), req.body) });
     case "openapi.json":
       return get(() => ok(buildOpenApi()));
     case "resolve":

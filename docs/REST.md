@@ -315,6 +315,10 @@ EntitySet заменяется на опубликованное, в ответ�
   `Catalog_ДоходыИРасходы`, `Catalog_ТипыЦен`, `Document_ЭАВР`, `…ТоваровИУслуг`, `ВидыПлатежейВБюджетИФонды` в обе
   стороны) и то же имя без учёта регистра/«ё» — на чтении и записи;
 - нечёткое совпадение (похожесть ≥ 0,9) — только на чтении; на записи — ошибка `resource_unknown` с `suggestion`.
+- объекта нет в реестре, но он опубликован (`Document_ОплатаОтПокупателяПлатежнойКартой`, `Catalog_СтраныМира`, объекты
+  доработанных конфигураций) — читается по имени 1С: `/v1/documents/Document_…`, `/v1/catalogs/Catalog_…`,
+  `/v1/registers/information/InformationRegister_…`, `/v1/registers/accumulation/AccumulationRegister_…`; отборы,
+  сортировка и поля — общие для своего вида; записи нет. Не опубликован — `404 resource_unknown` с похожими.
 - Параметр-документ никогда не превращается в справочник.
 
 **Грамматика списков** (`src/odata/arg-grammar.ts`) для `read.document.search_documents` и
@@ -472,6 +476,8 @@ problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (�
 продолжением (`trial-balance`, `inventory`, `debtors`, `creditors`) листаются `cursor` поверх `nextOffset`
 инструмента. Ошибка инструмента — тот же `code` в problem+json. Инструменты зовутся тем же MCP-сервером в памяти
 процесса (`src/rest/tool-caller.ts`: только `read.*`, своя строка журнала вызовов на каждый).
+
+**ОСВ по нескольким счетам.** `account=1010,1030,6010` (до 20) возвращает `data.accounts[]` — блок на каждый счёт.
 
 **Отбор по субконто.** В `trial-balance` и `account-card` параметр `subconto` (также `counterparty`,
 `контрагент`, `субконто`) принимает GUID, БИН/ИИН из 12 цифр или название. Например,
@@ -2143,8 +2149,8 @@ Confirm (бэкенд, `X-Confirm-Token`): `POST /v1/operations/{operationId}/co
   отчёты `read.*` ↔ `/v1/reports/*` (тот же инструмент — в `source.tool`).
 - Агенту — инструменты `onec.request` и `onec.schema` (уже есть в MCP коннектора, в т.ч. в HTTP-режиме): путь из
   `GET /v1` → `/v1/{group}` → `/v1/schema/{r}`; ошибки читать по `structuredContent.error.code` / телу problem+json.
-- Разбор ответа: `page.complete=false` → есть `page.nextCursor` (передать `cursor` с теми же параметрами, иначе
-  `422 cursor_mismatch`); `totals.complete=false` → итога нет, не суммировать страницы самому; `warnings` с
+- Разбор ответа: `page.complete=false` → есть `page.nextCursor` (передать один `cursor`: отборы,
+  сортировка и поля внутри; другие значения рядом с ним — `422 cursor_mismatch`); `totals.complete=false` → итога нет, не суммировать страницы самому; `warnings` с
   `response_truncated`/`totals_incomplete`/`autocorrected` — показывать агенту.
 - Дебиторка: `/v1/reports/debtors` отдаёт `data.debts` (1210) и `data.advances` (3510) раздельно; не вычитать одно из
   другого в интерфейсе — зачёт делает бухгалтер документом.
@@ -2334,7 +2340,7 @@ Confirm (бэкенд, `X-Confirm-Token`): `POST /v1/operations/{operationId}/co
 | <a id="not_published"></a>`not_published` | 424 | Объект 1С не опубликован в составе OData этой базы | Добавить объект в состав OData (по просьбе владельца) |
 | <a id="database_read_only"></a>`database_read_only` | 403 | `READ_ONLY=true` или `writable:false` у подключения | Включает администратор коннектора / бэкенд |
 | <a id="write_disabled"></a>`write_disabled` | 403 | Запись этим путём отключена (корректировка долга — только предпросмотр, DECISIONS #11) | `manual-entries` с согласием |
-| <a id="cursor_mismatch"></a>`cursor_mismatch` | 422 | Курсор от запроса с другими параметрами | Те же параметры, что у первой страницы |
+| <a id="cursor_mismatch"></a>`cursor_mismatch` | 422 | Рядом с курсором переданы другие отборы, сортировка или поля | Передать один `cursor` |
 | <a id="external_action"></a>`external_action` | 501 | Действие выполняется вне коннектора (`calculate` — onec-calc) | Вызвать onec-calc в rag-buh, затем `GET` |
 | <a id="not_implemented"></a>`not_implemented` | 501 | Запись этим путём через REST пока не выполняется | MCP-инструмент из `useTool` |
 | <a id="onec_rejected"></a>`onec_rejected` | 422 | 1С детерминированно отклонила запрос (реквизиты, XDTO, права на объект) | Исправить данные по `onec.message`; повтор без изменений не поможет |

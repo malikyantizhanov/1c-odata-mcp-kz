@@ -240,6 +240,10 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
       what: `${resourcePath(r)} пока не реализован.`,
       status: 501,
     });
+  // ОСВ по нескольким счетам: один запрос — отдельный блок по каждому, без общей суммы разных счетов.
+  const accounts = r.name === "trial-balance" ? [...new Set(splitList(params.account))] : [];
+  if (accounts.length > 1)
+    return { ...base, ...(await severalAccounts(ctx, r, parsed.params, accounts)), warnings };
   const args: Record<string, unknown> = {};
   for (const spec of r.filters) {
     const value = spec.name === "organization" ? organization : params[spec.name];
@@ -294,6 +298,45 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
     warnings: [...warnings, ...toolWarnings],
     source: { tool },
     data,
+  };
+}
+
+const splitList = (value: string | undefined): string[] =>
+  (value ?? "")
+    .split(/[,;]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+const MAX_ACCOUNTS = 20;
+
+async function severalAccounts(
+  ctx: ReportContext,
+  r: ResourceDef,
+  params: Record<string, string>,
+  accounts: string[],
+): Promise<Omit<ReportResult, "resource" | "path" | "title" | "warnings">> {
+  if (accounts.length > MAX_ACCOUNTS)
+    throw new ProblemError({
+      code: "invalid_value",
+      what: `account: не больше ${MAX_ACCOUNTS} счетов за запрос, получено ${accounts.length}.`,
+      hint: "Общий префикс читает все субсчета сразу: «12» — 1210, 1250, 1280…",
+      param: "account",
+      status: 422,
+    });
+  const blocks = await Promise.all(accounts.map((account) => runReport(ctx, r.name, { ...params, account })));
+  const { account: _one, ...common } = blocks[0]!.appliedFilters as Record<string, unknown>;
+  return {
+    appliedFilters: { ...common, account: accounts },
+    asOf: blocks[0]!.asOf,
+    source: blocks[0]!.source,
+    data: {
+      accounts: blocks.map((block, i) => ({
+        account: accounts[i],
+        ...(block.page?.hasMore ? { page: block.page } : {}),
+        ...(block.warnings.length ? { warnings: block.warnings } : {}),
+        ...(block.data as Record<string, unknown>),
+      })),
+    },
   };
 }
 

@@ -33,6 +33,8 @@ export interface ParsedQuery {
 export const DEFAULT_LIMIT = 50;
 export const MAX_LIMIT = 500;
 export const MAX_KEYS = 20;
+/** Ссылки читаются одним запросом 1С деревом условий (orTree): 100 помещаются в адрес. */
+export const MAX_IDS = 100;
 
 const SERVICE_PARAMS = new Set(["database", "format", "$format"]);
 
@@ -113,7 +115,7 @@ function aliasValue(spec: FilterSpec, alias: string, value: string): string {
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Проверка и нормализация значения по типу фильтра. */
-function normalize(spec: FilterSpec, value: string): string {
+function normalize(spec: FilterSpec, value: string, named = false): string {
   const p = spec.name;
   if (spec.name === "counterpartyType") {
     const byOnec = Object.entries(COUNTERPARTY_TYPES).find(([, v]) => nameKey(v) === nameKey(value));
@@ -169,6 +171,8 @@ function normalize(spec: FilterSpec, value: string): string {
         throw invalid(p, `«${p}»: ожидается id (GUID), БИН/ИИН или название, получено «${value}».`);
       }
       const guid = guidValue(value);
+      // В списках ссылку можно назвать кодом или названием («USD», «Основной склад») — ядро найдёт одну карточку.
+      if (!guid && named && spec.ref && value) return value;
       if (!guid)
         throw invalid(
           p,
@@ -182,7 +186,7 @@ function normalize(spec: FilterSpec, value: string): string {
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      if (items.length > MAX_KEYS) throw invalid(p, `«${p}»: не больше ${MAX_KEYS} значений за запрос.`);
+      if (items.length > MAX_IDS) throw invalid(p, `«${p}»: не больше ${MAX_IDS} значений за запрос.`);
       const bad = items.filter((i) => !guidValue(i));
       if (bad.length) throw invalid(p, `«${p}»: не GUID: ${bad.join(", ")}.`);
       return items.map((i) => guidValue(i)!).join(",");
@@ -210,9 +214,10 @@ const isRegister = (r: ResourceDef) =>
  */
 export function parseListQuery(
   r: ResourceDef,
-  raw: RawQuery,
+  input: RawQuery,
   props: ReadonlySet<string> = new Set(),
 ): ParsedQuery {
+  const raw = continued(r, input);
   const index = filterIndex(r);
   const filters: Record<string, string> = {};
   const from: Record<string, string> = {};
@@ -233,7 +238,7 @@ export function parseListQuery(
     }
     const { spec } = hit;
     const text = asText(spec.name, rawValue);
-    const value = normalize(spec, aliasValue(spec, key, text));
+    const value = normalize(spec, aliasValue(spec, key, text), true);
     if (Object.hasOwn(filters, spec.name) && filters[spec.name] !== value)
       throw new ProblemError({
         code: "conflicting_params",
@@ -284,9 +289,11 @@ export function parseListQuery(
     }
   if (filters.from && filters.to && filters.from > filters.to)
     throw invalid("from", `Период задан наоборот: from=${filters.from} позже to=${filters.to}.`);
-  const limit = filters.limit ? Number(filters.limit) : DEFAULT_LIMIT;
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT)
+  const asked = filters.limit ? Number(filters.limit) : DEFAULT_LIMIT;
+  if (!Number.isInteger(asked) || asked < 1)
     throw invalid("limit", `limit — целое от 1 до ${MAX_LIMIT}, получено ${filters.limit}.`);
+  const limit = Math.min(asked, MAX_LIMIT);
+  if (asked > limit) warnings.push(limitCapped(asked, limit));
   const list = (v: string | undefined) =>
     v
       ? v
@@ -324,6 +331,25 @@ export function parseListQuery(
   return parsed;
 }
 
+/** Больше предела строк за раз не бывает: отдаём предел и говорим об этом, а не отклоняем весь запрос. */
+const limitCapped = (asked: number, limit: number): CallWarning => ({
+  code: "limit_capped",
+  param: "limit",
+  from: String(asked),
+  to: String(limit),
+  detail: `За один запрос — не больше ${limit} строк, отдано до ${limit} вместо ${asked}.`,
+});
+
+/**
+ * Продолжение списка: отборы, сортировка и поля берутся из самого курсора, повторять их не нужно. Повторённые должны
+ * совпасть — иначе cursor_mismatch.
+ */
+function continued(r: ResourceDef, raw: RawQuery): RawQuery {
+  const index = filterIndex(r);
+  const cursor = Object.entries(raw).find(([key, v]) => v && index.get(nameKey(key))?.spec.name === "cursor");
+  return cursor ? { ...cursorQuery(asText("cursor", cursor[1])), ...raw } : raw;
+}
+
 export interface ParsedParams {
   /** Канонический параметр → нормализованное значение (строкой); без cursor. */
   params: Record<string, string>;
@@ -337,7 +363,8 @@ export interface ParsedParams {
  * синонимы с предупреждением, неизвестный параметр — 422 unknown_filter, типы — 422 invalid_value; обязательный без
  * значения — 422 invalid_value; cursor — только у отчётов с продолжением (paged).
  */
-export function parseParams(r: ResourceDef, raw: RawQuery): ParsedParams {
+export function parseParams(r: ResourceDef, input: RawQuery): ParsedParams {
+  const raw = continued(r, input);
   const index = filterIndex(r);
   const params: Record<string, string> = {};
   const from: Record<string, string> = {};
@@ -364,7 +391,9 @@ export function parseParams(r: ResourceDef, raw: RawQuery): ParsedParams {
         param: key,
         status: 422,
       });
-    params[spec.name] = value;
+    const capped = spec.name === "limit" && spec.max && Number(value) > spec.max ? spec.max : undefined;
+    if (capped) warnings.push(limitCapped(Number(value), capped));
+    params[spec.name] = capped ? String(capped) : value;
     from[spec.name] = key;
     if (key !== spec.name)
       warnings.push({
@@ -436,11 +465,38 @@ export function queryHash(
 }
 
 /**
- * Курсор продолжения: «c1.» + base64url {o: позиция, h: отпечаток запроса}. Не подписан: подмена меняет только
- * позицию в той же выборке (доступ к данным не расширяет). Другие фильтры с этим курсором — 422 cursor_mismatch.
+ * Курсор продолжения: «c1.» + base64url {o: позиция, h: отпечаток запроса, q: сам запрос списка}. Не подписан:
+ * подмена равна обычному запросу с другими параметрами (доступ к данным не расширяет). Другие фильтры с этим курсором — 422 cursor_mismatch.
  */
-export function encodeCursor(offset: number, hash: string): string {
-  return "c1." + Buffer.from(JSON.stringify({ o: offset, h: hash })).toString("base64url");
+export function encodeCursor(offset: number, hash: string, query?: Record<string, string>): string {
+  const q = query && Object.keys(query).length ? { q: query } : {};
+  return "c1." + Buffer.from(JSON.stringify({ o: offset, h: hash, ...q })).toString("base64url");
+}
+
+/** Отбор, сортировка и поля списка для курсора — каноническими именами. */
+export function continuation(
+  q: Pick<ParsedQuery, "filters" | "attributeFilters" | "sort" | "fields" | "ids">,
+): Record<string, string> {
+  return {
+    ...q.filters,
+    ...q.attributeFilters,
+    ...(q.sort ? { sort: q.sort } : {}),
+    ...(q.fields.length ? { fields: q.fields.join(",") } : {}),
+    ...(q.ids.length ? { ids: q.ids.join(",") } : {}),
+  };
+}
+
+/** Запрос из курсора; у повреждённого и старого курсора его нет — ошибку скажет decodeCursor. */
+function cursorQuery(cursor: string): Record<string, string> {
+  try {
+    const { q } = JSON.parse(Buffer.from(cursor.slice(3), "base64url").toString("utf8")) as { q?: unknown };
+    if (!q || typeof q !== "object") return {};
+    return Object.fromEntries(
+      Object.entries(q).filter((e): e is [string, string] => typeof e[1] === "string"),
+    );
+  } catch {
+    return {};
+  }
 }
 
 export function decodeCursor(cursor: string, hash: string): number {

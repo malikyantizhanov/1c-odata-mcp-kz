@@ -8,7 +8,7 @@ import { fetchAll } from "../odata/pagination.js";
 import { ensurePublished } from "../odata/publication.js";
 import { fuzzyCandidates } from "../odata/fuzzy.js";
 import { OWNER_CATALOGS, ownerFieldOf, ownerFilter, sameOwner, type OwnerFilter } from "../odata/owner.js";
-import { and, buildQuery, cmp, contains, or, odataString } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, odataGuid, odataString, or, orTree } from "../odata/query.js";
 import { parseSort } from "../odata/arg-grammar.js";
 import { CATALOG_SORTS } from "../core/registry/common.js";
 import { databaseField, guard, ok } from "./_shared.js";
@@ -102,6 +102,15 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
             "Ref_Key владельца: договоры контрагента — контрагент (Owner_Key), банковские счета — организация, " +
               "контактные лица — объект-владелец. Без владельца — по всему справочнику.",
           ),
+        refs: z
+          .array(z.string().regex(/^\{?[0-9a-fA-F-]{36}\}?$/, "Ref_Key — GUID"))
+          .min(1)
+          .max(100)
+          .optional()
+          .describe(
+            "Только эти элементы по Ref_Key, одним запросом: названия и поля известных ссылок. Группы и помеченные " +
+              "на удаление тоже придут, с признаками isFolder и deletionMark",
+          ),
         select: z
           .array(z.string().min(1).max(100))
           .max(20)
@@ -144,6 +153,7 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
       query = "",
       code,
       owner,
+      refs,
       select,
       limit = 50,
       offset = 0,
@@ -153,6 +163,11 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
     }) =>
       guard("read.catalog.list_catalog", async () => {
         const conn = ctx.db(database);
+        const wanted = [...new Set((refs ?? []).map((ref) => ref.replace(/[{}]/g, "").toLowerCase()))];
+        if (wanted.length) {
+          includeFolders = includeDeleted = true;
+          limit = Math.max(limit, wanted.length);
+        }
         if (!CATALOG_CLASSES.some((p) => entitySet.startsWith(p)))
           throw new InputError(
             `«${entitySet}» — не справочник, не план видов характеристик, не план видов расчёта и не план счетов. Здесь читаются ` +
@@ -243,6 +258,7 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
         const ownerServer = ownerSel?.filter;
         const ownerClientField = ownerSel?.clientField;
         const filter = and(
+          orTree(wanted.map((ref) => cmp(fields.ref, "eq", odataGuid(ref)))) || undefined,
           codeFilter,
           !codeParam && qText ? nameOrCode(qText) : undefined,
           ownerServer,
@@ -302,7 +318,15 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
         let rows = sliced.map((r) => rowOf(r));
         // Точного вхождения нет — похожие по написанию (ё/е, кавычки, ТОО/LLP, латиница ↔ кириллица, опечатки).
         let fuzzy = false;
-        if (!rows.length && qText && !codeParam && !digitsQuery && !offset && !ownerClientField) {
+        if (
+          !rows.length &&
+          qText &&
+          !wanted.length &&
+          !codeParam &&
+          !digitsQuery &&
+          !offset &&
+          !ownerClientField
+        ) {
           const hits = await fuzzyCandidates(conn, entitySet, qText, {
             nameFields: [fields.name, fields.fullName].filter(Boolean),
             select: [

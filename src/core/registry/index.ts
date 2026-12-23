@@ -1,5 +1,5 @@
 import { FUZZY_THRESHOLD, nameKey, nameSimilarity } from "../../odata/name-match.js";
-import { RESOURCES } from "./resources.js";
+import { publishedObject, RESOURCES } from "./resources.js";
 import type { GroupName, ResourceDef } from "./types.js";
 
 export type * from "./types.js";
@@ -134,6 +134,40 @@ export function resolveResource(name: string, opts: { allowFuzzy?: boolean } = {
     } else if (score === best.score && best.resource !== list[0]!.resource) tie = true;
   }
   return best && !tie ? best : undefined;
+}
+
+const OBJECTS = new Map<string, ResourceDef | undefined>();
+/** Префиксы 1С группы: «СтраныМира» в /v1/catalogs — это Catalog_СтраныМира. */
+const GROUP_PREFIX: Partial<Record<GroupName, string>> = {
+  catalogs: "Catalog_",
+  documents: "Document_",
+  "registers/information": "InformationRegister_",
+  "registers/accumulation": "AccumulationRegister_",
+};
+
+/** Объект 1С вне реестра — по имени 1С (в группе можно без префикса). Опубликован ли он — проверяет чтение. */
+export function objectResource(name: string, group?: GroupName): ResourceDef | undefined {
+  const raw = name.trim();
+  const full = CLASS_PREFIX.test(raw) || !group ? raw : (GROUP_PREFIX[group] ?? "") + raw;
+  if (!/[А-Яа-яЁё]/.test(full)) return undefined;
+  if (!OBJECTS.has(full)) OBJECTS.set(full, publishedObject(full));
+  return OBJECTS.get(full);
+}
+
+/** Опубликованные объекты 1С, похожие на имя: подсказка, когда в реестре такого нет. */
+export function similarObjects(name: string, available: ReadonlySet<string>, max = 5): string[] {
+  const key = nameKey(stripClass(name));
+  if (!key) return [];
+  return [...available]
+    .filter((set) => publishedObject(set))
+    .map((set) => {
+      const own = nameKey(stripClass(set));
+      return { set, score: own.includes(key) || key.includes(own) ? 1 : nameSimilarity(key, own) };
+    })
+    .filter((x) => x.score >= 0.7)
+    .sort((a, b) => b.score - a.score || a.set.length - b.set.length)
+    .slice(0, max)
+    .map((x) => x.set);
 }
 
 /** Кандидаты для подсказки (неоднозначное имя или похожие): до max ресурсов. */

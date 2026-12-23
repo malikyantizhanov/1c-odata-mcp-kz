@@ -46,7 +46,7 @@ import { COUNTERPARTY_KINDS, counterpartyRefsByKind, type CounterpartyKind } fro
 import { TABLES_FROM } from "../odata/vocab.js";
 import { byLineNumber, entityTag } from "../odata/write-verification.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
-import { collectWarnings, type CallWarning } from "../tools/call-log.js";
+import { collectWarnings, noteCallWarning, type CallWarning } from "../tools/call-log.js";
 import { assertBankDocumentAmounts, isOwnCurrencyExchange } from "../odata/bank-document-amounts.js";
 import { fillPoaSupplier, POA_DOCUMENT, POA_SUPPLIER_FIELDS } from "../tools/poa-supplier.js";
 import { ensureHeaderCurrency } from "../tools/header-currency.js";
@@ -64,6 +64,7 @@ import type { WriteCheck } from "./readback.js";
 import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
 import {
   COUNTERPARTY_TYPES,
+  continuation,
   decodeCursor,
   encodeCursor,
   firstPresent,
@@ -75,6 +76,8 @@ import {
 } from "./query.js";
 import {
   getResource,
+  objectResource,
+  similarObjects,
   publishedEntitySet,
   resolveCandidates,
   resolveResource,
@@ -179,6 +182,8 @@ export function requireResource(
         },
       ],
     };
+  const object = objectResource(name);
+  if (object) return { r: object, warnings: [] };
   const candidates = hit ? [hit.resource] : resolveCandidates(name);
   throw new ProblemError({
     code: "resource_unknown",
@@ -215,6 +220,20 @@ async function target(ctx: CoreContext, name: string, method: Method | "action")
   if (method === "action" && !r.actions.length) throw methodNotAllowed(r, "action");
   const available = await ctx.conn.available();
   const published = publishedEntitySet(r, available);
+  if (!published && !getResource(r.name)) {
+    const similar = [...resolveCandidates(r.name).map(resourcePath), ...similarObjects(r.name, available)];
+    throw new ProblemError({
+      code: "resource_unknown",
+      what: `Объекта «${r.name}» нет ни в API, ни в составе OData этой базы.`,
+      hint: similar.length
+        ? `Похожие: ${similar.join(", ")}.`
+        : "Поиск по имени 1С или по-русски — GET /v1/resolve?name=…",
+      param: "resource",
+      allowedValues: similar,
+      details: { useEndpoint: "/v1/resolve" },
+      status: 404,
+    });
+  }
   if (!published) {
     const missing = [{ label: r.title, candidates: r.onecNames }];
     throw new ProblemError({
@@ -353,15 +372,17 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     const field = firstPresent(["Контрагент_Key", "Контрагент"], props)!;
     const resolved = await resolveCounterpartyRef(ctx, f.counterparty);
     const guid = resolved.id;
-    if (field.endsWith("_Key")) parts.push(cmp(field, "eq", odataGuid(guid)));
+    const cards = resolved.twins?.map((c) => c.id) ?? [guid];
+    if (field.endsWith("_Key")) parts.push(or(...cards.map((id) => cmp(field, "eq", odataGuid(id)))));
     else {
       select.add(field);
-      client.push((row) => sameRef(row[field], guid));
+      client.push((row) => cards.some((id) => sameRef(row[field], id)));
     }
     applied.counterparty = {
       id: guid,
       ...(resolved.name ? { name: resolved.name } : {}),
       ...(resolved.matchedBy ? { matchedBy: resolved.matchedBy } : {}),
+      ...(resolved.twins ? { all: resolved.twins } : {}),
     };
   }
   if (f.counterpartyType) {
@@ -498,9 +519,14 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     "recorder",
     ...(r.name === "employees" ? (["status"] as const) : []),
   ]);
-  for (const [name, value] of Object.entries(f)) {
+  for (const [name, given] of Object.entries(f)) {
     if (SPECIAL.has(name)) continue;
     const spec = r.filters.find((s) => s.name === name);
+    const named =
+      spec?.type === "ref" && spec.ref && !guidValue(given)
+        ? await resolveNamedRef(ctx, spec, given)
+        : undefined;
+    const value = named?.id ?? given;
     // Колонка табличной части (PLAN2 PR 6): в шапке её нет — документы по строкам части.
     if (spec?.rows && !(props.size && firstPresent(spec.onec, props))) {
       const refs = await refsByRows(ctx, t, spec, value);
@@ -565,7 +591,7 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     applied[field] = value;
   }
   if (q.ids.length) {
-    parts.push(or(...q.ids.map((id) => cmp("Ref_Key", "eq", odataGuid(id)))));
+    parts.push(orTree(q.ids.map((id) => cmp("Ref_Key", "eq", odataGuid(id)))));
     applied.ids = q.ids;
   }
   return { filter: and(...parts), client, select, applied };
@@ -652,6 +678,8 @@ async function refsByRows(
 
 interface ResolvedCounterparty {
   id: string;
+  /** Один БИН у нескольких карточек (дубли справочника): документы есть у каждой — отбор по всем. */
+  twins?: Array<{ id: string; name?: string }>;
   name?: string;
   matchedBy?: "bin" | "name";
 }
@@ -663,20 +691,30 @@ async function resolveCounterpartyRef(ctx: CoreContext, raw: string): Promise<Re
   if (/^\d{12}$/.test(raw)) {
     const rows = await counterpartyLookup(ctx, {
       filter: cmp("ИдентификационныйКодЛичности", "eq", odataString(raw)),
-      top: 5,
+      top: 20,
     });
-    if (rows.length === 1) {
-      const id = String(guidValue(rows[0]!.Ref_Key) ?? rows[0]!.Ref_Key);
-      return { id, name: String(rows[0]!.Description ?? "") || undefined, matchedBy: "bin" };
+    const cards = rows.map((row) => ({
+      id: String(guidValue(row.Ref_Key) ?? row.Ref_Key),
+      name: String(row.Description ?? "") || undefined,
+    }));
+    if (cards.length) {
+      if (cards.length > 1)
+        noteCallWarning({
+          code: "several_counterparties",
+          param: "counterparty",
+          detail:
+            `БИН/ИИН ${raw} у ${cards.length} карточек контрагента: ` +
+            cards.map((c) => `«${c.name ?? c.id}» (${c.id})`).join("; ") +
+            ". Отобраны документы всех.",
+        });
+      return { ...cards[0]!, matchedBy: "bin", ...(cards.length > 1 ? { twins: cards } : {}) };
     }
     throw new ProblemError({
-      code: rows.length ? "ambiguous_reference" : "ref_not_found",
-      what: rows.length ? `БИН/ИИН ${raw} у нескольких контрагентов.` : `Контрагента с БИН/ИИН ${raw} нет.`,
-      hint: rows.length
-        ? "Передайте id контрагента."
-        : "Проверьте БИН или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
+      code: "ref_not_found",
+      what: `Контрагента с БИН/ИИН ${raw} нет.`,
+      hint: "Проверьте БИН или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
       param: "counterparty",
-      details: { candidates: rows.map((r) => ({ id: r.Ref_Key, name: r.Description })) },
+      details: { candidates: [] },
       status: 422,
     });
   }
@@ -713,6 +751,56 @@ async function resolveCounterpartyRef(ctx: CoreContext, raw: string): Promise<Re
         ...(r.ИдентификационныйКодЛичности ? { bin: r.ИдентификационныйКодЛичности } : {}),
       })),
     },
+    status: 422,
+  });
+}
+
+/** Ссылка отбора кодом или названием: «USD», «840», «Основной склад» — ровно одна карточка справочника. */
+async function resolveNamedRef(
+  ctx: CoreContext,
+  spec: FilterSpec,
+  value: string,
+): Promise<{ id: string; name: string }> {
+  const r = getResource(spec.ref!)!;
+  const { entities } = await ctx.conn.getMetadata();
+  const set = publishedEntitySet(r, await ctx.conn.available());
+  const props = new Set((set ? entities.get(set)?.properties : undefined)?.map((p) => p.name) ?? []);
+  const has = (name: string) => !props.size || props.has(name);
+  const rows = set
+    ? ((
+        await ctx.conn.client.getCollection<ODataEntity>(
+          set +
+            buildQuery({
+              select: ["Ref_Key", "Description", "Code"].filter(has),
+              filter: and(
+                or(
+                  contains("Description", value),
+                  has("Code") ? cmp("Code", "eq", odataString(value)) : undefined,
+                ),
+                has("DeletionMark") ? cmp("DeletionMark", "eq", "false") : undefined,
+              ),
+              top: 20,
+            }),
+        )
+      ).value ?? [])
+    : [];
+  const same = rows.filter(
+    (row) => nameKey(String(row.Description ?? "")) === nameKey(value) || row.Code === value,
+  );
+  const hits = same.length ? same : rows;
+  const card = (row: ODataEntity) => ({
+    id: String(guidValue(row.Ref_Key) ?? row.Ref_Key),
+    name: String(row.Description ?? ""),
+  });
+  if (hits.length === 1) return card(hits[0]!);
+  throw new ProblemError({
+    code: hits.length ? "ambiguous_reference" : "ref_not_found",
+    what: hits.length
+      ? `${spec.name} «${value}»: подходит несколько карточек (${hits.length}).`
+      : `${spec.name} «${value}»: карточки с таким кодом или названием нет.`,
+    hint: hits.length ? "Передайте id из candidates." : `Список — GET ${resourcePath(r)}?q=…`,
+    param: spec.name,
+    details: { candidates: hits.map(card) },
     status: 422,
   });
 }
@@ -803,22 +891,33 @@ function availableCanonicalFields(t: Pick<Target, "r" | "props">): string[] {
   return t.r.fields.filter((spec) => onecFieldOf(spec, t.props)).map((spec) => spec.name);
 }
 
-function headerFieldError(
-  t: Target,
-  bad: string[],
-  collections: Set<string>,
-  whatPrefix: string,
-): ProblemError {
+/**
+ * Лишнее имя в fields: остальные поля отдаём, а про это говорим прямо — в warnings, с настоящими именами. Когда ни
+ * одного из запрошенных полей нет, отвечать нечем — 422.
+ */
+function unknownHeaderFields(t: Target, bad: string[], asked: number): void {
+  if (!bad.length) return;
+  const collections = new Set(collectionProps(t.em));
   const available = availableCanonicalFields(t);
-  return new ProblemError({
+  const tables = bad.filter((name) => [...collections].some((c) => nameKey(c) === nameKey(name)));
+  const what = `fields: у ${t.entitySet} нет полей шапки ${bad.join(", ")}.`;
+  const hint =
+    (tables.length ? `Табличная часть — GET ${t.path}/{id}?expand=${tables.join(",")}. ` : "") +
+    `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…` +
+    (available.length ? ` Доступно: ${available.join(", ")}.` : "");
+  if (bad.length === asked)
+    throw new ProblemError({
+      code: "unknown_field",
+      what,
+      hint,
+      param: "fields",
+      allowedValues: [...t.props].filter((p) => !collections.has(p) && !p.endsWith("_Type")),
+      status: 422,
+    });
+  noteCallWarning({
     code: "unknown_field",
-    what: `${whatPrefix}: у ${t.entitySet} нет полей шапки ${bad.join(", ")}.`,
-    hint:
-      `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…` +
-      (available.length ? ` Доступно: ${available.join(", ")}.` : ""),
     param: "fields",
-    allowedValues: [...t.props].filter((p) => !collections.has(p) && !p.endsWith("_Type")),
-    status: 422,
+    detail: `${what} Остальные поля отданы. ${hint}`,
   });
 }
 
@@ -830,11 +929,11 @@ function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | u
     const f = onecFieldOf(spec, t.props);
     return f ? [f, ...(f.endsWith("_Key") || !t.props.has(`${f}_Type`) ? [] : [`${f}_Type`])] : [];
   });
-  // Accept the same public field names that GET returns. A missing field must still fail closed.
+  // Принимаем те же имена, что отдаёт GET. Несуществующее поле не пропадает молча: оно названо в warnings.
   const resolved = q.fields.map((name) => ({ name, hit: resolveHeaderField(t, name) }));
   const bad = resolved.filter((x) => x.hit.kind !== "ok").map((x) => x.name);
-  if (bad.length) throw headerFieldError(t, bad, collections, "fields");
-  const projected = resolved.map((x) => (x.hit as { onec: string }).onec);
+  unknownHeaderFields(t, bad, q.fields.length);
+  const projected = resolved.flatMap((x) => (x.hit.kind === "ok" ? [x.hit.onec] : []));
   // Typed references are part of a document's identity across turns. Keep both
   // halves together. A publication may expose only one half of a composite.
   const links: string[] = [];
@@ -988,7 +1087,7 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
         limit: q.limit,
         hasMore,
         complete: !hasMore,
-        ...(hasMore ? { nextCursor: encodeCursor(next, hash) } : {}),
+        ...(hasMore ? { nextCursor: encodeCursor(next, hash, continuation(q)) } : {}),
       },
       appliedFilters: built.applied,
       sort: order.applied,
@@ -1391,23 +1490,13 @@ export async function getResourceItem(
     const badFields = resolvedFields.filter((x) => x.hit.kind !== "ok").map((x) => x.name);
     if (t.props.size) {
       const badExpand = expand.filter((n) => !collections.includes(n));
-      if (badExpand.length || badFields.length)
+      if (!badExpand.length) unknownHeaderFields(t, badFields, fields.length);
+      else
         throw new ProblemError({
           code: "unknown_field",
-          what: badExpand.length
-            ? `expand: у ${t.entitySet} нет табличных частей ${badExpand.join(", ")}.`
-            : `fields: у ${t.entitySet} нет полей ${badFields.join(", ")}.`,
-          hint: badExpand.length
-            ? undefined
-            : (() => {
-                const available = availableCanonicalFields(t);
-                return (
-                  `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…` +
-                  (available.length ? ` Доступно: ${available.join(", ")}.` : "")
-                );
-              })(),
-          param: badExpand.length ? "expand" : "fields",
-          allowedValues: badExpand.length ? collections : [...t.props].filter((p) => !p.endsWith("_Type")),
+          what: `expand: у ${t.entitySet} нет табличных частей ${badExpand.join(", ")}.`,
+          param: "expand",
+          allowedValues: collections,
           status: 422,
         });
     }

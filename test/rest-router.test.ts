@@ -43,6 +43,7 @@ type Calls = Array<{ name: string; args: Record<string, unknown> }>;
 
 function setup(
   opts: {
+    extra?: Record<string, Record<string, unknown>[]>;
     twoOrgs?: boolean;
     omitDeletionMark?: boolean;
     toolResult?: (name: string, args: Record<string, unknown>) => CallToolResult;
@@ -84,6 +85,7 @@ function setup(
     },
     { Ref_Key: ACC.a1610, Code: "1610", Description: "Авансы выданные", DeletionMark: false },
   ];
+  Object.assign(store, opts.extra);
   store.AccountingRegister_Типовой = [];
   // Сальдо: BUYER — долг 1210 = 1000 и аванс 3510 = 300 (не зачитываются!), OTHER — долг 500 и переплата на 1210.
   store["AccountingRegister_Типовой/Balance"] = [
@@ -219,6 +221,56 @@ describe("REST /v1: самоописание", () => {
     const doc = body(await get("/v1/openapi.json"));
     expect(doc.openapi).toBe("3.1.0");
     expect(doc.paths["/v1/documents/sales"]).toBeDefined();
+  });
+});
+
+describe("REST /v1: объекты 1С вне справочника API", () => {
+  const CARD = "Document_ОплатаОтПокупателяПлатежнойКартой";
+  const shop = () =>
+    setup({
+      extra: {
+        [CARD]: [
+          { ...sale(id(901), "1", true, false, 700), Товары: undefined },
+          { ...sale(id(902), "2", true, false, 900), Товары: undefined },
+        ],
+        Catalog_СтраныМира: [
+          { Ref_Key: id(911), Code: "398", Description: "КАЗАХСТАН", DeletionMark: false },
+        ],
+      },
+    });
+
+  it("читаются по имени 1С с теми же отборами и сортировкой; записи нет", async () => {
+    const { get, ctx } = shop();
+    const list = await get(`/v1/documents/${CARD}`, { counterparty: BUYER, sort: "-amount", limit: "1" });
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    expect(body(list)).toMatchObject({
+      data: [expect.objectContaining({ number: expect.any(String), counterparty: expect.anything() })],
+      sort: "-amount,id",
+      totals: { count: 2 },
+      page: { hasMore: true },
+    });
+    const card = await get(`/v1/documents/${CARD}/${id(901)}`);
+    expect(body(card)).toMatchObject({ data: { number: "1", amount: 700 } });
+    // Имя без префикса — в своей группе.
+    expect(body(await get("/v1/catalogs/СтраныМира", { q: "казах" })).data).toEqual([
+      expect.objectContaining({ code: "398", name: "КАЗАХСТАН" }),
+    ]);
+    const write = await dispatch(ctx(), { method: "POST", path: `/v1/documents/${CARD}`, body: {} });
+    expect(write.status).toBeGreaterThanOrEqual(404);
+    expect(write.status).toBeLessThan(500);
+  });
+
+  it("схема и поиск по имени знают такой объект; неопубликованный — 404 с похожими", async () => {
+    const { get } = shop();
+    const schema = body(await get(`/v1/schema/${CARD}`));
+    expect(schema).toMatchObject({ entitySet: CARD, path: `/v1/documents/${CARD}` });
+    expect(body(await get("/v1/resolve", { name: "Страны мира" }))).toMatchObject({
+      path: "/v1/catalogs/Catalog_СтраныМира",
+    });
+    const none = await get("/v1/documents/Document_ОплатаПокупателяПлатежнойКартой");
+    expect(none.status).toBe(404);
+    expect(body(none)).toMatchObject({ code: "resource_unknown" });
+    expect(JSON.stringify(none.body)).toContain(CARD);
   });
 });
 
@@ -538,6 +590,29 @@ describe("REST /v1: отчёты и подресурсы через MCP-инст
     expect(body(explicit).warnings ?? []).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ code: "default_period" })]),
     );
+  });
+
+  it("ОСВ по нескольким счетам — блок по каждому одним запросом; limit выше предела — предел с предупреждением", async () => {
+    const { get, calls } = setup({
+      toolResult: (_name, args) => ({
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: { closingNet: String((args as Record<string, unknown>).account) },
+      }),
+    });
+    const period = { from: "2026-02-01", to: "2026-02-28" };
+    const res = await get("/v1/reports/trial-balance", { account: "1010, 1030,6010", ...period });
+    expect(calls.map((c) => c.args.account)).toEqual(["1010", "1030", "6010"]);
+    expect(body(res)).toMatchObject({
+      appliedFilters: { account: ["1010", "1030", "6010"], ...period },
+      data: { accounts: [{ account: "1010", closingNet: "1010" }, { account: "1030" }, { account: "6010" }] },
+    });
+    calls.length = 0;
+    const card = await get("/v1/reports/account-card", { account: "1030", ...period, limit: "500" });
+    expect(calls[0]!.args).toMatchObject({ limit: 200 });
+    expect(body(card).warnings).toEqual([expect.objectContaining({ code: "limit_capped" })]);
+    const stock = await get("/v1/reports/inventory", { date: "2026-11-30" });
+    expect(stock.status).toBe(200);
+    expect(calls.at(-1)!.args).toMatchObject({ asOf: "2026-11-30" });
   });
 
   it("ОСВ без периода: «сегодня» — дата по Алматы, а не UTC (00:00–05:00 по Алматы и смена года)", async () => {

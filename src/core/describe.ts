@@ -2,16 +2,19 @@ import { BANK_LOOKUP_PATH, BANK_LOOKUP_FILTERS, BANK_LOOKUP_HINT } from "./bank-
 import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import type { EntityMeta } from "../types/odata.js";
+import { nameKey } from "../odata/name-match.js";
 import { onecFieldOf, SERVICE_WRITE } from "./mapping.js";
 import { firstPresent } from "./query.js";
 import {
   availability,
   GROUPS,
+  objectResource,
   publishedEntitySet,
   resolveCandidates,
   resolveResource,
   resourcePath,
   resourcesOf,
+  similarObjects,
   subresourcesOf,
   type Availability,
   type GroupName,
@@ -129,7 +132,7 @@ export async function groupIndex(group: string, conn?: Connection) {
 }
 
 /** `GET /v1/resolve?name=…`: имя 1С, русское, алиас или ошибка агента → канонический путь. */
-export function resolveName(name: string) {
+export function resolveName(name: string, available?: ReadonlySet<string>) {
   const hit = resolveResource(name);
   if (hit)
     return {
@@ -140,7 +143,12 @@ export function resolveName(name: string) {
       ...(hit.score !== undefined ? { score: hit.score } : {}),
       wave: hit.resource.wave,
     };
-  const candidates = resolveCandidates(name);
+  // Объекты базы вне реестра: по имени 1С или части названия.
+  const objects = (available ? similarObjects(name, available) : []).map((set) => objectResource(set)!);
+  const exact = objects.find((r) => nameKey(r.name) === nameKey(name) || nameKey(r.title) === nameKey(name));
+  if (exact)
+    return { resource: exact.name, path: resourcePath(exact), onecName: exact.name, match: "onec", wave: 1 };
+  const candidates = [...new Set([...resolveCandidates(name), ...objects])];
   throw new ProblemError({
     code: "resource_unknown",
     what: `Не удалось однозначно сопоставить «${name}» с ресурсом API.`,

@@ -225,10 +225,11 @@ describe("PLAN2 PR 6: уровень A второй волны — чтение"
     const none = await get("/v1/documents/goods-transfers", { item: ITEM.none });
     expect(none.status).toBe(200);
     expect(body(none).data).toEqual([]);
-    // Не GUID — 422 до запроса документов.
-    expect(body(await get("/v1/documents/goods-transfers", { item: "Товар А" }))).toMatchObject({
+    // Не GUID — ищем карточку по названию; такой нет — 422 до запроса документов.
+    expect(body(await get("/v1/documents/goods-transfers", { item: "Нет такого" }))).toMatchObject({
       status: 422,
-      code: "invalid_value",
+      code: "ref_not_found",
+      field: "item",
     });
   });
 

@@ -53,6 +53,7 @@ import { parseParams, type RawQuery } from "../core/query.js";
 import {
   GROUPS,
   getResource,
+  objectResource,
   resolveResource,
   resourceForEntitySet,
   resourcePath,
@@ -310,7 +311,7 @@ async function route(ctx: RestContext, req: RestRequest): Promise<RestResponse> 
     case "openapi.json":
       return get(() => ok(buildOpenApi()));
     case "resolve":
-      return get(() => {
+      return get(async () => {
         noParams(req, ["name"]);
         const name = String(queryOf(req).name ?? "").trim();
         if (!name)
@@ -320,7 +321,7 @@ async function route(ctx: RestContext, req: RestRequest): Promise<RestResponse> 
             param: "name",
             status: 422,
           });
-        return ok(resolveName(name));
+        return ok(resolveName(name, ctx.conn ? await ctx.conn.available() : undefined));
       });
     case "schema":
       return get(async () => {
@@ -426,6 +427,8 @@ function resourceInGroup(
     hit = requireResource(name, { write: method !== "GET" && method !== "HEAD" });
   } catch (e) {
     if (!(e instanceof ProblemError)) throw e;
+    const object = method === "GET" || method === "HEAD" ? objectResource(name, group) : undefined;
+    if (object?.group === group) return { r: object, warnings: [] };
     const p = e.problem;
     throw new ProblemError({
       ...p,
@@ -960,6 +963,35 @@ async function similarList(
   });
 }
 
+/** Привычные имена: owner — контрагент, number — IBAN или код счёта; limit не нужен — отдаются все счета. */
+function bankLookupQuery(raw: RawQuery): { q: RawQuery; notes: CallWarning[] } {
+  const q = { ...raw };
+  const notes: CallWarning[] = [];
+  const rename = (from: string, to: string) => {
+    if (q[from] === undefined || q[to] !== undefined) return;
+    q[to] = q[from];
+    delete q[from];
+    notes.push({
+      code: "autocorrected",
+      param: from,
+      from,
+      to,
+      detail: `Параметр «${from}» принят как «${to}».`,
+    });
+  };
+  rename("owner", "counterparty");
+  rename("number", typeof q.number === "string" && fullIban(q.number) ? "iban" : "code");
+  if (q.limit !== undefined) {
+    delete q.limit;
+    notes.push({
+      code: "ignored_param",
+      param: "limit",
+      detail: "limit здесь не нужен: отданы все найденные счета.",
+    });
+  }
+  return { q, notes };
+}
+
 /**
  * Прямое чтение банковских реквизитов (только чтение):
  * `GET /v1/catalogs/bank-accounts/lookup?iban=…` — точный счёт по IBAN (пробелы/регистр не важны)
@@ -973,8 +1005,9 @@ async function bankLookup(
   req: RestRequest,
   warnings: CallWarning[],
 ): Promise<RestResponse> {
-  noParams(req, BANK_LOOKUP_FILTERS);
-  const q = queryOf(req);
+  const { q, notes } = bankLookupQuery(queryOf(req));
+  noParams({ ...req, query: q }, BANK_LOOKUP_FILTERS);
+  warnings = [...warnings, ...notes];
   const reject = (param: string, what: string, code = "invalid_value"): never => {
     throw new ProblemError({
       code,

@@ -62,3 +62,16 @@ describe("resolveOrganization", () => {
     await expect(resolveOrganization(conn as never, "Бета")).rejects.toThrow(/не найдена. Доступные/);
   });
 });
+
+it("список организаций читается один раз на соседние вызовы, а незнакомое название — заново", async () => {
+  let reads = 0;
+  let rows = ORGS.slice(0, 2);
+  const live = { ...conn, client: { getCollection: async () => (reads++, { value: rows }) } };
+  await Promise.all([1, 2, 3].map(() => resolveOrganization(live as never, "laundromat.kz ТОО")));
+  await resolveOrganization(live as never, "251240901194");
+  expect(reads).toBe(1);
+  rows = ORGS;
+  expect((await resolveOrganization(live as never, "ТОО Альфа Плюс")).inn).toBe("222222222222");
+  expect(reads).toBe(2);
+  await expect(resolveOrganization(live as never, "Нет такой")).rejects.toThrow(/не найдена/);
+});

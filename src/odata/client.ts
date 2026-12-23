@@ -4,6 +4,7 @@ import { sameRef } from "./guid.js";
 import { notePreviewRead } from "./preview-reads.js";
 import { noteWriteAttempt } from "./write-dispatch.js";
 import { noteReconciliation } from "./call-scope.js";
+import { noteRead, noteSent } from "./written.js";
 import type { Behavior, ConnectionConfig } from "../config/env.js";
 import { logger } from "../logger.js";
 import {
@@ -191,6 +192,7 @@ export class ODataClient {
     const isWrite = !READ_METHODS.has(method);
     const maxAttempts = isWrite ? 1 : this.behavior.retries + 1;
     const timeoutMs = isWrite ? this.writeTimeoutMs() : this.behavior.timeoutMs;
+    const sent = isWrite ? noteSent(path, method, body) : undefined;
 
     let lastErr: ODataError | undefined;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -260,6 +262,7 @@ export class ODataClient {
           });
         }
         const value = text ? JSON.parse(text) : undefined;
+        sent?.(true);
         const tag = res.headers?.get?.("ETag");
         if (tag && (ifMatch || (method === "GET" && value?.Ref_Key))) {
           const entity = value ?? {};
@@ -278,6 +281,7 @@ export class ODataClient {
           await backoff(attempt);
           continue;
         }
+        sent?.(isLostWriteResponse(err) ? undefined : false);
         throw err;
       } finally {
         clearTimeout(timer);
@@ -297,6 +301,7 @@ export class ODataClient {
   async getEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T> {
     const row = await scopedRead(this, path, () => this.request<T>(path));
     notePreviewRead(this, path, [row]);
+    noteRead(path, row);
     return row;
   }
 
@@ -1278,6 +1283,7 @@ export class ODataClient {
    */
   async actionRaw(path: string, ifMatch?: string): Promise<{ status: number; body: string }> {
     this.assertWritable("POST");
+    const sent = noteSent(path, "POST", undefined);
     const url = this.url(path);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.writeTimeoutMs());
@@ -1299,9 +1305,12 @@ export class ODataClient {
       if (looksLikeHtml(body, res.headers?.get?.("Content-Type")) && isUnavailablePage(body))
         throw writeOutcomeUnknown(unavailablePageError(res.status, url, body));
       logger.debug({ url, status: res.status }, "odata action ok");
+      sent(true);
       return { status: res.status, body };
     } catch (e) {
-      throw normalize(e, url);
+      const err = normalize(e, url);
+      sent(isLostWriteResponse(err) ? undefined : false);
+      throw err;
     } finally {
       clearTimeout(timer);
     }

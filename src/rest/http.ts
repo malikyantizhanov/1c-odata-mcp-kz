@@ -28,7 +28,12 @@ export interface RestOptions {
   confirmToken?: string | undefined;
   /** ODATA_REST_MAX_UPLOAD_BYTES: потолок файла вложения (по умолчанию и не больше 10 МБ — DECISIONS2 #3). */
   maxUploadBytes?: number | undefined;
+  /** ODATA_REST_SETTLE_DELAYS_MS: паузы сверки по GUID, если 1С не ответила на запись (через запятую). */
+  settleDelaysMs?: readonly number[] | undefined;
 }
+
+/** 1С нередко дописывает документ уже после обрыва ответа: две короткие паузы снимают большинство таких случаев. */
+const SETTLE_DELAYS_MS: readonly number[] = [2_000, 5_000];
 
 /** Сравнение секретов в постоянное время (длина сравнивается отдельно — её утечка безопасна). */
 export function secretEquals(given: string | undefined, expected: string): boolean {
@@ -54,6 +59,13 @@ export function restOptionsFrom(env: Record<string, string | undefined>, mcpToke
     enabled,
     ...(confirmToken ? { confirmToken } : {}),
     ...(env.ODATA_REST_MAX_UPLOAD_BYTES?.trim() ? { maxUploadBytes: maxUploadBytesFrom(env, true) } : {}),
+    ...(env.ODATA_REST_SETTLE_DELAYS_MS !== undefined
+      ? {
+          settleDelaysMs: env.ODATA_REST_SETTLE_DELAYS_MS.split(",")
+            .map((v) => Number(v.trim()))
+            .filter((v) => Number.isInteger(v) && v > 0 && v <= 30_000),
+        }
+      : {}),
   };
 }
 
@@ -291,6 +303,7 @@ export async function handleRest(
         writeTools: opts.writeTools,
         ...(opts.operations ? { operations: opts.operations } : {}),
         maxUploadBytes,
+        settleDelaysMs: opts.rest.settleDelaysMs ?? SETTLE_DELAYS_MS,
         traceId,
       },
       {

@@ -358,6 +358,51 @@ function operationPaths(): Record<string, Json> {
         ],
         responses: { "200": json(ref("Envelope")), ...ERRORS },
       },
+      post: {
+        operationId: "operations_preview_list",
+        tags: ["operations"],
+        summary: "Предпросмотр списка: до 100 документов одним запросом",
+        description:
+          "Каждый элемент — обычный запрос записи /v1 и отдельная операция: свой operationId и GUID (plannedId), назначенный до записи. " +
+          "Ссылка на ещё не записанный элемент выше по списку — значение «@ключ» в теле. В 1С ничего не пишется. " +
+          "Ошибка одного элемента остальным не мешает: у него status failed и причина.",
+        parameters: [{ $ref: "#/components/parameters/XOneCConnection" }],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: ref("OperationListRequest") } },
+        },
+        responses: { "200": json(ref("OperationList")), ...ERRORS },
+      },
+    },
+    "/v1/operations/confirm": {
+      post: {
+        operationId: "operations_confirm_list",
+        tags: ["operations"],
+        summary: "Подтвердить список операций (только бэкенд)",
+        description:
+          "Токен бэкенда — в X-Confirm-Token. Основание пишется раньше зависимого; не записалось — зависимый не отправляется (skipped), остальные продолжаются. " +
+          "По каждому GUID — свой статус и verification. status in_progress — повторите тот же запрос: записанное второй раз не отправляется.",
+        parameters: [
+          { $ref: "#/components/parameters/XOneCConnection" },
+          { name: "X-Confirm-Token", in: "header", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["operations"],
+                properties: {
+                  operations: { type: "array", minItems: 1, maxItems: 100, items: { type: "string" } },
+                },
+                additionalProperties: false,
+              },
+            },
+          },
+        },
+        responses: { "200": json(ref("OperationList")), ...ERRORS, "403": resp("Forbidden") },
+      },
     },
     "/v1/operations/{operationId}": {
       get: {
@@ -1321,6 +1366,95 @@ const SCHEMAS: Json = {
       steps: { type: "array", items: { type: "object" } },
       instruction: { type: "string" },
       data: ref("Item"),
+      verification: ref("WriteCheck"),
+    },
+    additionalProperties: true,
+  },
+  WriteCheck: {
+    type: "object",
+    required: ["status", "objects"],
+    description:
+      "Записанные объекты, перечитанные коннектором по GUID после последнего шага. Отдельное чтение для проверки не нужно.",
+    properties: {
+      status: {
+        type: "string",
+        enum: ["matched", "different", "unread"],
+        description:
+          "matched — отправленные поля совпали; different — см. differences; unread — 1С не дала прочитать",
+      },
+      objects: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            entitySet: { type: "string" },
+            ref: { type: "string" },
+            status: { type: "string", enum: ["matched", "different", "missing", "unread"] },
+            number: { type: "string" },
+            date: { type: "string" },
+            total: { type: "number" },
+            posted: { type: "boolean" },
+            deletionMark: { type: "boolean" },
+            differences: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { field: { type: "string" }, expected: {}, actual: {} },
+              },
+            },
+            document: { type: "object", description: "Только в живом ответе confirm" },
+            postings: { type: "object", description: "Проводки проведённого документа (живой ответ)" },
+            movements: { type: "object", description: "Движения проведённого документа (живой ответ)" },
+            error: { type: "string" },
+          },
+          additionalProperties: true,
+        },
+      },
+    },
+  },
+  OperationListRequest: {
+    type: "object",
+    required: ["items"],
+    properties: {
+      items: {
+        type: "array",
+        minItems: 1,
+        maxItems: 100,
+        items: {
+          type: "object",
+          required: ["path"],
+          properties: {
+            key: { type: "string", description: "Имя элемента для ссылок «@ключ»; по умолчанию — номер" },
+            method: { type: "string", enum: ["POST", "PUT", "PATCH", "DELETE"], default: "POST" },
+            path: { type: "string", example: "/v1/documents/invoices" },
+            body: { type: "object" },
+            ifMatch: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    additionalProperties: false,
+  },
+  OperationList: {
+    type: "object",
+    required: ["status", "total", "items"],
+    properties: {
+      status: {
+        type: "string",
+        enum: ["preview", "applied", "partial", "in_progress", "outcome_unknown", "failed"],
+      },
+      total: { type: "integer" },
+      ready: { type: "integer" },
+      applied: { type: "integer" },
+      failed: { type: "integer" },
+      skipped: { type: "integer" },
+      unknown: { type: "integer" },
+      pending: { type: "integer" },
+      operations: { type: "array", items: { type: "string" } },
+      created: { type: "array", items: { type: "string" }, description: "GUID записанных объектов" },
+      items: { type: "array", items: { type: "object", additionalProperties: true } },
+      instruction: { type: "string" },
     },
     additionalProperties: true,
   },

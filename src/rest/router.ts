@@ -1,3 +1,4 @@
+import { confirmList, previewList } from "./operation-list.js";
 import { isDocumentHistorySet, type DocumentHistoryResult } from "../core/prepare/document-history.js";
 import { randomUUID } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -95,6 +96,8 @@ export interface RestContext {
   operations?: OperationStore | undefined;
   /** Потолок файла вложения (ODATA_REST_MAX_UPLOAD_BYTES; по умолчанию 10 МБ). */
   maxUploadBytes?: number | undefined;
+  /** Паузы сверки по GUID после потерянного ответа 1С (ODATA_REST_SETTLE_DELAYS_MS). */
+  settleDelaysMs?: readonly number[] | undefined;
   traceId?: string | undefined;
 }
 
@@ -194,6 +197,7 @@ const opsCtx = (ctx: RestContext): OperationsContext => ({
   store: ctx.operations,
   callWriteTool: ctx.callWriteTool,
   maxUploadBytes: ctx.maxUploadBytes,
+  settleDelaysMs: ctx.settleDelaysMs,
   traceId: ctx.traceId,
 });
 
@@ -1303,33 +1307,26 @@ async function operations(
   const [id, action, ...extra] = rest;
   if (extra.length) throw notFound("Нет такого пути операций.");
   const isGet = method === "GET" || method === "HEAD";
+  if (id === undefined && method === "POST") {
+    noParams(req);
+    return withTrace(
+      await previewList(opsCtx(ctx), req.body, req.headers?.idempotencyKey, (item) => dispatch(ctx, item)),
+      ctx,
+    );
+  }
+  if (id === "confirm" && action === undefined) {
+    if (method !== "POST") throw notAllowed(["POST"], "Подтверждение списка — POST /v1/operations/confirm.");
+    requireConfirm(ctx);
+    noParams(req);
+    return withTrace(await confirmList(opsCtx(ctx), req.body), ctx);
+  }
   if (id === undefined) {
-    if (!isGet) throw notAllowed(["GET"], "Операции создаются записью в ресурс (POST/PUT/PATCH/DELETE).");
+    if (!isGet) throw notAllowed(["GET", "POST"], "Список операций — POST {items}, просмотр — GET.");
     return withTrace(await listOperations(opsCtx(ctx), queryOf(req)), ctx);
   }
   if (action === "confirm") {
     if (method !== "POST") throw notAllowed(["POST"], "Подтверждение — POST …/confirm без тела.");
-    if (ctx.channel === "gateway")
-      throw new ProblemError({
-        code: "forbidden_scope",
-        what: "Агент не может подтвердить запись: подтверждение — только бэкенд по нажатию пользователя (DECISIONS #3).",
-        hint: "Покажите пользователю карточку предпросмотра; подтверждает бэкенд rag-buh.",
-        status: 403,
-      });
-    if (!ctx.confirm?.configured)
-      throw new ProblemError({
-        code: "confirm_disabled",
-        what: "Подтверждение записи через REST выключено: ODATA_REST_CONFIRM_TOKEN не задан.",
-        hint: "Переходный режим: запись — MCP-инструментами write.* с предпросмотром и согласием.",
-        useTool: "write.operation.status",
-        status: 403,
-      });
-    if (!ctx.confirm.authorized)
-      throw new ProblemError({
-        code: "forbidden_scope",
-        what: "Подтверждение записи — только с токеном бэкенда (заголовок X-Confirm-Token).",
-        status: 403,
-      });
+    requireConfirm(ctx);
     noParams(req);
     if (req.body !== undefined && !(isPlainObject(req.body) && !Object.keys(req.body).length))
       throw new ProblemError({
@@ -1350,6 +1347,31 @@ async function operations(
   if (!isGet) throw notAllowed(["GET"], "Операция читается GET; подтверждение — POST …/confirm.");
   noParams(req);
   return withTrace(await getOperation(opsCtx(ctx), id), ctx);
+}
+
+/** Записывает только бэкенд по нажатию пользователя: одна проверка для операции и списка. */
+function requireConfirm(ctx: RestContext): void {
+  if (ctx.channel === "gateway")
+    throw new ProblemError({
+      code: "forbidden_scope",
+      what: "Агент не может подтвердить запись: подтверждение — только бэкенд по нажатию пользователя (DECISIONS #3).",
+      hint: "Покажите пользователю карточку предпросмотра; подтверждает бэкенд rag-buh.",
+      status: 403,
+    });
+  if (!ctx.confirm?.configured)
+    throw new ProblemError({
+      code: "confirm_disabled",
+      what: "Подтверждение записи через REST выключено: ODATA_REST_CONFIRM_TOKEN не задан.",
+      hint: "Переходный режим: запись — MCP-инструментами write.* с предпросмотром и согласием.",
+      useTool: "write.operation.status",
+      status: 403,
+    });
+  if (!ctx.confirm.authorized)
+    throw new ProblemError({
+      code: "forbidden_scope",
+      what: "Подтверждение записи — только с токеном бэкенда (заголовок X-Confirm-Token).",
+      status: 403,
+    });
 }
 
 /** Ответ модуля операций → ответ REST (traceId в теле, как у списков). */

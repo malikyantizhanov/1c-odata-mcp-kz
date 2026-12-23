@@ -1,4 +1,6 @@
 import { trackWrite } from "../odata/write-dispatch.js";
+import { trackWritten } from "../odata/written.js";
+import { withVerification } from "../core/readback.js";
 import { InputError, ProblemError } from "../errors.js";
 import { applyAliases, TOOL_GRAMMARS, unknownParamsProblem } from "../odata/arg-grammar.js";
 import { noteCallWarning, type CallWarning } from "../tools/call-log.js";
@@ -235,22 +237,29 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
         if (invalid) return { ...fail(invalid), structuredContent: { writeAttempted: false } };
         const rejected = args && inputNotes.get(args)?.problem;
         if (rejected) return failProblem(rejected);
-        const result = withCallWarnings(
-          name.startsWith("write.") && args?.confirm === true
-            ? await trackWrite(() => handler(args, extra))
-            : await handler(args, extra),
-        );
-        const issue = result?.structuredContent?.problem;
-        if (!result.isError && name in importEntities && args.confirm === true && typeof issue === "string")
-          return {
-            ...result,
-            content: [
-              { type: "text", text: issue },
-              ...result.content.filter((item) => item.type !== "text"),
-            ],
-          };
-        return asReadable(ctx, title, args, result);
+        // Запись сама перечитывает всё, что записала, и отдаёт итог в том же ответе.
+        if (name.startsWith("write.") && args?.confirm === true)
+          return trackWritten(async () =>
+            withVerification(
+              () => ctx.db(typeof args.database === "string" && args.database ? args.database : undefined),
+              await answer(args, await trackWrite(() => handler(args, extra))),
+            ),
+          );
+        return answer(args, await handler(args, extra));
       };
+    const answer = async (
+      args: Record<string, unknown>,
+      handled: CallToolResult,
+    ): Promise<CallToolResult> => {
+      const result = withCallWarnings(handled);
+      const issue = result?.structuredContent?.problem;
+      if (!result.isError && name in importEntities && args?.confirm === true && typeof issue === "string")
+        return {
+          ...result,
+          content: [{ type: "text", text: issue }, ...result.content.filter((item) => item.type !== "text")],
+        };
+      return asReadable(ctx, title, args, result);
+    };
     // Журнал вызовов: одна строка на вызов с аргументами, исходом и длительностью (tools/call-log.ts).
     const logged =
       (handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>) =>

@@ -64,6 +64,8 @@ export interface Operation {
   plan: WritePlan;
   /** Ref_Key, назначенный создаваемому объекту в предпросмотре. */
   plannedId?: string | undefined;
+  /** Основания из того же списка: пока они не записаны, эту операцию не отправляем. */
+  dependsOn?: Array<{ operationId: string; plannedId: string }> | undefined;
   /** MCP-инструменты записи, равнозначные этой операции (белый список командного режима). */
   tools: string[];
   /** Неизменная часть ответа: карточка, изменения, payload, право записи. */
@@ -363,6 +365,7 @@ interface SealedPart {
   result?: WriteResult | undefined;
   problem?: ProblemDetails | undefined;
   reconciled?: boolean | undefined;
+  dependsOn?: Operation["dependsOn"];
 }
 
 /** Строка индекса в памяти: открытые поля (для поиска, уборки и списка без расшифровки). */
@@ -698,6 +701,7 @@ export class FileOperationStore implements OperationStore {
       ...(part.result ? { result: part.result } : {}),
       ...(part.problem ? { problem: part.problem } : {}),
       ...(part.reconciled ? { reconciled: true } : {}),
+      ...(part.dependsOn?.length ? { dependsOn: part.dependsOn } : {}),
       attempts: o.attempts,
       ...(o.confirmedAt ? { confirmedAt: ms(o.confirmedAt) } : {}),
     };
@@ -715,6 +719,7 @@ export class FileOperationStore implements OperationStore {
       ...(op.result ? { result: op.result } : {}),
       ...(op.problem ? { problem: op.problem } : {}),
       ...(op.reconciled ? { reconciled: true } : {}),
+      ...(op.dependsOn?.length ? { dependsOn: op.dependsOn } : {}),
     };
     const sealed = await this.snapshots.seal(sealLabel(open), part);
     await this.writeAtomic(`${op.id}.json`, JSON.stringify({ ...open, sealed }));

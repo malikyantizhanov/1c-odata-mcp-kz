@@ -1,3 +1,4 @@
+import type { WriteCheck } from "./readback.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Connection } from "../context.js";
@@ -1400,6 +1401,7 @@ export function toolOutcome(def: WorkflowDef, plan: ToolCallPlan, result: CallTo
         ...(existingOwn ? { existing: true } : {}),
         ...(sc.replayed === true ? { toolReplayed: true } : {}),
       },
+      ...(isObject(sc.verification) ? { verification: sc.verification as unknown as WriteCheck } : {}),
     },
   };
 }

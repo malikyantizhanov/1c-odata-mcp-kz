@@ -47,6 +47,7 @@ import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mappi
 import { requestOrganization } from "./organization.js";
 import { isPaymentHistorySet, paymentContext, type PaymentHistory } from "./payment-context.js";
 import { bankCreationResult, needsBankReadback } from "./bank-paid.js";
+import type { WriteCheck } from "./readback.js";
 import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
 import {
   COUNTERPARTY_TYPES,
@@ -1547,6 +1548,8 @@ export interface WriteResult {
   data?: Record<string, unknown>;
   /** Путь результата, если это не `{ресурс}/{id}` (вложение — …/{id}/attachments/{fileId}). */
   location?: string;
+  /** Записанные объекты, перечитанные коннектором по GUID после последнего шага (src/core/readback.ts). */
+  verification?: WriteCheck;
 }
 
 const writableDb = (ctx: CoreContext) => !ctx.conn.behavior.readOnly && ctx.conn.cfg.writable === true;

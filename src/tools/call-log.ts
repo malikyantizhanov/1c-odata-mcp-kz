@@ -1,3 +1,4 @@
+import { mainObject, type WriteCheck } from "../core/readback.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
@@ -185,8 +186,12 @@ function extractWriteFacts(
     data?.document && typeof data.document === "object" && !Array.isArray(data.document)
       ? (data.document as Record<string, unknown>)
       : undefined;
+  // Сценарии (счёт, реализация) держат ссылку во вложенной карточке: вид, GUID и номер берём из перечитанного объекта.
+  const verification = data?.verification as WriteCheck | undefined;
+  const seen = verification?.objects ? mainObject(verification, data?.ref) : undefined;
   const entitySet = firstString(
     data?.entitySet,
+    seen?.entitySet,
     args.entitySet,
     doc?.entitySet,
     typeof data?.willCreate === "string" &&
@@ -197,6 +202,7 @@ function extractWriteFacts(
   const ref = firstString(
     data?.ref,
     data?.Ref_Key,
+    seen?.ref,
     data?.savedRef,
     data?.targetRef,
     data?.id,
@@ -210,19 +216,22 @@ function extractWriteFacts(
     data?.code,
     data?.Code,
     data?.sntNumber,
+    seen?.number,
     doc?.Number,
     doc?.Code,
   );
-  const dateRaw = firstString(data?.date, data?.Date, doc?.Date, args.date);
+  const dateRaw = firstString(seen?.date, data?.date, data?.Date, doc?.Date, args.date);
   const date = dateRaw ? dateRaw.slice(0, 19) : undefined;
-  const total = firstNumber(data?.total, data?.СуммаДокумента, doc?.СуммаДокумента);
-  const posted = firstBoolean(data?.posted, data?.Posted, doc?.Posted);
+  const total = firstNumber(seen?.total, data?.total, data?.СуммаДокумента, doc?.СуммаДокумента);
+  const posted = firstBoolean(seen?.posted, data?.posted, data?.Posted, doc?.Posted);
   const created = firstBoolean(data?.created);
   const updated = firstBoolean(data?.updated);
   const deleted = firstBoolean(data?.deleted, data?.deletionMark, data?.DeletionMark);
   const replayed = data?.replayed === true ? true : undefined;
   const existing = data?.existing === true ? true : undefined;
-  const rawDiffs = Array.isArray(data?.differingFields) ? data.differingFields : undefined;
+  const rawDiffs = Array.isArray(data?.differingFields)
+    ? data.differingFields
+    : verification?.objects?.flatMap((o) => o.differences);
   const differingFields = rawDiffs?.length
     ? rawDiffs
         .map((f) =>
@@ -265,6 +274,7 @@ function extractWriteFacts(
     ...(deleted !== undefined ? { deleted } : {}),
     ...(replayed ? { replayed: true } : {}),
     ...(existing ? { existing: true } : {}),
+    ...(verification?.status ? { verification: verification.status } : {}),
     ...(differingFields?.length ? { differingFields } : {}),
     ...(problem ? { problem } : {}),
   };

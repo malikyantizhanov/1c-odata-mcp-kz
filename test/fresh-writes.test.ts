@@ -473,7 +473,9 @@ describe("проверка версии после записи", () => {
       dataVersionAfter: version(start + 1n),
       ...(mode === "lost" ? { reconciled: true } : {}),
     });
-    expect(requests).toEqual(mode === "normal" ? ["GET", "PATCH"] : ["GET", "PATCH", "GET"]);
+    // Одна отправка и одно контрольное чтение по GUID: чтение, уже сделанное после записи, не повторяется.
+    expect(requests).toEqual(["GET", "PATCH", "GET"]);
+    expect(r.structuredContent?.verification).toMatchObject({ status: "matched" });
   });
 
   it.each(["unchanged", "different", "opaque", "unavailable"])(

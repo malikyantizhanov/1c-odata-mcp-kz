@@ -12,6 +12,8 @@ import { entityTag, WriteReview } from "../odata/write-verification.js";
 import type { ODataEntity } from "../types/odata.js";
 import { isKazakhstan } from "../tools/write-kz.js";
 import { bankCreationResult } from "./bank-paid.js";
+import { checkObjects, checkSummary, mainObject, type WriteCheck } from "./readback.js";
+import type { WrittenObject } from "../odata/written.js";
 import { ADMIN_HINT, notWritableMessage, readOnlyMessage } from "../write-status.js";
 import {
   executePlan,
@@ -126,6 +128,8 @@ export interface OperationsContext {
   callWriteTool?: ToolCaller | undefined;
   /** Потолок файла вложения (ODATA_REST_MAX_UPLOAD_BYTES; по умолчанию 10 МБ — DECISIONS2 #3). */
   maxUploadBytes?: number | undefined;
+  /** Паузы перед сверкой по GUID, когда 1С не ответила на запись: сначала узнаём исход, потом отвечаем. */
+  settleDelaysMs?: readonly number[] | undefined;
   traceId?: string | undefined;
 }
 
@@ -1016,6 +1020,7 @@ function resultBody(op: Operation): Record<string, unknown> {
     ...(r.instruction ? { instruction: r.instruction } : {}),
     ...(op.reconciled ? { reconciled: true } : {}),
     ...(r.data ? { data: r.data } : {}),
+    ...(r.verification ? { verification: r.verification } : {}),
   };
 }
 
@@ -1028,6 +1033,38 @@ function notFound(ctx: OperationsContext, id: string): ProblemError {
     param: "operationId",
     status: 404,
   });
+}
+
+/** Операция подключения или undefined (неверный id, чужая база, истёк срок хранения). */
+export async function findOperation(ctx: OperationsContext, id: string): Promise<Operation | undefined> {
+  return OPERATION_ID.test(id) ? storeOf(ctx).get(id, connKeyOf(ctx.conn)) : undefined;
+}
+
+/** Связь элемента списка с его основаниями — в журнале: её соблюдает и одиночное подтверждение. */
+export async function linkOperation(
+  ctx: OperationsContext,
+  id: string,
+  dependsOn: NonNullable<Operation["dependsOn"]>,
+): Promise<void> {
+  const saved = await storeOf(ctx).update(id, connKeyOf(ctx.conn), (op) => {
+    op.dependsOn = dependsOn;
+  });
+  if (!saved) throw notFound(ctx, id);
+}
+
+/** Основание из списка ещё не записано — документ сослался бы на пустой GUID. */
+async function requireDependencies(ctx: OperationsContext, op: Operation): Promise<void> {
+  for (const basis of op.dependsOn ?? []) {
+    const parent = await findOperation(ctx, basis.operationId);
+    if (parent && ["applied", "already_applied", "applied_with_conflict"].includes(parent.status)) continue;
+    throw new ProblemError({
+      code: "precondition_failed",
+      what: "Документ-основание из этого списка ещё не записан — в 1С ничего не отправлено.",
+      hint: "Сначала подтвердите основание, затем этот документ.",
+      details: { basis: basis.plannedId, basisOperation: basis.operationId, writeAttempted: false },
+      status: 409,
+    });
+  }
 }
 
 async function requireOp(ctx: OperationsContext, id: string): Promise<Operation> {
@@ -1339,6 +1376,7 @@ async function confirmClaimed(
         status: 403,
       });
   }
+  await requireDependencies(ctx, op);
   // Пометка могла появиться после предпросмотра: перед записью create перепроверяем ссылки свежим
   // чтением (пачки по коллекциям, без GET на строку и без полного справочника).
   if (!op.attempts) {
@@ -1380,13 +1418,16 @@ async function confirmClaimed(
     if (!current) throw notFound(ctx, op.id);
     if (current.damaged) throw damagedProblem(current);
     if (response) return response;
-    await execute(ctx, current, retry);
+    const check = await execute(ctx, current, retry);
     current.updatedAt = store.now();
     await store.save(current);
     // Файл вложения после результата не нужен (результат остаётся); исход неизвестен — нужен для повтора.
     if (current.plan.kind === "attachment" && current.status !== "outcome_unknown")
       await store.dropBlob(current.id).catch(() => undefined);
-    return confirmResponse(current, false);
+    const answer = confirmResponse(current, false);
+    return check && current.status !== "failed"
+      ? { ...answer, body: { ...(answer.body as object), verification: check } }
+      : answer;
   } finally {
     await lock.release();
   }
@@ -1625,7 +1666,48 @@ async function executeAttachment(ctx: OperationsContext, op: Operation): Promise
   return attachmentResult(op, await readBackCheck({ conn: ctx.conn }, a, op.plannedId!));
 }
 
-async function execute(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
+/** Объект обычной операции REST: вид, GUID и отправленные значения известны из плана. */
+function plannedObject(op: Operation): WrittenObject | undefined {
+  const { plan } = op;
+  const ref = op.plannedId ?? plan.id;
+  if (plan.kind === "tool" || !ref) return undefined;
+  const { Ref_Key: _ref, ...fields } = (plan.payload ?? {}) as Record<string, unknown>;
+  const ops: WrittenObject["ops"] = [];
+  for (const step of plan.steps) {
+    if (step.op === "create" || step.op === "patch" || step.op === "post" || step.op === "unpost")
+      ops.push(step.op);
+    else ops.push("patch");
+    if (step.op === "post") fields.Posted = true;
+    if (step.op === "unpost") fields.Posted = false;
+    if (step.op === "mark-deleted") fields.DeletionMark = true;
+    if (step.op === "restore") fields.DeletionMark = false;
+  }
+  return { entitySet: plan.entitySet, ref: ref.toLowerCase(), ops, fields };
+}
+
+/**
+ * 1С не ответила на запись. Спрашиваем её саму: по назначенной ссылке или версии видно, дошла ли команда. Ничего не
+ * отправляем повторно. undefined — за отведённое время не выяснилось.
+ */
+async function settleUnknown(ctx: OperationsContext, op: Operation): Promise<WriteResult | undefined> {
+  for (const delay of ctx.settleDelaysMs ?? []) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      const found = await reconcile(ctx.conn, op);
+      if (found) return found;
+    } catch (e) {
+      if (e instanceof ProblemError) return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Исполнение и проверка записанного. Полный итог (с документом и движениями) — только в живом ответе. */
+async function execute(
+  ctx: OperationsContext,
+  op: Operation,
+  retry: boolean,
+): Promise<WriteCheck | undefined> {
   const started = performance.now();
   const core: CoreContext = {
     conn: ctx.conn,
@@ -1674,10 +1756,25 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
         op.problem = undefined;
       } else {
         const refused = postNotApplied(op.plan, e);
-        op.problem = problemDetails(refused ?? e, ctx.traceId);
-        op.status = !refused && unknownOutcome(e) ? "outcome_unknown" : "failed";
+        const unknown = !refused && unknownOutcome(e);
+        const found = unknown ? await settleUnknown(ctx, op) : undefined;
+        if (found) {
+          op.result = found;
+          op.problem = undefined;
+          op.status = found.outcome;
+          op.reconciled = true;
+        } else {
+          op.problem = problemDetails(refused ?? e, ctx.traceId);
+          op.status = unknown ? "outcome_unknown" : "failed";
+        }
       }
     }
+  let check: WriteCheck | undefined = op.result?.verification;
+  const target = plannedObject(op);
+  if (target && op.status !== "failed" && op.status !== "outcome_unknown")
+    check = await checkObjects(ctx.conn, [target]);
+  if (op.result && check) op.result.verification = checkSummary(check);
+  const seen = check && mainObject(check, op.result?.id);
   const durationMs = Math.round(performance.now() - started);
   const ref = op.result?.id ?? op.plannedId ?? op.plan.id;
   logger.info(
@@ -1706,6 +1803,7 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
           ? "unknown"
           : op.status === "applied_with_conflict" ||
               op.status === "incomplete" ||
+              check?.status === "different" ||
               Boolean(op.result?.instruction)
             ? "discrepancy"
             : "ok";
@@ -1721,8 +1819,18 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
       attempts: op.attempts,
       durationMs,
       ...(ref ? { ref } : {}),
-      ...(typeof op.result?.posted === "boolean" ? { posted: op.result.posted } : {}),
+      ...(seen?.number ? { number: seen.number } : {}),
+      ...(seen?.date ? { date: seen.date.slice(0, 19) } : {}),
+      ...(seen?.total !== undefined ? { total: seen.total } : {}),
+      ...(typeof (seen?.posted ?? op.result?.posted) === "boolean"
+        ? { posted: seen?.posted ?? op.result?.posted }
+        : {}),
       ...(typeof op.result?.deleted === "boolean" ? { deleted: op.result.deleted } : {}),
+      ...(op.plan.kind === "create" && op.result ? { created: true } : {}),
+      ...(check ? { verification: check.status } : {}),
+      ...(seen?.differences.length
+        ? { differingFields: seen.differences.map((d) => d.field).slice(0, 25) }
+        : {}),
       ...(op.reconciled ? { reconciled: true } : {}),
       ...(op.result?.instruction ? { problem: sanitize(op.result.instruction, { maxString: 300 }) } : {}),
       ...(op.problem
@@ -1750,6 +1858,7 @@ async function execute(ctx: OperationsContext, op: Operation, retry: boolean): P
       },
       "rest operation outcome unknown",
     );
+  return check;
 }
 
 /**

@@ -183,15 +183,17 @@ export class ODataClient {
     method = "GET",
     body?: unknown,
     ifMatch?: string,
-    opts: { missingOk?: boolean } = {},
+    opts: { missingOk?: boolean; attempts?: number; timeoutMs?: number } = {},
   ): Promise<T> {
     this.assertWritable(method);
     const url = this.url(path);
     // Запись (POST/PATCH/PUT, в том числе действия Post/Unpost без тела) повторять небезопасно — без retry:
     // запрос мог дойти до 1С. Повторяется только чтение.
     const isWrite = !READ_METHODS.has(method);
-    const maxAttempts = isWrite ? 1 : this.behavior.retries + 1;
-    const timeoutMs = isWrite ? this.writeTimeoutMs() : this.behavior.timeoutMs;
+    const maxAttempts = isWrite ? 1 : (opts.attempts ?? this.behavior.retries + 1);
+    const timeoutMs = isWrite
+      ? this.writeTimeoutMs()
+      : Math.min(opts.timeoutMs ?? this.behavior.timeoutMs, this.behavior.timeoutMs);
     const sent = isWrite ? noteSent(path, method, body) : undefined;
 
     let lastErr: ODataError | undefined;
@@ -291,8 +293,13 @@ export class ODataClient {
   }
 
   /** Запрос коллекции (массив в поле value). */
-  async getCollection<T extends ODataEntity = ODataEntity>(path: string): Promise<ODataCollection<T>> {
-    const page = await scopedRead(this, path, () => this.request<ODataCollection<T>>(path));
+  async getCollection<T extends ODataEntity = ODataEntity>(
+    path: string,
+    limits: { attempts?: number; timeoutMs?: number } = {},
+  ): Promise<ODataCollection<T>> {
+    const page = await scopedRead(this, path, () =>
+      this.request<ODataCollection<T>>(path, "GET", undefined, undefined, limits),
+    );
     notePreviewRead(this, path, page.value ?? []);
     return page;
   }

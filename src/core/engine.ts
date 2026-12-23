@@ -1138,8 +1138,8 @@ export async function attachRefNames(conn: Connection, items: Array<Record<strin
 }
 
 export interface GetResult {
-  /** Read-only comparison, never part of the current document or a write plan. */
-  comparison?: PaymentHistory | DocumentHistoryResult;
+  /** Справка к самому документу: исходный платёж, основания, правила правки. Похожие — отдельно, similarDocs. */
+  context?: Record<string, unknown>;
   resource: string;
   path: string;
   entitySet: string;
@@ -1227,6 +1227,76 @@ async function readEntity(ctx: CoreContext, t: Target, id: string, select?: stri
   }
 }
 
+/** Вид, для которого коннектор умеет подбирать похожие документы. */
+const comparable = (t: Target): boolean =>
+  t.r.kind === "document" && (isPaymentHistorySet(t.entitySet) || isDocumentHistorySet(t.entitySet));
+
+const comparisonTables = (t: Target): string[] =>
+  isPaymentHistorySet(t.entitySet)
+    ? [breakdownName, ...specialTables]
+    : ["Товары", "Услуги", "ДокументыОснования"];
+
+/** Документ чужой организации (X-Organization) справку и похожие не раскрывает. */
+async function ownOrganization(ctx: CoreContext, row: ODataEntity): Promise<boolean> {
+  if (!ctx.organizationHeader?.trim()) return true;
+  const selected = await requestOrganization(ctx.conn, {
+    header: ctx.organizationHeader,
+    required: true,
+  }).catch(() => undefined);
+  return Boolean(selected?.organization && sameRef(selected.organization.ref, row.Организация_Key));
+}
+
+export interface SimilarDocsResult {
+  resource: string;
+  path: string;
+  id: string;
+  warnings: CallWarning[];
+  similar: PaymentHistory | DocumentHistoryResult;
+}
+
+/**
+ * `GET /{id}/similar-docs` — прошлые похожие документы для выбора образца. Отдельный запрос: обычное чтение документа
+ * ничего не ищет и отвечает сразу.
+ */
+export async function similarDocs(ctx: CoreContext, name: string, id: string): Promise<SimilarDocsResult> {
+  const { value, warnings } = await collectWarnings(async () => {
+    const t = await target(ctx, name, "get");
+    if (!comparable(t))
+      throw new ProblemError({
+        code: "not_supported",
+        what: `Для ${t.path} похожие документы не подбираются.`,
+        hint: `Прошлые документы — GET ${t.path} с отборами counterparty, from, to.`,
+        status: 404,
+      });
+    const collections = collectionProps(t.em);
+    const header = (t.em?.properties ?? []).filter((p) => !collections.includes(p.name)).map((p) => p.name);
+    const row = await readEntity(
+      ctx,
+      t,
+      id,
+      t.props.size ? [...header, ...comparisonTables(t).filter((k) => collections.includes(k))] : undefined,
+    );
+    if (!(await ownOrganization(ctx, row)))
+      throw new ProblemError({
+        code: "object_not_found",
+        what: `В ${t.path} нет объекта ${id} выбранной организации.`,
+        param: "id",
+        status: 404,
+      });
+    const similar = isPaymentHistorySet(t.entitySet)
+      ? await paymentContext(ctx.conn, t.entitySet, row)
+      : await documentHistory(ctx.conn, t.entitySet, row);
+    return {
+      resource: t.r.name,
+      path: `${t.path}/${guidValue(row.Ref_Key) ?? id}/similar-docs`,
+      id: String(guidValue(row.Ref_Key) ?? id),
+      similar: similar!,
+      warnings: t.warnings,
+    };
+  });
+  return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
 /**
  * GET /{id}: шапка (компактно, без табличных частей) и ссылки на части; expand=tables|Товары,Услуги — строки
  * (до EXPAND_ROWS на часть); fields — только эти реквизиты шапки.
@@ -1238,7 +1308,7 @@ export async function getResourceItem(
   opts: {
     fields?: readonly string[] | string | undefined;
     expand?: string | undefined;
-    paymentContext?: boolean;
+    context?: boolean;
   } = {},
 ): Promise<GetResult> {
   const { value, warnings } = await collectWarnings(async () => {
@@ -1292,18 +1362,12 @@ export async function getResourceItem(
         ? [...new Set(["Ref_Key", ...projectedFields, ...expand].filter((f) => t.props.has(f)))]
         : [...header, ...expand];
     const bank = isPaymentHistorySet(t.entitySet);
-    const withHistory =
-      opts.paymentContext &&
-      !fields.length &&
-      t.r.kind === "document" &&
-      (bank || isDocumentHistorySet(t.entitySet));
-    const comparisonFields = bank
-      ? [breakdownName, ...specialTables]
-      : ["Товары", "Услуги", "ДокументыОснования"];
+    const withContext = opts.context && !fields.length && comparable(t);
+    const comparisonFields = comparisonTables(t);
     // Read any matching keys in table rows with the original GET. Unrequested
     // tables stay out of data and never become edits to the document.
     const extra =
-      withHistory && select
+      withContext && select
         ? comparisonFields.filter((k) => collections.includes(k) && !select.includes(k))
         : [];
     const row = await readEntity(ctx, t, id, extra.length && select ? [...select, ...extra] : select);
@@ -1311,34 +1375,17 @@ export async function getResourceItem(
       ? Object.fromEntries(Object.entries(row).filter(([k]) => !extra.includes(k)))
       : row;
     const data = toApi(t.r, visible, t.props, { limitRows: EXPAND_ROWS });
-    let comparison: PaymentHistory | DocumentHistoryResult | undefined;
-    if (withHistory && t.props.has("DeletionMark") && sameRef(row.Ref_Key, id) && activeDocument(row)) {
-      // A header scoped to a different organization must not expose any history.
-      let authorized = true;
-      if (ctx.organizationHeader?.trim()) {
-        const selected = await requestOrganization(ctx.conn, {
-          header: ctx.organizationHeader,
-          required: true,
-        }).catch(() => undefined);
-        authorized = Boolean(
-          selected?.organization && sameRef(selected.organization.ref, row.Организация_Key),
-        );
-      }
-      if (authorized && bank) {
-        comparison = await paymentContext(ctx.conn, t.entitySet, row);
-        const current = sourcePayment(t.entitySet, row);
-        if (comparison && current) comparison = { ...comparison, sourcePayment: current };
-      } else if (authorized && guidValue(row.Организация_Key) && t.props.has("Date")) {
-        comparison = await documentHistory(ctx.conn, t.entitySet, row);
-      }
-      if (authorized && comparison) {
+    let context: Record<string, unknown> | undefined;
+    if (withContext && t.props.has("DeletionMark") && sameRef(row.Ref_Key, id) && activeDocument(row)) {
+      if (await ownOrganization(ctx, row)) {
+        const current = bank ? sourcePayment(t.entitySet, row) : undefined;
         // The preparation schema imports the workflow registry, which itself uses this reader.
         const { editableDocument } = await import("./prepare/editable-document.js");
         const [linked, edits] = await Promise.all([
           linkedDocuments(ctx.conn, t.entitySet, row),
           editableDocument(ctx.conn, t.entitySet, row).catch(() => undefined),
         ]);
-        comparison = { ...comparison, ...linked, ...edits };
+        context = { ...(current ? { sourcePayment: current } : {}), ...linked, ...edits };
       }
     }
     const notExpanded = collections.filter((c) => !expand.includes(c));
@@ -1352,7 +1399,7 @@ export async function getResourceItem(
       path: t.path,
       entitySet: t.entitySet,
       ...(etag ? { etag } : {}),
-      ...(comparison ? { comparison } : {}),
+      ...(context ? { context } : {}),
       warnings: t.warnings,
       data,
     };

@@ -1,5 +1,6 @@
+import { serverVersion } from "../version.js";
 import { confirmList, previewList } from "./operation-list.js";
-import { isDocumentHistorySet, type DocumentHistoryResult } from "../core/prepare/document-history.js";
+import { isDocumentHistorySet } from "../core/prepare/document-history.js";
 import { randomUUID } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Connection } from "../context.js";
@@ -7,11 +8,12 @@ import { ProblemError } from "../errors.js";
 import { guidValue } from "../odata/guid.js";
 import { findPaymentsForInvoice, isInvoiceEntitySet } from "../core/linked-payments.js";
 import { requestOrganization } from "../core/organization.js";
-import { isPaymentHistorySet, type PaymentHistory } from "../core/payment-context.js";
+import { isPaymentHistorySet } from "../core/payment-context.js";
 import { locateRef } from "../odata/locate-ref.js";
 import type { CallWarning } from "../tools/call-log.js";
 import {
   getResourceItem,
+  similarDocs,
   listLines,
   listResource,
   methodNotAllowed,
@@ -96,6 +98,8 @@ export interface RestContext {
   operations?: OperationStore | undefined;
   /** Потолок файла вложения (ODATA_REST_MAX_UPLOAD_BYTES; по умолчанию 10 МБ). */
   maxUploadBytes?: number | undefined;
+  /** Описания инструментов общего режима (GET /v1/tools). */
+  tools?: (() => Promise<unknown[]>) | undefined;
   /** Паузы сверки по GUID после потерянного ответа 1С (ODATA_REST_SETTLE_DELAYS_MS). */
   settleDelaysMs?: readonly number[] | undefined;
   traceId?: string | undefined;
@@ -331,6 +335,8 @@ async function route(ctx: RestContext, req: RestRequest): Promise<RestResponse> 
           ),
         );
       });
+    case "tools":
+      return get(() => toolSchemas(ctx, req, tail));
     case "operations":
       return operations(ctx, req, method, tail);
     case "registers":
@@ -594,7 +600,7 @@ async function entityRoute(
       noParams(req, ITEM_PARAMS);
       const q = queryOf(req);
       const res = await getResourceItem(core(ctx), r.name, id, {
-        paymentContext: method === "GET",
+        context: method === "GET",
         fields: q.fields === undefined ? undefined : String(q.fields),
         expand: q.expand === undefined ? undefined : String(q.expand),
       });
@@ -622,7 +628,7 @@ async function entityRoute(
           path: res.path,
           warnings: [...warnings, ...res.warnings],
           data: res.data,
-          ...res.comparison,
+          ...res.context,
           ...invoice,
         },
         res.etag ? { ETag: res.etag } : {},
@@ -798,9 +804,9 @@ async function list(
 ): Promise<RestResponse> {
   const query = queryOf(req);
   const res = await listResource(core(ctx), r.name, query);
-  // Only a unique point lookup gets history. Broad lists, continuations
-  // and narrow field projections never issue a per-row read.
-  let comparison: PaymentHistory | DocumentHistoryResult | undefined;
+  // Только точечный поиск по номеру получает справку к документу. Широкие списки, продолжения
+  // и проекции полей не читают документы поштучно. Похожие — GET /{id}/similar-docs.
+  let context: Record<string, unknown> | undefined;
   let invoice: { linkedPayments: unknown[]; linkedPaymentCheck: unknown } | undefined;
   const hit = res.data.length === 1 ? res.data[0] : undefined;
   if (
@@ -818,9 +824,9 @@ async function list(
     typeof hit.id === "string"
   ) {
     try {
-      const item = await getResourceItem(core(ctx), r.name, hit.id, { paymentContext: true });
+      const item = await getResourceItem(core(ctx), r.name, hit.id, { context: true });
       if (hit.version === item.data.version && hit.id === item.data.id) {
-        comparison = item.comparison;
+        context = item.context;
         // Точечный список по номеру с 1 активным совпадением: то же обогащение, что у карточки.
         invoice = await invoicePayments(ctx, r, item.entitySet, item.data).catch(() => ({
           linkedPayments: [],
@@ -834,17 +840,6 @@ async function list(
         }));
       }
     } catch {
-      comparison = isPaymentHistorySet(res.entitySet)
-        ? { similarPayments: [], paymentHistory: { status: "unavailable", needsChoice: true } }
-        : {
-            similarDocuments: [],
-            relatedDrafts: [],
-            documentHistory: {
-              status: "unavailable",
-              needsChoice: true,
-              reason: "Не удалось прочитать документ для сравнения.",
-            },
-          };
       if (INVOICE_RESOURCES.has(r.name) && isInvoiceEntitySet(res.entitySet)) {
         invoice = {
           linkedPayments: [],
@@ -861,7 +856,7 @@ async function list(
     }
   }
   return ok({
-    ...comparison,
+    ...context,
     ...invoice,
     ...(res.totals ? { totals: res.totals } : {}),
     page: res.page,
@@ -1064,6 +1059,12 @@ async function subresource(
       traceId: ctx.traceId,
       data: res.data,
     });
+  }
+  if (kind === "similar-docs") {
+    if (more.length) throw notFound("У similar-docs нет подресурсов.");
+    noParams(req);
+    const { similar, warnings: found, ...res } = await similarDocs(c, r.name, rawId);
+    return ok({ ...res, warnings: [...warnings, ...found], traceId: ctx.traceId, ...similar });
   }
   const t = await resolveTarget(c, r.name, "get");
   const id = guidValue(rawId);
@@ -1347,6 +1348,18 @@ async function operations(
   if (!isGet) throw notAllowed(["GET"], "Операция читается GET; подтверждение — POST …/confirm.");
   noParams(req);
   return withTrace(await getOperation(opsCtx(ctx), id), ctx);
+}
+
+/**
+ * `GET /v1/tools` — описания инструментов общего режима (имя, заголовок, схема входа) для бэкенда. Вызова здесь нет:
+ * чтение и запись — ресурсы /v1. Модели маршрут закрыт.
+ */
+async function toolSchemas(ctx: RestContext, req: RestRequest, tail: string[]): Promise<RestResponse> {
+  if (ctx.channel === "gateway" || tail.length || !ctx.tools)
+    throw notFound("Описания инструментов недоступны.", { useEndpoint: "/v1" });
+  requireConn(ctx);
+  noParams(req);
+  return ok({ server: { version: serverVersion() }, tools: await ctx.tools() });
 }
 
 /** Записывает только бэкенд по нажатию пользователя: одна проверка для операции и списка. */

@@ -96,14 +96,16 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("REST current payment and earlier examples are separate", () => {
   it.each(["gateway", "http"] as const)(
-    "works automatically via %s, without expanding the original rows",
+    "similar-docs returns earlier examples via %s without touching the document",
     async (channel) => {
       const f = setup();
       const prev = JSON.stringify(doc);
-      const res = await f.get(selected, {}, channel);
+      const res = await f.get(selected + "/similar-docs", {}, channel);
       expect(res.status, JSON.stringify(res.body)).toBe(200);
       expect(res.body).toMatchObject({
-        data: { id: doc.Ref_Key },
+        resource,
+        id: doc.Ref_Key,
+        path: selected + "/similar-docs",
         paymentHistory: { status: "found" },
         similarPayments: [
           {
@@ -115,58 +117,62 @@ describe("REST current payment and earlier examples are separate", () => {
           },
         ],
       });
-      expect(res.body).not.toHaveProperty("data.similarPayments");
-      expect(res.body).not.toHaveProperty("data.tables");
+      expect(res.body).not.toHaveProperty("data");
       expect(JSON.stringify(doc)).toBe(prev);
       expect(f.posts).toHaveLength(0);
     },
   );
 
-  it("includes comparisons for a single exact number, never for an arbitrary one-row page", async () => {
+  it("an ordinary read never searches for similar documents", async () => {
     const f = setup();
     const lookup = vi.spyOn(history, "paymentHistory");
-    const direct = await f.get(path, { number: "381" });
-    expect(direct.status, JSON.stringify(direct.body)).toBe(200);
-    expect(direct.body).toMatchObject({
-      similarPayments: [{ id: prior.Ref_Key }],
-      paymentHistory: { status: "found" },
-    });
-    expect(lookup).toHaveBeenCalledTimes(1);
-    for (const extra of [
+    for (const read of [
+      await f.get(selected),
+      await f.get(selected, { expand: "tables" }),
+      await f.get(selected, { fields: "Date" }),
+      await f.get(path, { number: "381" }),
       await f.get(path, { limit: "1" }),
       await f.get(path),
-      await f.get(selected, { fields: "Date" }),
-      await f.get(selected, {}, "http", "HEAD"),
-      await f.get(path, { number: "381", fields: "number" }),
       await f.get(path + "/" + id(634)),
     ]) {
-      expect(extra.body).not.toHaveProperty("similarPayments");
+      expect(read.status, JSON.stringify(read.body)).toBe(200);
+      expect(read.body).not.toHaveProperty("similarPayments");
+      expect(read.body).not.toHaveProperty("paymentHistory");
+      expect(read.body).not.toHaveProperty("data.tables.similarPayments");
     }
-    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it("never leaks history through an organization mismatch", async () => {
     const f = setup();
     const lookup = vi.spyOn(history, "paymentHistory");
-    const res = await dispatch(
-      { conn: f.conn, channel: "gateway", organizationHeader: id(911) },
-      { path: selected, method: "GET" },
-    );
-    expect(res.body).not.toHaveProperty("similarPayments");
+    for (const url of [selected, selected + "/similar-docs"]) {
+      const res = await dispatch(
+        { conn: f.conn, channel: "gateway", organizationHeader: id(911) },
+        { path: url, method: "GET" },
+      );
+      expect(res.body).not.toHaveProperty("similarPayments");
+    }
     expect(lookup).not.toHaveBeenCalled();
   });
 
-  it("returns the document and an explicit failure status if history is unavailable", async () => {
+  it("reports an explicit failure status if history is unavailable", async () => {
     const f = setup();
     vi.spyOn(history, "paymentHistory").mockRejectedValue(new Error("must stay on the server"));
-    const read = await f.get(selected);
+    const read = await f.get(selected + "/similar-docs");
     expect(read.status).toBe(200);
     expect(read.body).toMatchObject({
-      data: { id: doc.Ref_Key },
       similarPayments: [],
       paymentHistory: { status: "unavailable", needsChoice: true },
     });
     expect(JSON.stringify(read.body)).not.toContain("must stay on the server");
+  });
+
+  it("rejects writes, extra parameters and kinds without comparison rules", async () => {
+    const f = setup();
+    expect((await f.get(selected + "/similar-docs", {}, "http", "POST")).status).toBe(405);
+    expect((await f.get(selected + "/similar-docs", { limit: "3" })).status).toBe(422);
+    expect((await f.get("/v1/catalogs/counterparties/" + BUYER + "/similar-docs")).status).toBe(404);
   });
 
   it("looks up each chart once, separates equal GUIDs and rejects inaccessible links", async () => {
@@ -237,7 +243,7 @@ it("excludes a marked document from a REST list even when the upstream page igno
   );
 });
 
-it("keeps the current breakdown distinct from examples for exact number and ID", async () => {
+it("keeps the current breakdown beside the document for exact number and ID", async () => {
   const f = setup();
   for (const res of [await f.get(selected), await f.get(path, { number: "381" })]) {
     expect(res.body).toMatchObject({
@@ -256,8 +262,8 @@ it("keeps the current breakdown distinct from examples for exact number and ID",
         partial: false,
         lines: [{ LineNumber: 1, СуммаПлатежа: 75000, СчетУчетаРасчетовСКонтрагентомБУ_Key: id(99) }],
       },
-      similarPayments: [{ id: prior.Ref_Key, deleted: false }],
     });
+    expect(res.body).not.toHaveProperty("similarPayments");
     expect(res.body).not.toHaveProperty("data.sourcePayment");
   }
   for (const res of [

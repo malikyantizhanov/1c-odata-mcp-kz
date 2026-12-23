@@ -11,7 +11,6 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { parseBehavior } from "./config/env.js";
 import { ServerContext } from "./context.js";
 import { createServer } from "./mcp/server.js";
-import { KZ_WRITE_TOOLS } from "./tools/write-kz.js";
 import { ConnectionPool, parseConnectionHeader } from "./http/pool.js";
 import { logger } from "./logger.js";
 import { serverVersion } from "./version.js";
@@ -19,6 +18,9 @@ import { PROBLEM_TYPE_BASE } from "./core/problem-details.js";
 import { handleRest, restOptionsFrom, type RestOptions } from "./rest/http.js";
 import { openOperationStore, restOperationsConfigFrom, type OperationStore } from "./core/operation-store.js";
 import { setDefaultOperationStore } from "./core/operations.js";
+import { knownWrites, sharedToolFilter } from "./mcp/shared-tools.js";
+
+export { sharedToolFilter };
 
 /**
  * Общий HTTP-режим: один коннектор на много пользователей. Учётка базы приходит с каждым запросом в заголовке
@@ -35,18 +37,6 @@ import { setDefaultOperationStore } from "./core/operations.js";
  * REST /v1 (ODATA_REST_ENABLED=true, src/rest): тот же ключ, пул и X-OneC-Connection; запись — предпросмотр и
  * confirm только токеном бэкенда (ODATA_REST_CONFIRM_TOKEN), с тем же белым списком ODATA_HTTP_WRITE_TOOLS.
  */
-const knownWrites: ReadonlySet<string> = new Set(KZ_WRITE_TOOLS);
-
-export function sharedToolFilter(name: string, writes: ReadonlySet<string> = new Set()): boolean {
-  if (name.startsWith("write."))
-    return (
-      knownWrites.has(name) &&
-      (writes.has(name) ||
-        (name === "write.operation.status" && [...writes].some((tool) => knownWrites.has(tool))))
-    );
-  return true;
-}
-
 /** ODATA_HTTP_WRITE_TOOLS: имена пишущих инструментов через запятую. */
 export function writeToolsFrom(env: Record<string, string | undefined>): Set<string> {
   return new Set(
@@ -83,6 +73,8 @@ export interface HttpServerOptions {
   rest?: RestOptions;
   /** Журнал операций записи REST (по умолчанию — общий для процесса). */
   operations?: OperationStore;
+  /** POST /mcp. false (ODATA_MCP_ENABLED=false) — вход закрыт, работает только REST /v1. */
+  mcp?: boolean;
 }
 
 /** HTTP-сервер коннектора (без listen): /healthz, POST /mcp и — если включён — REST /v1. */
@@ -95,7 +87,8 @@ export function buildHttpServer(opts: HttpServerOptions): Server & { inflight: (
     const path = (req.url ?? "/").split("?")[0];
     if (path === "/healthz") return json(res, 200, { ok: true, version: ver });
     const rest = opts.rest?.enabled && (path === "/v1" || path?.startsWith("/v1/"));
-    if (path !== "/mcp" && !rest) return json(res, 404, { error: "not found" });
+    const mcpOpen = path === "/mcp" && opts.mcp !== false;
+    if (!mcpOpen && !rest) return json(res, 404, { error: "not found" });
     if (!tokenMatches(req.headers.authorization, opts.token))
       return rest
         ? json(
@@ -227,7 +220,16 @@ async function main(): Promise<void> {
   const operations = rest.enabled
     ? await startRestOperations(process.env, behavior.writeJournalDir, !!rest.confirmToken)
     : undefined;
-  const server = buildHttpServer({ token, pool, writeTools, rest, ...(operations ? { operations } : {}) });
+  const mcp = !/^(0|false|no|off)$/i.test(process.env.ODATA_MCP_ENABLED?.trim() ?? "");
+  if (!mcp && !rest.enabled) throw new Error("ODATA_MCP_ENABLED=false требует ODATA_REST_ENABLED=true");
+  const server = buildHttpServer({
+    token,
+    pool,
+    writeTools,
+    rest,
+    mcp,
+    ...(operations ? { operations } : {}),
+  });
   const port = Number(process.env.PORT ?? 8080);
   server.listen(port, "0.0.0.0", () =>
     logger.info(
@@ -235,6 +237,7 @@ async function main(): Promise<void> {
         port,
         readOnly: behavior.readOnly,
         writeTools: [...writeTools],
+        mcp,
         rest: rest.enabled,
         restConfirm: rest.confirmToken ? "configured" : "off",
       },

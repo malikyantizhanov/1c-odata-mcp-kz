@@ -299,7 +299,7 @@ it("unresolved currency uses the active contract currency for history only", asy
     .documentHistory;
   expect(scope.scope?.currencyRef).toBe(KZT);
   expect(scope.reason ?? "").not.toContain("Нужны организация и дата");
-  expect(seen.join("\n")).toContain("Контрагент_Key");
+  expect(seen.map(decodeURIComponent).join("\n")).toContain("Контрагент_Key");
 });
 
 it("without a contract an ambiguous currency gives a precise reason, party stays scoped", async () => {
@@ -333,5 +333,5 @@ it("without a contract an ambiguous currency gives a precise reason, party stays
   expect(history.status).toBe("insufficient_context");
   expect(history.reason ?? "").toContain("валют");
   expect(history.reason ?? "").not.toContain("Нужны организация и дата");
-  expect(seen.join("\n")).toContain("Контрагент_Key");
+  expect(seen.map(decodeURIComponent).join("\n")).toContain("Контрагент_Key");
 });

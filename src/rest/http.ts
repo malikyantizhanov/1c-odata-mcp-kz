@@ -9,7 +9,7 @@ import { ProblemError } from "../errors.js";
 import { parseConnectionHeader, type ConnectionPool } from "../http/pool.js";
 import { logger } from "../logger.js";
 import { dispatch, problemResponse, type RestResponse } from "./router.js";
-import { connectionToolCaller, toolWriteCaller } from "./tool-caller.js";
+import { connectionToolCaller, toolWriteCaller, sharedToolSchemas } from "./tool-caller.js";
 
 /**
  * REST `/v1` в общем HTTP-режиме (src/http.ts): тот же процесс, пул подключений и Bearer-ключ, что у /mcp
@@ -295,6 +295,7 @@ export async function handleRest(
         organizationHeader: header(req, "x-organization") ?? header(req, "x-onec-organization"),
         callTool: lease ? connectionToolCaller(lease.conn) : undefined,
         callWriteTool: lease ? toolWriteCaller(lease.conn) : undefined,
+        tools: lease ? sharedToolSchemas(lease.conn, opts.writeTools ?? new Set()) : undefined,
         channel: "http",
         confirm: {
           configured: !!confirmToken,

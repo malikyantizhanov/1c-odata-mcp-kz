@@ -8,7 +8,8 @@ import {
 } from "./invoice-service-period.js";
 import { EMPTY_GUID, guidValue, isReferenceType } from "../../odata/guid.js";
 import { KZ_UTC_OFFSET_MINUTES } from "../../odata/kz-time.js";
-import { and, buildQuery, cmp, odataGuid } from "../../odata/query.js";
+import { and, cmp, odataGuid } from "../../odata/query.js";
+import { AUXILIARY_READ, getWithTables } from "../../odata/tabular.js";
 import { resourceForEntitySet, resourcePath } from "../registry/index.js";
 import { isPaymentHistorySet } from "../payment-history.js";
 import type { EntityMeta } from "../../types/odata.js";
@@ -1081,13 +1082,12 @@ export async function documentHistory(
   const partyFilters = fact.party.flatMap((p) =>
     p.ref && pub.names.has(p.field) ? [cmp(p.field, "eq", odataGuid(p.ref))] : [],
   );
-  // Путь читаемый (кириллица и пробелы как есть): реальный клиент всё равно
-  // нормализует его через new URL (пробел — %20, кириллица — UTF-8), а проверяющим
-  // видно, что область держится на своей организации и стороне.
-  const samplePath = (unposted: boolean): string =>
-    entitySet +
-    decodeURIComponent(
-      buildQuery({
+  const readSample = (unposted: boolean) =>
+    getWithTables(
+      conn,
+      meta,
+      entitySet,
+      {
         select,
         filter: and(
           cmp("Организация_Key", "eq", odataGuid(organizationRef)),
@@ -1100,7 +1100,8 @@ export async function documentHistory(
         ),
         orderby: "Date desc",
         top: perSetLimit,
-      }),
+      },
+      { ...AUXILIARY_READ, countOnly: personalTables },
     );
   interface Candidate {
     row: Row;
@@ -1210,7 +1211,7 @@ export async function documentHistory(
   }> => {
     let draftPage;
     try {
-      draftPage = await conn.client.getCollection(samplePath(true));
+      draftPage = await readSample(true);
     } catch {
       return { drafts: [], rows: [] };
     }
@@ -1229,7 +1230,7 @@ export async function documentHistory(
   };
   let page;
   try {
-    page = await conn.client.getCollection(samplePath(false));
+    page = await readSample(false);
   } catch {
     return fail("unavailable", "Не удалось получить и проверить выборку документов в 1С.", {
       limitations,

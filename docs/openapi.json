@@ -21844,6 +21844,126 @@
         }
       }
     },
+    "/v1/documents/{resource}/{id}/similar-docs": {
+      "get": {
+        "operationId": "get_documents_resource_similar_docs",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Похожие прошлые документы — образец для заполнения (обычное чтение документа их не ищет)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sales",
+                "purchases",
+                "customer-invoices",
+                "supplier-invoices",
+                "customer-returns",
+                "payment-orders-outgoing",
+                "payment-orders-incoming",
+                "bank-receipts",
+                "bank-payments",
+                "cash-receipts",
+                "cash-payments",
+                "manual-entries",
+                "month-closing",
+                "reconciliation-acts",
+                "debt-adjustments",
+                "opening-balances",
+                "expense-reports",
+                "powers-of-attorney",
+                "write-offs",
+                "kitting",
+                "material-requisitions",
+                "production-service-acts",
+                "import-declarations",
+                "customs-declarations",
+                "retail-sales-reports",
+                "settlement-documents",
+                "asset-receipt-tax-calculations",
+                "other-taxable-income",
+                "other-vat-purchase-operations",
+                "vat-invoices-received",
+                "vat-invoices-issued",
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings",
+                "processing-services-sales",
+                "nonresident-vat",
+                "tax-reporting-entries",
+                "routine-operations"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
     "/v1/documents/additional-costs": {
       "get": {
         "operationId": "list_documents_additional_costs",
@@ -50223,6 +50343,85 @@
         }
       }
     },
+    "/v1/e-docs/{resource}/{id}/similar-docs": {
+      "get": {
+        "operationId": "get_e_docs_resource_similar_docs",
+        "tags": [
+          "e-docs"
+        ],
+        "summary": "Похожие прошлые документы — образец для заполнения (обычное чтение документа их не ищет)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "e-invoices",
+                "service-acts",
+                "snt",
+                "vat-offset-notices",
+                "virtual-warehouse-docs"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
     "/v1/e-docs/e-invoices": {
       "get": {
         "operationId": "list_e_docs_e_invoices",
@@ -54492,6 +54691,113 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/payroll/{resource}/{id}/similar-docs": {
+      "get": {
+        "operationId": "get_payroll_resource_similar_docs",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Похожие прошлые документы — образец для заполнения (обычное чтение документа их не ищет)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "hirings",
+                "transfers",
+                "dismissals",
+                "business-trips",
+                "accruals",
+                "deductions",
+                "social-tax-calculations",
+                "payroll-postings",
+                "payout-statements",
+                "pension-transfers",
+                "social-transfers",
+                "single-payment-transfers",
+                "fund-transfers",
+                "payroll-opening-balances",
+                "planned-deductions-input",
+                "planned-accruals-input",
+                "salary-returns",
+                "one-time-deductions",
+                "salary-deposits",
+                "writs",
+                "writ-transfers",
+                "ipn-deduction-applications",
+                "ipn-deduction-requests",
+                "ipn-deduction-terminations",
+                "other-payment-statements",
+                "other-payment-returns",
+                "other-payments",
+                "single-payment-refunds",
+                "pension-refunds",
+                "social-refunds",
+                "single-payment-calculations",
+                "penalty-calculations",
+                "ipn-opv-tax-deductions"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
                 }
               }
             }
@@ -70746,6 +71052,77 @@
           },
           "405": {
             "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/tools": {
+      "get": {
+        "operationId": "tools_list",
+        "tags": [
+          "operations"
+        ],
+        "summary": "Описания инструментов общего режима (бэкенд)",
+        "description": "Имя, заголовок и схема входа. Вызова нет: чтение и запись — ресурсы /v1.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "server",
+                    "tools"
+                  ],
+                  "properties": {
+                    "server": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"

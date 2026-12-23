@@ -6,6 +6,7 @@ import { ProblemError } from "../errors.js";
 import { createServer, type ServerOptions } from "../mcp/server.js";
 import { withTaxReport, type ToolCaller } from "../core/reports.js";
 import { REST_TOOL_WRITES } from "../core/workflows.js";
+import { sharedToolFilter } from "../mcp/shared-tools.js";
 
 /**
  * Инструменты чтения для REST (отчёты, проводки, движения, печать, вложения): тот же MCP-сервер, что у /mcp, в
@@ -22,8 +23,12 @@ const writers = new WeakMap<Connection, Promise<Client>>();
 /** Отчёты по большим периодам считаются долго (агрегация с разбиением по месяцам) — запас к таймауту SDK. */
 const CALL_TIMEOUT_MS = 10 * 60_000;
 
-async function connect(conn: Connection, opts: ServerOptions): Promise<Client> {
-  const server = createServer(ServerContext.forConnection(conn), opts);
+async function connect(
+  conn: Connection,
+  opts: ServerOptions,
+  context?: Parameters<typeof ServerContext.forConnection>[1],
+): Promise<Client> {
+  const server = createServer(ServerContext.forConnection(conn, context), opts);
   const client = new Client({ name: "rest-v1", version: "1" });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -53,6 +58,46 @@ function caller(
 
 export function connectionToolCaller(conn: Connection): ToolCaller {
   return withTaxReport(conn, caller(readers, conn, { toolFilter: (name) => name.startsWith("read.") }));
+}
+
+const schemas = new WeakMap<Connection, Map<string, Promise<unknown[]>>>();
+
+/** Описания инструментов общего режима: тот же отфильтрованный реестр, что у /mcp. */
+export function sharedToolSchemas(
+  conn: Connection,
+  writeTools: ReadonlySet<string>,
+): () => Promise<unknown[]> {
+  const writes = [...writeTools].sort();
+  const key = writes.join(",");
+  return () => {
+    const known = schemas.get(conn) ?? new Map<string, Promise<unknown[]>>();
+    schemas.set(conn, known);
+    let listed = known.get(key);
+    if (!listed) {
+      listed = (async () => {
+        const client = await connect(
+          conn,
+          { toolFilter: (name) => sharedToolFilter(name, writeTools) },
+          { writeTools: writes },
+        );
+        try {
+          const tools: unknown[] = [];
+          let cursor: string | undefined;
+          do {
+            const page = await client.listTools(cursor ? { cursor } : undefined);
+            tools.push(...page.tools);
+            cursor = page.nextCursor;
+          } while (cursor);
+          return tools;
+        } finally {
+          await client.close();
+        }
+      })();
+      known.set(key, listed);
+      listed.catch(() => known.delete(key));
+    }
+    return listed;
+  };
 }
 
 const WRITES: ReadonlySet<string> = new Set(REST_TOOL_WRITES);

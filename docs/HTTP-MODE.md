@@ -28,6 +28,7 @@ docker run -d --name onec-connector -e MCP_HTTP_TOKEN=<случайная стр
 | `ODATA_WRITE_JOURNAL_DIR`, `ODATA_CACHE_DIR` | `/data/…` | Журнал записи и кеш `$metadata` — на томе `/data` |
 | `MCP_LOG_STDERR` | `1` | Логи в stderr (`docker logs`), а не в файл, как под stdio-клиентом. Вне Docker процессу без TTY (systemd, pm2, стенд `live-rest`) тоже нужна, иначе лог — в `<tmpdir>/1c-odata-mcp/server.log` |
 | `ODATA_REST_ENABLED` | `false` | `true` — поднять REST `/v1` (чтение; запись — предпросмотр + confirm бэкендом) в этом же процессе за тем же ключом `MCP_HTTP_TOKEN`; выключен — `/v1` отдаёт 404. Подробно — [REST.md](REST.md) |
+| `ODATA_MCP_ENABLED` | `true` | `false` — закрыть `POST /mcp` (404): работает только REST `/v1`; требует `ODATA_REST_ENABLED=true` |
 | `ODATA_REST_CONFIRM_TOKEN` | — | Токен бэкенда для `POST /v1/operations/{id}/confirm` (заголовок `X-Confirm-Token`, ≥ 24 символов, не равен `MCP_HTTP_TOKEN`); не задан — confirm через REST `403`, запись — MCP-инструментами |
 | `ODATA_REST_PREVIEW_TTL_MINUTES` | `30` | Срок жизни предпросмотра записи REST (1–1440 мин) |
 | `ODATA_REST_OPERATIONS_STORE` | `file` | Журнал операций записи REST: `file` — файл на операцию в каталоге ниже (предпросмотр и результат переживают перезапуск, повторный confirm не пишет второй раз); `memory` — в памяти процесса (откат) |

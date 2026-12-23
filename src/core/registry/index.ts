@@ -178,6 +178,7 @@ export function subresourcesOf(r: ResourceDef): string[] {
       "entries",
       "movements",
       "history",
+      "similar-docs",
       "attachments",
       ...(r.printForms ? ["print"] : []),
       ...own,

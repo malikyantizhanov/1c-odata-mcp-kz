@@ -3,7 +3,8 @@ import { DOCUMENTS } from "../config/mapping.js";
 import type { Connection } from "../context.js";
 import { assertBankDocumentAmounts } from "../odata/bank-document-amounts.js";
 import { KZ_UTC_OFFSET_MINUTES } from "../odata/kz-time.js";
-import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
+import { and, cmp, odataGuid } from "../odata/query.js";
+import { AUXILIARY_READ, getWithTables } from "../odata/tabular.js";
 import type { EntityMeta, MetadataMap } from "../types/odata.js";
 import {
   asRow,
@@ -310,22 +311,25 @@ export async function paymentHistory(
   async function read(set: string): Promise<Candidate[]> {
     const fields = published(meta.entities.get(set), row)!;
     scope.searchedEntitySets.push(set);
-    const page = await conn.client.getCollection(
-      set +
-        buildQuery({
-          select: fields.select,
-          filter: and(
-            cmp("Организация_Key", "eq", odataGuid(organizationRef!)),
-            cmp(fields.account, "eq", odataGuid(ownAccountRef!)),
-            cmp("ВалютаДокумента_Key", "eq", odataGuid(currencyRef!)),
-            cmp("Posted", "eq", "true"),
-            cmp("DeletionMark", "eq", "false"),
-            cmp("Date", "lt", dateLiteral(before!, fields.dateType)),
-            cmp("Date", "ge", dateLiteral(since!, fields.dateType)),
-          ),
-          orderby: "Date desc",
-          top: perSetLimit,
-        }),
+    const page = await getWithTables(
+      conn,
+      meta,
+      set,
+      {
+        select: fields.select,
+        filter: and(
+          cmp("Организация_Key", "eq", odataGuid(organizationRef!)),
+          cmp(fields.account, "eq", odataGuid(ownAccountRef!)),
+          cmp("ВалютаДокумента_Key", "eq", odataGuid(currencyRef!)),
+          cmp("Posted", "eq", "true"),
+          cmp("DeletionMark", "eq", "false"),
+          cmp("Date", "lt", dateLiteral(before!, fields.dateType)),
+          cmp("Date", "ge", dateLiteral(since!, fields.dateType)),
+        ),
+        orderby: "Date desc",
+        top: perSetLimit,
+      },
+      AUXILIARY_READ,
     );
     if (!Array.isArray(page?.value)) throw new Error("Банковская история не является коллекцией.");
     scope.limited ||= !!(

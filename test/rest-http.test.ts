@@ -78,8 +78,16 @@ const url = "http://rest.invalid";
 const pool = new ConnectionPool(behavior);
 const calls: Array<{ url: string; auth: string | null }> = [];
 
-function serverWith(rest?: { enabled: boolean; confirmToken?: string; maxUploadBytes?: number }) {
-  const server = buildHttpServer({ token: TOKEN, pool, ...(rest ? { rest } : {}) });
+function serverWith(
+  rest?: { enabled: boolean; confirmToken?: string; maxUploadBytes?: number },
+  mcp?: boolean,
+) {
+  const server = buildHttpServer({
+    token: TOKEN,
+    pool,
+    ...(rest ? { rest } : {}),
+    ...(mcp === undefined ? {} : { mcp }),
+  });
   server.keepAliveTimeout = 0;
   return new Agent({
     connect(_options, ready) {
@@ -96,7 +104,8 @@ const enabled = serverWith({ enabled: true, confirmToken: CONFIRM });
 const noConfirm = serverWith({ enabled: true });
 const disabled = serverWith();
 const smallUpload = serverWith({ enabled: true, confirmToken: CONFIRM, maxUploadBytes: 1_000 });
-afterAll(() => Promise.all([enabled, noConfirm, disabled, smallUpload].map((d) => d.destroy())));
+const restOnly = serverWith({ enabled: true, confirmToken: CONFIRM }, false);
+afterAll(() => Promise.all([enabled, noConfirm, disabled, smallUpload, restOnly].map((d) => d.destroy())));
 afterEach(() => vi.unstubAllGlobals());
 
 let dispatcher = enabled;
@@ -423,5 +432,30 @@ describe("настройки REST", () => {
     expect(secretEquals(CONFIRM, CONFIRM)).toBe(true);
     expect(secretEquals(CONFIRM.slice(1), CONFIRM)).toBe(false);
     expect(secretEquals(undefined, CONFIRM)).toBe(false);
+  });
+});
+
+describe("ODATA_MCP_ENABLED=false", () => {
+  const headers = {
+    Authorization: `Bearer ${TOKEN}`,
+    "X-OneC-Connection": header(ALICE),
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  const list = { method: "POST", headers, body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' };
+
+  it("закрывает /mcp и оставляет REST с описаниями инструментов", async () => {
+    dispatcher = restOnly;
+    const mcp = await fetch(`${url}/mcp`, list);
+    expect(mcp.status).toBe(404);
+    const tools = await fetch(`${url}/v1/tools`, { headers });
+    expect(tools.status).toBe(200);
+    const body = (await tools.json()) as { tools: { name: string }[] };
+    expect(body.tools.map((t) => t.name)).toContain("onec.request");
+    expect((await fetch(`${url}/v1/documents/sales?limit=1`, { headers })).status).toBe(200);
+  });
+
+  it("по умолчанию /mcp открыт: выкладка коннектора не ломает прежний backend", async () => {
+    expect((await fetch(`${url}/mcp`, list)).status).toBe(200);
   });
 });

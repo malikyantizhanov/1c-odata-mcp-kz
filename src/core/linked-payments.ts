@@ -5,7 +5,8 @@ import { minorUnits } from "../odata/document-totals.js";
 import { ODataError } from "../odata/errors.js";
 import { EMPTY_GUID, guidValue } from "../odata/guid.js";
 import { fetchByKeys } from "../odata/pagination.js";
-import { and, buildQuery, cmp, odataGuid } from "../odata/query.js";
+import { and, cmp, odataGuid } from "../odata/query.js";
+import { AUXILIARY_READ, getWithTables } from "../odata/tabular.js";
 import type { MetadataMap } from "../types/odata.js";
 import { activeDocuments } from "../odata/active-documents.js";
 
@@ -229,11 +230,13 @@ async function paymentsIn(
     ...(props.has("ДатаВходящегоДокумента") ? ["ДатаВходящегоДокумента"] : []),
   ];
   // Typical 1С publications reject composite casts and collection predicates on these resources.
-  const page = await conn.client
-    .getCollection(
-      set + buildQuery({ filter: scope, select, orderby: "Date desc, Ref_Key asc", top: scopeLimit }),
-    )
-    .catch(() => undefined);
+  const page = await getWithTables(
+    conn,
+    meta,
+    set,
+    { filter: scope, select, orderby: "Date desc, Ref_Key asc", top: scopeLimit },
+    AUXILIARY_READ,
+  ).catch(() => undefined);
   if (!Array.isArray(page?.value)) return { payments: [], complete: false, examined: 0 };
   const rows = page.value.slice(0, scopeLimit).map(asRow);
   const active = new Set(activeDocuments(rows));

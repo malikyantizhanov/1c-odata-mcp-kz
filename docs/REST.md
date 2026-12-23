@@ -105,15 +105,14 @@ node scripts/check-prepare.mjs --resources=resources.txt base-1.xml base-2.xml >
 
 ### Похожие банковские платежи
 
-При чтении одного банковского документа MCP REST сам подбирает более ранние проведённые документы для сравнения. Отдельный запрос от модели не нужен. Поддерживаются `payment-orders-incoming`, `payment-orders-outgoing`, `bank-receipts` и `bank-payments`.
+Похожие прошлые документы — отдельный запрос `GET /v1/documents/{resource}/{id}/similar-docs`. Обычное чтение документа их не ищет и отвечает сразу. Для платежей поддерживаются `payment-orders-incoming`, `payment-orders-outgoing`, `bank-receipts` и `bank-payments`.
 
-- Используйте `GET /v1/documents/{resource}/{id}` без ограничения `fields`. Поиск по `number` также возвращает историю при одном точном результате на полной странице. Обычный список и проекция `fields` не запускают поиск по каждой строке.
+- Запрашивайте `similar-docs`, только когда нужен образец заполнения. Параметров нет. Для вида без правил сравнения ответ — `404 not_supported`.
 - При `POST /v1/prepare` для создания, правки и копирования платёжных документов поиск использует уже известные проверенные реквизиты. Для создания нужны организация, свой банковский счёт, валюта, дата и признаки сходства. Если их недостаточно, ответ поясняет, чего не хватает.
 - Формат GET и подготовки можно выбрать заголовком `Accept: text/toon`. В агенте представление для модели строится отдельно от структурированного результата. Вложенные данные и типы проверяются обратным декодированием.
 
 | Поле ответа | Как использовать |
 |---|---|
-| `data` | Запрошенный документ или результат первоначального отбора |
 | `sourcePayment` | Текущий проверенный платёж до изменений. В шапке хранятся отдельные значения назначения, комментария и КНП. Доступно до 12 строк расшифровки с номерами, суммами и ссылками. `lineCount` и `partial` показывают, нужно ли дочитать таблицу. У нового документа источника нет |
 | `similarPayments` | До пяти других документов со ссылками, датами, суммами, назначением, КНП, КБК, счетами БУ и НУ, договором, статьёй ДДС и доступными субконто |
 | `matchReasons`, `differences` в примере | Почему документы сопоставимы и что у них различается |
@@ -427,6 +426,7 @@ problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (�
 | `GET /v1/{group}/{resource}/{id}` | объект: шапка, ссылки `tableLinks`, `fields`, `expand`; `ETag: W/"DataVersion"`; план счетов — и по коду (`/accounts/1210`) |
 | `GET …/{id}/lines[/{table}]` | табличные части; строки постранично (`limit` ≤ 500, `cursor`) |
 | `GET …/{id}/entries` · `/movements` · `/history` | проводки, движения, история документа — MCP-инструменты `read.accounting.get_document_postings`, `read.document.get_document_movements`, `read.audit.get_document_history` с EntitySet ресурса |
+| `GET …/{id}/similar-docs` | похожие прошлые документы (`similarPayments`/`similarDocuments` и охват поиска); обычное чтение их не возвращает |
 | `GET …/{id}/attachments[/{fileId}]` | вложения (`read.files.*`); файл — двоичный ответ (прикрепить — `POST …/attachments`, волна 2 PR 9) |
 | `GET …/{id}/print/{form}` | PDF печатной формы (`invoice`, `invoice-waybill`, `service-act`, `tax-invoice`, `reconciliation`, `power-of-attorney`) |
 | `GET /v1/catalogs/counterparties/{id}/contact-info` | контактная информация (регистр, пусто — `[]`) |

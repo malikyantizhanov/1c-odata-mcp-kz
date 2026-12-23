@@ -374,6 +374,26 @@ function operationPaths(): Record<string, Json> {
         responses: { "200": json(ref("OperationList")), ...ERRORS },
       },
     },
+    "/v1/tools": {
+      get: {
+        operationId: "tools_list",
+        tags: ["operations"],
+        summary: "Описания инструментов общего режима (бэкенд)",
+        description: "Имя, заголовок и схема входа. Вызова нет: чтение и запись — ресурсы /v1.",
+        parameters: [{ $ref: "#/components/parameters/XOneCConnection" }],
+        responses: {
+          "200": json({
+            type: "object",
+            required: ["server", "tools"],
+            properties: {
+              server: { type: "object", properties: { version: { type: "string" } } },
+              tools: { type: "array", items: { type: "object" } },
+            },
+          }),
+          ...ERRORS,
+        },
+      },
+    },
     "/v1/operations/confirm": {
       post: {
         operationId: "operations_confirm_list",
@@ -769,6 +789,13 @@ function subresourcePaths(group: GroupName): Record<string, Json> {
     envelope,
   );
   op("history", "/history", "История документа (что доказуемо по OData)", [], envelope);
+  op(
+    "similar-docs",
+    "/similar-docs",
+    "Похожие прошлые документы — образец для заполнения (обычное чтение документа их не ищет)",
+    [],
+    json({ type: "object", additionalProperties: true }),
+  );
   op("attachments", "/attachments", "Присоединённые файлы", [], envelope);
   // Вложение (PLAN2 PR 9): предпросмотр создания файла; ресурсы с правкой (PATCH), как у построчной правки.
   const attachable = resources

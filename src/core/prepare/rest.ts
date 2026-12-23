@@ -9,6 +9,7 @@ import {
   pointer,
   type Issue,
 } from "./document-fields.js";
+import { incomingEsfWithoutReceipt } from "./incoming-esf.js";
 import { linkedDocuments } from "./linked-documents.js";
 import { combineSections } from "./submitted-lines.js";
 import { tradeRequirements } from "./trade-requirements.js";
@@ -1329,6 +1330,38 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         }
       }
     }
+    // Поступление без строк: сначала смотрим, не лежит ли в базе ЭСФ поставщика — в ней уже есть строки, НДС и договор.
+    const incomingEsf =
+      (r.name === "purchases" || def?.resource === "services-receipt") &&
+      action === "create" &&
+      !writeWith &&
+      !draft.basis &&
+      lookup.org &&
+      lookup.party &&
+      ![draft.lines, draft.items, draft.rows, draft.services, draft.goods, draft.Товары, draft.Услуги].some(
+        (rows) => Array.isArray(rows) && rows.length,
+      )
+        ? await incomingEsfWithoutReceipt(conn, { party: lookup.party, organization: lookup.org, date }).catch(
+            () => undefined,
+          )
+        : undefined;
+    if (incomingEsf?.items.length) {
+      const options = incomingEsf.items.map((esf) => ({
+        id: esf.id,
+        label: `ЭСФ № ${esf.number} от ${esf.date}, ${esf.amount}`,
+      }));
+      const at = questions.findIndex((q) => q.field === "lines" || q.field === "services");
+      questions.splice(at < 0 ? 0 : at, at < 0 ? 0 : 1);
+      questions.unshift({
+        field: "incomingEsf",
+        label: "Входящая ЭСФ",
+        text:
+          options.length === 1
+            ? `Оформить поступление по ${options[0]!.label}?`
+            : "По какой ЭСФ оформить поступление?",
+        options,
+      });
+    }
     // Never drop an explicit or mandatory account when the basis did not resolve.
     if (writeWith && pendingPayee?.required) {
       writeWith = undefined;
@@ -1346,6 +1379,14 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       ready: !!writeWith,
       nextStep: writeWith ? "write_preview" : missing ? "create_missing" : "ask_user",
       target,
+      ...(incomingEsf?.items.length
+        ? {
+            incomingEsf: {
+              ...incomingEsf,
+              hint: "У поставщика есть входящие ЭСФ без поступления. Строки, НДС, договор и дату бери из ЭСФ, у человека их не спрашивай.",
+            },
+          }
+        : {}),
       ...(possibleDuplicates.length
         ? {
             possibleDuplicates,

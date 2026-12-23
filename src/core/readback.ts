@@ -3,7 +3,7 @@ import type { Connection } from "../context.js";
 import type { MetadataMap, ODataEntity } from "../types/odata.js";
 import { logger } from "../logger.js";
 import { getDocumentMovements } from "../odata/movements.js";
-import { commandDifferences } from "../odata/write-verification.js";
+import { commandDifferences, type StoredValue } from "../odata/write-verification.js";
 import { writtenObjects, type WrittenObject } from "../odata/written.js";
 import { omitLargeBinary } from "../tools/documents.js";
 import { getDocumentPostings } from "../tools/registers.js";
@@ -33,6 +33,8 @@ export interface ObjectCheck {
   dataVersion?: string;
   compared: string[];
   differences: FieldDifference[];
+  /** Обрезано или округлено самой 1С при хранении: документ тот же, но значение стоит посмотреть. */
+  stored?: FieldDifference[];
   /** Поля, которых 1С не вернула: это не расхождение. */
   notCompared?: string[];
   error?: string;
@@ -117,7 +119,8 @@ export async function checkObject(
   }
   if (!row) return { ...base, status: "missing" };
   const missing: string[] = [];
-  const names = [...new Set(commandDifferences(entitySet, sent, row, metadata, missing))];
+  const stored: StoredValue[] = [];
+  const names = [...new Set(commandDifferences(entitySet, sent, row, metadata, missing, sent, stored))];
   const unseen = new Set(missing);
   const differences = names
     .filter((field) => !unseen.has(field))
@@ -137,6 +140,15 @@ export async function checkObject(
     ...(typeof row.DataVersion === "string" ? { dataVersion: row.DataVersion } : {}),
     compared: Object.keys(sent).filter((k) => !k.includes("@") && k !== "DataVersion" && !unseen.has(k)),
     differences,
+    ...(stored.length
+      ? {
+          stored: stored.map(({ field }) => ({
+            field,
+            expected: valueAt(sent, field),
+            actual: valueAt(row, field),
+          })),
+        }
+      : {}),
     ...(missing.length ? { notCompared: [...unseen] } : {}),
     document: omitLargeBinary(row, entitySet),
     ...(posting ? { postings, movements } : {}),

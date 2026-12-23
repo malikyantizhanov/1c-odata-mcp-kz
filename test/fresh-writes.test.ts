@@ -886,7 +886,7 @@ describe("PATCH заменяет табличную часть целиком", 
   });
 });
 
-it("сверяет строки по LineNumber и округляет только по Scale из EDM", async () => {
+it("сверяет строки по LineNumber; округление — по Scale из EDM, без него — до копеек", async () => {
   const metadata = await loadMetadata({
     getText: async () =>
       '<Edmx><DataServices><Schema Namespace="StandardODATA">' +
@@ -919,7 +919,10 @@ it("сверяет строки по LineNumber и округляет тольк
     "Items[1].Price",
   );
   expect(diff({ Items: [read.Items[0], read.Items[0]] })).toContain("Items");
-  expect(commandDifferences("Document_Test", expected, read)).toContain("Items[1].Price");
+  // Scale не опубликован (так в базах БК КЗ): до копеек 1С округляет сама — это тот же документ, другая цена — нет.
+  expect(commandDifferences("Document_Test", expected, read)).not.toContain("Items[1].Price");
+  const other = { ...read, Items: [read.Items[0]!, { LineNumber: 1, Price: "2.02" }] };
+  expect(commandDifferences("Document_Test", expected, other)).toContain("Items[1].Price");
 });
 
 it("общая квитанция быстрого счёта сохраняет поля конфликта после обрыва POST", async () => {

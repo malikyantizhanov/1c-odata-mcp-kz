@@ -130,15 +130,13 @@ const filter = (
 
 /** Фильтры, общие для всех списков. */
 export const PAGE_FILTERS: readonly FilterSpec[] = [
-  filter("limit", "number", "special", "Сколько строк вернуть (1–500, по умолчанию 50; больше — вернётся 500)", [
-    "per_page",
-    "perPage",
-    "pageSize",
-    "page_size",
-    "top",
-    "$top",
-    "maxResults",
-  ]),
+  filter(
+    "limit",
+    "number",
+    "special",
+    "Сколько строк вернуть (1–500, по умолчанию 50; больше — вернётся 500)",
+    ["per_page", "perPage", "pageSize", "page_size", "top", "$top", "maxResults"],
+  ),
   filter(
     "cursor",
     "string",
@@ -297,10 +295,17 @@ export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
   filter("amount", "number", "eq", "Сумма документа точно", ["sum", "сумма", "СуммаДокумента"], {
     onec: ["СуммаДокумента", "СуммаОперации"],
   }),
-  filter("currency", "ref", "eq", "Валюта документа: код (USD, 840) или id", ["валюта", "ВалютаДокумента_Key"], {
-    onec: ["ВалютаДокумента_Key"],
-    ref: "currencies",
-  }),
+  filter(
+    "currency",
+    "ref",
+    "eq",
+    "Валюта документа: код (USD, 840) или id",
+    ["валюта", "ВалютаДокумента_Key"],
+    {
+      onec: ["ВалютаДокумента_Key"],
+      ref: "currencies",
+    },
+  ),
   filter(
     "comment",
     "text",

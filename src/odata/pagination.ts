@@ -75,18 +75,26 @@ export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
     for (let i = 0; i < pack.length; i += KEY_FILTER_BATCH) parts.push(pack.slice(i, i + KEY_FILTER_BATCH));
     return parts;
   });
-  for (const pack of packs) {
-    // +1 строка сверх потолка — отличить «ровно потолок» от «больше потолка»
-    const page = await fetchAll<T>(
+  const read = (pack: string[], limit: number) =>
+    fetchAll<T>(
       client,
       entitySet,
       {
         filter: and(orTree(pack), opts.filter),
         ...(opts.select ? { select: opts.select } : {}),
       },
-      opts.pageSize ?? Math.max(50, pack.length),
-      maxRows - rows.length + 1,
+      // На строку больше, чем ссылок в пачке: полный ответ виден сразу, без второго запроса «есть ли ещё».
+      opts.pageSize ?? Math.max(50, pack.length + 1),
+      limit,
     );
+  // По Ref_Key строк не больше, чем ссылок: предел не нужен, пачки читаются вместе.
+  if (field === "Ref_Key" && opts.maxRows === undefined && packs.length > 1) {
+    const pages = await Promise.all(packs.map((pack) => read(pack, pack.length + 1)));
+    return { rows: pages.flatMap((page) => page.rows), truncated: pages.some((page) => page.truncated) };
+  }
+  for (const pack of packs) {
+    // +1 строка сверх потолка — отличить «ровно потолок» от «больше потолка»
+    const page = await read(pack, maxRows - rows.length + 1);
     rows.push(...page.rows);
     if (page.truncated && rows.length <= maxRows) return { rows, truncated: true };
     if (rows.length > maxRows) {

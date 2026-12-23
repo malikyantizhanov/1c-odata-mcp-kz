@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, guard, withTruncationNote, databaseField, organizationField } from "./_shared.js";
 import { KEY_FILTER_BATCH } from "../odata/pagination.js";
-import { and, or, cmp, contains, odataGuid, buildQuery } from "../odata/query.js";
+import { and, or, cmp, contains, odataGuid, orTree, buildQuery } from "../odata/query.js";
 import { sameDocNumber } from "./print.js";
 import { CATALOGS, DOC_FIELDS, resolveEntity } from "../config/mapping.js";
 import { resolveNames } from "../odata/accounting.js";
@@ -22,6 +22,10 @@ import { locateRef } from "../odata/locate-ref.js";
 import { parseSort } from "../odata/arg-grammar.js";
 import { noteCallWarning } from "./call-log.js";
 import { DOCUMENT_SORTS } from "../core/registry/common.js";
+import { refsByRows, ROW_FILTER_SCAN_ROWS, rowFilterTargets } from "../core/row-filter.js";
+
+/** Сколько ссылок отбора itemRef помещается в адрес вместе с остальными условиями и полями. */
+const ITEM_KEYS = 50;
 
 async function documentCounterparty(conn: Connection, value: string): Promise<ActiveReference> {
   const set = resolveEntity(CATALOGS.counterparties, await conn.available());
@@ -97,6 +101,12 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           .min(1)
           .optional()
           .describe("Синоним counterparty: Ref_Key (GUID), БИН/ИИН или наименование"),
+        itemRef: z
+          .string()
+          .trim()
+          .refine((v) => !!guidValue(v), "ожидается Ref_Key (GUID) номенклатуры")
+          .optional()
+          .describe("Номенклатура (Ref_Key): документы, в строках товаров или услуг которых она есть"),
         postedOnly: z.boolean().default(false).describe("Только проведённые документы"),
         posted: z
           .union([z.boolean(), z.enum(["true", "false", "any"])])
@@ -155,6 +165,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
       query,
       counterparty,
       counterpartyRef,
+      itemRef,
       postedOnly,
       posted,
       sort,
@@ -191,6 +202,33 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         );
         const notes: string[] = [];
         const unsupportedFilters: string[] = [];
+        // Документы с номенклатурой в строках: ссылки — из табличных частей, дальше обычный отбор и сортировка.
+        let withItem: Set<string> | undefined;
+        if (itemRef) {
+          const { entities } = await conn.getMetadata();
+          const targets = rowFilterTargets(entities, entitySet, entities.get(entitySet), {
+            rows: ["Товары", "Услуги"],
+            onec: ["Номенклатура_Key"],
+          });
+          if (!targets.length)
+            throw new ProblemError({
+              code: "unknown_filter",
+              param: "itemRef",
+              what: `В ${entitySet} нет строк с номенклатурой — отбор itemRef неприменим.`,
+            });
+          const found = await refsByRows(conn.client, targets, (t) =>
+            cmp(t.column, "eq", odataGuid(guidValue(itemRef)!)),
+          );
+          if (found.tooMany)
+            throw new ProblemError({
+              code: "invalid_value",
+              param: "itemRef",
+              what: `Номенклатура есть больше чем в ${ROW_FILTER_SCAN_ROWS} строках «${found.tooMany}» — отбор не выполнен.`,
+            });
+          withItem = found.refs;
+          appliedFilters.itemRef = guidValue(itemRef);
+          if (!withItem.size) return ok({ ...withTruncationNote([], false, limit), appliedFilters });
+        }
         // Неприменимый отбор не применяется — но это не тихий пропуск: warnings[] и unsupportedFilters (этап 1 REST).
         const notApplied = (param: string, field: string) => {
           unsupportedFilters.push(field);
@@ -302,7 +340,13 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           : undefined;
         const excludeDeleted = props.has(DOC_FIELDS.deletionMark);
         if (excludeDeleted) appliedFilters.deleted = false;
+        // Немного документов — отбор по ссылкам в 1С; много — страницы новых первыми с проверкой на коннекторе.
+        const itemServer =
+          withItem && withItem.size <= ITEM_KEYS
+            ? orTree([...withItem].map((ref) => cmp(DOC_FIELDS.ref, "eq", odataGuid(ref))))
+            : undefined;
         const filter = and(
+          itemServer,
           excludeDeleted ? "DeletionMark eq false" : undefined,
           from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
           to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
@@ -326,7 +370,8 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         }
 
         if (opWanted) appliedFilters.operationKind = opWanted;
-        const clientFiltered = cpClientRef || numberWanted || requested.length || opWanted;
+        const clientFiltered =
+          cpClientRef || numberWanted || requested.length || opWanted || (withItem && !itemServer);
         const scanLimit = clientFiltered ? conn.behavior.maxRows : limit;
         const blocked = new Set<string>();
         const matches = (row: ODataEntity) => {
@@ -334,6 +379,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           return (
             (excludeDeleted ? activeDocument(row) : row[DOC_FIELDS.deletionMark] !== true) &&
             !blocked.has(guidValue(row.Ref_Key) ?? "") &&
+            (!withItem || withItem.has(guidValue(row.Ref_Key) ?? "")) &&
             (!cpClientRef || guidValue(row["Контрагент"]) === cpClientRef) &&
             (!opWanted || row["ВидОперации"] === opWanted) &&
             (!numberWanted || sameDocNumber(number, numberWanted)) &&

@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- разбор JSON-ответов REST в проверках */
 import { describe, expect, it } from "vitest";
-import { ROW_FILTER_SCAN_ROWS } from "../src/core/engine.js";
+import { ROW_FILTER_SCAN_ROWS } from "../src/core/row-filter.js";
 import { dispatch, type RestContext, type RestResponse } from "../src/rest/router.js";
 import { baseStore, fake1C, id, ORG, type Row, type Store } from "./support/fake-1c.js";
 
@@ -233,8 +233,8 @@ describe("PLAN2 PR 6: уровень A второй волны — чтение"
     });
   });
 
-  it("item в многих документах — отбор на коннекторе (без длинного $filter), постранично", async () => {
-    const many = Array.from({ length: 40 }, (_, i) =>
+  it("item в многих документах — по ссылкам пачками, адрес не длиннее предела, постранично по порядку", async () => {
+    const many = Array.from({ length: 240 }, (_, i) =>
       transfer(i + 1, WH.main, WH.shop, [i % 3 ? ITEM.a : ITEM.b]),
     );
     const { get, f } = setup({ transfers: many });
@@ -251,10 +251,14 @@ describe("PLAN2 PR 6: уровень A второй волны — чтение"
       sort: "number",
       cursor: body(first).page.nextCursor,
     });
-    expect([...ids(first), ...ids(next)].sort()).toEqual([...expected].sort());
-    expect(f.gets.filter((g) => g.startsWith(`${TRANSFERS}?`)).every((g) => !g.includes("Ref_Key eq"))).toBe(
-      true,
-    );
+    expect(new Set([...ids(first), ...ids(next)]).size).toBe(30);
+    expect([...ids(first), ...ids(next)].every((ref) => expected.includes(ref))).toBe(true);
+    const numbers = [...body(first).data, ...body(next).data].map((d: { number: string }) => d.number);
+    expect(numbers).toEqual([...numbers].sort((a, b) => a.localeCompare(b)));
+    const reads = f.gets.filter((g) => g.startsWith(`${TRANSFERS}?`));
+    // Одна страница — две пачки ссылок, без чтения всех документов подряд и без второго прохода ради итогов.
+    expect(reads).toHaveLength(4);
+    expect(reads.every((g) => g.includes("Ref_Key eq") && encodeURI(g).length < 8_000)).toBe(true);
   });
 
   it(`строк с товаром больше ${ROW_FILTER_SCAN_ROWS} — 422, а не неполный список`, async () => {

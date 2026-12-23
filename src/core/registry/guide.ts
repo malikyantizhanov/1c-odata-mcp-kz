@@ -28,7 +28,7 @@ export function listGuide(): string {
     `Справочники: ${own(CATALOG_FILTERS)}. sort: ${sorts(CATALOG_SORTS)}.`,
     "Ссылку в отборе можно задать id, кодом или названием, если такая карточка одна.",
     'Последние N документов: {"sort":"-date","limit":N}; самые крупные: {"sort":"-amount","limit":N}.',
-    "У ресурса бывают и свои отборы — onec.schema.",
+    "У ресурса бывают и свои отборы (item — номенклатура в строках, warehouse, operationKind, incomingNumber, purpose…) — onec.schema.",
   ].join("\n");
 }
 

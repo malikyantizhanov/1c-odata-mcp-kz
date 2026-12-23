@@ -21,7 +21,8 @@ import {
   type ResourceDef,
 } from "./registry/index.js";
 import { KZ_FLOW_BY_SET, type KzFlowDoc } from "../tools/kz-flow.js";
-import { recordsEntitySet, requireResource, rowFilterTarget } from "./engine.js";
+import { recordsEntitySet, requireResource } from "./engine.js";
+import { rowFilterTargets } from "./row-filter.js";
 import { workflowBodyWithValues, workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
 import { ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES } from "./attachments.js";
 import { enumsOf, fieldValuesOf, tableColumns } from "./field-values.js";
@@ -324,7 +325,9 @@ export async function describeResource(name: string | ResourceDef, conn?: Connec
       const header = props.size ? firstPresent(f.onec, props) : undefined;
       // Фильтр по строкам табличной части (PLAN2 PR 6): часть и колонка — по $metadata этой базы.
       const row =
-        f.rows && !header && entities && entitySet ? rowFilterTarget(entities, entitySet, em, f) : undefined;
+        f.rows && !header && entities && entitySet
+          ? rowFilterTargets(entities, entitySet, em, f)[0]
+          : undefined;
       return {
         name: f.name,
         type: f.type,

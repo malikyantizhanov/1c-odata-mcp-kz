@@ -24,6 +24,7 @@ import { ODataError } from "../odata/errors.js";
 import { documentAmounts } from "../odata/document-totals.js";
 import { EMPTY_GUID, guidValue, sameRef } from "../odata/guid.js";
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import { refsByRows, ROW_FILTER_SCAN_ROWS, rowFilterTargets } from "./row-filter.js";
 import { locateRef } from "../odata/locate-ref.js";
 import { ownerFilter, sameOwner } from "../odata/owner.js";
 import { publicationHelp } from "../odata/publication.js";
@@ -321,6 +322,8 @@ function literal(field: string, value: string, em: EntityMeta | undefined): stri
 
 interface Built {
   filter: string;
+  /** Отбор по ссылкам (ids, строки табличных частей): документы читаются по ним, остальные условия — в filter. */
+  refs?: Set<string>;
   client: Array<(row: ODataEntity) => boolean>;
   select: Set<string>;
   applied: Record<string, unknown>;
@@ -334,6 +337,10 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
   const client: Built["client"] = [];
   const select = new Set<string>();
   const applied: Record<string, unknown> = {};
+  let refs: Set<string> | undefined;
+  const only = (found: Set<string>) => {
+    refs = refs ? new Set([...refs].filter((ref) => found.has(ref))) : found;
+  };
   const has = (f: string) => props.size === 0 || props.has(f);
   const dateField = r.kind === "document" ? "Date" : "Period";
   const f = q.filters;
@@ -529,14 +536,9 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     const value = named?.id ?? given;
     // Колонка табличной части (PLAN2 PR 6): в шапке её нет — документы по строкам части.
     if (spec?.rows && !(props.size && firstPresent(spec.onec, props))) {
-      const refs = await refsByRows(ctx, t, spec, value);
-      if (refs.size <= ROW_FILTER_KEYS)
-        parts.push(
-          refs.size
-            ? or(...[...refs].map((ref) => cmp("Ref_Key", "eq", odataGuid(ref))))
-            : cmp("Ref_Key", "eq", odataGuid(EMPTY_GUID)),
-        );
-      else client.push((row) => refs.has(guidValue(row["Ref_Key"]) ?? ""));
+      const found = await documentsByRows(ctx, t, spec, value);
+      if (found.size <= ROW_FILTER_KEYS) only(found);
+      else client.push((row) => found.has(guidValue(row["Ref_Key"]) ?? ""));
       applied[name] = value;
       continue;
     }
@@ -591,56 +593,25 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     applied[field] = value;
   }
   if (q.ids.length) {
-    parts.push(orTree(q.ids.map((id) => cmp("Ref_Key", "eq", odataGuid(id)))));
+    only(new Set(q.ids));
     applied.ids = q.ids;
   }
-  return { filter: and(...parts), client, select, applied };
+  return { filter: and(...parts), client, select, applied, ...(refs ? { refs } : {}) };
 }
 
-/** Сколько документов фильтра по строкам уходит в 1С отбором по Ref_Key; больше — отбор на коннекторе. */
-const ROW_FILTER_KEYS = 20;
-/** Потолок строк табличной части для фильтра по строкам: больше — 422, а не неполный список. */
-export const ROW_FILTER_SCAN_ROWS = 5_000;
+/** Сколько документов отбора по строкам читается по ссылкам; больше — страницами с проверкой на коннекторе. */
+const ROW_FILTER_KEYS = 1_000;
 
-/**
- * Часть и колонка фильтра по строкам (PLAN2 PR 6) по $metadata: первая часть из `rows`, у строки которой есть колонка
- * из `onec`. Метаданных объекта нет — первые кандидаты. Нет такой части или колонки — undefined (фильтр неприменим).
- */
-export function rowFilterTarget(
-  entities: ReadonlyMap<string, EntityMeta>,
-  entitySet: string,
-  em: EntityMeta | undefined,
-  spec: FilterSpec,
-): { table: string; rowSet: string; column: string } | undefined {
-  const tables = spec.rows ?? [];
-  if (!em?.properties.length) {
-    const [table] = tables;
-    const column = spec.onec?.[0];
-    return table && column ? { table, rowSet: `${entitySet}_${table}`, column } : undefined;
-  }
-  for (const table of tables) {
-    const type = em.properties.find((p) => p.name === table)?.type ?? "";
-    if (!type.startsWith("Collection(")) continue;
-    const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${entitySet}_${table}`;
-    const column = firstPresent(
-      spec.onec,
-      new Set((entities.get(rowSet)?.properties ?? []).map((p) => p.name)),
-    );
-    if (column) return { table, rowSet, column };
-  }
-  return undefined;
-}
-
-/** Ref_Key документов, в строках части которых есть значение фильтра (набор строк `<Объект>_<Часть>`). */
-async function refsByRows(
+/** Ref_Key документов, в строках частей которых есть значение фильтра (наборы строк `<Объект>_<Часть>`). */
+async function documentsByRows(
   ctx: CoreContext,
   t: Target,
   spec: FilterSpec,
   value: string,
 ): Promise<Set<string>> {
   const { entities } = await ctx.conn.getMetadata();
-  const target = rowFilterTarget(entities, t.entitySet, t.em, spec);
-  if (!target)
+  const targets = rowFilterTargets(entities, t.entitySet, t.em, spec);
+  if (!targets.length)
     throw new ProblemError({
       code: "unknown_filter",
       what:
@@ -651,29 +622,40 @@ async function refsByRows(
       details: { useEndpoint: `/v1/schema/${t.r.name}` },
       status: 422,
     });
-  const { rows } = await fetchAll(
-    ctx.conn.client,
-    target.rowSet,
-    {
-      filter: cmp(target.column, "eq", literal(target.column, value, entities.get(target.rowSet))),
-      select: ["Ref_Key"],
-    },
-    1000,
-    ROW_FILTER_SCAN_ROWS + 1,
+  const { refs, tooMany } = await refsByRows(ctx.conn.client, targets, (x) =>
+    cmp(x.column, "eq", literal(x.column, value, entities.get(x.rowSet))),
   );
-  if (rows.length > ROW_FILTER_SCAN_ROWS)
+  if (tooMany)
     throw new ProblemError({
       code: "invalid_value",
       what:
-        `Фильтр «${spec.name}»: значение есть больше чем в ${ROW_FILTER_SCAN_ROWS} строках «${target.table}» — ` +
+        `Фильтр «${spec.name}»: значение есть больше чем в ${ROW_FILTER_SCAN_ROWS} строках «${tooMany}» — ` +
         "отбор не выполнен, чтобы не отдать неполный список.",
       hint:
         "Отберите документы другими фильтрами (from, to, warehouse…) и смотрите строки — GET …/{id}/lines/" +
-        target.table,
+        tooMany,
       param: spec.name,
       status: 422,
     });
-  return new Set(rows.map((row) => guidValue(row["Ref_Key"])).filter((ref): ref is string => !!ref));
+  return refs;
+}
+
+/** Строки выборки по условию $orderby: «Поле desc,Поле». Пачки по ссылкам приходят каждая в своём порядке. */
+function sorted(rows: ODataEntity[], orderby: string): ODataEntity[] {
+  const terms = orderby.split(",").map((term) => {
+    const [field, dir] = term.trim().split(" ");
+    return { field: field!, sign: dir === "desc" ? -1 : 1 };
+  });
+  return [...rows].sort((a, b) => {
+    for (const { field, sign } of terms) {
+      if (!field) continue;
+      const x = a[field] ?? "";
+      const y = b[field] ?? "";
+      const by = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+      if (by) return by * sign;
+    }
+    return 0;
+  });
 }
 
 interface ResolvedCounterparty {
@@ -987,6 +969,19 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     const maxRows = ctx.conn.behavior.maxRows;
     const scanLimit = built.client.length ? maxRows : q.limit;
     const rows: ODataEntity[] = [];
+    // Отбор по ссылкам: сколько помещается в адрес — одним запросом, остальное пачками; порядок и страница — здесь.
+    const orderFields = (order.orderby ?? "").split(",").map((x) => x.trim().split(" ")[0]!);
+    const byRefs = built.refs
+      ? sorted(
+          (
+            await fetchByKeys(ctx.conn.client, t.entitySet, built.refs, {
+              ...(built.filter ? { filter: built.filter } : {}),
+              ...(select ? { select: [...new Set([...select, ...orderFields.filter(Boolean)])] } : {}),
+            })
+          ).rows,
+          order.orderby ?? "",
+        )
+      : undefined;
     const blockedRefs = new Set<string | undefined>();
     const onlyActive =
       t.r.kind === "document" && built.applied.deleted === "exclude" && t.props.has("DeletionMark");
@@ -1003,7 +998,10 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
         skip: q.offset + consumed,
         top,
       });
-      const batch = (await ctx.conn.client.getCollection<ODataEntity>(t.entitySet + query)).value ?? [];
+      const batch =
+        byRefs?.slice(q.offset + consumed, q.offset + consumed + top) ??
+        (await ctx.conn.client.getCollection<ODataEntity>(t.entitySet + query)).value ??
+        [];
       if (onlyActive) {
         const blocked = inactiveRefs(batch);
         for (const id of blocked) if (id) blockedRefs.add(id);
@@ -1062,6 +1060,7 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
             t,
             built,
             !hasMore && q.offset === 0 && !built.client.length ? rows : undefined,
+            byRefs,
           )
         : undefined;
     if (totals && !totals.complete)
@@ -1114,6 +1113,7 @@ async function documentTotals(
   t: Target,
   built: Built,
   pageRows: ODataEntity[] | undefined,
+  allRows?: ODataEntity[],
 ): Promise<ListTotals> {
   const amountField = firstPresent(["СуммаДокумента", "СуммаОперации"], t.props);
   const currencyField = firstPresent(["ВалютаДокумента_Key"], t.props);
@@ -1122,13 +1122,15 @@ async function documentTotals(
     const select = [
       ...new Set(["Ref_Key", amountField, currencyField, ...built.select].filter((f): f is string => !!f)),
     ].filter((f) => !t.props.size || t.props.has(f));
-    const scanned = await fetchAll(
-      ctx.conn.client,
-      t.entitySet,
-      { ...(built.filter ? { filter: built.filter } : {}), select },
-      Math.min(1000, TOTALS_SCAN_ROWS),
-      TOTALS_SCAN_ROWS + 1,
-    );
+    const scanned = allRows
+      ? { rows: allRows }
+      : await fetchAll(
+          ctx.conn.client,
+          t.entitySet,
+          { ...(built.filter ? { filter: built.filter } : {}), select },
+          Math.min(1000, TOTALS_SCAN_ROWS),
+          TOTALS_SCAN_ROWS + 1,
+        );
     if (scanned.rows.length > TOTALS_SCAN_ROWS) return { complete: false };
     const blocked =
       built.applied.deleted === "exclude" && t.props.has("DeletionMark")

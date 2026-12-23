@@ -22310,7 +22310,7 @@
             "$ref": "#/components/parameters/q_operationKind_o5rrci"
           },
           {
-            "$ref": "#/components/parameters/q_item_11g5kzr"
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -26695,6 +26695,9 @@
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -27385,6 +27388,9 @@
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -31125,7 +31131,7 @@
             "$ref": "#/components/parameters/q_warehouse_33c2nx"
           },
           {
-            "$ref": "#/components/parameters/q_item_11g5kzr"
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -31824,7 +31830,7 @@
             "$ref": "#/components/parameters/q_targetWarehouse_10mwwqf"
           },
           {
-            "$ref": "#/components/parameters/q_item_11g5kzr"
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -34599,7 +34605,7 @@
             "$ref": "#/components/parameters/q_operationKind_o5rrci"
           },
           {
-            "$ref": "#/components/parameters/q_item_11g5kzr"
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -41457,7 +41463,7 @@
             "$ref": "#/components/parameters/q_priceType_14i5adg"
           },
           {
-            "$ref": "#/components/parameters/q_item_11g5kzr"
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -43046,6 +43052,9 @@
           },
           {
             "$ref": "#/components/parameters/q_operationKind_o5rrci"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -44833,6 +44842,9 @@
           },
           {
             "$ref": "#/components/parameters/q_operationKind_o5rrci"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -45728,6 +45740,9 @@
           },
           {
             "$ref": "#/components/parameters/q_incomingDate_1d8yljx"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -46426,7 +46441,7 @@
             "$ref": "#/components/parameters/q_operationKind_o5rrci"
           },
           {
-            "$ref": "#/components/parameters/q_item_11g5kzr"
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -47316,6 +47331,9 @@
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -48009,6 +48027,9 @@
           },
           {
             "$ref": "#/components/parameters/q_incomingNumber_29ymcw"
+          },
+          {
+            "$ref": "#/components/parameters/q_item_16t89gw"
           }
         ],
         "responses": {
@@ -77954,11 +77975,11 @@
           "type": "boolean"
         }
       },
-      "q_item_11g5kzr": {
+      "q_item_16t89gw": {
         "name": "item",
         "in": "query",
         "required": false,
-        "description": "Номенклатура в строках «Товары»: id. Синонимы (принимаются с предупреждением): nomenclature, номенклатура, товар",
+        "description": "Номенклатура в строках товаров и услуг: id или название. Синонимы (принимаются с предупреждением): nomenclature, номенклатура, товар",
         "schema": {
           "type": "string",
           "description": "GUID"

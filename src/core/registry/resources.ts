@@ -283,9 +283,9 @@ const DF = {
 const RF = {
   item: rowFilter(
     "item",
-    ["Товары"],
+    ["Товары", "Услуги"],
     ["Номенклатура_Key"],
-    "Номенклатура в строках «Товары»: id",
+    "Номенклатура в строках товаров и услуг: id или название",
     ["nomenclature", "номенклатура", "товар"],
     { ref: "items" },
   ),
@@ -574,7 +574,7 @@ const DOCUMENTS: ResourceDef[] = [
     prod: { read: 239, write: 205 },
     aliases: ["Document_РеализацияТоваровИУслуг", "РеализацияТоваровУслуг", "Реализация"],
     tables: ["Товары", "Услуги"],
-    extraFilters: [DF.warehouse, DF.operationKind],
+    extraFilters: [DF.warehouse, DF.operationKind, RF.item],
     extraActions: [A.createBasedOn],
     ...print("invoice-waybill", "service-act"),
     tools: ["write.sales.quick_sale", "read.document.print_sale", "write.sales.tax_invoice_from_sale"],
@@ -583,7 +583,7 @@ const DOCUMENTS: ResourceDef[] = [
     prod: { read: 367, write: 162 },
     aliases: ["Document_ПоступлениеТоваровИУслуг", "ПоступлениеТоваровУслуг", "Поступление"],
     tables: ["Товары", "Услуги"],
-    extraFilters: [DF.incomingNumber, DF.warehouse, DF.operationKind],
+    extraFilters: [DF.incomingNumber, DF.warehouse, DF.operationKind, RF.item],
     extraActions: [A.createBasedOn],
   }),
   document("customer-invoices", "Document_СчетНаОплатуПокупателю", "Счёт на оплату покупателю", {
@@ -595,6 +595,7 @@ const DOCUMENTS: ResourceDef[] = [
       "СчетНаОплатуПокупателя",
     ],
     tables: ["Товары", "Услуги"],
+    extraFilters: [RF.item],
     extraActions: [A.createBasedOn],
     ...print("invoice"),
     tools: ["write.sales.quick_invoice", "write.sales.create_invoice", "read.document.print_invoice"],
@@ -602,7 +603,7 @@ const DOCUMENTS: ResourceDef[] = [
   document("supplier-invoices", "Document_СчетНаОплатуПоставщика", "Счёт на оплату поставщика", {
     prod: { read: 219, write: 208 },
     tables: ["Товары", "Услуги"],
-    extraFilters: [DF.incomingNumber, DF.incomingDate],
+    extraFilters: [DF.incomingNumber, DF.incomingDate, RF.item],
     tools: ["write.purchase.create_supplier_invoice"],
     writeNotes: [
       "Новый счёт поставщика — POST /v1/workflows/supplier-invoice (поля тела и где взять их значения — GET /v1/schema/supplier-invoice, x-values): поставщик, договор, номенклатура, ставки НДС, валюта и счёт организации (СтруктурнаяЕдиница) ищутся по справочникам, строки товаров и услуг — вместе, суммы и НДС считает коннектор; синонимы полей принимаются.",
@@ -611,6 +612,7 @@ const DOCUMENTS: ResourceDef[] = [
   document("customer-returns", "Document_ВозвратТоваровОтПокупателя", "Возврат товаров от покупателя", {
     prod: { read: 1, write: 0 },
     tables: ["Товары"],
+    extraFilters: [RF.item],
   }),
   document(
     "payment-orders-outgoing",
@@ -774,11 +776,12 @@ const DOCUMENTS: ResourceDef[] = [
   document("vat-invoices-received", "Document_СчетФактураПолученный", "Счёт-фактура полученный", {
     prod: { read: 72, write: 97 },
     tables: ["ДокументыОснования", "Товары", "Услуги"],
-    extraFilters: [DF.incomingNumber],
+    extraFilters: [DF.incomingNumber, RF.item],
   }),
   document("vat-invoices-issued", "Document_СчетФактураВыданный", "Счёт-фактура выданный", {
     prod: { read: 12, write: 22 },
     tables: ["ДокументыОснования"],
+    extraFilters: [RF.item],
     ...print("tax-invoice"),
     tools: ["write.sales.tax_invoice_from_sale", "read.document.print_tax_invoice"],
   }),

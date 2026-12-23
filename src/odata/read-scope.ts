@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { ODataEntity } from "../types/odata.js";
+import { pointOf, RefReads } from "./ref-reads.js";
 
 /**
  * Чтения одного вызова (read.document.prepare_document): одинаковый GET к 1С выполняется один раз — повтор берёт
  * тот же ответ (копию); одновременно к 1С — не больше limit запросов (остальные ждут очереди); requests — сколько
  * запросов ушло в 1С. Подключается в ODataClient.getCollection / getEntity / findEntity; вне scope — как раньше.
- * Кэш живёт только до конца вызова: следующий вызов читает 1С заново.
+ * Карточки справочников по ссылке собираются в один запрос (ref-reads). Кэш живёт только до конца вызова: следующий вызов читает 1С заново.
  */
 
 interface ReadScope {
@@ -13,6 +15,7 @@ interface ReadScope {
   active: number;
   queue: Array<() => void>;
   cache: Map<string, Promise<unknown>>;
+  refs: RefReads;
   requests: number;
   peak: number;
 }
@@ -28,7 +31,16 @@ export async function withReadScope<T>(
   fn: () => Promise<T>,
   limit = READ_SCOPE_LIMIT,
 ): Promise<{ value: T; requests: number; peak: number }> {
-  const s: ReadScope = { client, limit, active: 0, queue: [], cache: new Map(), requests: 0, peak: 0 };
+  const s: ReadScope = {
+    client,
+    limit,
+    active: 0,
+    queue: [],
+    cache: new Map(),
+    refs: new RefReads((run) => gated(s, run)),
+    requests: 0,
+    peak: 0,
+  };
   const value = await scope.run(s, fn);
   return { value, requests: s.requests, peak: s.peak };
 }
@@ -48,13 +60,22 @@ async function gated<T>(s: ReadScope, run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** GET по пути path внутри scope этого клиента: из кэша вызова или через очередь; вне scope — run() как есть. */
-export function scopedRead<T>(client: object, path: string, run: () => Promise<T>): Promise<T> {
+/**
+ * GET по пути path внутри scope этого клиента: из кэша вызова или через очередь; вне scope — run() как есть.
+ * fetch — чтение списка: им карточки, запрошенные вместе, читаются одной пачкой.
+ */
+export function scopedRead<T>(
+  client: object,
+  path: string,
+  run: () => Promise<T>,
+  fetch: (path: string) => Promise<{ value?: ODataEntity[] }>,
+): Promise<T> {
   const s = scope.getStore();
   if (!s || s.client !== client) return run();
   let p = s.cache.get(path) as Promise<T> | undefined;
   if (!p) {
-    p = gated(s, run);
+    const point = pointOf(path);
+    p = point ? s.refs.read(point, run, fetch) : gated(s, run);
     s.cache.set(path, p);
     // Ошибка не кэшируется: повтор того же чтения пойдёт в 1С.
     p.catch(() => s.cache.delete(path));

@@ -45,7 +45,7 @@ export function or(...parts: Array<string | undefined>): string {
 }
 
 /** Адрес (набор и параметры) длиннее ~8 КБ веб-сервер 1cfresh отклоняет с 414; место оставлено под адрес базы. */
-const MAX_PATH = 7_600;
+const MAX_PATH = 7_500;
 
 /** « or » и пара скобок дерева после кодирования адреса. */
 const OR_COST = 10;

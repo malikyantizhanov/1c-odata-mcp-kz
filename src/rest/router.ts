@@ -1,4 +1,5 @@
 import { serverVersion } from "../version.js";
+import { withReadScope } from "../odata/read-scope.js";
 import { confirmList, previewList } from "./operation-list.js";
 import { isDocumentHistorySet } from "../core/prepare/document-history.js";
 import { randomUUID } from "node:crypto";
@@ -1404,6 +1405,9 @@ async function entries(
  * MCP-инструменты); MCP-шлюз агента — 403 всегда (DECISIONS #3). Тело confirm не принимается: пишется только план
  * предпросмотра.
  */
+/** Одновременных чтений 1С на один список предпросмотров. */
+const LIST_READS = 8;
+
 async function operations(
   ctx: RestContext,
   req: RestRequest,
@@ -1415,10 +1419,13 @@ async function operations(
   const isGet = method === "GET" || method === "HEAD";
   if (id === undefined && method === "POST") {
     noParams(req);
-    return withTrace(
-      await previewList(opsCtx(ctx), req.body, req.headers?.idempotencyKey, (item) => dispatch(ctx, item)),
-      ctx,
+    // Организация, валюта, договор, счёт у документов одного списка общие: за список каждый читается из 1С один раз.
+    const { value } = await withReadScope(
+      requireConn(ctx).client,
+      () => previewList(opsCtx(ctx), req.body, req.headers?.idempotencyKey, (item) => dispatch(ctx, item)),
+      LIST_READS,
     );
+    return withTrace(value, ctx);
   }
   if (id === "confirm" && action === undefined) {
     if (method !== "POST") throw notAllowed(["POST"], "Подтверждение списка — POST /v1/operations/confirm.");

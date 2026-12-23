@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { FileOperationStore } from "../src/core/operation-store.js";
 import { confirmList } from "../src/rest/operation-list.js";
 import { dispatch, type RestContext, type RestRequest, type RestResponse } from "../src/rest/router.js";
@@ -195,6 +195,22 @@ describe("список операций", () => {
     expect(done.items.map((x: any) => x.verification.status)).toEqual(["matched", "matched"]);
     const saved = s.store[SALES]!.map((x) => x.Ref_Key);
     expect(saved.indexOf(a.plannedId)).toBeLessThan(saved.indexOf(b.plannedId));
+  });
+
+  it("общие справочники списка читаются из 1С один раз, следующий список читает их заново", async () => {
+    const s = setup();
+    const request = vi.spyOn(s.f.conn.client, "request");
+    const reads = () => request.mock.calls.filter((c) => (c[1] ?? "GET") === "GET").map((c) => String(c[0]));
+    await s.call("POST", "/v1/operations", { body: { items: [{ key: "a", ...sale("A") }] } });
+    const one = reads();
+    request.mockClear();
+    const items = Array.from({ length: 12 }, (_, i) => ({ key: `d${i}`, ...sale(`Док ${i}`) }));
+    const list = body(await s.call("POST", "/v1/operations", { body: { items } }));
+    expect(list).toMatchObject({ status: "preview", ready: 12 });
+    expect(new Set(list.items.map((r: any) => r.plannedId)).size).toBe(12);
+    expect(new Set(reads()).size).toBe(reads().length);
+    expect(reads().length).toBeLessThanOrEqual(one.length);
+    expect(reads().length).toBeGreaterThan(0);
   });
 
   it("два одинаковых элемента — два документа; повтор подтверждения ничего не создаёт", async () => {

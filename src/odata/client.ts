@@ -303,13 +303,18 @@ export class ODataClient {
     throw lastErr ?? new ODataError({ kind: "unknown", message: "Запрос не выполнен", url });
   }
 
+  private readonly readList = (path: string) => this.request<ODataCollection<ODataEntity>>(path);
+
   /** Запрос коллекции (массив в поле value). */
   async getCollection<T extends ODataEntity = ODataEntity>(
     path: string,
     limits: { attempts?: number; timeoutMs?: number } = {},
   ): Promise<ODataCollection<T>> {
-    const page = await scopedRead(this, path, () =>
-      this.request<ODataCollection<T>>(path, "GET", undefined, undefined, limits),
+    const page = await scopedRead(
+      this,
+      path,
+      () => this.request<ODataCollection<T>>(path, "GET", undefined, undefined, limits),
+      this.readList,
     );
     notePreviewRead(this, path, page.value ?? []);
     return page;
@@ -317,7 +322,7 @@ export class ODataClient {
 
   /** Запрос одной сущности по полному пути с ключом. */
   async getEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T> {
-    const row = await scopedRead(this, path, () => this.request<T>(path));
+    const row = await scopedRead(this, path, () => this.request<T>(path), this.readList);
     notePreviewRead(this, path, [row]);
     noteRead(path, row);
     return row;
@@ -329,8 +334,11 @@ export class ODataClient {
    */
   async findEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T | undefined> {
     try {
-      const row = await scopedRead(this, path, () =>
-        this.request<T>(path, "GET", undefined, undefined, { missingOk: true }),
+      const row = await scopedRead(
+        this,
+        path,
+        () => this.request<T>(path, "GET", undefined, undefined, { missingOk: true }),
+        this.readList,
       );
       notePreviewRead(this, path, [row]);
       return row;

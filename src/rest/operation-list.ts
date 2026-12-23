@@ -24,7 +24,8 @@ import type { RestRequest, RestResponse } from "./router.js";
  * второй раз не отправляется.
  */
 const MAX_ITEMS = 100;
-const PREVIEWS = 5;
+/** Предпросмотры ждут общие чтения; сколько запросов уходит в 1С одновременно, ограничивает область чтения списка. */
+const PREVIEWS = 100;
 const WRITES = 3;
 /** Новые записи после этого срока не начинаем: ответ должен успеть до таймаута вызывающего. */
 const CONFIRM_BUDGET_MS = 45_000;

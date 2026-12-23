@@ -134,6 +134,21 @@ export function baseStore(): Store {
   };
 }
 
+/** Глубина разбора or в 1С: плоская цепочка вкладывается лестницей, условия в скобках — отдельной ветвью. */
+export function orDepth(filter: string): number {
+  const levels = [{ ors: 0, inner: 0 }];
+  for (const token of filter.replace(/'(?:[^']|'')*'/g, "''").match(/[()]| or /g) ?? []) {
+    const top = levels.at(-1)!;
+    if (token === "(") levels.push({ ors: 0, inner: 0 });
+    else if (token === ")") {
+      levels.pop();
+      const outer = levels.at(-1)!;
+      outer.inner = Math.max(outer.inner, top.ors + top.inner);
+    } else top.ors++;
+  }
+  return Math.max(...levels.map((l) => l.ors + l.inner)) + 1;
+}
+
 /** Вычисляет $filter OData v3 в объёме, который строит MCP: eq/ne/ge/le/gt/lt, substringof, and/or, скобки. */
 export function matches(row: Row, filter: string | undefined): boolean {
   if (!filter) return true;
@@ -418,7 +433,7 @@ export function fake1C(
           message:
             "Неверные параметры в операции сравнения. Нельзя сравнивать поля неограниченной длины и поля несовместимых типов. ( sourceAlias.НаименованиеПолное ) = ( &fc_param3 )",
         });
-      if (where.split(" or ").length > 70)
+      if (orDepth(where) > 70)
         throw new ODataError({
           kind: "unknown",
           status: 500,

@@ -1,6 +1,6 @@
 import type { Connection } from "../context.js";
-import { fetchByKeys, KEY_FILTER_BATCH } from "../odata/pagination.js";
-import { isPaymentHistorySet, paymentHistory, type PaymentHistory } from "./payment-history.js";
+import { fetchByKeys } from "../odata/pagination.js";
+import { isPaymentHistorySet, paymentHistories, type PaymentHistory } from "./payment-history.js";
 import { ref, text } from "./payment-history-similarity.js";
 
 export { isPaymentHistorySet, type PaymentHistory };
@@ -59,14 +59,13 @@ async function activeReferences(
   ];
   if (set === "Catalog_ДоговорыКонтрагентов") optional.push("Owner_Key", "Owner", "Владелец_Key", "Владелец");
   const select = [...new Set([...required, ...optional.filter((f) => props.has(f))])];
-  // A long split cannot trigger per-row lookups. Unresolved IDs remain visible and flagged.
-  const batch = keys.slice(0, KEY_FILTER_BATCH);
-  const loaded = await fetchByKeys(conn.client, set, batch, { select });
+  const loaded = await fetchByKeys(conn.client, set, keys, { select });
   if (loaded.truncated) return out;
+  const wanted = new Set(keys);
   const seen = new Set<string>();
   for (const item of loaded.rows) {
     const id = ref(item.Ref_Key);
-    if (!id || !batch.includes(id)) continue;
+    if (!id || !wanted.has(id)) continue;
     if (seen.has(id)) {
       out.delete(id);
       continue;
@@ -94,26 +93,45 @@ function readLabel(record: Row | undefined, payment: Row, field: string): string
   return text(record[field]);
 }
 
-/** Resolve reference labels per set, not per payment. No source or write command is modified. */
+type Labels = ReadonlyMap<string, ReadonlyMap<string, Row>>;
+
+/** One lookup per catalog for every result together, never one per payment. */
+async function readLabels(conn: Connection, results: readonly PaymentHistory[]): Promise<Labels> {
+  const rows = results.flatMap((r) => r.similarPayments);
+  return new Map(
+    await Promise.all(
+      [...labels].map(async ([set, columns]): Promise<[string, Map<string, Row>]> => {
+        const keys = [...new Set(rows.flatMap((row) => columns.flatMap(([field]) => ids(row, field))))];
+        const found = keys.length
+          ? await activeReferences(conn, set, keys, columns[0]![2]).catch(() => new Map<string, Row>())
+          : new Map<string, Row>();
+        return [set, found];
+      }),
+    ),
+  );
+}
+
+/** Adds reference names to the examples. No source or write command is modified. */
 export async function labelPaymentExamples(
   conn: Connection,
   result: PaymentHistory,
 ): Promise<PaymentHistory> {
+  return applyLabels(await readLabels(conn, [result]), result);
+}
+
+function applyLabels(found: Labels, result: PaymentHistory): PaymentHistory {
   if (!result.similarPayments.length) return result;
   const rows: Row[] = result.similarPayments.map((v) => ({ ...v }));
   const missing = rows.map(() => new Set<string>());
   for (const [set, columns] of labels) {
-    const keys = [...new Set(rows.flatMap((row) => columns.flatMap(([field]) => ids(row, field))))];
-    const records = keys.length
-      ? await activeReferences(conn, set, keys, columns[0]![2]).catch(() => new Map<string, Row>())
-      : new Map<string, Row>();
+    const records = found.get(set) ?? new Map<string, Row>();
     for (const [field, label, value] of columns) {
       const hasSplit = rows.some((entry) => ids(entry, field).length > 1);
       rows.forEach((entry, index) => {
-        const found = ids(entry, field).map((key) => readLabel(records.get(key), entry, value));
-        if (found.some((name) => name === null)) missing[index]!.add(field);
-        entry[label] = found.length === 1 ? found[0] : null;
-        if (hasSplit) entry[label + "s"] = found;
+        const names = ids(entry, field).map((key) => readLabel(records.get(key), entry, value));
+        if (names.some((name) => name === null)) missing[index]!.add(field);
+        entry[label] = names.length === 1 ? names[0] : null;
+        if (hasSplit) entry[label + "s"] = names;
         if (value === "Code" && set.startsWith("ChartOfAccounts_")) {
           const key = label.slice(0, -4) + "Name";
           const descriptions = ids(entry, field).map((id) =>
@@ -176,13 +194,23 @@ export async function paymentContext(
   source: Row,
 ): Promise<PaymentHistory | undefined> {
   if (!isPaymentHistorySet(entitySet)) return undefined;
+  return (await paymentContexts(conn, entitySet, [source]))[0];
+}
+
+/** Similar payments for many documents: shared history reads, then shared name lookups. */
+export async function paymentContexts(
+  conn: Connection,
+  entitySet: string,
+  sources: readonly Row[],
+): Promise<PaymentHistory[]> {
   try {
-    const found = await paymentHistory(conn, entitySet, source);
-    return found ? await labelPaymentExamples(conn, found) : undefined;
+    const results = await paymentHistories(conn, entitySet, sources);
+    const found = await readLabels(conn, results);
+    return results.map((result) => applyLabels(found, result));
   } catch {
-    return {
+    return sources.map(() => ({
       similarPayments: [],
       paymentHistory: { status: "unavailable", needsChoice: true },
-    };
+    }));
   }
 }

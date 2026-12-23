@@ -1,6 +1,6 @@
 import type { Connection } from "../context.js";
 import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.js";
-import { buildQuery, cmp, odataGuid, or, type QueryOptions } from "./query.js";
+import { buildQuery, cmp, odataGuid, orTree, packTerms, type QueryOptions } from "./query.js";
 
 /**
  * Список документов вместе с табличными частями.
@@ -8,13 +8,11 @@ import { buildQuery, cmp, odataGuid, or, type QueryOptions } from "./query.js";
  * 1С отвечает на список шапок за доли секунды, а тот же список с табличными частями в $select соединяет таблицы между
  * собой: на тестовой базе одна таблица — секунды, четыре — дольше таймаута (25 с × 3 попытки = 78 с на одну карточку).
  * Поэтому шапки читаются отдельно, а строки — запросами к наборам `<Документ>_<Таблица>` по ссылкам найденных
- * документов. Вид без опубликованного набора строк читается по-прежнему, одним запросом.
+ * документов: один запрос на таблицу примерно на 100 документов. Вид без опубликованного набора строк читается
+ * по-прежнему, одним запросом.
  */
 
 type Row = ODataEntity;
-
-/** Ссылок в одном отборе строк: адрес запроса остаётся короче 4 КБ. */
-const REFS_PER_READ = 40;
 
 /** Вспомогательное чтение (подсказки к документу): одна попытка, чтобы не держать основной ответ. */
 export const AUXILIARY_READ = { attempts: 1, timeoutMs: 15_000 } as const;
@@ -38,41 +36,42 @@ export function rowSetName(meta: MetadataMap, entitySet: string, table: string):
   return set?.properties.some((p) => p.name === "Ref_Key") ? name : undefined;
 }
 
-const lineOrder = (a: Row, b: Row): number => Number(a.LineNumber ?? 0) - Number(b.LineNumber ?? 0);
-
-export async function getWithTables(
-  conn: Connection,
+/** Поля шапки (и таблицы без своего набора) отдельно от таблиц, строки которых читаются своими запросами. */
+export function splitSelect(
   meta: MetadataMap,
   entitySet: string,
-  query: QueryOptions & { select: string[] },
-  opts: TabularOptions = {},
-): Promise<ODataCollection<Row>> {
-  const limits: ReadLimits = {
-    ...(opts.attempts ? { attempts: opts.attempts } : {}),
-    ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
-  };
+  select: readonly string[],
+): { header: string[]; tables: Map<string, string> } {
   const tables = new Map<string, string>();
-  for (const name of query.select) {
+  for (const name of select) {
     const set = rowSetName(meta, entitySet, name);
     if (set) tables.set(name, set);
   }
-  const page = await conn.client.getCollection<Row>(
-    entitySet + buildQuery({ ...query, select: query.select.filter((name) => !tables.has(name)) }),
-    limits,
-  );
-  const rows = Array.isArray(page?.value) ? page.value : [];
+  return { header: select.filter((name) => !tables.has(name)), tables };
+}
+
+const limitsOf = (opts: ReadLimits): ReadLimits => ({
+  ...(opts.attempts ? { attempts: opts.attempts } : {}),
+  ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+});
+
+const lineOrder = (a: Row, b: Row): number => Number(a.LineNumber ?? 0) - Number(b.LineNumber ?? 0);
+
+/** Дочитывает строки табличных частей к уже прочитанным шапкам. Ошибка чтения — исключение, а не пустая таблица. */
+export async function attachTables(
+  conn: Connection,
+  tables: ReadonlyMap<string, string>,
+  rows: readonly Row[],
+  opts: TabularOptions = {},
+): Promise<void> {
   const refs = [...new Set(rows.map((r) => r?.Ref_Key).filter((v): v is string => typeof v === "string"))];
-  if (!refs.length) return page;
-  const chunks: string[][] = [];
-  for (let i = 0; i < refs.length; i += REFS_PER_READ) chunks.push(refs.slice(i, i + REFS_PER_READ));
+  if (!refs.length) return;
+  const terms = refs.map((r) => cmp("Ref_Key", "eq", odataGuid(r)));
   const read = async ([table, set]: [string, string]): Promise<[string, Map<string, Row[]>]> => {
     const select = opts.countOnly?.has(table) ? { select: ["Ref_Key", "LineNumber"] } : {};
     const pages = await Promise.all(
-      chunks.map((part) =>
-        conn.client.getCollection<Row>(
-          set + buildQuery({ ...select, filter: or(...part.map((r) => cmp("Ref_Key", "eq", odataGuid(r)))) }),
-          limits,
-        ),
+      packTerms(terms, set + buildQuery(select)).map((pack) =>
+        conn.client.getCollection<Row>(set + buildQuery({ ...select, filter: orTree(pack) }), limitsOf(opts)),
       ),
     );
     const lines = new Map<string, Row[]>();
@@ -90,5 +89,20 @@ export async function getWithTables(
   // Документ без строк — пустая таблица, как в ответе 1С с табличной частью.
   for (const [table, lines] of await Promise.all([...tables].map(read)))
     for (const row of rows) row[table] = (lines.get(String(row.Ref_Key)) ?? []).sort(lineOrder);
+}
+
+export async function getWithTables(
+  conn: Connection,
+  meta: MetadataMap,
+  entitySet: string,
+  query: QueryOptions & { select: string[] },
+  opts: TabularOptions = {},
+): Promise<ODataCollection<Row>> {
+  const { header, tables } = splitSelect(meta, entitySet, query.select);
+  const page = await conn.client.getCollection<Row>(
+    entitySet + buildQuery({ ...query, select: header }),
+    limitsOf(opts),
+  );
+  await attachTables(conn, tables, Array.isArray(page?.value) ? page.value : [], opts);
   return page;
 }

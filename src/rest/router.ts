@@ -579,6 +579,11 @@ async function entityRoute(
       return writePreview(ctx, req, r, { kind: "create" }, warnings);
     throw methodNotAllowed(r, writeMethod(method));
   }
+  // Похожие для массива документов: POST {ids: […]} или GET ?ids=a,b. Только чтение.
+  if (sub[0] === "similar-docs" && sub.length === 1 && subresourcesOf(r).includes("similar-docs")) {
+    if (!isGet && method !== "POST") throw notAllowed(["GET", "POST"], "similar-docs — только чтение.");
+    return similarList(ctx, req, r, isGet, warnings);
+  }
   // Действие на коллекции: POST /actions/{name}.
   if (sub[0] === "actions") {
     const action = r.actions.find((a) => a.collection && a.name === sub[1]);
@@ -872,6 +877,90 @@ async function list(
 }
 
 /**
+ * `POST …/{ресурс}/similar-docs` с телом {ids: […]} (или `GET ?ids=a,b`) — похожие документы для каждого id, по
+ * порядку. Повторяющееся вынесено: образцы — в examples (у документа — id образца и причина сходства), оговорки — в
+ * notes.
+ */
+async function similarList(
+  ctx: RestContext,
+  req: RestRequest,
+  r: ResourceDef,
+  isGet: boolean,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  noParams(req, isGet ? ["ids"] : []);
+  const body = isPlainObject(req.body) ? req.body : {};
+  const extra = isGet ? [] : Object.keys(body).filter((k) => k !== "ids");
+  const raw = isGet ? queryOf(req).ids : body.ids;
+  const ids = (Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : []).flatMap((v) =>
+    typeof v === "string" ? v.split(",").map((s) => s.trim()) : [""],
+  );
+  if (extra.length || !ids.length)
+    throw new ProblemError({
+      code: extra.length ? "unknown_field" : "required",
+      what: extra.length ? `Неизвестные поля: ${extra.join(", ")}.` : "Укажите ids — массив id документов.",
+      hint: `POST ${resourcePath(r)}/similar-docs {"ids":["<id>","<id>"]}`,
+      param: extra[0] ?? "ids",
+      status: 422,
+    });
+  const res = await similarDocs(core(ctx), r.name, ids);
+  const notes = new Set<string>();
+  const examples = new Map<string, Record<string, unknown>>();
+  // Пояснения одинаковы у всех документов — один раз в notes; пустые поля и служебный охват не повторяются.
+  const brief = (value: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value)) {
+      if (v === null || v === undefined) continue;
+      if (key === "limitations" || key === "explanation" || key === "note") {
+        for (const text of Array.isArray(v) ? v : [v]) notes.add(String(text));
+      } else if (key === "scope" && isPlainObject(v)) {
+        const { examined, found, limited } = v;
+        out.scope = { examined, found, limited };
+      } else out[key] = v;
+    }
+    return out;
+  };
+  // Один образец подходит многим документам: сам документ — в examples, у источника — ссылка и причина сходства.
+  const link = (rows: ReadonlyArray<object>): unknown[] =>
+    rows.map((row) => {
+      const { id, similarity, matchReasons, differences, incomplete, ...example } = row as Record<
+        string,
+        unknown
+      >;
+      examples.set(String(id), { id, ...brief(example) });
+      const gaps = Array.isArray(incomplete) && incomplete.length ? { incomplete } : {};
+      return { id, similarity, matchReasons, ...(differences ? { differences } : {}), ...gaps };
+    });
+  const data = res.items.map(({ similar, ...source }) => {
+    if (!similar) return { ...source, error: { code: "object_not_found", detail: "Документа нет в базе." } };
+    if ("paymentHistory" in similar)
+      return {
+        ...source,
+        similarPayments: link(similar.similarPayments),
+        paymentHistory: brief({ ...similar.paymentHistory }),
+      };
+    const { similarDocuments, relatedDrafts, documentHistory, counterpartyEvidence, ...rest } = similar;
+    return {
+      ...source,
+      similarDocuments: link(similarDocuments),
+      ...(relatedDrafts.length ? { relatedDrafts: link(relatedDrafts) } : {}),
+      documentHistory: brief({ ...documentHistory }),
+      ...(counterpartyEvidence ? { counterpartyEvidence: brief({ ...counterpartyEvidence }) } : {}),
+      ...rest,
+    };
+  });
+  return ok({
+    resource: res.resource,
+    path: res.path,
+    warnings: [...warnings, ...res.warnings],
+    traceId: ctx.traceId,
+    notes: [...notes],
+    data,
+    examples: [...examples.values()],
+  });
+}
+
+/**
  * Прямое чтение банковских реквизитов (только чтение):
  * `GET /v1/catalogs/bank-accounts/lookup?iban=…` — точный счёт по IBAN (пробелы/регистр не важны)
  * с владельцем, кодом валюты, БИК и названием банка по активным ссылкам;
@@ -1063,8 +1152,16 @@ async function subresource(
   if (kind === "similar-docs") {
     if (more.length) throw notFound("У similar-docs нет подресурсов.");
     noParams(req);
-    const { similar, warnings: found, ...res } = await similarDocs(c, r.name, rawId);
-    return ok({ ...res, warnings: [...warnings, ...found], traceId: ctx.traceId, ...similar });
+    const res = await similarDocs(c, r.name, [rawId]);
+    const { id, similar } = res.items[0]!;
+    return ok({
+      resource: res.resource,
+      path: `${resourcePath(r)}/${id}/similar-docs`,
+      id,
+      warnings: [...warnings, ...res.warnings],
+      traceId: ctx.traceId,
+      ...similar,
+    });
   }
   const t = await resolveTarget(c, r.name, "get");
   const id = guidValue(rawId);

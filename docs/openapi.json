@@ -21964,6 +21964,261 @@
         }
       }
     },
+    "/v1/documents/{resource}/similar-docs": {
+      "get": {
+        "operationId": "list_documents_resource_similar_docs",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Похожие прошлые документы для массива документов",
+        "description": "Только чтение, до 100 документов. Ответ data — по порядку ids: similarPayments или similarDocuments и охват поиска; документа нет — error. Запросы к 1С общие для всего массива.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sales",
+                "purchases",
+                "customer-invoices",
+                "supplier-invoices",
+                "customer-returns",
+                "payment-orders-outgoing",
+                "payment-orders-incoming",
+                "bank-receipts",
+                "bank-payments",
+                "cash-receipts",
+                "cash-payments",
+                "manual-entries",
+                "month-closing",
+                "reconciliation-acts",
+                "debt-adjustments",
+                "opening-balances",
+                "expense-reports",
+                "powers-of-attorney",
+                "write-offs",
+                "kitting",
+                "material-requisitions",
+                "production-service-acts",
+                "import-declarations",
+                "customs-declarations",
+                "retail-sales-reports",
+                "settlement-documents",
+                "asset-receipt-tax-calculations",
+                "other-taxable-income",
+                "other-vat-purchase-operations",
+                "vat-invoices-received",
+                "vat-invoices-issued",
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings",
+                "processing-services-sales",
+                "nonresident-vat",
+                "tax-reporting-entries",
+                "routine-operations"
+              ]
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "required": true,
+            "description": "id документов через запятую",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "query_documents_resource_similar_docs",
+        "tags": [
+          "documents"
+        ],
+        "summary": "Похожие прошлые документы для массива документов",
+        "description": "Только чтение, до 100 документов. Ответ data — по порядку ids: similarPayments или similarDocuments и охват поиска; документа нет — error. Запросы к 1С общие для всего массива.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sales",
+                "purchases",
+                "customer-invoices",
+                "supplier-invoices",
+                "customer-returns",
+                "payment-orders-outgoing",
+                "payment-orders-incoming",
+                "bank-receipts",
+                "bank-payments",
+                "cash-receipts",
+                "cash-payments",
+                "manual-entries",
+                "month-closing",
+                "reconciliation-acts",
+                "debt-adjustments",
+                "opening-balances",
+                "expense-reports",
+                "powers-of-attorney",
+                "write-offs",
+                "kitting",
+                "material-requisitions",
+                "production-service-acts",
+                "import-declarations",
+                "customs-declarations",
+                "retail-sales-reports",
+                "settlement-documents",
+                "asset-receipt-tax-calculations",
+                "other-taxable-income",
+                "other-vat-purchase-operations",
+                "vat-invoices-received",
+                "vat-invoices-issued",
+                "commission-sales-reports",
+                "supplier-returns",
+                "goods-transfers",
+                "goods-surplus",
+                "inventory-counts",
+                "additional-costs",
+                "intangible-receipts",
+                "intangible-acceptance",
+                "fixed-asset-acceptance",
+                "fixed-asset-disposal",
+                "price-settings",
+                "processing-services-sales",
+                "nonresident-vat",
+                "tax-reporting-entries",
+                "routine-operations"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ids"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/documents/additional-costs": {
       "get": {
         "operationId": "list_documents_additional_costs",
@@ -50422,6 +50677,179 @@
         }
       }
     },
+    "/v1/e-docs/{resource}/similar-docs": {
+      "get": {
+        "operationId": "list_e_docs_resource_similar_docs",
+        "tags": [
+          "e-docs"
+        ],
+        "summary": "Похожие прошлые документы для массива документов",
+        "description": "Только чтение, до 100 документов. Ответ data — по порядку ids: similarPayments или similarDocuments и охват поиска; документа нет — error. Запросы к 1С общие для всего массива.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "e-invoices",
+                "service-acts",
+                "snt",
+                "vat-offset-notices",
+                "virtual-warehouse-docs"
+              ]
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "required": true,
+            "description": "id документов через запятую",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "query_e_docs_resource_similar_docs",
+        "tags": [
+          "e-docs"
+        ],
+        "summary": "Похожие прошлые документы для массива документов",
+        "description": "Только чтение, до 100 документов. Ответ data — по порядку ids: similarPayments или similarDocuments и охват поиска; документа нет — error. Запросы к 1С общие для всего массива.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "e-invoices",
+                "service-acts",
+                "snt",
+                "vat-offset-notices",
+                "virtual-warehouse-docs"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ids"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/e-docs/e-invoices": {
       "get": {
         "operationId": "list_e_docs_e_invoices",
@@ -54825,6 +55253,235 @@
           },
           "504": {
             "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/payroll/{resource}/similar-docs": {
+      "get": {
+        "operationId": "list_payroll_resource_similar_docs",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Похожие прошлые документы для массива документов",
+        "description": "Только чтение, до 100 документов. Ответ data — по порядку ids: similarPayments или similarDocuments и охват поиска; документа нет — error. Запросы к 1С общие для всего массива.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "hirings",
+                "transfers",
+                "dismissals",
+                "business-trips",
+                "accruals",
+                "deductions",
+                "social-tax-calculations",
+                "payroll-postings",
+                "payout-statements",
+                "pension-transfers",
+                "social-transfers",
+                "single-payment-transfers",
+                "fund-transfers",
+                "payroll-opening-balances",
+                "planned-deductions-input",
+                "planned-accruals-input",
+                "salary-returns",
+                "one-time-deductions",
+                "salary-deposits",
+                "writs",
+                "writ-transfers",
+                "ipn-deduction-applications",
+                "ipn-deduction-requests",
+                "ipn-deduction-terminations",
+                "other-payment-statements",
+                "other-payment-returns",
+                "other-payments",
+                "single-payment-refunds",
+                "pension-refunds",
+                "social-refunds",
+                "single-payment-calculations",
+                "penalty-calculations",
+                "ipn-opv-tax-deductions"
+              ]
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "required": true,
+            "description": "id документов через запятую",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "query_payroll_resource_similar_docs",
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Похожие прошлые документы для массива документов",
+        "description": "Только чтение, до 100 документов. Ответ data — по порядку ids: similarPayments или similarDocuments и охват поиска; документа нет — error. Запросы к 1С общие для всего массива.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "hirings",
+                "transfers",
+                "dismissals",
+                "business-trips",
+                "accruals",
+                "deductions",
+                "social-tax-calculations",
+                "payroll-postings",
+                "payout-statements",
+                "pension-transfers",
+                "social-transfers",
+                "single-payment-transfers",
+                "fund-transfers",
+                "payroll-opening-balances",
+                "planned-deductions-input",
+                "planned-accruals-input",
+                "salary-returns",
+                "one-time-deductions",
+                "salary-deposits",
+                "writs",
+                "writ-transfers",
+                "ipn-deduction-applications",
+                "ipn-deduction-requests",
+                "ipn-deduction-terminations",
+                "other-payment-statements",
+                "other-payment-returns",
+                "other-payments",
+                "single-payment-refunds",
+                "pension-refunds",
+                "social-refunds",
+                "single-payment-calculations",
+                "penalty-calculations",
+                "ipn-opv-tax-deductions"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ids"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

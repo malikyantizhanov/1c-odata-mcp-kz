@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Connection } from "../src/context.js";
 import { getWithTables } from "../src/odata/tabular.js";
 import type { MetadataMap } from "../src/types/odata.js";
-import { id } from "./support/fake-1c.js";
+import { id, orDepth } from "./support/fake-1c.js";
 
 /** Список с табличными частями: шапки и строки — отдельными лёгкими запросами, результат прежний. */
 
@@ -78,12 +78,22 @@ describe("список документов с табличными частям
     expect(s.limits.every((l) => JSON.stringify(l) === '{"attempts":1,"timeoutMs":8000}')).toBe(true);
   });
 
-  it("много документов — несколько отборов, строки не теряются", async () => {
+  it("много документов — один запрос строк, адрес короче предела 1cfresh, строки не теряются", async () => {
     const s = setup(["Товары"], 90);
     const page = await getWithTables(s.conn, meta(["Товары"]), SALES, { select: ["Ref_Key", "Товары"] });
-    expect(s.paths.filter((p) => p.startsWith(`${SALES}_Товары`))).toHaveLength(3);
+    expect(s.paths.filter((p) => p.startsWith(`${SALES}_Товары`))).toHaveLength(1);
     expect(page.value.filter((r) => (r["Товары"] as unknown[]).length === 2)).toHaveLength(89);
-    expect(Math.max(...s.paths.map((p) => encodeURI(p).length))).toBeLessThan(4096);
+    expect(Math.max(...s.paths.map((p) => encodeURI(p).length))).toBeLessThan(8000);
+  });
+
+  it("не помещается в один адрес — делится по длине, а не по числу документов", async () => {
+    const s = setup(["Товары"], 250);
+    const page = await getWithTables(s.conn, meta(["Товары"]), SALES, { select: ["Ref_Key", "Товары"] });
+    const reads = s.paths.filter((p) => p.startsWith(`${SALES}_Товары`));
+    expect(reads).toHaveLength(3);
+    expect(Math.max(...reads.map((p) => encodeURI(p).length))).toBeLessThan(8000);
+    expect(Math.max(...reads.map((p) => orDepth(p)))).toBeLessThan(12);
+    expect(page.value.filter((r) => (r["Товары"] as unknown[]).length === 2)).toHaveLength(249);
   });
 
   it("набор строк не опубликован — прежний единый запрос", async () => {

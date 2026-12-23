@@ -6,7 +6,8 @@ import {
 } from "../tools/sale-settlement-accounts.js";
 import { fillDocumentUnits } from "./document-units.js";
 import {
-  documentHistory,
+  documentFields,
+  documentHistories,
   isDocumentHistorySet,
   type DocumentHistoryResult,
 } from "./prepare/document-history.js";
@@ -29,7 +30,18 @@ import { publicationHelp } from "../odata/publication.js";
 import { assertDocumentDimensions, touchesDimensions } from "../odata/document-dimensions.js";
 import { assertContractExists, assertReferenceValues } from "../odata/ref-values.js";
 import { nameKey } from "../odata/name-match.js";
-import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
+import {
+  and,
+  buildQuery,
+  cmp,
+  contains,
+  odataGuid,
+  odataString,
+  or,
+  orTree,
+  packTerms,
+} from "../odata/query.js";
+import { attachTables, splitSelect } from "../odata/tabular.js";
 import { COUNTERPARTY_KINDS, counterpartyRefsByKind, type CounterpartyKind } from "../odata/refilters.js";
 import { TABLES_FROM } from "../odata/vocab.js";
 import { byLineNumber, entityTag } from "../odata/write-verification.js";
@@ -45,7 +57,8 @@ import { sameDocNumber } from "../tools/print.js";
 import { changedSlotAccount } from "../tools/subconto.js";
 import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mapping.js";
 import { requestOrganization } from "./organization.js";
-import { isPaymentHistorySet, paymentContext, type PaymentHistory } from "./payment-context.js";
+import { isPaymentHistorySet, paymentContexts, type PaymentHistory } from "./payment-context.js";
+import { paymentFields } from "./payment-history.js";
 import { bankCreationResult, needsBankReadback } from "./bank-paid.js";
 import type { WriteCheck } from "./readback.js";
 import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
@@ -1237,28 +1250,39 @@ const comparisonTables = (t: Target): string[] =>
     : ["Товары", "Услуги", "ДокументыОснования"];
 
 /** Документ чужой организации (X-Organization) справку и похожие не раскрывает. */
-async function ownOrganization(ctx: CoreContext, row: ODataEntity): Promise<boolean> {
-  if (!ctx.organizationHeader?.trim()) return true;
+async function organizationScope(ctx: CoreContext): Promise<(row: ODataEntity) => boolean> {
+  if (!ctx.organizationHeader?.trim()) return () => true;
   const selected = await requestOrganization(ctx.conn, {
     header: ctx.organizationHeader,
     required: true,
   }).catch(() => undefined);
-  return Boolean(selected?.organization && sameRef(selected.organization.ref, row.Организация_Key));
+  const ref = selected?.organization?.ref;
+  return (row) => Boolean(ref && sameRef(ref, row.Организация_Key));
 }
+
+type Similar = PaymentHistory | DocumentHistoryResult;
 
 export interface SimilarDocsResult {
   resource: string;
   path: string;
-  id: string;
   warnings: CallWarning[];
-  similar: PaymentHistory | DocumentHistoryResult;
+  /** По порядку запроса; similar нет — документа с таким id нет (или он другой организации). */
+  items: Array<{ id: string; number?: unknown; date?: unknown; similar?: Similar }>;
 }
 
+/** Документов в одном запросе similar-docs. */
+export const SIMILAR_DOCS_MAX = 100;
+
 /**
- * `GET /{id}/similar-docs` — прошлые похожие документы для выбора образца. Отдельный запрос: обычное чтение документа
- * ничего не ищет и отвечает сразу.
+ * Прошлые похожие документы для выбора образца — для одного документа или массива. Запросы к 1С не умножаются на
+ * число документов: источники, прошлые документы, строки таблиц и названия читаются общими запросами
+ * (history-samples). Обычное чтение документа похожие не ищет.
  */
-export async function similarDocs(ctx: CoreContext, name: string, id: string): Promise<SimilarDocsResult> {
+export async function similarDocs(
+  ctx: CoreContext,
+  name: string,
+  ids: readonly string[],
+): Promise<SimilarDocsResult> {
   const { value, warnings } = await collectWarnings(async () => {
     const t = await target(ctx, name, "get");
     if (!comparable(t))
@@ -1268,30 +1292,63 @@ export async function similarDocs(ctx: CoreContext, name: string, id: string): P
         hint: `Прошлые документы — GET ${t.path} с отборами counterparty, from, to.`,
         status: 404,
       });
-    const collections = collectionProps(t.em);
-    const header = (t.em?.properties ?? []).filter((p) => !collections.includes(p.name)).map((p) => p.name);
-    const row = await readEntity(
-      ctx,
-      t,
-      id,
-      t.props.size ? [...header, ...comparisonTables(t).filter((k) => collections.includes(k))] : undefined,
-    );
-    if (!(await ownOrganization(ctx, row)))
+    const refs = [...new Set(ids.map(requireGuid))];
+    if (!refs.length || refs.length > SIMILAR_DOCS_MAX)
       throw new ProblemError({
-        code: "object_not_found",
-        what: `В ${t.path} нет объекта ${id} выбранной организации.`,
-        param: "id",
-        status: 404,
+        code: "invalid_value",
+        what: `ids — от 1 до ${SIMILAR_DOCS_MAX} документов, получено ${refs.length}.`,
+        param: "ids",
+        status: 422,
       });
-    const similar = isPaymentHistorySet(t.entitySet)
-      ? await paymentContext(ctx.conn, t.entitySet, row)
-      : await documentHistory(ctx.conn, t.entitySet, row);
+    const bank = isPaymentHistorySet(t.entitySet);
+    const meta = await ctx.conn.getMetadata();
+    const collections = collectionProps(t.em);
+    const compared = (bank ? paymentFields : documentFields)(meta, t.entitySet) ?? [...t.props];
+    const { header, tables } = splitSelect(
+      meta,
+      t.entitySet,
+      [...new Set(["Ref_Key", "Number", "Date", "DeletionMark", ...compared])].filter(
+        (f) => t.props.has(f) && (!collections.includes(f) || comparisonTables(t).includes(f)),
+      ),
+    );
+    const select = header.length ? { select: header } : {};
+    const [own, pages] = await Promise.all([
+      organizationScope(ctx),
+      Promise.all(
+        packTerms(
+          refs.map((ref) => cmp("Ref_Key", "eq", odataGuid(ref))),
+          t.entitySet + buildQuery(select),
+        ).map((pack) =>
+          ctx.conn.client.getCollection<ODataEntity>(
+            t.entitySet + buildQuery({ ...select, filter: orTree(pack) }),
+          ),
+        ),
+      ),
+    ]);
+    const byRef = new Map(
+      pages
+        .flatMap((page) => (page.value ?? []).filter(own))
+        .map((row) => [guidValue(row.Ref_Key), row] as const),
+    );
+    const found = refs.map((ref) => byRef.get(ref)).filter((row): row is ODataEntity => row !== undefined);
+    if (refs.length === 1 && !found.length) throw await notFound(ctx, t, refs[0]!);
+    await attachTables(ctx.conn, tables, found);
+    const similar: Similar[] = await (bank ? paymentContexts : documentHistories)(
+      ctx.conn,
+      t.entitySet,
+      found,
+    );
+    const results = new Map(found.map((row, i) => [guidValue(row.Ref_Key), similar[i]!]));
     return {
       resource: t.r.name,
-      path: `${t.path}/${guidValue(row.Ref_Key) ?? id}/similar-docs`,
-      id: String(guidValue(row.Ref_Key) ?? id),
-      similar: similar!,
+      path: `${t.path}/similar-docs`,
       warnings: t.warnings,
+      items: refs.map((ref) => {
+        const row = byRef.get(ref);
+        return row
+          ? { id: ref, number: row.Number, date: row.Date, similar: results.get(ref)! }
+          : { id: ref };
+      }),
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
@@ -1377,7 +1434,7 @@ export async function getResourceItem(
     const data = toApi(t.r, visible, t.props, { limitRows: EXPAND_ROWS });
     let context: Record<string, unknown> | undefined;
     if (withContext && t.props.has("DeletionMark") && sameRef(row.Ref_Key, id) && activeDocument(row)) {
-      if (await ownOrganization(ctx, row)) {
+      if ((await organizationScope(ctx))(row)) {
         const current = bank ? sourcePayment(t.entitySet, row) : undefined;
         // The preparation schema imports the workflow registry, which itself uses this reader.
         const { editableDocument } = await import("./prepare/editable-document.js");

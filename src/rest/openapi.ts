@@ -1,3 +1,4 @@
+import { SIMILAR_DOCS_MAX } from "../core/engine.js";
 import { z } from "zod";
 import { prepareRequest } from "../core/prepare/rest.js";
 import {
@@ -796,6 +797,42 @@ function subresourcePaths(group: GroupName): Record<string, Json> {
     [],
     json({ type: "object", additionalProperties: true }),
   );
+  const similar = withSub("similar-docs");
+  if (similar.length) {
+    const operation = {
+      tags: [group],
+      summary: "Похожие прошлые документы для массива документов",
+      description:
+        `Только чтение, до ${SIMILAR_DOCS_MAX} документов. Ответ data — по порядку ids: similarPayments или ` +
+        "similarDocuments и охват поиска; документа нет — error. Запросы к 1С общие для всего массива.",
+      responses: { "200": json({ type: "object", additionalProperties: true }), ...ERRORS },
+    };
+    const parameters = [
+      ...HEADERS,
+      pathParam("resource", "Ресурс группы", { type: "string", enum: similar }),
+    ];
+    const ids = { type: "array", minItems: 1, maxItems: SIMILAR_DOCS_MAX, items: { type: "string" } };
+    out[`/v1/${group}/{resource}/similar-docs`] = {
+      get: {
+        operationId: opId("list", group, "resource", "similar-docs"),
+        ...operation,
+        parameters: [...parameters, { ...query("ids", "id документов через запятую"), required: true }],
+      },
+      post: {
+        operationId: opId("query", group, "resource", "similar-docs"),
+        ...operation,
+        parameters,
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { type: "object", required: ["ids"], additionalProperties: false, properties: { ids } },
+            },
+          },
+        },
+      },
+    };
+  }
   op("attachments", "/attachments", "Присоединённые файлы", [], envelope);
   // Вложение (PLAN2 PR 9): предпросмотр создания файла; ресурсы с правкой (PATCH), как у построчной правки.
   const attachable = resources

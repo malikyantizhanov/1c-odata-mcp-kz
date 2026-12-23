@@ -1,19 +1,31 @@
 import { guidOf } from "./guid.js";
 import { InputError } from "../errors.js";
 import type { ODataClient } from "./client.js";
-import { and, buildQuery, cmp, odataGuid, odataString, or, type QueryOptions } from "./query.js";
+import {
+  and,
+  buildQuery,
+  cmp,
+  odataGuid,
+  odataString,
+  or,
+  orTree,
+  packTerms,
+  type QueryOptions,
+} from "./query.js";
 import type { ODataEntity } from "../types/odata.js";
 
 /**
  * Сколько ключей класть в один $filter «поле eq guid'…' or …». 1С разворачивает or во вложенные скобки и на ~75
  * условиях отвечает 500 «Превышение допустимой вложенности операций», а адрес длиннее ~8 КБ веб-сервер 1cfresh
  * отклоняет с 414 Request-URI Too Large (замер на базе 1cfresh 10.12.2026: 70 ссылок — ответ, 75 — 500, 193 — 414).
- * 20 — с запасом и для фильтров, где к ссылкам добавлены другие условия.
+ * 20 — для плоских условий и тяжёлых чтений регистров по полю. Объекты по Ref_Key читаются деревом условий (orTree):
+ * около 100 ссылок одним запросом.
  */
 export const KEY_FILTER_BATCH = 20;
 
 /**
- * Строки набора по списку GUID-ключей (по умолчанию Ref_Key) — пачками по KEY_FILTER_BATCH, по очереди: 1cfresh
+ * Строки набора по списку GUID-ключей (по умолчанию Ref_Key: сколько поместится в адрес; прочие поля — по
+ * KEY_FILTER_BATCH), по очереди: 1cfresh
  * держит запросы одного пользователя в очереди, одновременные пачки упираются в тайм-аут. Пустые ключи и повторы
  * отброшены; filter — дополнительное условие к каждой пачке. maxRows — потолок строк по всем пачкам (по умолчанию —
  * число ключей: по Ref_Key на ключ одна строка); больше строк — truncated.
@@ -41,29 +53,38 @@ export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
   const list = [...distinct];
   const maxRows = opts.maxRows ?? list.length;
   const rows: T[] = [];
-  for (let i = 0; i < list.length; i += KEY_FILTER_BATCH) {
-    const part = list.slice(i, i + KEY_FILTER_BATCH);
+  const terms = list.map((k) => {
+    const key = odataGuid(k);
+    return cmp(
+      field,
+      "eq",
+      opts.referenceType ? "cast(" + key + ", " + odataString(opts.referenceType) + ")" : key,
+    );
+  });
+  const rest =
+    entitySet +
+    buildQuery({
+      ...(opts.filter ? { filter: opts.filter } : {}),
+      ...(opts.select ? { select: opts.select } : {}),
+      top: maxRows,
+      skip: maxRows,
+    });
+  const packs = packTerms(terms, rest).flatMap((pack) => {
+    if (field === "Ref_Key") return [pack];
+    const parts: string[][] = [];
+    for (let i = 0; i < pack.length; i += KEY_FILTER_BATCH) parts.push(pack.slice(i, i + KEY_FILTER_BATCH));
+    return parts;
+  });
+  for (const pack of packs) {
     // +1 строка сверх потолка — отличить «ровно потолок» от «больше потолка»
     const page = await fetchAll<T>(
       client,
       entitySet,
       {
-        filter: and(
-          or(
-            ...part.map((k) => {
-              const key = odataGuid(k);
-              return cmp(
-                field,
-                "eq",
-                opts.referenceType ? "cast(" + key + ", " + odataString(opts.referenceType) + ")" : key,
-              );
-            }),
-          ),
-          opts.filter,
-        ),
+        filter: and(orTree(pack), opts.filter),
         ...(opts.select ? { select: opts.select } : {}),
       },
-      opts.pageSize ?? 50,
+      opts.pageSize ?? Math.max(50, pack.length),
       maxRows - rows.length + 1,
     );
     rows.push(...page.rows);

@@ -125,7 +125,7 @@ describe("REST current payment and earlier examples are separate", () => {
 
   it("an ordinary read never searches for similar documents", async () => {
     const f = setup();
-    const lookup = vi.spyOn(history, "paymentHistory");
+    const lookup = vi.spyOn(history, "paymentHistories");
     for (const read of [
       await f.get(selected),
       await f.get(selected, { expand: "tables" }),
@@ -145,7 +145,7 @@ describe("REST current payment and earlier examples are separate", () => {
 
   it("never leaks history through an organization mismatch", async () => {
     const f = setup();
-    const lookup = vi.spyOn(history, "paymentHistory");
+    const lookup = vi.spyOn(history, "paymentHistories");
     for (const url of [selected, selected + "/similar-docs"]) {
       const res = await dispatch(
         { conn: f.conn, channel: "gateway", organizationHeader: id(911) },
@@ -158,7 +158,7 @@ describe("REST current payment and earlier examples are separate", () => {
 
   it("reports an explicit failure status if history is unavailable", async () => {
     const f = setup();
-    vi.spyOn(history, "paymentHistory").mockRejectedValue(new Error("must stay on the server"));
+    vi.spyOn(history, "paymentHistories").mockRejectedValue(new Error("must stay on the server"));
     const read = await f.get(selected + "/similar-docs");
     expect(read.status).toBe(200);
     expect(read.body).toMatchObject({

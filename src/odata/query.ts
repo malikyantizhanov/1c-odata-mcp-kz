@@ -44,6 +44,48 @@ export function or(...parts: Array<string | undefined>): string {
   return items.length > 1 ? `(${items.join(" or ")})` : items.join(" or ");
 }
 
+/** Адрес (набор и параметры) длиннее ~8 КБ веб-сервер 1cfresh отклоняет с 414; место оставлено под адрес базы. */
+const MAX_PATH = 7_600;
+
+/** « or » и пара скобок дерева после кодирования адреса. */
+const OR_COST = 10;
+
+/**
+ * Условия через or, сгруппированные деревом: ((a or b) or (c or d)). Плоскую цепочку 1С разворачивает во вложенные
+ * скобки и на ~75 условиях отвечает «Превышение допустимой вложенности операций»; глубина дерева — логарифм, предел
+ * остаётся только у длины адреса (замер 24.12.2026: 115 ссылок одним запросом — 0,12–0,19 с). $batch и in(…)
+ * стандартный интерфейс 1С не поддерживает.
+ */
+export function orTree(terms: readonly string[]): string {
+  const join = (from: number, to: number): string => {
+    if (to - from === 1) return terms[from]!;
+    const middle = (from + to) >> 1;
+    return `(${join(from, middle)} or ${join(middle, to)})`;
+  };
+  return terms.length ? join(0, terms.length) : "";
+}
+
+/**
+ * Делит условия на пачки, каждая из которых помещается в один адрес. rest — остальной адрес: набор, $select, прочие
+ * условия.
+ */
+export function packTerms(terms: readonly string[], rest: string): string[][] {
+  const packs: string[][] = [];
+  // Имя набора ещё не закодировано: буква кириллицы в адресе — 6 знаков.
+  const free = MAX_PATH - rest.replace(/[^\x20-\x7e]/g, "%00%00").length;
+  let room = 0;
+  for (const term of terms) {
+    const cost = encodeURIComponent(term).length + OR_COST;
+    if (!packs.length || cost > room) {
+      packs.push([]);
+      room = free;
+    }
+    packs.at(-1)!.push(term);
+    room -= cost;
+  }
+  return packs;
+}
+
 // В $metadata БК КЗ нет MaxLength. Для произвольных строковых реквизитов
 // допустим только отбор кандидатов, точное совпадение проверяем по прочитанным полям.
 const boundedText = new Set(["Description", "Code", "Number"]);

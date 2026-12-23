@@ -2,10 +2,17 @@ import { activeDocuments } from "../odata/active-documents.js";
 import { DOCUMENTS } from "../config/mapping.js";
 import type { Connection } from "../context.js";
 import { assertBankDocumentAmounts } from "../odata/bank-document-amounts.js";
-import { KZ_UTC_OFFSET_MINUTES } from "../odata/kz-time.js";
-import { and, cmp, odataGuid } from "../odata/query.js";
-import { AUXILIARY_READ, getWithTables } from "../odata/tabular.js";
+import { cmp, odataGuid } from "../odata/query.js";
 import type { EntityMeta, MetadataMap } from "../types/odata.js";
+import {
+  closest,
+  localStamp,
+  moment,
+  runHistories,
+  SIMILAR_MAX,
+  similarity,
+  type HistorySteps,
+} from "./history-samples.js";
 import {
   asRow,
   comparePayments,
@@ -16,6 +23,7 @@ import {
   ref,
   specialTables,
   text,
+  twinScore,
 } from "./payment-history-similarity.js";
 
 type Row = Record<string, unknown>;
@@ -52,10 +60,8 @@ export interface PaymentHistory {
 }
 
 const perSetLimit = 100;
-const resultLimit = 5;
 const lookbackDays = 370;
 const dayMs = 86_400_000;
-const kzOffsetMs = KZ_UTC_OFFSET_MINUTES * 60_000;
 const sets = new Set<string>([...DOCUMENTS.bankIn, ...DOCUMENTS.bankOut]);
 
 export function isPaymentHistorySet(entitySet: string): boolean {
@@ -70,34 +76,6 @@ function sourceRow(source: Row): Row {
   }
   row.Date ??= row.date;
   return row;
-}
-
-function moment(value: unknown): number | undefined {
-  if (typeof value !== "string") return;
-  const m = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::(\d{2}))?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(
-    value.trim(),
-  );
-  if (!m) return;
-  const [, day, hm = "00:00", seconds = "00", fraction = "", zone] = m;
-  const calendar = new Date(day + "T00:00:00Z");
-  if (
-    !Number.isFinite(calendar.getTime()) ||
-    calendar.toISOString().slice(0, 10) !== day ||
-    day! < "1900-01-01"
-  )
-    return;
-  const time = Date.parse(`${day}T${hm}:${seconds}${fraction}${zone ?? "+05:00"}`);
-  return Number.isFinite(time) ? time : undefined;
-}
-
-function localStamp(time: number): string {
-  return new Date(time + kzOffsetMs).toISOString().slice(0, 19);
-}
-
-function dateLiteral(time: number, type: string): string {
-  return type === "Edm.DateTimeOffset"
-    ? `datetimeoffset'${new Date(time).toISOString()}'`
-    : `datetime'${localStamp(time)}'`;
 }
 
 function published(entity: EntityMeta | undefined, current: Row) {
@@ -215,22 +193,6 @@ function strongContext(source: Fact) {
   );
 }
 
-function choose(rows: Candidate[]) {
-  rows.sort((a, b) => b.match.score - a.match.score || b.when - a.when || a.id.localeCompare(b.id));
-  const seen = new Set<string>();
-  const heads: Candidate[] = [];
-  const remaining: Candidate[] = [];
-  for (const row of rows) {
-    const key = JSON.stringify([row.entitySet, row.match.pattern]);
-    if (seen.has(key)) remaining.push(row);
-    else {
-      seen.add(key);
-      heads.push(row);
-    }
-  }
-  return { chosen: [...heads, ...remaining].slice(0, resultLimit), differingPatterns: seen.size };
-}
-
 async function consistentAmounts(entitySet: string, row: Row): Promise<boolean> {
   try {
     // Deliberately omit the lookup callback. History checks local evidence only.
@@ -248,6 +210,29 @@ export async function paymentHistory(
   input: Row,
 ): Promise<PaymentHistory | undefined> {
   if (!isPaymentHistorySet(entitySet)) return;
+  return (await paymentHistories(conn, entitySet, [input]))[0];
+}
+
+/** То же для многих платежей: выборки с общей областью читаются одним запросом. */
+export function paymentHistories(
+  conn: Connection,
+  entitySet: string,
+  inputs: readonly Row[],
+): Promise<PaymentHistory[]> {
+  return runHistories(
+    conn,
+    inputs.map((input) => steps(conn, entitySet, input)),
+  );
+}
+
+/** Реквизиты, нужные для сравнения платежа: ими же читаются источники списком. */
+export function paymentFields(meta: MetadataMap, entitySet: string): string[] | undefined {
+  const names = new Set(meta.entities.get(entitySet)?.properties.map((p) => p.name));
+  const fields = published(meta.entities.get(entitySet), {});
+  return fields && [...new Set([...fields.select, ...ownAccountFields.filter((f) => names.has(f))])];
+}
+
+async function* steps(conn: Connection, entitySet: string, input: Row): HistorySteps<PaymentHistory> {
   const row = sourceRow(input);
   const source = describe(row);
   const before = moment(row.Date);
@@ -261,7 +246,7 @@ export async function paymentHistory(
     since: since === undefined ? null : localStamp(since),
     before: before === undefined ? null : localStamp(before),
     maxCandidatesPerSet: perSetLimit,
-    maxResults: resultLimit,
+    maxResults: SIMILAR_MAX,
     examined: 0,
     found: 0,
     differingPatterns: 0,
@@ -308,35 +293,25 @@ export async function paymentHistory(
   if (!published(meta.entities.get(entitySet), row))
     return result("unavailable", "В публикации нет всех полей для надёжной проверки банковской истории.");
 
-  async function read(set: string): Promise<Candidate[]> {
+  async function* read(set: string): HistorySteps<Candidate[]> {
     const fields = published(meta.entities.get(set), row)!;
     scope.searchedEntitySets.push(set);
-    const page = await getWithTables(
-      conn,
-      meta,
-      set,
-      {
-        select: fields.select,
-        filter: and(
-          cmp("Организация_Key", "eq", odataGuid(organizationRef!)),
-          cmp(fields.account, "eq", odataGuid(ownAccountRef!)),
-          cmp("ВалютаДокумента_Key", "eq", odataGuid(currencyRef!)),
-          cmp("Posted", "eq", "true"),
-          cmp("DeletionMark", "eq", "false"),
-          cmp("Date", "lt", dateLiteral(before!, fields.dateType)),
-          cmp("Date", "ge", dateLiteral(since!, fields.dateType)),
-        ),
-        orderby: "Date desc",
-        top: perSetLimit,
-      },
-      AUXILIARY_READ,
-    );
-    if (!Array.isArray(page?.value)) throw new Error("Банковская история не является коллекцией.");
-    scope.limited ||= !!(
-      page["odata.nextLink"] ||
-      page["@odata.nextLink"] ||
-      page.value.length >= perSetLimit
-    );
+    const page = yield {
+      entitySet: set,
+      select: fields.select,
+      scope: [
+        cmp("Организация_Key", "eq", odataGuid(organizationRef!)),
+        cmp("ВалютаДокумента_Key", "eq", odataGuid(currencyRef!)),
+        cmp("Posted", "eq", "true"),
+        cmp("DeletionMark", "eq", "false"),
+      ],
+      own: [[fields.account, ownAccountRef!]],
+      dateType: fields.dateType,
+      since: since!,
+      before: before!,
+      top: perSetLimit,
+    };
+    scope.limited ||= page.limited;
     if (!fields.select.includes("РасшифровкаПлатежа"))
       limitations.push(
         `Для ${set} расшифровка платежа не опубликована. Счета строк и договоры могут быть неизвестны.`,
@@ -386,10 +361,10 @@ export async function paymentHistory(
   }
 
   try {
-    let candidates = await read(entitySet);
+    let candidates = yield* read(entitySet);
     if (!candidates.length && strongContext(source)) {
       const alternate = fallbackSet(entitySet);
-      if (alternate && published(meta.entities.get(alternate), row)) candidates = await read(alternate);
+      if (alternate && published(meta.entities.get(alternate), row)) candidates = yield* read(alternate);
     }
     if (scope.limited) limitations.push("Достигнут предел выборки. Более старые документы не проверялись.");
     scope.found = candidates.length;
@@ -405,8 +380,11 @@ export async function paymentHistory(
         );
       return result("none", "В проверенной выборке похожих проведённых платежей не найдено.");
     }
-    const { chosen, differingPatterns } = choose(candidates);
+    const twin = twinScore(source);
+    const { chosen, differingPatterns, best } = closest(candidates, twin, SIMILAR_MAX);
     scope.differingPatterns = differingPatterns;
+    if (!chosen.length)
+      return result("none", `Близких образцов нет: самый похожий прошлый платёж совпадает на ${best} %.`);
     const splitLedgers = source.ledgerSources || chosen.some((v) => v.fact.ledgerSources !== null);
     if (splitLedgers)
       limitations.push(
@@ -428,7 +406,7 @@ export async function paymentHistory(
       needsChoice
         ? "Найдены примеры, требующие выбора способа учёта."
         : "Найдены сопоставимые проведённые платежи.",
-      chosen.map(record),
+      chosen.map((c) => ({ ...record(c), similarity: similarity(c.match.score, twin) })),
       needsChoice,
     );
   } catch {

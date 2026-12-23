@@ -7,12 +7,20 @@ import {
   type ServicePeriodHint,
 } from "./invoice-service-period.js";
 import { EMPTY_GUID, guidValue, isReferenceType } from "../../odata/guid.js";
-import { KZ_UTC_OFFSET_MINUTES } from "../../odata/kz-time.js";
-import { and, cmp, odataGuid } from "../../odata/query.js";
-import { AUXILIARY_READ, getWithTables } from "../../odata/tabular.js";
+import { cmp, odataGuid } from "../../odata/query.js";
+import {
+  closest,
+  localStamp,
+  moment,
+  runHistories,
+  SIMILAR_MAX,
+  similarity,
+  type HistorySteps,
+  type SampleRequest,
+} from "../history-samples.js";
 import { resourceForEntitySet, resourcePath } from "../registry/index.js";
 import { isPaymentHistorySet } from "../payment-history.js";
-import type { EntityMeta } from "../../types/odata.js";
+import type { EntityMeta, MetadataMap } from "../../types/odata.js";
 
 type Row = Record<string, unknown>;
 
@@ -49,6 +57,8 @@ export interface SimilarDocument {
   personalLineCounts: Record<string, number> | null;
   currencyRef: string | null;
   organizationRef: string | null;
+  /** Сходство в процентах: 100 — совпало всё, что совпало бы у точного двойника. */
+  similarity: number;
   matchReasons: string;
   differences: string | null;
   incomplete: string[];
@@ -151,11 +161,8 @@ export function isDocumentHistorySet(entitySet: string): boolean {
 }
 
 const perSetLimit = 50;
-const defaultResults = 5;
-const maxResults = 10;
 const lookbackDays = 370;
 const dayMs = 86_400_000;
-const kzOffsetMs = KZ_UTC_OFFSET_MINUTES * 60_000;
 const nomenclatureShown = 10;
 /** Сколько строк одной таблицы разбираем на ссылки; считаем все строки. */
 const lineScanLimit = 25;
@@ -323,32 +330,6 @@ const compositeText = (row: Row, field: string): string | null => {
   if (type !== null && isReferenceType(type)) return null;
   return textOf(row[field]);
 };
-
-function moment(value: unknown): number | undefined {
-  if (typeof value !== "string") return;
-  const full = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::(\d{2}))?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(
-    value.trim(),
-  );
-  if (!full) return;
-  const [, day, hm = "00:00", seconds = "00", fraction = "", zone] = full;
-  const calendar = new Date(day + "T00:00:00Z");
-  if (
-    !Number.isFinite(calendar.getTime()) ||
-    calendar.toISOString().slice(0, 10) !== day ||
-    day! < "1900-01-01"
-  )
-    return;
-  const time = Date.parse(`${day}T${hm}:${seconds}${fraction}${zone ?? "+05:00"}`);
-  return Number.isFinite(time) ? time : undefined;
-}
-
-const stamp = (time: number): string => new Date(time + kzOffsetMs).toISOString().slice(0, 19);
-
-function dateLiteral(time: number, type: string): string {
-  return type === "Edm.DateTimeOffset"
-    ? `datetimeoffset'${new Date(time).toISOString()}'`
-    : `datetime'${stamp(time)}'`;
-}
 
 interface Published {
   names: Set<string>;
@@ -908,7 +889,65 @@ export async function documentHistory(
   limit?: number,
 ): Promise<DocumentHistoryResult | undefined> {
   if (!isDocumentHistorySet(entitySet)) return undefined;
-  const max = Math.min(Math.max(Math.trunc(limit ?? defaultResults), 1), maxResults);
+  return (await documentHistories(conn, entitySet, [source], limit))[0];
+}
+
+/** То же для многих документов: выборки с общей областью читаются одним запросом. */
+export function documentHistories(
+  conn: Connection,
+  entitySet: string,
+  sources: ReadonlyArray<Record<string, unknown>>,
+  limit?: number,
+): Promise<DocumentHistoryResult[]> {
+  return runHistories(
+    conn,
+    sources.map((source) => steps(conn, entitySet, source, limit)),
+  );
+}
+
+/** Реквизиты и таблицы, нужные для сравнения вида: ими же читаются источники списком. */
+export function documentFields(meta: MetadataMap, entitySet: string): string[] | undefined {
+  const pub = published(meta.entities.get(entitySet));
+  return pub && comparisonSelect(pub);
+}
+
+function comparisonSelect(pub: Published): string[] {
+  const headerFields = [
+    "Number",
+    "ВидОперации",
+    ...nomenclatureHeaderKeys,
+    ...partyFields,
+    ...contractHeaderKeys,
+    ...compositeHeaderKeys,
+    ...basisTextKeys,
+    "НомерВходящегоДокумента",
+    "ДатаВходящегоДокумента",
+    "ПериодРегистрации",
+    ...Object.keys(extraSignalKeys),
+  ].filter((key) => pub.names.has(key));
+  return [
+    ...new Set([
+      "Ref_Key",
+      "Date",
+      ...(pub.posted ? ["Posted"] : []),
+      "DeletionMark",
+      "Организация_Key",
+      ...(pub.currency ? [pub.currency] : []),
+      ...headerFields,
+      ...headerFields.map((key) => `${key}_Type`).filter((key) => pub.names.has(key)),
+      ...amountKeys.filter((key) => pub.names.has(key)),
+      ...[...pub.collections].filter((key) => !skippedTables.has(key)),
+    ]),
+  ];
+}
+
+async function* steps(
+  conn: Connection,
+  entitySet: string,
+  source: Record<string, unknown>,
+  limit?: number,
+): HistorySteps<DocumentHistoryResult> {
+  const max = Math.min(Math.max(Math.trunc(limit ?? SIMILAR_MAX), 1), SIMILAR_MAX);
   const layers = [source, asRow(source["fields"]) ?? {}, asRow(source["attributes"]) ?? {}];
   const row: Row = Object.assign({}, ...layers);
   const tables = asRow(source["tables"]);
@@ -923,8 +962,8 @@ export async function documentHistory(
     organizationRef,
     currencyRef: null,
     counterpartyRole: null,
-    since: since === undefined ? null : stamp(since),
-    before: before === undefined ? null : stamp(before),
+    since: since === undefined ? null : localStamp(since),
+    before: before === undefined ? null : localStamp(before),
     maxCandidatesPerSet: perSetLimit,
     maxResults: max,
     examined: 0,
@@ -1036,6 +1075,7 @@ export async function documentHistory(
     );
 
   const fact = describe(row, pub);
+  const twin = compareDocuments(fact, fact)?.score;
   scope.counterpartyRole = fact.party.length ? fact.party[0]!.field : null;
   if (!hasContext(fact))
     return fail(
@@ -1043,33 +1083,7 @@ export async function documentHistory(
       "Для сравнения нужны сторона, договор, основание, номенклатура или вид операции.",
     );
 
-  const headerFields = [
-    "Number",
-    "ВидОперации",
-    ...nomenclatureHeaderKeys,
-    ...partyFields,
-    ...contractHeaderKeys,
-    ...compositeHeaderKeys,
-    ...basisTextKeys,
-    "НомерВходящегоДокумента",
-    "ДатаВходящегоДокумента",
-    "ПериодРегистрации",
-    ...Object.keys(extraSignalKeys),
-  ].filter((key) => pub.names.has(key));
-  const select = [
-    ...new Set([
-      "Ref_Key",
-      "Date",
-      ...(pub.posted ? ["Posted"] : []),
-      "DeletionMark",
-      "Организация_Key",
-      ...(pub.currency ? [pub.currency] : []),
-      ...headerFields,
-      ...headerFields.map((key) => `${key}_Type`).filter((key) => pub.names.has(key)),
-      ...amountKeys.filter((key) => pub.names.has(key)),
-      ...[...pub.collections].filter((key) => !skippedTables.has(key)),
-    ]),
-  ];
+  const select = comparisonSelect(pub);
   const limitations = [
     "Найденные документы — только примеры заполнения. Они не доказывают повтор, реквизиты из них не переносятся автоматически — каждое поле согласуйте отдельно.",
     "Поиск — только этот вид документов, только своя организация, только даты раньше источника.",
@@ -1079,30 +1093,22 @@ export async function documentHistory(
   if ([...pub.collections].some((key) => personalTables.has(key)))
     limitations.push("Строки с персональными данными (зарплата, сотрудники) не читались и не сравнивались.");
 
-  const partyFilters = fact.party.flatMap((p) =>
-    p.ref && pub.names.has(p.field) ? [cmp(p.field, "eq", odataGuid(p.ref))] : [],
-  );
-  const readSample = (unposted: boolean) =>
-    getWithTables(
-      conn,
-      meta,
-      entitySet,
-      {
-        select,
-        filter: and(
-          cmp("Организация_Key", "eq", odataGuid(organizationRef)),
-          ...(pub.currency && currencyRef ? [cmp(pub.currency, "eq", odataGuid(currencyRef))] : []),
-          ...(pub.posted ? [cmp("Posted", "eq", unposted ? "false" : "true")] : []),
-          cmp("DeletionMark", "eq", "false"),
-          cmp("Date", "lt", dateLiteral(before, pub.dateType)),
-          cmp("Date", "ge", dateLiteral(since, pub.dateType)),
-          ...partyFilters,
-        ),
-        orderby: "Date desc",
-        top: perSetLimit,
-      },
-      { ...AUXILIARY_READ, countOnly: personalTables },
-    );
+  const sample = (unposted: boolean): SampleRequest => ({
+    entitySet,
+    select,
+    scope: [
+      cmp("Организация_Key", "eq", odataGuid(organizationRef)),
+      ...(pub.currency && currencyRef ? [cmp(pub.currency, "eq", odataGuid(currencyRef))] : []),
+      ...(pub.posted ? [cmp("Posted", "eq", unposted ? "false" : "true")] : []),
+      cmp("DeletionMark", "eq", "false"),
+    ],
+    own: fact.party.flatMap((p) => (p.ref && pub.names.has(p.field) ? [[p.field, p.ref] as const] : [])),
+    dateType: pub.dateType,
+    since,
+    before,
+    top: perSetLimit,
+    countOnly: personalTables,
+  });
   interface Candidate {
     row: Row;
     fact: Described;
@@ -1194,6 +1200,7 @@ export async function documentHistory(
       personalLineCounts: Object.keys(cand.personal).length ? cand.personal : null,
       currencyRef: pub.currency ? refOf(doc[pub.currency]) : null,
       organizationRef: refOf(doc["Организация_Key"]),
+      similarity: similarity(match.score, twin),
       matchReasons: match.matchReasons.join(" · ") || "Совпадение по области поиска",
       differences: match.differences.length ? match.differences.join(" · ") : null,
       incomplete: match.incomplete,
@@ -1205,20 +1212,14 @@ export async function documentHistory(
    * Возвращает и сырые строки: справка о периоде услуги строится из них же,
    * без новых запросов.
    */
-  const loadDrafts = async (): Promise<{
-    drafts: RelatedDraft[];
-    rows: Row[];
-  }> => {
+  async function* loadDrafts(): HistorySteps<{ drafts: RelatedDraft[]; rows: Row[] }> {
     let draftPage;
     try {
-      draftPage = await readSample(true);
+      draftPage = yield sample(true);
     } catch {
       return { drafts: [], rows: [] };
     }
-    if (!Array.isArray(draftPage?.value)) return { drafts: [], rows: [] };
-    const list = scan(draftPage.value, true)
-      .list.sort((a, b) => b.match.score - a.match.score || b.when - a.when || a.id.localeCompare(b.id))
-      .slice(0, max);
+    const list = closest(scan(draftPage.value, true).list, twin, max).chosen;
     return {
       drafts: list.map((c): RelatedDraft => ({
         ...toSimilar(c),
@@ -1227,21 +1228,16 @@ export async function documentHistory(
       })),
       rows: list.map((c) => c.row),
     };
-  };
+  }
   let page;
   try {
-    page = await readSample(false);
+    page = yield sample(false);
   } catch {
     return fail("unavailable", "Не удалось получить и проверить выборку документов в 1С.", {
       limitations,
     });
   }
-  if (!Array.isArray(page?.value))
-    return fail("unavailable", "Ответ 1С не является коллекцией документов.", {
-      limitations,
-    });
-
-  scope.limited = !!(page["odata.nextLink"] || page["@odata.nextLink"] || page.value.length >= perSetLimit);
+  scope.limited = page.limited;
   const posted = scan(page.value, false);
   scope.examined = Math.min(page.value.length, perSetLimit);
   const candidates = posted.list;
@@ -1265,7 +1261,7 @@ export async function documentHistory(
     // Второй запрос — только для счетов без проведённых: те же гарантии совпадения.
     const loaded =
       !doubtful && pub.posted && draftEligibleSets.has(entitySet)
-        ? await loadDrafts()
+        ? yield* loadDrafts()
         : { drafts: [], rows: [] };
     scope.draftsFound = loaded.drafts.length;
     const hint = assessHint(fact, pub.collections.has("Услуги"), [], loaded.rows);
@@ -1303,19 +1299,12 @@ export async function documentHistory(
     return fail("none", "В проверенной выборке похожих документов не найдено.", { limitations });
   }
 
-  candidates.sort((a, b) => b.match.score - a.match.score || b.when - a.when || a.id.localeCompare(b.id));
-  const seenPatterns = new Set<string>();
-  const heads: typeof candidates = [];
-  const tail: typeof candidates = [];
-  for (const c of candidates) {
-    if (seenPatterns.has(c.match.pattern)) tail.push(c);
-    else {
-      seenPatterns.add(c.match.pattern);
-      heads.push(c);
-    }
-  }
-  scope.differingPatterns = seenPatterns.size;
-  const chosen = [...heads, ...tail].slice(0, max);
+  const { chosen, differingPatterns, best } = closest(candidates, twin, max);
+  scope.differingPatterns = differingPatterns;
+  if (!chosen.length)
+    return fail("none", `Близких образцов нет: самый похожий прошлый документ совпадает на ${best} %.`, {
+      limitations,
+    });
 
   const similarDocuments: SimilarDocument[] = chosen.map(toSimilar);
 

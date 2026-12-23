@@ -442,3 +442,13 @@ export function comparePayments(source: Fact, candidate: Fact) {
     ]),
   };
 }
+
+/**
+ * Баллы точного двойника платежа — мера для доли сходства. Для банковской комиссии важна услуга, а не банк: сторона и
+ * её счёт поднимают образец, но их несовпадение не делает его непохожим.
+ */
+export function twinScore(source: Fact): number | undefined {
+  const twin = comparePayments(source, source)?.score;
+  if (twin === undefined || source.kind !== "bank-fee") return twin;
+  return twin - (source.counterparty ? 5 : 0) - (source.counterpartyAccount ? 6 : 0);
+}

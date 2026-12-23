@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DOCUMENTS } from "../src/config/mapping.js";
 import type { Connection } from "../src/context.js";
 import { isPaymentHistorySet, paymentHistory } from "../src/core/payment-history.js";
@@ -179,7 +179,7 @@ it("сохраняет разноску по всем строкам, одина
   const { conn } = setup([setMeta(outgoing)], rows);
   const result = await paymentHistory(conn, outgoing, source);
   expect(result?.paymentHistory).toMatchObject({ needsChoice: true, scope: { differingPatterns: 2 } });
-  expect(result?.similarPayments).toHaveLength(5);
+  expect(result?.similarPayments).toHaveLength(8);
   const split = result?.similarPayments.find((example) => example.id === id(80));
   expect(split).toMatchObject({
     contractRef: null,
@@ -375,7 +375,7 @@ it("у ограниченной выборки без совпадений не 
   expect(result?.similarPayments).toEqual([]);
 });
 
-it("поднимает совпадающие текущие БУ и НУ, если подтип кредита в назначении не указан", async () => {
+it("оставляет платежи с теми же БУ и НУ, а без счетов показывает оба подтипа кредита", async () => {
   const operation = "РасчетыПоКредитамИЗаймамСКонтрагентами";
   const allocation = (bu: number, nu: number) => [
     {
@@ -402,15 +402,20 @@ it("поднимает совпадающие текущие БУ и НУ, ес�
       }),
     ],
   );
-  const result = await paymentHistory(conn, outgoing, {
-    ...source,
-    ВидОперации: operation,
-    НазначениеПлатежа: "Погашение кредита",
-    [breakdown]: allocation(3050, 3311),
-  });
-  expect(result?.similarPayments.map((example) => example.id)).toEqual([id(22), id(21)]);
-  expect(result?.similarPayments[0]?.matchReasons).toMatch(/Совпадает счёт БУ.*Совпадает счёт НУ/);
-  expect(result?.paymentHistory.needsChoice).toBe(true);
+  const loan = { ...source, ВидОперации: operation, НазначениеПлатежа: "Погашение кредита" };
+  // Счета уже выбраны: образец с другими счетами — не самый похожий.
+  const chosen = await paymentHistory(conn, outgoing, { ...loan, [breakdown]: allocation(3050, 3311) });
+  expect(chosen?.similarPayments.map((example) => [example.id, example.similarity])).toEqual([[id(22), 87]]);
+  expect(chosen?.similarPayments[0]?.matchReasons).toMatch(/Совпадает счёт БУ.*Совпадает счёт НУ/);
+  // Счетов ещё нет: подтип кредита неизвестен, видны оба способа учёта.
+  const {
+    СчетУчетаРасчетовСКонтрагентомБУ_Key: _bu,
+    СчетУчетаРасчетовСКонтрагентомНУ_Key: _nu,
+    ...line
+  } = allocation(0, 0)[0]!;
+  const open = await paymentHistory(conn, outgoing, { ...loan, [breakdown]: [line] });
+  expect(open?.similarPayments.map((example) => example.id)).toEqual([id(21), id(22)]);
+  expect(open?.paymentHistory.needsChoice).toBe(true);
 });
 
 it("берёт БУ из шапки зарплаты и прочего списания без активной расшифровки", async () => {
@@ -459,7 +464,7 @@ it("отличает границу истории от конфликта в п
   );
   const { conn, getCollection } = setup([setMeta(outgoing)], examples);
   const result = await paymentHistory(conn, outgoing, source);
-  expect(result?.similarPayments).toHaveLength(5);
+  expect(result?.similarPayments).toHaveLength(10);
   expect(result?.paymentHistory).toMatchObject({
     status: "found",
     needsChoice: false,
@@ -523,4 +528,38 @@ it("does not trust a second active-looking representation of a deleted reference
   const found = await paymentHistory(conn, outgoing, source);
   expect(found?.similarPayments.map((r) => r.id)).toEqual([id(720)]);
   expect(found?.similarPayments[0]?.number).toBe("  0073 ");
+});
+
+describe("только самые похожие", () => {
+  const line = (ledger: string, contractRef = contract) => ({
+    LineNumber: 1,
+    СуммаПлатежа: 100,
+    ДоговорКонтрагента_Key: contractRef,
+    СчетУчетаРасчетовСКонтрагентомБУ_Key: ledger,
+  });
+  const full = { ...source, [breakdown]: [line(id(51))] };
+
+  it("не больше десяти, по убыванию сходства, слабые совпадения рядом с точными не показываются", async () => {
+    const exact = Array.from({ length: 14 }, (_, i) => row(id(100 + i), { [breakdown]: [line(id(51))] }));
+    // Тот же контрагент и назначение, но другой договор и счёт — новее всех точных.
+    const weak = row(id(99), { Date: "2026-12-05", [breakdown]: [line(id(52), id(990))] });
+    const { conn } = setup([setMeta(outgoing)], [weak, ...exact]);
+    const result = await paymentHistory(conn, outgoing, full);
+    expect(result?.similarPayments).toHaveLength(10);
+    expect(new Set(result?.similarPayments.map((e) => e.similarity))).toEqual(new Set([100]));
+    expect(result?.similarPayments.map((e) => e.id)).not.toContain(id(99));
+    expect(result?.paymentHistory).toMatchObject({ needsChoice: false, scope: { differingPatterns: 1 } });
+  });
+
+  it("близких нет — прямо сказано, насколько похож ближайший", async () => {
+    const far = row(id(99), {
+      НазначениеПлатежа: "Аренда офиса за декабрь",
+      [breakdown]: [line(id(52), id(990))],
+    });
+    const { conn } = setup([setMeta(outgoing)], [far]);
+    const result = await paymentHistory(conn, outgoing, full);
+    expect(result?.similarPayments).toEqual([]);
+    expect(result?.paymentHistory.status).toBe("none");
+    expect(result?.paymentHistory.reason).toMatch(/Близких образцов нет.*на [1-5]\d %/);
+  });
 });

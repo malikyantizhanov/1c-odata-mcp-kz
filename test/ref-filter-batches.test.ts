@@ -4,7 +4,7 @@ import type { Connection } from "../src/context.js";
 import { fetchByKeys, KEY_FILTER_BATCH } from "../src/odata/pagination.js";
 import { buildQuery, cmp, odataGuid, or } from "../src/odata/query.js";
 import { documentNames } from "../src/tools/print-reconciliation.js";
-import { baseStore, fake1C } from "./support/fake-1c.js";
+import { baseStore, fake1C, orDepth } from "./support/fake-1c.js";
 
 const guid = (i: number): string => `00000000-0000-0000-0000-${String(i).padStart(12, "0")}`;
 
@@ -22,7 +22,7 @@ function echoClient() {
 }
 
 describe("fetchByKeys — ссылки списком пачками", () => {
-  it("читает по KEY_FILTER_BATCH ссылок, без повторов и пустых, с общим условием в каждой пачке", async () => {
+  it("объекты по Ref_Key — одним запросом, без повторов и пустых, с общим условием", async () => {
     const { client, filters } = echoClient();
     const keys = [...Array.from({ length: 45 }, (_, i) => guid(i + 1)), guid(1), "", undefined];
     const { rows, truncated } = await fetchByKeys(client as never, "Document_X", keys, {
@@ -31,11 +31,20 @@ describe("fetchByKeys — ссылки списком пачками", () => {
     });
     expect(rows.map((r) => r["Ref_Key"])).toEqual(Array.from({ length: 45 }, (_, i) => guid(i + 1)));
     expect(truncated).toBe(false);
-    expect(filters).toHaveLength(3);
-    for (const f of filters) {
-      expect(f.split(" or ").length).toBeLessThanOrEqual(KEY_FILTER_BATCH);
-      expect(f.endsWith(" and DeletionMark eq false")).toBe(true);
-    }
+    expect(filters).toHaveLength(1);
+    expect(orDepth(filters[0]!)).toBeLessThan(10);
+    expect(filters[0]!.endsWith(" and DeletionMark eq false")).toBe(true);
+  });
+
+  it("другое поле — по KEY_FILTER_BATCH: чтения регистров не укрупняются", async () => {
+    const { client, filters } = echoClient();
+    await fetchByKeys(
+      client as never,
+      "S",
+      Array.from({ length: 45 }, (_, i) => guid(i + 1)),
+      { field: "Account_Key" },
+    );
+    expect(filters.map((f) => f.split(" or ").length)).toEqual([20, 20, 5]);
   });
 
   it("строк больше потолка — обрезает и помечает truncated", async () => {

@@ -91,17 +91,22 @@ function projection(target: string) {
   return target === bank ? common.concat(bankFields) : parties.has(target) ? common.concat(partyIds) : common;
 }
 
+/** Реквизиты названия, которые есть у этого объекта в базе. */
+export const labelFields = (target: string, props: ReadonlySet<string>): string[] =>
+  supported.test(target) ? projection(target).filter((f) => f === "Ref_Key" || props.has(f)) : [];
+
 export async function readPreviewReferences(conn: Connection, wanted: Map<string, Set<string>>) {
   const scope = references.getStore();
   const result = scope?.resolved ?? new Map<string, PreviewReference | undefined>();
   const meta = await conn.getMetadata?.().catch(() => undefined);
-  for (const [target, refs] of wanted) {
-    if (!supported.test(target)) continue;
+  // Объекты читаются одновременно: ответы независимы, а по очереди это секунды на каждую карточку.
+  const load = async ([target, refs]: [string, Set<string>]) => {
+    if (!supported.test(target)) return;
     const keys = [...refs].filter((ref) => !result.has(target + "/" + ref));
-    if (!keys.length) continue;
+    if (!keys.length) return;
     for (const ref of keys) result.set(target + "/" + ref, undefined);
     const props = new Set(meta?.entities.get(target)?.properties.map((p) => p.name));
-    const select = projection(target).filter((f) => f === "Ref_Key" || props.has(f));
+    const select = labelFields(target, props);
     const rows: ODataEntity[] = [];
     const remaining = keys.filter((ref) => {
       const seen = scope?.observed.get(target + "/" + ref);
@@ -136,6 +141,7 @@ export async function readPreviewReferences(conn: Connection, wanted: Map<string
         ...(row.DeletionMark === true ? { deletionMark: true } : {}),
       });
     }
-  }
+  };
+  await Promise.all([...wanted].map(load));
   return result;
 }

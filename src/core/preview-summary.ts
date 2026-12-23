@@ -3,8 +3,9 @@ import { ProblemError } from "../errors.js";
 import type { WritePlan } from "./engine.js";
 import { guidOf, guidValue, sameRef } from "../odata/guid.js";
 import { fetchByKeys } from "../odata/pagination.js";
+import { WRITE_READS, withReadScope } from "../odata/read-scope.js";
 import type { MetadataMap, ODataEntity } from "../types/odata.js";
-import { readPreviewReferences } from "../tools/preview-references.js";
+import { labelFields, readPreviewReferences } from "../tools/preview-references.js";
 import { COMMON_TARGETS, accountChartTarget, humanize } from "../tools/preview-view.js";
 
 /**
@@ -170,23 +171,27 @@ async function assertTypedRowCatalogs(
     group.push(slot);
     groups.set(slot.target, group);
   }
-  for (const [target, group] of groups) {
-    const properties = meta.entities.get(target)?.properties;
-    const columns = new Set(properties?.map((p) => p.name));
-    const verified = new Set(checked.get(target));
-    if (!checked.has(target) && columns.has("Ref_Key")) {
-      const select = ["Ref_Key", "DeletionMark", "IsFolder"].filter((name) => columns.has(name));
-      const result = await fetchByKeys(
-        conn.client,
-        target,
-        group.map((s) => s.ref),
-        { select },
-      ).catch(() => undefined);
-      for (const row of result?.truncated ? [] : (result?.rows ?? [])) {
-        const ref = guidValue(row.Ref_Key);
-        if (ref && row.DeletionMark !== true && row.IsFolder !== true) verified.add(ref);
+  const proven = await Promise.all(
+    [...groups].map(async ([target, group]) => {
+      const columns = new Set(meta.entities.get(target)?.properties.map((p) => p.name));
+      const verified = new Set(checked.get(target));
+      if (!checked.has(target) && columns.has("Ref_Key")) {
+        const select = ["Ref_Key", "DeletionMark", "IsFolder"].filter((name) => columns.has(name));
+        const result = await fetchByKeys(
+          conn.client,
+          target,
+          group.map((s) => s.ref),
+          { select },
+        ).catch(() => undefined);
+        for (const row of result?.truncated ? [] : (result?.rows ?? [])) {
+          const ref = guidValue(row.Ref_Key);
+          if (ref && row.DeletionMark !== true && row.IsFolder !== true) verified.add(ref);
+        }
       }
-    }
+      return [target, group, verified] as const;
+    }),
+  );
+  for (const [target, group, verified] of proven) {
     const missing = group.find((s) => !verified.has(s.ref));
     if (missing)
       throw new ProblemError({
@@ -222,20 +227,38 @@ export interface InvalidCreateReference {
   target: string;
 }
 
-/** Один набор адресных чтений на предпросмотр или подтверждение. Между ними не кэшируем. */
+/**
+ * Один набор адресных чтений на предпросмотр или подтверждение. Между ними не кэшируем.
+ *
+ * Справочники читаются одновременно: у платежа их больше десяти, и по одному это 7–10 секунд на документ
+ * (24.12.2026). labels — вместе с пометкой взять и названия: карточка предпросмотра берёт их из этого же
+ * чтения (read-scope), второго прохода по тем же справочникам нет.
+ */
 export async function checkDocumentReferences(
   conn: Connection,
   plan: WritePlan,
+  { labels = false }: { labels?: boolean } = {},
 ): Promise<InvalidCreateReference | undefined> {
-  const checked = new Map<string, Set<string>>();
-  if (plan.kind === "create" && plan.payload) {
-    const invalid = await findInvalidCreateReference(conn, plan.entitySet, plan.payload, checked).catch(
-      () => undefined,
-    );
-    if (invalid) return invalid;
-  }
-  await assertTypedRowCatalogs(conn, plan, checked);
-  return undefined;
+  const { value } = await withReadScope(
+    conn.client,
+    async () => {
+      const checked = new Map<string, Set<string>>();
+      if (plan.kind === "create" && plan.payload) {
+        const invalid = await findInvalidCreateReference(
+          conn,
+          plan.entitySet,
+          plan.payload,
+          checked,
+          labels,
+        ).catch(() => undefined);
+        if (invalid) return invalid;
+      }
+      await assertTypedRowCatalogs(conn, plan, checked);
+      return undefined;
+    },
+    WRITE_READS,
+  );
+  return value;
 }
 
 export async function findInvalidCreateReference(
@@ -243,6 +266,7 @@ export async function findInvalidCreateReference(
   entitySet: string,
   payload: Record<string, unknown>,
   checked?: Map<string, Set<string>>,
+  labels = false,
 ): Promise<InvalidCreateReference | undefined> {
   const meta = await conn.getMetadata().catch(() => undefined);
   if (!meta) return undefined;
@@ -257,32 +281,40 @@ export async function findInvalidCreateReference(
   const kinds = new Map<string, "deleted" | "folder">();
   const targets = new Map<string, string>();
   const alive = new Set<string>();
-  for (const [target, refs] of refsOf) {
-    const props = meta.entities.get(target)?.properties.map((p) => p.name);
-    if (!props) continue; // коллекции нет в $metadata — выводов не делаем
-    const has = new Set(props);
-    const flags = ["DeletionMark", "IsFolder"].filter((f) => has.has(f));
-    if (!flags.length) continue; // флагов нет — доказать недействительность нечем
-    let rows: ODataEntity[];
+  const answers = await Promise.all(
+    [...refsOf].map(async ([target, refs]) => {
+      const props = meta.entities.get(target)?.properties.map((p) => p.name);
+      if (!props) return undefined; // коллекции нет в $metadata — выводов не делаем
+      const has = new Set(props);
+      const flags = ["DeletionMark", "IsFolder"].filter((f) => has.has(f));
+      if (!flags.length) return undefined; // флагов нет — доказать недействительность нечем
+      const read = (select: string[]) => fetchByKeys(conn.client, target, [...refs], { select });
+      const plain = ["Ref_Key", ...flags];
+      try {
+        // Названия — дополнение: если с ними чтение не прошло, пометку всё равно проверяем.
+        const result = labels
+          ? await read([...new Set([...plain, ...labelFields(target, has)])]).catch(() => read(plain))
+          : await read(plain);
+        return { target, refs, folders: flags.includes("IsFolder"), result };
+      } catch {
+        return { target, refs, folders: false, result: undefined }; // ошибка чтения — не доказательство, цель не роняем
+      }
+    }),
+  );
+  for (const answer of answers) {
+    if (!answer) continue;
+    const { target, refs, folders, result } = answer;
     const verified = new Set<string>();
-    checked?.set(target, verified);
-    try {
-      const result = await fetchByKeys(conn.client, target, [...refs], {
-        select: ["Ref_Key", ...flags],
-      });
-      rows = result.rows;
-      if (result.truncated) checked?.delete(target);
-    } catch {
-      continue; // ошибка чтения — не доказательство, цель не роняем
-    }
-    const byRef = new Map(rows.map((r) => [guidOf(str(r.Ref_Key)), r]));
+    if (!result?.truncated) checked?.set(target, verified);
+    if (!result) continue;
+    const byRef = new Map(result.rows.map((r) => [guidOf(str(r.Ref_Key)), r]));
     for (const ref of refs) {
       const row = byRef.get(ref);
       if (!row) continue; // отсутствует — не вывод (см. границы выше)
       if (row.DeletionMark === true) {
         kinds.set(ref, "deleted");
         targets.set(ref, target);
-      } else if (flags.includes("IsFolder") && row.IsFolder === true) {
+      } else if (folders && row.IsFolder === true) {
         kinds.set(ref, "folder");
         targets.set(ref, target);
       } else {
@@ -378,29 +410,23 @@ export async function buildCreateSummaryKnown(
     byTarget.set(c.target, list);
   }
   const alive = new Set(candidates.keys());
-  for (const [target, refs] of byTarget) {
-    const props = propsOf(target);
-    // Метаданных нет — строгую проверку флагов провести нечем, довольствуемся deletionMark выше.
-    if (!props) continue;
-    const flags = ["DeletionMark", "IsFolder"].filter((f) => props.has(f));
-    if (!flags.length) continue;
-    let rows: ODataEntity[];
-    try {
-      rows = (
-        await fetchByKeys(conn.client, target, refs, {
-          select: ["Ref_Key", ...flags],
-        })
-      ).rows;
-    } catch {
-      for (const ref of refs) alive.delete(target + "/" + ref);
-      continue;
-    }
-    const byRef = new Map(rows.map((r) => [guidOf(str(r.Ref_Key)), r]));
-    for (const ref of refs) {
-      const row = byRef.get(ref);
-      if (!row || flags.some((f) => row[f] !== false)) alive.delete(target + "/" + ref);
-    }
-  }
+  await Promise.all(
+    [...byTarget].map(async ([target, refs]) => {
+      const props = propsOf(target);
+      // Метаданных нет — строгую проверку флагов провести нечем, довольствуемся deletionMark выше.
+      if (!props) return;
+      const flags = ["DeletionMark", "IsFolder"].filter((f) => props.has(f));
+      if (!flags.length) return;
+      const page = await fetchByKeys(conn.client, target, refs, {
+        select: ["Ref_Key", ...flags],
+      }).catch(() => undefined);
+      const byRef = new Map(page?.rows.map((r) => [guidOf(str(r.Ref_Key)), r]));
+      for (const ref of refs) {
+        const row = byRef.get(ref);
+        if (!row || flags.some((f) => row[f] !== false)) alive.delete(target + "/" + ref);
+      }
+    }),
+  );
 
   // Слияние между типами запрещено: один guid с разными именами — пропускаем целиком.
   const namesOfGuid = new Map<string, Set<string>>();

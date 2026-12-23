@@ -37,6 +37,7 @@ import {
   type OperationStore,
 } from "./operation-store.js";
 import { requestOrganization } from "./organization.js";
+import { WRITE_READS, withReadScope, withSharedReads } from "../odata/read-scope.js";
 import { cardPostingHints } from "./describe.js";
 import {
   checkDocumentReferences,
@@ -346,6 +347,11 @@ async function requireKazakhstan(conn: Connection): Promise<void> {
 }
 
 export async function previewWrite(ctx: OperationsContext, req: WriteRequest): Promise<OpResponse> {
+  const { value } = await withReadScope(ctx.conn.client, () => buildPreview(ctx, req), WRITE_READS);
+  return value;
+}
+
+async function buildPreview(ctx: OperationsContext, req: WriteRequest): Promise<OpResponse> {
   const store = storeOf(ctx);
   const connKey = connKeyOf(ctx.conn);
   checkIdempotencyKey(req.idempotencyKey);
@@ -413,7 +419,7 @@ export async function previewWrite(ctx: OperationsContext, req: WriteRequest): P
   // Приоритет — у рабочих блоков доступа (read-only, белый список): они проверяются первыми.
   let refBlock: { code: string; reason: string } | undefined;
   if (!block) {
-    const invalid = await checkDocumentReferences(ctx.conn, plan);
+    const invalid = await checkDocumentReferences(ctx.conn, plan, { labels: true });
     if (invalid) {
       const text = describeInvalidCreateReference(invalid);
       refBlock = {
@@ -1233,6 +1239,44 @@ export async function cancelOperation(ctx: OperationsContext, id: string): Promi
 }
 
 /**
+ * Шапка с курсом взаиморасчётов: доказанное противоречие KZT/KZT, пропущенное предпросмотром, — отказ до записи
+ * (403, без POST). Чтения недоступны — пропускаем.
+ */
+async function currencyProblem(conn: Connection, plan: WritePlan): Promise<ProblemError | undefined> {
+  if (plan.kind !== "create" || !plan.payload) return undefined;
+  const header = await ensureHeaderCurrency(conn, plan.entitySet, plan.payload).catch(() => undefined);
+  if (header?.rateMismatch)
+    return new ProblemError({
+      code: "precondition_failed",
+      what: header.rateMismatch,
+      hint: "Ничего не записано. Сделайте новый предпросмотр с курсом 1 и кратностью 1 для тенге.",
+      param: "КурсВзаиморасчетов",
+      status: 403,
+    });
+  // Валюта договора изменилась (или договор перепроверен иначе) после показа чистой шапки:
+  // явная валюта подписанной команды теперь противоречит валюте взаиморасчётов.
+  // Подписанную команду не меняем — отказ и новый предпросмотр. Предпросмотр, уже
+  // показавший currency_differs, подтверждает осознанно — его не блокируем.
+  if (header?.mismatch && !plan.warnings?.some((w) => w.code === "currency_differs"))
+    return new ProblemError({
+      code: "precondition_failed",
+      what: header.mismatch,
+      hint: "Валюта договора изменилась после предпросмотра. Ничего не записано. Сделайте новый предпросмотр.",
+      param: "ВалютаДокумента_Key",
+      status: 403,
+    });
+  return undefined;
+}
+
+/** Недействительная ссылка в документе — отказ до записи. */
+async function assertCurrentReferences(conn: Connection, plan: WritePlan): Promise<void> {
+  const invalid = await checkDocumentReferences(conn, plan);
+  if (!invalid) return;
+  const text = describeInvalidCreateReference(invalid);
+  throw new ProblemError({ code: "invalid_reference", what: text.reason, hint: text.hint, status: 403 });
+}
+
+/**
  * POST /v1/operations/{id}/confirm (канал и токен бэкенда проверены маршрутизатором). Повтор не пишет второй раз:
  * завершённая операция отдаёт сохранённый результат (`replayed: true`), идущая — ждёт ту же запись, после
  * неизвестного исхода — досверка по назначенной ссылке / версии и только потом (если в 1С ничего не дошло) отправка.
@@ -1349,47 +1393,18 @@ async function confirmClaimed(
           : "Выберите действующее значение и сделайте новый предпросмотр.",
       status: 403,
     });
-  // Шапка с курсом взаиморасчётов: доказанное противоречие KZT/KZT, пропущенное
-  // предпросмотром, — отказ до записи (403, без POST). Чтения недоступны — пропускаем.
-  if (op.plan.kind === "create" && op.plan.payload) {
-    const headerCheck = await ensureHeaderCurrency(ctx.conn, op.plan.entitySet, op.plan.payload).catch(
-      () => undefined,
-    );
-    if (headerCheck?.rateMismatch)
-      throw new ProblemError({
-        code: "precondition_failed",
-        what: headerCheck.rateMismatch,
-        hint: "Ничего не записано. Сделайте новый предпросмотр с курсом 1 и кратностью 1 для тенге.",
-        param: "КурсВзаиморасчетов",
-        status: 403,
-      });
-    // Валюта договора изменилась (или договор перепроверен иначе) после показа чистой шапки:
-    // явная валюта подписанной команды теперь противоречит валюте взаиморасчётов.
-    // Подписанную команду не меняем — отказ и новый предпросмотр. Предпросмотр, уже
-    // показавший currency_differs, подтверждает осознанно — его не блокируем.
-    if (headerCheck?.mismatch && !op.plan.warnings?.some((w) => w.code === "currency_differs"))
-      throw new ProblemError({
-        code: "precondition_failed",
-        what: headerCheck.mismatch,
-        hint: "Валюта договора изменилась после предпросмотра. Ничего не записано. Сделайте новый предпросмотр.",
-        param: "ВалютаДокумента_Key",
-        status: 403,
-      });
+  // Отказ окончателен только по свежим чтениям: общие с соседними документами могли устареть на полминуты.
+  const { client } = ctx.conn;
+  if (await withSharedReads(client, () => currencyProblem(ctx.conn, op.plan))) {
+    const { value: problem } = await withReadScope(client, () => currencyProblem(ctx.conn, op.plan));
+    if (problem) throw problem;
   }
   await requireDependencies(ctx, op);
-  // Пометка могла появиться после предпросмотра: перед записью create перепроверяем ссылки свежим
-  // чтением (пачки по коллекциям, без GET на строку и без полного справочника).
+  // Пометка могла появиться после предпросмотра: перед записью create перепроверяем ссылки
+  // (пачки по коллекциям, без GET на строку и без полного справочника).
   if (!op.attempts) {
-    const invalid = await checkDocumentReferences(ctx.conn, op.plan);
-    if (invalid) {
-      const text = describeInvalidCreateReference(invalid);
-      throw new ProblemError({
-        code: "invalid_reference",
-        what: text.reason,
-        hint: text.hint,
-        status: 403,
-      });
-    }
+    const current = () => assertCurrentReferences(ctx.conn, op.plan);
+    await withSharedReads(client, current).catch(current);
   }
   // Замок выполнения: другой процесс на том же томе уже пишет эту операцию — 409, без второй записи.
   const lock = await store.acquire(op.id);
@@ -1720,16 +1735,7 @@ async function execute(
       if (reconciled) op.reconciled = true;
       else if (retry) {
         // Сначала досверяем прежнюю попытку, проверяем ссылки только перед фактическим повтором.
-        const invalid = await checkDocumentReferences(ctx.conn, op.plan);
-        if (invalid) {
-          const text = describeInvalidCreateReference(invalid);
-          throw new ProblemError({
-            code: "invalid_reference",
-            what: text.reason,
-            hint: text.hint,
-            status: 403,
-          });
-        }
+        await assertCurrentReferences(ctx.conn, op.plan);
       }
       const result =
         reconciled ??

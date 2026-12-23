@@ -2938,7 +2938,9 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
     const assigned = guidValue(plan.payload?.Ref_Key);
     const row =
       assigned && sameRef(created.Ref_Key, assigned)
-        ? await conn.client.readAssigned(plan.entitySet, assigned).catch(() => undefined)
+        ? conn.client.readAfterCreate(created)
+          ? created
+          : await conn.client.readAssigned(plan.entitySet, assigned).catch(() => undefined)
         : undefined;
     return bankCreationResult(plan, result, row);
   }

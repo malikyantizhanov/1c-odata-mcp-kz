@@ -4,6 +4,7 @@ import { KNP_NAMES } from "../config/knp.js";
 import type { Connection } from "../context.js";
 import { fetchAll } from "../odata/pagination.js";
 import { cmp, odataGuid, or } from "../odata/query.js";
+import { withReadScope } from "../odata/read-scope.js";
 import { HEADER_FIELDS, ROW_FIELDS, SERVICE_FIELDS, TABLES } from "../odata/vocab.js";
 import type { ODataEntity } from "../types/odata.js";
 import { accountChartTarget, COMMON_TARGETS, previewTitle } from "./preview-view.js";
@@ -34,6 +35,7 @@ export interface RefValue {
 
 /** Названия ссылок на подключение: (набор, guid) → название; живут 10 минут. */
 const NAME_TTL_MS = 10 * 60_000;
+const NAME_READS = 4;
 const nameCache = new WeakMap<Connection, Map<string, { name: string; at: number }>>();
 
 function cacheOf(conn: Connection): Map<string, { name: string; at: number }> {
@@ -51,9 +53,9 @@ export async function resolveNames(
   const out = new Map<string, string>();
   const now = Date.now();
   const meta = await conn.getMetadata().catch(() => undefined);
-  // справочники — по очереди, не параллельно: 1cfresh держит запросы одного пользователя в очереди, и пачка
-  // одновременных упирается в тайм-аут (замер на проде 09.11.2026: 26 с вместо 0,4 с)
-  for (const [set, guids] of wanted) {
+  // Справочники — одновременно, но не больше четырёх запросов: неограниченная пачка упиралась в тайм-аут 1cfresh
+  // (09.11.2026: 26 с вместо 0,4 с), а строгая очередь стоит 5–6 с на один платёж (24.12.2026).
+  const load = async ([set, guids]: [string, Set<string>]) => {
     const missing: string[] = [];
     for (const g of guids) {
       const hit = cache.get(`${set}|${g}`);
@@ -89,7 +91,8 @@ export async function resolveNames(
         // название не прочиталось — у ссылки останется guid
       }
     }
-  }
+  };
+  await withReadScope(conn.client, () => Promise.all([...wanted].map(load)), NAME_READS);
   return out;
 }
 

@@ -1,5 +1,5 @@
 import { serverVersion } from "../version.js";
-import { withReadScope } from "../odata/read-scope.js";
+import { WRITE_READS, withReadScope } from "../odata/read-scope.js";
 import { confirmList, previewList } from "./operation-list.js";
 import { isDocumentHistorySet } from "../core/prepare/document-history.js";
 import { randomUUID } from "node:crypto";
@@ -1405,9 +1405,6 @@ async function entries(
  * MCP-инструменты); MCP-шлюз агента — 403 всегда (DECISIONS #3). Тело confirm не принимается: пишется только план
  * предпросмотра.
  */
-/** Одновременных чтений 1С на один список предпросмотров. */
-const LIST_READS = 8;
-
 async function operations(
   ctx: RestContext,
   req: RestRequest,
@@ -1423,7 +1420,7 @@ async function operations(
     const { value } = await withReadScope(
       requireConn(ctx).client,
       () => previewList(opsCtx(ctx), req.body, req.headers?.idempotencyKey, (item) => dispatch(ctx, item)),
-      LIST_READS,
+      WRITE_READS,
     );
     return withTrace(value, ctx);
   }

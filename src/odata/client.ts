@@ -22,7 +22,7 @@ import {
 import { notWritableMessage, readOnlyMessage } from "../write-status.js";
 import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.js";
 import { assertNotReadOnlyCall } from "./read-only-scope.js";
-import { scopedRead } from "./read-scope.js";
+import { forgetSharedReads, scopedRead, withSharedReads } from "./read-scope.js";
 import {
   currentCreateGuard,
   checkingPreview,
@@ -77,6 +77,8 @@ import { safeFetch } from "./safe-fetch.js";
 
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
 const READ_METHODS = new Set(["GET", "HEAD"]);
+/** Карточки, которые создание прочитало из 1С сразу после записи. */
+const freshlyRead = new WeakSet<object>();
 
 type ImportBasisState = ReturnType<typeof import("../tools/import-state.js").importBasisState>;
 
@@ -227,6 +229,7 @@ export class ODataClient {
         });
 
         const ms = Math.round(performance.now() - started);
+        if (isWrite && !path.startsWith("Document_")) forgetSharedReads(this);
         if (!res.ok) {
           const text = await res.text().catch(() => undefined);
           const err = fromHttpStatus(res.status, url, text);
@@ -360,7 +363,8 @@ export class ODataClient {
     this.assertWritable("POST");
     const send = async (refKey: string, command: ODataEntity, entry?: JournalEntry): Promise<ODataEntity> => {
       try {
-        await assertBankDocumentAmounts(entitySet, command, (path) => this.getEntity(path));
+        const amounts = () => assertBankDocumentAmounts(entitySet, command, (path) => this.getEntity(path));
+        await withSharedReads(this, amounts).catch(amounts);
       } catch (cause) {
         if (!entry) throw cause;
         throw new WriteNotSent("Расшифровка платежа не прошла проверку до отправки", { cause });
@@ -409,10 +413,9 @@ export class ODataClient {
             if (!actual) throw new UnconfirmedCreate(entitySet, refKey, undefined);
             const check =
               actual === created ? post : verifyCreated(entitySet, refKey, expected, actual, metadata);
-            if (onVerified) {
-              onVerified(check);
-              return actual;
-            }
+            onVerified?.(check);
+            if (actual !== created) freshlyRead.add(actual);
+            return actual as T;
           }
         }
         return created;
@@ -618,6 +621,11 @@ export class ODataClient {
     const command = await this.writeJournal.command(entry);
     if (!command) throw new InputError("Не найден снимок команды. Получите новый предпросмотр.");
     return command;
+  }
+
+  /** Документ, который создание уже перечитало из 1С целиком: второе чтение подряд вернёт то же самое. */
+  readAfterCreate(row: ODataEntity): boolean {
+    return freshlyRead.has(row);
   }
 
   async readAssigned(entitySet: string, refKey: string): Promise<ODataEntity | undefined> {

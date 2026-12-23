@@ -441,7 +441,10 @@ describe("поступление без строк: входящие ЭСФ по
     ];
     const f = fake1C({ store, readOnly: false });
     const body = { target: "purchases", organization: ORG, date: DATE };
-    const data = (await prepareRest(f.conn, { ...body, draft: { counterparty: SUPPLIER } })) as unknown as Row;
+    const data = (await prepareRest(f.conn, {
+      ...body,
+      draft: { counterparty: SUPPLIER },
+    })) as unknown as Row;
     expect((data.incomingEsf as Row).items).toEqual([
       expect.objectContaining({ id: id(602), number: "602", amount: 1602, registrationNumber: "ESF-602" }),
       expect.objectContaining({ id: id(603) }),
@@ -454,7 +457,10 @@ describe("поступление без строк: входящие ЭСФ по
     // Строки названы — человек оформляет вручную, журнал ЭСФ не читаем.
     const manual = (await prepareRest(f.conn, {
       ...body,
-      draft: { counterparty: SUPPLIER, lines: [{ kind: "service", nomenclature: SERVICE, quantity: 1, price: 5 }] },
+      draft: {
+        counterparty: SUPPLIER,
+        lines: [{ kind: "service", nomenclature: SERVICE, quantity: 1, price: 5 }],
+      },
     })) as unknown as Row;
     expect(manual.incomingEsf).toBeUndefined();
   });

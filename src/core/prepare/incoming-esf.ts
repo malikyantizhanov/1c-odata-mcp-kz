@@ -21,7 +21,8 @@ export async function incomingEsfWithoutReceipt(
   { party, organization, date }: { party: string; organization: string; date: string },
 ) {
   const props = new Set((await conn.getMetadata()).entities.get(ESF)?.properties.map((p) => p.name));
-  if (!["СчетФактура", "СчетФактура_Type", "Контрагент_Key", "Направление"].every((name) => props.has(name))) return;
+  if (!["СчетФактура", "СчетФактура_Type", "Контрагент_Key", "Направление"].every((name) => props.has(name)))
+    return;
   const from = new Date(Date.parse(date + "T00:00:00Z") - DAYS * 86_400_000).toISOString().slice(0, 10);
   const { rows } = await fetchAll(
     conn.client,

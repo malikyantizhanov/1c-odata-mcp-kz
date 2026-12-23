@@ -1354,9 +1354,11 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
       ![draft.lines, draft.items, draft.rows, draft.services, draft.goods, draft.Товары, draft.Услуги].some(
         (rows) => Array.isArray(rows) && rows.length,
       )
-        ? await incomingEsfWithoutReceipt(conn, { party: lookup.party, organization: lookup.org, date }).catch(
-            () => undefined,
-          )
+        ? await incomingEsfWithoutReceipt(conn, {
+            party: lookup.party,
+            organization: lookup.org,
+            date,
+          }).catch(() => undefined)
         : undefined;
     if (incomingEsf?.items.length) {
       const options = incomingEsf.items.map((esf) => ({

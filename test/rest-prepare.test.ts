@@ -192,7 +192,9 @@ describe("Подготовка REST", () => {
     const { prepare } = fixture();
     for (const target of ["purchase", "goods-receipt", "supplier_receipt", "Поступление товаров и услуг"])
       expect((await prepare({ target, draft: { counterparty: BIN } })).target.resource).toBe("purchases");
-    await expect(prepare({ target: "purchasez", draft: {} })).rejects.toThrow(/«purchasez» не найден.*purchases/);
+    await expect(prepare({ target: "purchasez", draft: {} })).rejects.toThrow(
+      /«purchasez» не найден.*purchases/,
+    );
   });
   it("справочник, алиасы и шлюз", async () => {
     const { prepare, ctx, f } = fixture();

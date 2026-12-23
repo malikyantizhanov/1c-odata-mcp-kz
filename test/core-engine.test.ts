@@ -196,7 +196,9 @@ describe("list", () => {
     const { ctx } = setup();
     const res = await listResource(ctx, "sales", { limit: 900, fields: "Комментарий,ДатаОплаты" });
     expect(res.page.limit).toBe(500);
-    expect(res.warnings.map((w) => w.code)).toEqual(expect.arrayContaining(["limit_capped", "unknown_field"]));
+    expect(res.warnings.map((w) => w.code)).toEqual(
+      expect.arrayContaining(["limit_capped", "unknown_field"]),
+    );
     expect(res.warnings.find((w) => w.code === "unknown_field")!.detail).toContain("ДатаОплаты");
     await expect(listResource(ctx, "sales", { fields: "ДатаОплаты" })).rejects.toMatchObject({
       problem: { code: "unknown_field" },

@@ -7,6 +7,8 @@ import { sanitize } from "../redact.js";
 import { emitConnectorWrite, type CallWarning, type WriteOutcome } from "../tools/call-log.js";
 import { ensureHeaderCurrency } from "../tools/header-currency.js";
 import { uuidV1 } from "../odata/uuid-v1.js";
+import { guidOf } from "../odata/guid.js";
+import { plannedCard, type PlannedCard } from "../odata/planned.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
 import { entityTag, WriteReview } from "../odata/write-verification.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -1059,11 +1061,96 @@ export async function linkOperation(
   if (!saved) throw notFound(ctx, id);
 }
 
+const WRITTEN_STATES: readonly OperationStatus[] = ["applied", "already_applied", "applied_with_conflict"];
+
+/**
+ * Операции, объекты которых ещё не записаны, но уже нужны новому предпросмотру: договор — к создаваемому контрагенту,
+ * поступление — к ним обоим. GUID назначен заранее, поэтому зависимый документ проверяется целиком до первой записи.
+ * cards — карточки справочников, какими их запишет 1С, вместе с их собственными основаниями.
+ */
+export async function plannedParents(
+  ctx: OperationsContext,
+  ids: readonly string[],
+): Promise<{ parents: NonNullable<Operation["dependsOn"]>; cards: PlannedCard[] }> {
+  const parents: NonNullable<Operation["dependsOn"]> = [];
+  const cards: PlannedCard[] = [];
+  const seen = new Set<string>();
+  const add = async (id: string, direct: boolean): Promise<void> => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const op = await findOperation(ctx, id);
+    if (!op) {
+      if (direct) throw notFound(ctx, id);
+      return;
+    }
+    const written = WRITTEN_STATES.includes(op.status);
+    if (direct) {
+      if (!op.plannedId || (!written && op.status !== "preview"))
+        throw new ProblemError({
+          code: "precondition_failed",
+          what: op.plannedId
+            ? "Предпросмотр основания больше не действует."
+            : "Основание не создаёт объект с назначенным GUID.",
+          hint: "Сделайте новый предпросмотр основания, затем зависимого документа.",
+          param: "dependsOn",
+          details: { basisOperation: id, basisStatus: op.status, writeAttempted: false },
+          status: 409,
+        });
+      parents.push({ operationId: id, plannedId: op.plannedId });
+    }
+    if (written) return; // карточка уже в 1С
+    cards.push(...(await cardsOf(ctx.conn, op)));
+    for (const basis of op.dependsOn ?? []) await add(basis.operationId, false);
+  };
+  for (const id of new Set(ids)) await add(id, true);
+  return { parents, cards };
+}
+
+async function cardsOf(conn: Connection, op: Operation): Promise<PlannedCard[]> {
+  const found: Array<{ entitySet: string; ref: string; command: ODataEntity }> = [];
+  if (op.plan.kind === "create" && op.plannedId && op.plan.payload)
+    found.push({ entitySet: op.plan.entitySet, ref: op.plannedId, command: op.plan.payload as ODataEntity });
+  else if (op.plan.tool) {
+    const { client } = conn;
+    const group = await client.operationEntry(op.plan.tool.operationId);
+    const steps = await Promise.all(
+      (group?.operationSteps ?? []).map((s) => s.operationId && client.operationEntry(s.operationId)),
+    );
+    for (const entry of [group, ...steps])
+      if (entry && entry.refKey)
+        found.push({
+          entitySet: entry.entitySet,
+          ref: entry.refKey,
+          command: await client.preparedCommand(entry),
+        });
+  }
+  const catalogs = found.filter((f) => f.entitySet.startsWith("Catalog_"));
+  if (!catalogs.length) return [];
+  const meta = await conn.getMetadata().catch(() => undefined);
+  return catalogs.map((f) => plannedCard(f.entitySet, f.ref, f.command, meta?.entities.get(f.entitySet)));
+}
+
 /** Основание из списка ещё не записано — документ сослался бы на пустой GUID. */
 async function requireDependencies(ctx: OperationsContext, op: Operation): Promise<void> {
   for (const basis of op.dependsOn ?? []) {
     const parent = await findOperation(ctx, basis.operationId);
-    if (parent && ["applied", "already_applied", "applied_with_conflict"].includes(parent.status)) continue;
+    if (parent && WRITTEN_STATES.includes(parent.status)) {
+      const id = guidOf(String(parent.result?.id ?? ""));
+      if (!id || id === guidOf(basis.plannedId)) continue;
+      // Вместо создания нашёлся прежний объект: согласованный документ ссылается на GUID, которого в 1С нет.
+      throw new ProblemError({
+        code: "precondition_failed",
+        what: "Основание записано с другой ссылкой, чем в предпросмотре документа — в 1С ничего не отправлено.",
+        hint: "Сделайте новый предпросмотр документа со ссылкой на записанный объект.",
+        details: {
+          basis: basis.plannedId,
+          basisOperation: basis.operationId,
+          written: id,
+          writeAttempted: false,
+        },
+        status: 409,
+      });
+    }
     throw new ProblemError({
       code: "precondition_failed",
       what: "Документ-основание из этого списка ещё не записан — в 1С ничего не отправлено.",

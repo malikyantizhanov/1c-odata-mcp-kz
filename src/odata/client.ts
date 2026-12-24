@@ -2,6 +2,7 @@ import { isBankVoucher } from "../config/mapping.js";
 import { assertBankDocumentAmounts } from "./bank-document-amounts.js";
 import { sameRef } from "./guid.js";
 import { notePreviewRead } from "./preview-reads.js";
+import { plannedRead } from "./planned.js";
 import { noteWriteAttempt } from "./write-dispatch.js";
 import { noteReconciliation } from "./call-scope.js";
 import { noteRead, noteSent } from "./written.js";
@@ -335,11 +336,16 @@ export class ODataClient {
     path: string,
     limits: { attempts?: number; timeoutMs?: number } = {},
   ): Promise<ODataCollection<T>> {
-    const page = await scopedRead(
-      this,
+    const page = await plannedRead(
       path,
-      () => this.request<ODataCollection<T>>(path, "GET", undefined, undefined, limits),
-      this.readList,
+      () =>
+        scopedRead(
+          this,
+          path,
+          () => this.request<ODataCollection<T>>(path, "GET", undefined, undefined, limits),
+          this.readList,
+        ),
+      (rest) => this.getCollection(rest, limits),
     );
     notePreviewRead(this, path, page.value ?? []);
     return page;
@@ -347,7 +353,11 @@ export class ODataClient {
 
   /** Запрос одной сущности по полному пути с ключом. */
   async getEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T> {
-    const row = await scopedRead(this, path, () => this.request<T>(path), this.readList);
+    const row = await plannedRead(
+      path,
+      () => scopedRead(this, path, () => this.request<T>(path), this.readList),
+      this.readList,
+    );
     notePreviewRead(this, path, [row]);
     noteRead(path, row);
     return row;
@@ -359,10 +369,15 @@ export class ODataClient {
    */
   async findEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T | undefined> {
     try {
-      const row = await scopedRead(
-        this,
+      const row = await plannedRead(
         path,
-        () => this.request<T>(path, "GET", undefined, undefined, { missingOk: true }),
+        () =>
+          scopedRead(
+            this,
+            path,
+            () => this.request<T>(path, "GET", undefined, undefined, { missingOk: true }),
+            this.readList,
+          ),
         this.readList,
       );
       notePreviewRead(this, path, [row]);

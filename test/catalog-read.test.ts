@@ -82,6 +82,25 @@ describe("read.catalog.list_catalog", () => {
     expect(gets.filter((path) => path.includes("Catalog_СтатьиЗатрат"))).toHaveLength(1);
   });
 
+  it("equals — точный отбор на стороне 1С; по составному и неизвестному полю — отказ", async () => {
+    const { call, gets } = setup();
+    const res = await call("read.catalog.list_catalog", {
+      entitySet: "Catalog_СтатьиЗатрат",
+      equals: { КатегорияЗатрат: "Банк" },
+      select: ["КатегорияЗатрат"],
+      includeDeleted: true,
+      includeFolders: true,
+    });
+    expect(rowsOf(res).map((r) => r["ref"])).toEqual([A.bank]);
+    expect(decodeURIComponent(gets.at(-1)!)).toContain("КатегорияЗатрат eq 'Банк'");
+    const bad = await call("read.catalog.list_catalog", {
+      entitySet: "Catalog_СтатьиЗатрат",
+      equals: { НетТакого: 1 },
+    });
+    expect(bad.isError).toBe(true);
+    expect(text(bad)).toContain("НетТакого");
+  });
+
   it("includeFolders / includeDeleted возвращают скрытое", async () => {
     const { call } = setup();
     const res = await call("read.catalog.list_catalog", {

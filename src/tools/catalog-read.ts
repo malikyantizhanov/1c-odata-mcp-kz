@@ -12,6 +12,7 @@ import { and, buildQuery, cmp, contains, odataGuid, odataString, or, orTree } fr
 import { parseSort } from "../odata/arg-grammar.js";
 import { CATALOG_SORTS } from "../core/registry/common.js";
 import { databaseField, guard, ok } from "./_shared.js";
+import { literalFor } from "./registers-info.js";
 
 /**
  * Классы объектов, которые читает read.catalog.list_catalog: справочники, планы видов характеристик (субконто),
@@ -111,6 +112,13 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
             "Только эти элементы по Ref_Key, одним запросом: названия и поля известных ссылок. Группы и помеченные " +
               "на удаление тоже придут, с признаками isFolder и deletionMark",
           ),
+        equals: z
+          .record(z.string().min(1).max(100), z.union([z.string().max(300), z.number(), z.boolean()]))
+          .refine((v) => Object.keys(v).length <= 10, "Не больше 10 полей")
+          .optional()
+          .describe(
+            'Точный отбор по простым полям на стороне 1С: {БИК: "…"}, {НомерДоговора: "…", Организация_Key: "…"}',
+          ),
         select: z
           .array(z.string().min(1).max(100))
           .max(20)
@@ -154,6 +162,7 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
       code,
       owner,
       refs,
+      equals,
       select,
       limit = 50,
       offset = 0,
@@ -204,6 +213,13 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
                 .join(", ") +
               ".",
           );
+        // 1С не отбирает по реквизиту составного типа (рядом стоит <имя>_Type): молча вернулось бы не то.
+        const exact = Object.entries(equals ?? {}).map(([name, value]) => {
+          const prop = props.find((p) => p.name === (!has(name) && alias[name] ? alias[name] : name));
+          if (!prop || (prop.type ?? "").startsWith("Collection(") || has(prop.name + "_Type"))
+            throw new InputError(`equals: по полю «${name}» точный отбор в ${entitySet} невозможен.`);
+          return cmp(prop.name, "eq", literalFor(prop, value));
+        });
         const deletion = has("DeletionMark") ? "DeletionMark" : "";
         const codeParam = code?.trim() ?? "";
         const qText = query.trim();
@@ -261,6 +277,7 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
           orTree(wanted.map((ref) => cmp(fields.ref, "eq", odataGuid(ref)))) || undefined,
           codeFilter,
           !codeParam && qText ? nameOrCode(qText) : undefined,
+          ...exact,
           ownerServer,
           !includeFolders && fields.isFolder ? cmp(fields.isFolder, "eq", "false") : undefined,
           !includeDeleted && deletion ? cmp(deletion, "eq", "false") : undefined,
@@ -339,6 +356,7 @@ export function registerCatalogRead(server: McpServer, ctx: ServerContext): void
               ...extra,
             ].filter(Boolean),
             filter: and(
+              ...exact,
               ownerServer,
               !includeFolders && fields.isFolder ? cmp(fields.isFolder, "eq", "false") : undefined,
               !includeDeleted && deletion ? cmp(deletion, "eq", "false") : undefined,

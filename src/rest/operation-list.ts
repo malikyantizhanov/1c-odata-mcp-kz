@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ProblemError } from "../errors.js";
 import { guidOf } from "../odata/guid.js";
+import { withPlanned } from "../odata/planned.js";
 import {
   confirmOperation,
   findOperation,
   linkOperation,
+  plannedParents,
   type OperationsContext,
   type OpResponse,
 } from "../core/operations.js";
@@ -17,6 +19,9 @@ import type { RestRequest, RestResponse } from "./router.js";
  * Предпросмотр — `POST /v1/operations {items: [{key?, method?, path, body?, ifMatch?}]}`. Элемент — обычный запрос
  * записи /v1; каждый становится отдельной операцией со своим operationId и GUID, назначенным ЗАРАНЕЕ (plannedId).
  * Поэтому следующий элемент ссылается на ещё не записанный предыдущий: значение «@ключ» в теле заменяется его GUID.
+ * Основание из прежнего списка называется в dependsOn (его operationId), а в теле стоит его plannedId. Карточки
+ * справочников, которые создадут основания, проверки читают из этих операций: документ нового контрагента по новому
+ * договору готов целиком до первой записи.
  *
  * Запись — `POST /v1/operations/confirm {operations: [operationId…]}` с токеном бэкенда. Порядок — по ссылкам между
  * элементами: зависимый ждёт основание и не отправляется, если оно не записалось; остальные продолжаются. По каждому
@@ -40,6 +45,7 @@ interface Item {
   path: string;
   body?: unknown;
   ifMatch?: string;
+  dependsOn: string[];
 }
 
 const isRow = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
@@ -69,7 +75,7 @@ function parseItems(body: unknown): Item[] {
   return body.items.map((raw: unknown, i) => {
     const at = `items[${i}]`;
     if (!isRow(raw)) throw invalid(`${at} — объект {key, path, body}.`, at);
-    onlyFields(raw, ["key", "method", "path", "body", "ifMatch"], at);
+    onlyFields(raw, ["key", "method", "path", "body", "ifMatch", "dependsOn"], at);
     const key = raw.key === undefined ? String(i + 1) : String(raw.key).trim();
     if (!/^[\p{L}\p{N}_.-]{1,64}$/u.test(key))
       throw invalid(`${at}.key — до 64 букв, цифр и знаков «_ . -».`, `${at}.key`);
@@ -81,10 +87,18 @@ function parseItems(body: unknown): Item[] {
     const path = typeof raw.path === "string" ? raw.path.trim() : "";
     if (!path.startsWith("/v1/") || /^\/v1\/(?:operations|prepare)(?:\/|$)/.test(path) || /[?#]/.test(path))
       throw invalid(`${at}.path — путь записи, напр. /v1/documents/invoices.`, `${at}.path`);
+    const basis = raw.dependsOn ?? [];
+    if (
+      !Array.isArray(basis) ||
+      basis.length > MAX_ITEMS ||
+      !basis.every((id) => typeof id === "string" && id)
+    )
+      throw invalid(`${at}.dependsOn — список operationId оснований.`, `${at}.dependsOn`);
     return {
       key,
       method,
       path,
+      dependsOn: basis as string[],
       ...(raw.body !== undefined ? { body: raw.body } : {}),
       ...(typeof raw.ifMatch === "string" ? { ifMatch: raw.ifMatch } : {}),
     };
@@ -168,13 +182,19 @@ export async function previewList(
             },
           };
         const ids = new Map(parents.map((p) => [String(p.key), String(p.plannedId)]));
+        const basis = await plannedParents(ctx, [
+          ...parents.map((p) => String(p.operationId)),
+          ...item.dependsOn,
+        ]);
         const res = await limited(() =>
-          run({
-            method: item.method,
-            path: item.path,
-            ...(item.body !== undefined ? { body: withLinks(item.body, ids) } : {}),
-            headers: { ifMatch: item.ifMatch, idempotencyKey: `${listKey}:${i + 1}` },
-          }),
+          withPlanned(basis.cards, () =>
+            run({
+              method: item.method,
+              path: item.path,
+              ...(item.body !== undefined ? { body: withLinks(item.body, ids) } : {}),
+              headers: { ifMatch: item.ifMatch, idempotencyKey: `${listKey}:${i + 1}` },
+            }),
+          ),
         );
         const answer = (isRow(res.body) ? res.body : {}) as Row;
         if (res.status !== 202)
@@ -182,12 +202,7 @@ export async function previewList(
             key: item.key,
             ...(res.status < 300 ? answer : { status: "failed", problem: answer }),
           };
-        if (parents.length)
-          await linkOperation(
-            ctx,
-            String(answer.operationId),
-            parents.map((p) => ({ operationId: String(p.operationId), plannedId: String(p.plannedId) })),
-          );
+        if (basis.parents.length) await linkOperation(ctx, String(answer.operationId), basis.parents);
         return { key: item.key, ...answer, ...(links[i]!.length ? { dependsOn: links[i] } : {}) };
       })().catch((e: unknown) => ({
         key: item.key,

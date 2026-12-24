@@ -367,6 +367,8 @@ function operationPaths(): Record<string, Json> {
         description:
           "Каждый элемент — обычный запрос записи /v1 и отдельная операция: свой operationId и GUID (plannedId), назначенный до записи. " +
           "Ссылка на ещё не записанный элемент выше по списку — значение «@ключ» в теле. В 1С ничего не пишется. " +
+          "Основание подготовлено прежним списком — его operationId в dependsOn, а в теле его plannedId: карточки контрагента " +
+          "и договора, которых ещё нет в 1С, проверки берут из этих операций. " +
           "Ошибка одного элемента остальным не мешает: у него status failed и причина.",
         parameters: [{ $ref: "#/components/parameters/XOneCConnection" }],
         requestBody: {
@@ -1616,6 +1618,13 @@ const SCHEMAS: Json = {
             path: { type: "string", example: "/v1/documents/invoices" },
             body: { type: "object" },
             ifMatch: { type: "string" },
+            dependsOn: {
+              type: "array",
+              maxItems: 100,
+              items: { type: "string" },
+              description:
+                "operationId оснований, подготовленных раньше: пока они не записаны, этот элемент не подтверждается",
+            },
           },
           additionalProperties: false,
         },

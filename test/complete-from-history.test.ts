@@ -182,6 +182,27 @@ describe("complete: реквизиты черновика по проведён�
     expect((data[0]!.fields as Row).Комментарий).toBeUndefined();
   });
 
+  it("услуга названа другая — номенклатура своя, счёт и аналитика поставщика", async () => {
+    const f = people(1);
+    const other = id(777);
+    const { data } = await f.complete([{ key: "a", draft: draft(1, { Номенклатура_Key: other }) }]);
+    const [row] = (data[0]!.tables as { Услуги: Row[] }).Услуги;
+    expect(row).toMatchObject({ СчетЗатратБУ_Key: COST, СубконтоЗатратБУ1: ARTICLE });
+    expect(row).not.toHaveProperty("Номенклатура_Key");
+    expect(row).not.toHaveProperty("Содержание");
+    expect(data[0]!.missing).toEqual([]);
+  });
+
+  it("у поставщика разные затраты — для другой услуги счёт выбирает человек", async () => {
+    const f = setup(
+      [receipt(1, 1, "2026-10-31")],
+      [line(1), line(1, { LineNumber: "2", Номенклатура_Key: id(778), СчетЗатратБУ_Key: SETTLE })],
+      [card(1)],
+    );
+    const { data } = await f.complete([{ key: "a", draft: draft(1, { Номенклатура_Key: id(777) }) }]);
+    expect(data[0]!.missing).toEqual(["Услуги[1].СчетЗатратБУ_Key"]);
+  });
+
   it("сотня черновиков — столько же запросов документов и строк, сколько один", async () => {
     const one = people(1);
     await one.complete([{ key: "1", draft: draft(1) }]);

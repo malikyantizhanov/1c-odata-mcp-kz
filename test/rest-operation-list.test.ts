@@ -6,7 +6,9 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { FileOperationStore } from "../src/core/operation-store.js";
 import { confirmList } from "../src/rest/operation-list.js";
 import { dispatch, type RestContext, type RestRequest, type RestResponse } from "../src/rest/router.js";
+import { toolWriteCaller } from "../src/rest/tool-caller.js";
 import { ODataError } from "../src/odata/errors.js";
+import { plannedCard, plannedRead, withPlanned } from "../src/odata/planned.js";
 import { baseStore, BUYER, CONTRACT, fake1C, id, KZT, ORG, SERVICE } from "./support/fake-1c.js";
 
 /** Список операций и проверка внутри операции: GUID назначается заранее, итог по каждому GUID — в том же ответе. */
@@ -63,6 +65,7 @@ function setup(settleDelaysMs: number[] = []) {
     confirm: { configured: true, authorized: true },
     operations,
     settleDelaysMs,
+    callWriteTool: toolWriteCaller(f.conn),
   };
   const call = (
     method: string,
@@ -332,3 +335,164 @@ describe("список операций", () => {
     expect(s.store[SALES]).toHaveLength(1);
   });
 });
+
+describe("документ нового контрагента готов до записи контрагента", () => {
+  const party = {
+    key: "p",
+    path: "/v1/workflows/create-counterparty",
+    body: { name: "Проверкин Новый", inn: "900303300001", legalType: "ФизическоеЛицо" },
+  };
+  const contract = (owner: string) => ({
+    key: "c",
+    path: "/v1/workflows/create-contract",
+    body: {
+      counterpartyRef: owner,
+      kind: "СПокупателем",
+      name: "Без договора",
+      date: "2026-11-30",
+      organization: ORG,
+    },
+  });
+  const act = (owner: string, agreement: string) => ({
+    key: "d",
+    path: "/v1/documents/sales",
+    body: { counterparty: owner, contract: agreement, comment: "новый" },
+  });
+
+  it("цепочка «@ключ»: карточки берутся из операций, после записи ссылки настоящие", async () => {
+    const s = setup();
+    const list = body(
+      await s.call("POST", "/v1/operations", { body: { items: [party, contract("@p"), act("@p", "@c")] } }),
+    );
+    expect(list.items.map((x: any) => x.problem ?? x.status)).toEqual(["preview", "preview", "preview"]);
+    const [p, c, d] = list.items;
+    expect(d.payload).toMatchObject({ Контрагент_Key: p.plannedId, ДоговорКонтрагента_Key: c.plannedId });
+    // В карточке — имена будущих объектов, а не GUID.
+    expect(d.card.summary.known).toMatchObject({
+      [p.plannedId]: "Проверкин Новый",
+      [c.plannedId]: "Без договора",
+    });
+    expect(s.store.Catalog_Контрагенты).toHaveLength(1);
+    expect(s.store[SALES]).toHaveLength(1);
+    const done = body(
+      await s.call("POST", "/v1/operations/confirm", { body: { operations: list.operations } }),
+    );
+    expect(done).toMatchObject({ status: "applied", applied: 3 });
+    expect(s.store.Catalog_Контрагенты!.at(-1)!.Ref_Key).toBe(p.plannedId);
+    expect(s.store.Catalog_ДоговорыКонтрагентов!.at(-1)).toMatchObject({
+      Ref_Key: c.plannedId,
+      Owner_Key: p.plannedId,
+    });
+    expect(s.store[SALES]!.at(-1)).toMatchObject({
+      Контрагент_Key: p.plannedId,
+      ДоговорКонтрагента_Key: c.plannedId,
+    });
+  });
+
+  it("основания из прежних списков называются в dependsOn; раньше них документ не записывается", async () => {
+    const s = setup();
+    const preview = async (item: object) =>
+      body(await s.call("POST", "/v1/operations", { body: { items: [item] } })).items[0];
+    const p = await preview(party);
+    const c = await preview({ ...contract(p.plannedId), dependsOn: [p.operationId] });
+    // Договор назван, а его контрагент — нет: карточка контрагента находится через операцию договора.
+    const d = await preview({ ...act(p.plannedId, c.plannedId), dependsOn: [c.operationId] });
+    expect(d.problem ?? d.status).toBe("preview");
+    const confirm = (id: string) => s.call("POST", `/v1/operations/${id}/confirm`);
+    const early = await confirm(d.operationId);
+    expect(early.status).toBe(409);
+    expect(body(early)).toMatchObject({ code: "precondition_failed", basisOperation: c.operationId });
+    expect(s.store[SALES]).toHaveLength(1);
+    for (const row of [p, c, d]) expect((await confirm(row.operationId)).status).toBe(201);
+    expect(s.store[SALES]!.at(-1)!.Контрагент_Key).toBe(p.plannedId);
+    // Основание уже записано: карточка читается из 1С.
+    const next = await preview({ ...act(p.plannedId, c.plannedId), dependsOn: [c.operationId] });
+    expect(next.status).toBe("preview");
+  });
+
+  it("без dependsOn договор не найден; неизвестная и отменённая операции — отказ этого элемента", async () => {
+    const s = setup();
+    const p = body(await s.call("POST", "/v1/operations", { body: { items: [party] } })).items[0];
+    const failed = async (dependsOn?: unknown) =>
+      body(
+        await s.call("POST", "/v1/operations", {
+          body: { items: [{ ...act(p.plannedId, id(990)), ...(dependsOn ? { dependsOn } : {}) }] },
+        }),
+      );
+    expect((await failed()).items[0].problem.code).toBe("ref_not_found");
+    expect((await failed([`op_${id(5)}`])).items[0].problem.code).toBe("operation_not_found");
+    await s.call("POST", `/v1/operations/${p.operationId}/cancel`);
+    expect((await failed([p.operationId])).items[0].problem).toMatchObject({
+      code: "precondition_failed",
+      basisStatus: "cancelled",
+    });
+    expect((await failed("op")).code).toBe("invalid_value");
+  });
+
+  it("основание записано с другой ссылкой — документ не отправляется", async () => {
+    const s = setup();
+    const list = body(
+      await s.call("POST", "/v1/operations", { body: { items: [party, contract("@p"), act("@p", "@c")] } }),
+    );
+    const [p, c, d] = list.items;
+    await s.call("POST", `/v1/operations/${p.operationId}/confirm`);
+    await s.call("POST", `/v1/operations/${c.operationId}/confirm`);
+    const saved = (await s.operations.list((await firstKey(s, c.operationId))!, ["applied"], 10)).ops.find(
+      (o) => o.id === c.operationId,
+    )!;
+    await s.operations.save({ ...saved, result: { ...saved.result!, id: CONTRACT } });
+    const r = await s.call("POST", `/v1/operations/${d.operationId}/confirm`);
+    expect(r.status).toBe(409);
+    expect(body(r)).toMatchObject({ code: "precondition_failed", written: CONTRACT, writeAttempted: false });
+    expect(s.store[SALES]).toHaveLength(1);
+  });
+
+  it("вместе с назначенными читаются и записанные карточки; чужие условия отбора идут в 1С", async () => {
+    const card = plannedCard(
+      "Catalog_Контрагенты",
+      id(801),
+      { Description: "Новый" },
+      {
+        properties: [
+          { name: "Код", type: "Edm.String", nullable: true },
+          { name: "IsFolder", type: "Edm.Boolean", nullable: true },
+          { name: "Owner_Key", type: "Edm.Guid", nullable: true },
+        ],
+      },
+    );
+    expect(card.row).toEqual({
+      Ref_Key: id(801),
+      Description: "Новый",
+      DeletionMark: false,
+      Код: "",
+      IsFolder: false,
+      Owner_Key: "00000000-0000-0000-0000-000000000000",
+    });
+    const run = vi.fn(async () => ({ value: [] as object[] }));
+    const list = vi.fn(async () => ({ value: [{ Ref_Key: id(2), Description: "Старый" }] }));
+    const read = (query: string) =>
+      withPlanned([card], () => plannedRead(`Catalog_Контрагенты${query}`, run, list));
+    const both = `?$format=json&$select=Ref_Key,Description&$filter=Ref_Key eq guid'${id(801)}' or Ref_Key eq guid'${id(2)}'`;
+    expect(await read(both)).toEqual({
+      value: [
+        { Ref_Key: id(801), Description: "Новый" },
+        { Ref_Key: id(2), Description: "Старый" },
+      ],
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(await read(`(guid'${id(801)}')?$format=json&$select=Description`)).toEqual({
+      Description: "Новый",
+    });
+    await read(`?$format=json&$filter=Owner_Key eq guid'${id(801)}'`);
+    await read(`(guid'${id(2)}')?$format=json`);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+});
+
+async function firstKey(s: ReturnType<typeof setup>, operationId: string): Promise<string | undefined> {
+  const seen = vi.spyOn(s.operations, "get");
+  await s.call("GET", `/v1/operations/${operationId}`);
+  const key = seen.mock.calls.at(-1)?.[1];
+  seen.mockRestore();
+  return key;
+}

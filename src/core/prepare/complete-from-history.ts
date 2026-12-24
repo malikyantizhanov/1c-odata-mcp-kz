@@ -195,10 +195,21 @@ const pattern = (row: Row): string =>
       .map((k) => [k, ref(row[k]) ?? row[k]]),
   );
 
+/** Свойства самой позиции: к другой номенклатуре не относятся. */
+const OF_ITEM: ReadonlySet<string> = new Set([ITEM, TEXT, "ЕдиницаИзмерения_Key", "ЕдиницаИзмерения"]);
+const accounting = (row: Row): Row =>
+  Object.fromEntries(Object.entries(row).filter(([k]) => !OF_ITEM.has(k)));
+
 /** Строка образца для строки черновика: та же номенклатура, то же содержание либо единственный способ учёта. */
-function sampleRow(samples: Row[], line: Row): Row | undefined {
+function sampleRow(samples: Row[], line: Row, table: string): Row | undefined {
   const item = ref(line[ITEM]);
-  if (item) return samples.find((r) => ref(r[ITEM]) === item);
+  if (item) {
+    const own = samples.find((r) => ref(r[ITEM]) === item);
+    // Услуга названа другая, а затраты у поставщика всегда одни. Счёт товара зависит от самого товара: его не переносим.
+    if (own || table !== "Услуги") return own;
+    const ways = samples.map(accounting);
+    return new Set(ways.map(pattern)).size === 1 ? ways[0] : undefined;
+  }
   const named = text(line[TEXT]);
   const byText = named ? samples.find((r) => text(r[TEXT]) === named) : undefined;
   return byText ?? (new Set(samples.map(pattern)).size === 1 ? samples[0] : undefined);
@@ -222,7 +233,7 @@ function settings(sample: Row, draft: CompletionDraft): Pick<Completion, "fields
   for (const [table, lines] of Object.entries(draft.tables)) {
     const samples = rowsOf(sample, table);
     tables[table] = lines.map((line) => {
-      const row = sampleRow(samples, line);
+      const row = sampleRow(samples, line, table);
       return row ? rowValues(row, line, vat) : {};
     });
   }

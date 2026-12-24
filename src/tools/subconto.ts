@@ -88,6 +88,7 @@ export function withTypeNamespace<T>(value: T): T {
 }
 
 /** Планы видов характеристик: Ref_Key → наименование (читаем один раз на соединение и план). */
+const isKindSet = (set: string): boolean => set.startsWith("ChartOfCharacteristicTypes_");
 const kindCache = new WeakMap<object, Map<string, Map<string, string>>>();
 async function kindNames(conn: Connection, pvc: string): Promise<Map<string, string>> {
   const perConn = kindCache.get(conn) ?? new Map<string, Map<string, string>>();
@@ -121,10 +122,8 @@ export async function accountLayout(
   const meta = await conn.getMetadata();
   const available = await conn.available();
   const names = new Map<string, string>();
-  for (const set of available) {
-    if (!set.startsWith("ChartOfCharacteristicTypes_")) continue;
-    for (const [k, v] of await kindNames(conn, set)) names.set(k, v);
-  }
+  for (const kinds of await Promise.all([...available].filter(isKindSet).map((set) => kindNames(conn, set))))
+    for (const [k, v] of kinds) names.set(k, v);
   const slots = dims.map((d, i): SubcontoSlot => {
     const kind = names.get(String(d["ExtDimensionType_Key"]).toLowerCase());
     const entity = kind ? SUBCONTO_ENTITY_BY_KIND[kind.trim().toLowerCase()] : undefined;

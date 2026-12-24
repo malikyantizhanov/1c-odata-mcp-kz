@@ -91,6 +91,7 @@ import {
   ok,
   withCallWarnings,
 } from "../tools/_shared.js";
+import { withWriteReads } from "../odata/read-scope.js";
 
 const INSTRUCTIONS =
   "Доступ к данным 1С:Предприятие через OData. По умолчанию только чтение " +
@@ -203,8 +204,13 @@ export function createServer(ctx: ServerContext, opts: ServerOptions = {}): McpS
     const execute = cb;
     cb = (args, extra) =>
       guard(name, async () => {
-        await preflightTool(ctx, name, args);
-        return execute(args, extra);
+        const run = async () => {
+          await preflightTool(ctx, name, args);
+          return execute(args, extra);
+        };
+        if (!name.startsWith("write.")) return run();
+        const conn = ctx.db(typeof args.database === "string" && args.database ? args.database : undefined);
+        return withWriteReads(conn.client, run);
       });
     const annotatedConfig = {
       ...config,

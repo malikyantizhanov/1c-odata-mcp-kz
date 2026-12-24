@@ -59,7 +59,7 @@ interface CreateReferenceSlot {
  * строки — через навигацию набора строк/_Key и явный `<поле>_Type`. Ref_Key создаваемого документа
  * и пустые ссылки исключены. Без потолка имён: проверка недействительных ссылок смотрит все строки.
  */
-function collectCreateReferenceSlots(
+export function collectCreateReferenceSlots(
   entitySet: string,
   payload: Record<string, unknown>,
   meta: MetadataMap | undefined,

@@ -172,7 +172,7 @@ async function writeRecordSet(
           reg,
           method,
           { RecordSet: rows },
-          () => conn.client.request(path, method, body),
+          () => conn.client.write(path, method, body),
           async () => ({
             RecordSet: (await readRecordSet(conn, reg, ref)).sort(
               (a, b) => Number(a.LineNumber) - Number(b.LineNumber),

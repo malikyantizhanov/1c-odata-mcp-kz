@@ -43,7 +43,7 @@ export interface DocRate {
   period?: string | undefined;
 }
 
-async function currencyRows(conn: Connection): Promise<ODataEntity[]> {
+export async function currencyRows(conn: Connection): Promise<ODataEntity[]> {
   const set = await requireEntity(conn, CATALOGS.currencies, "Справочник «Валюты»");
   const { rows } = await fetchAll(
     conn.client,

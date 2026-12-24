@@ -22,7 +22,7 @@ import { resolveCatalogItem } from "./catalog-lookup.js";
 import { resolveAccountCodes, setupFields } from "./kz-flow.js";
 import { accountLayout, placeAnalytics, STAGES, type Stage } from "./subconto.js";
 import { confirmField, createOrPreview } from "./write.js";
-import { prepareDocument } from "./write-documents.js";
+import { documentAhead, prepareDocument, readDocumentAhead } from "./write-documents.js";
 
 const RECEIPT = "Document_ПоступлениеТоваровУслуг";
 const ARTICLES = "Catalog_СтатьиЗатрат";
@@ -216,6 +216,31 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
             );
           return lookups.get(key)!;
         };
+        const sampleRef = a.sampleRef ?? a.lines.find((item) => item.costSample)?.costSample?.ref;
+        const sampleRead = sampleRef ? documentAhead(conn, RECEIPT, sampleRef) : undefined;
+        await readDocumentAhead(
+          conn,
+          em,
+          {
+            Контрагент_Key: a.counterpartyRef,
+            ...(a.contractRef ? { ДоговорКонтрагента_Key: a.contractRef } : {}),
+            ...(a.currencyRef ? { ВалютаДокумента_Key: a.currencyRef } : {}),
+            ...a.fields,
+            Услуги: a.lines.map((l) => ({
+              ...l.sampleAccounting,
+              Номенклатура_Key: l.nomenclatureRef,
+              СтавкаНДС_Key: l.vatRateRef,
+              СчетЗатратБУ_Key: pick(l, "expenseAccount"),
+              СчетЗатратНУ_Key: pick(l, "taxExpenseAccount"),
+              article: pick(l, "costArticle"),
+              article_Type: ARTICLES,
+              department: pick(l, "department"),
+              department_Type: DEPARTMENTS,
+            })),
+          },
+          true,
+          a.organization,
+        );
         // Счета затрат строк: коды → Ref_Key одним запросом на план.
         const stubs = a.lines.map((l) => ({
           ...(pick(l, "expenseAccount") ? { СчетЗатратБУ_Key: pick(l, "expenseAccount")! } : {}),
@@ -344,7 +369,8 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           date: a.date,
           fields: header,
           tables: { Услуги: rows as Array<Record<string, string | number | boolean | null>> },
-          sampleRef: a.sampleRef ?? a.lines.find((item) => item.costSample)?.costSample?.ref,
+          sampleRef,
+          sampleRead,
           serviceSamples: a.lines.map((item) => item.costSample),
           serviceAccounting: a.lines.map((item) => item.sampleAccounting),
           requireServiceArticles: a.confirm || checkingPreview(),

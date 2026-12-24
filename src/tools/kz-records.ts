@@ -224,18 +224,18 @@ export function registerKzRecordTools(server: McpServer, ctx: ServerContext): vo
         const rows = page.rows.slice(0, limit);
         const truncated = page.rows.length > limit;
         const cpSet = resolveEntity(CATALOGS.counterparties, await conn.available());
-        const names = cpSet
-          ? await resolveNames(
-              conn,
-              cpSet,
-              rows.map((r) => String(r["Контрагент_Key"] ?? "")),
-            )
-          : new Map<string, string>();
         const links = receiptStatus ? rows.map((row) => documentRef(row, "СчетФактура", INVOICE)) : [];
-        // Неудача чтения оснований оставляет сведения о проведении неизвестными, журнал ЭСФ при этом доступен.
-        const statuses = receiptStatus
-          ? await receiptStatuses(conn, links, org).catch(() => undefined)
-          : undefined;
+        const [names, statuses] = await Promise.all([
+          cpSet
+            ? resolveNames(
+                conn,
+                cpSet,
+                rows.map((r) => String(r["Контрагент_Key"] ?? "")),
+              )
+            : new Map<string, string>(),
+          // Неудача чтения оснований оставляет сведения о проведении неизвестными, журнал ЭСФ при этом доступен.
+          receiptStatus ? receiptStatuses(conn, links, org).catch(() => undefined) : undefined,
+        ]);
         const esf = rows.map((r, index) => ({
           ref: String(r["Ref_Key"]),
           number: String(r["Number"] ?? ""),

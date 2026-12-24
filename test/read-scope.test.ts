@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { READ_SCOPE_LIMIT, scopedRead, withReadScope } from "../src/odata/read-scope.js";
+import {
+  forgetReads,
+  READ_SCOPE_LIMIT,
+  scopedRead,
+  withReadScope,
+  withWriteReads,
+} from "../src/odata/read-scope.js";
 
 /**
  * Чтения одного вызова prepare: одинаковый GET — один раз (каждому своя копия ответа), не больше 5 запросов к 1С
@@ -59,5 +65,45 @@ describe("read-scope", () => {
     await scopedRead(client, "Catalog_Y", c.read("Catalog_Y"));
     await scopedRead(client, "Catalog_Y", c.read("Catalog_Y"));
     expect(c.calls).toEqual(["fail", "fail", "Catalog_X", "Catalog_X", "Catalog_Y", "Catalog_Y"]);
+  });
+
+  it("функция записи: справочник читается один раз, документ и регистр — каждый раз из 1С", async () => {
+    const client = {};
+    const c = fakeClient();
+    const twice = async (path: string) => {
+      await scopedRead(client, path, c.read(path));
+      await scopedRead(client, path, c.read(path));
+    };
+    await withWriteReads(client, async () => {
+      await twice("Catalog_Договоры?a=1");
+      await twice(encodeURIComponent("ChartOfAccounts_Типовой") + "?a=1");
+      await twice("Document_ЭСФ(guid'1')?$format=json");
+      await twice("InformationRegister_ОчередьОтправки?a=1");
+    });
+    const seen = (part: string) => c.calls.filter((p) => decodeURIComponent(p).startsWith(part)).length;
+    expect([
+      seen("Catalog_"),
+      seen("ChartOfAccounts_"),
+      seen("Document_"),
+      seen("InformationRegister_"),
+    ]).toEqual([1, 1, 2, 2]);
+  });
+
+  it("после записи прочитанное раньше читается заново: и во вложенной области, и в соседней", async () => {
+    const client = {};
+    const c = fakeClient();
+    const read = () => scopedRead(client, "Catalog_A", c.read("Catalog_A"));
+    await withWriteReads(client, async () => {
+      await read();
+      await withReadScope(client, async () => {
+        await read();
+        forgetReads(client, "Document_ЭСФ");
+        await read();
+      });
+      const inner = c.calls.length;
+      await read();
+      expect(c.calls.length).toBe(inner + 1);
+    });
+    await withWriteReads({}, () => read());
   });
 });

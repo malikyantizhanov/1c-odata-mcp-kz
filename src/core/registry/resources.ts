@@ -276,7 +276,6 @@ const DF = {
     "Регистрационный номер ИС ЭСФ",
     ["регистрационныйномер"],
   ),
-  employee: eqFilter("employee", ["Сотрудник_Key"], "Сотрудник: id", ["сотрудник"], { ref: "employees" }),
 } as const;
 
 /** Фильтры по строкам табличных частей (PLAN2 PR 6): документы, в строках которых есть товар, ОС или НМА. */
@@ -1562,8 +1561,47 @@ const EDOCS: ResourceDef[] = [
 ];
 
 // ─── /v1/payroll ────────────────────────────────────────────────────────────────────────────────────────────────
+/** Сотрудник стоит в строках: у расчётов и ведомостей — физлицом, у начислений и кадровых — карточкой сотрудника. */
+const byEmployee = rowFilter(
+  "employee",
+  [
+    "РаботникиОрганизации",
+    "Начисления",
+    "ИсчисленныйИПН",
+    "ИсчисленныйОПВ",
+    "ИсчисленныйСН",
+    "ИсчисленныеСО",
+    "ИсчисленныйЕП",
+    "УдержанныйИПН",
+    "УдержанныйОПВ",
+    "Зарплата",
+    "ПенсионныеВзносы",
+    "СоциальныеОтчисления",
+    "ЕдиныеПлатежи",
+    "ИсчислениеПени",
+  ],
+  ["Сотрудник_Key", "Физлицо_Key", "ФизЛицо_Key", "ФизЛицо"],
+  "Сотрудник в строках: id сотрудника или физлица, ФИО",
+  ["сотрудник", "физлицо", "person"],
+  { ref: "employees" },
+);
+const byAccrualMonth = specialFilter(
+  "accrualMonth",
+  "month",
+  "eq",
+  "Месяц зарплаты, за который документ, YYYY-MM — независимо от даты документа",
+  ["ПериодНачисленияЗарплаты", "ПериодРегистрации", "месяцначисления", "payrollMonth"],
+  { onec: F.accrualMonth.onec },
+);
 const payrollDoc = (name: string, onec: string, title: string, opts: Opts = {}) =>
-  document(name, onec, title, { methods: NO_PUT, extraFilters: [DF.employee], ...opts }, "payroll");
+  document(name, onec, title, { methods: NO_PUT, extraFilters: [byEmployee], ...opts }, "payroll");
+/** Документы зарплатного месяца: кроме даты у них есть месяц, за который они сделаны. */
+const monthDoc = (name: string, onec: string, title: string, opts: Opts = {}) =>
+  payrollDoc(name, onec, title, {
+    extraFields: [F.accrualMonth, F.people],
+    extraFilters: [byEmployee, byAccrualMonth],
+    ...opts,
+  });
 const CALC = { extraActions: [A.calculate] };
 const PAYROLL: ResourceDef[] = [
   catalog(
@@ -1643,7 +1681,7 @@ const PAYROLL: ResourceDef[] = [
     aliases: ["Командировка", "КомандировкаОрганизации", "КомандировкаОрганизаций"],
     prod: { read: 2, write: 3 },
   }),
-  payrollDoc("accruals", "Document_НачислениеЗарплатыРаботникамОрганизаций", "Начисление зарплаты", {
+  monthDoc("accruals", "Document_НачислениеЗарплатыРаботникамОрганизаций", "Начисление зарплаты", {
     ...CALC,
     prod: { read: 41, write: 44 },
     tables: ["Начисления"],
@@ -1653,36 +1691,36 @@ const PAYROLL: ResourceDef[] = [
       "Начисление зарплаты за месяц — POST /v1/workflows/payroll (поля тела и где взять их значения — GET /v1/schema/payroll, x-values): строки по плановым начислениям сотрудников из кадровых данных 1С, без «Результат». Суммы, налоги и удержания считает 1С («Рассчитать» — actions/calculate, onec-calc), коннектор их не считает.",
     ],
   }),
-  payrollDoc("deductions", "Document_РасчетУдержанийРаботниковОрганизаций", "Расчёт удержаний (ИПН, ОПВ…)", {
+  monthDoc("deductions", "Document_РасчетУдержанийРаботниковОрганизаций", "Расчёт удержаний (ИПН, ОПВ…)", {
     ...CALC,
     prod: { read: 11, write: 5 },
     tables: ["ИсчисленныйИПН"],
     calculatedTables: ["ИсчисленныйИПН", "ИсчисленныеОПВ", "ИсчисленныеВОСМС"],
   }),
-  payrollDoc("social-tax-calculations", "Document_РасчетСНиСО", "Расчёт СН и СО", {
+  monthDoc("social-tax-calculations", "Document_РасчетСНиСО", "Расчёт СН и СО", {
     ...CALC,
     prod: { read: 11, write: 6 },
     calculatedTables: ["СН", "СО", "СоциальныйНалог", "СоциальныеОтчисления", "ОПВР", "ООСМС"],
   }),
-  payrollDoc("payroll-postings", "Document_ОтражениеЗарплатыВРеглУчете", "Отражение зарплаты в регл. учёте", {
+  monthDoc("payroll-postings", "Document_ОтражениеЗарплатыВРеглУчете", "Отражение зарплаты в регл. учёте", {
     ...CALC,
     prod: { read: 13, write: 6 },
     tables: ["ОтражениеВУчете"],
     calculatedTables: ["ОтражениеВУчете"],
   }),
-  payrollDoc("payout-statements", "Document_ЗарплатаКВыплатеОрганизаций", "Зарплата к выплате", {
+  monthDoc("payout-statements", "Document_ЗарплатаКВыплатеОрганизаций", "Зарплата к выплате", {
     tools: ["write.payroll.create_payroll_statement"],
     description: "Строки заполняет 1С или MCP по остаткам; API суммы не считает.",
   }),
-  payrollDoc("pension-transfers", "Document_ОПВПеречислениеВФонды", "ОПВ: перечисление в фонды", {
+  monthDoc("pension-transfers", "Document_ОПВПеречислениеВФонды", "ОПВ: перечисление в фонды", {
     prod: { read: 5, write: 2 },
     tools: ["write.payroll.create_fund_transfer"],
   }),
-  payrollDoc("social-transfers", "Document_СОПеречислениеВФонды", "СО: перечисление в фонды", {
+  monthDoc("social-transfers", "Document_СОПеречислениеВФонды", "СО: перечисление в фонды", {
     prod: { read: 7, write: 4 },
     tools: ["write.payroll.create_fund_transfer"],
   }),
-  payrollDoc("single-payment-transfers", "Document_ЕППеречислениеВФонды", "Единый платёж: перечисление", {
+  monthDoc("single-payment-transfers", "Document_ЕППеречислениеВФонды", "Единый платёж: перечисление", {
     tools: ["write.payroll.create_fund_transfer"],
   }),
   payrollDoc("fund-transfers", "Document_ПеречислениеВФонды", "Перечисление в фонды", {
@@ -1737,19 +1775,19 @@ const PAYROLL: ResourceDef[] = [
   ).map(([name, onec, title]) => payrollDoc(name, onec, title, { methods: RO, readOnlyNote: RO_PAYROLL })),
   // Расчёты 1С второй волны — только чтение навсегда (DECISIONS #1, PLAN2 §1.4): части с суммами — как в
   // src/tools/payroll-sums.ts и KZ_FLOW.
-  payrollDoc("single-payment-calculations", "Document_РасчетЕдиногоПлатежа", "Расчёт единого платежа", {
+  monthDoc("single-payment-calculations", "Document_РасчетЕдиногоПлатежа", "Расчёт единого платежа", {
     methods: RO,
     tables: ["ИсчисленныйЕП", "Удержания"],
     calculatedTables: ["ИсчисленныйЕП", "Удержания"],
     readOnlyNote: RO_CALCULATED,
   }),
-  payrollDoc("penalty-calculations", "Document_РасчетПениОПВиСО", "Расчёт пени ОПВ и СО", {
+  monthDoc("penalty-calculations", "Document_РасчетПениОПВиСО", "Расчёт пени ОПВ и СО", {
     methods: RO,
     tables: ["ИсчислениеПени"],
     calculatedTables: ["ИсчислениеПени"],
     readOnlyNote: RO_CALCULATED,
   }),
-  payrollDoc("ipn-opv-tax-deductions", "Document_УдержаниеИПНиОПВНУ", "Удержание ИПН и ОПВ (НУ)", {
+  monthDoc("ipn-opv-tax-deductions", "Document_УдержаниеИПНиОПВНУ", "Удержание ИПН и ОПВ (НУ)", {
     methods: RO,
     readOnlyNote: RO_CALCULATED,
   }),

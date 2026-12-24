@@ -10,13 +10,17 @@ const KASPI = "b7b719ee-a0b1-11ef-aee9-18c04dc17c0c";
 const HALYK = "7e5c0c27-a0c7-11ef-aee9-18c04dc17c0c";
 const ORG = "a3e17720-0000-0000-0000-000000000001";
 
-function fakeConn(records: Array<Record<string, unknown>>) {
+function fakeConn(records: Array<Record<string, unknown>>, balances: unknown[] | Error = []) {
   const paths: string[] = [];
   const client = {
     async getCollection(path: string): Promise<{ value: unknown[] }> {
       paths.push(decodeURIComponent(path));
       if (path.startsWith(CHART))
         return { value: [{ Ref_Key: A1030, Code: "1030", Description: "Деньги на счетах" }] };
+      if (path.includes("/Balance")) {
+        if (balances instanceof Error) throw balances;
+        return { value: /\$skip=[1-9]/.test(path) ? [] : balances };
+      }
       const skip = Number(/\$skip=(\d+)/.exec(path)?.[1] ?? 0);
       return { value: skip ? [] : records };
     },
@@ -50,6 +54,44 @@ const rec = (
 });
 
 describe("accountCard", () => {
+  it("остаток отбора на начало и конец: выплата на оборот не закрывает весь долг", async () => {
+    const PETROV = "11111111-0000-0000-0000-000000000001";
+    const OTHER = "11111111-0000-0000-0000-000000000002";
+    const { conn, paths } = fakeConn(
+      [
+        rec("a1", "2026-08-31T10:00:00", 301173, { cr: [A1030, PETROV] }),
+        rec("a1", "2026-08-31T10:00:00", 49668, { dr: [A1030, PETROV] }),
+        rec("p1", "2026-08-17T10:00:00", 100000, { dr: [A1030, PETROV] }),
+        rec("p2", "2026-09-11T10:00:00", 71375, { dr: [A1030, PETROV] }),
+      ],
+      [
+        { Account_Key: A1030, ExtDimension1: PETROV, СуммаBalanceDr: 0, СуммаBalanceCr: 80130 },
+        { Account_Key: A1030, ExtDimension1: OTHER, СуммаBalanceDr: 500, СуммаBalanceCr: 0 },
+      ],
+    );
+    const p = { account: "3350", from: "2026-08-01", to: "2026-12-24", limit: 20, org: ORG };
+    const card = await accountCard(conn, { ...p, subconto: PETROV });
+    expect(card.opening).toEqual({ side: "debit", amount: 0 });
+    expect(card.closing).toEqual({ side: "credit", amount: 80130 });
+    expect(card.lastBySubconto[0]).toMatchObject({
+      subconto: PETROV,
+      closing: { side: "credit", amount: 80130 },
+    });
+    expect((await accountCard(conn, p)).closing).toEqual({ side: "credit", amount: 79630 });
+    expect(paths.some((x) => x.includes("Balance(Period=datetime'2026-12-25T00:00:00')"))).toBe(true);
+  });
+
+  it("остаток не прочитался — карточка без него, а не с нулём", async () => {
+    const { conn } = fakeConn(
+      [rec("d1", "2026-10-20T10:00:00", 5, { cr: [A1030, KASPI] })],
+      new Error("нет таблицы"),
+    );
+    const card = await accountCard(conn, { account: "1030", from: "2026-10-01", to: "2026-11-13", limit: 5 });
+    expect(card.rows).toHaveLength(1);
+    expect(card).not.toHaveProperty("closing");
+    expect(card.lastBySubconto[0]).not.toHaveProperty("closing");
+  });
+
   it("последняя операция по банковскому счёту: отбор по субконто, по документам, новые первыми", async () => {
     const { conn, paths } = fakeConn([
       rec("d1", "2026-10-20T10:00:00", 50000, { cr: [A1030, KASPI] }, { Содержание: "Оплата поставщику" }),

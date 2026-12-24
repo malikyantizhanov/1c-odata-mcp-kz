@@ -618,6 +618,7 @@ async function entityRoute(
       const q = queryOf(req);
       const res = await getResourceItem(core(ctx), r.name, id, {
         context: method === "GET",
+        names: method === "GET",
         fields: q.fields === undefined ? undefined : String(q.fields),
         expand: q.expand === undefined ? undefined : String(q.expand),
       });
@@ -876,6 +877,7 @@ async function list(
     ...context,
     ...invoice,
     ...(res.totals ? { totals: res.totals } : {}),
+    ...(res.sameMonths ? { sameMonths: res.sameMonths } : {}),
     page: res.page,
     resource: res.resource,
     path: res.path,

@@ -61,6 +61,22 @@ export const F = {
   vat: field("vat", ["СуммаНДСДокумента", "СуммаНДС"], "number", ["ндс", "vatAmount", "суммандс"]),
   comment: field("comment", ["Комментарий"], "string", ["комментарий", "note", "remark"]),
   version: field("version", ["DataVersion"], "string", ["dataVersion", "etag"], { readOnly: true }),
+  accrualMonth: field(
+    "accrualMonth",
+    ["ПериодНачисленияЗарплаты", "ПериодРегистрации"],
+    "month",
+    ["месяцначисления", "payrollMonth"],
+    {
+      preserveAttribute: true,
+      description:
+        "Месяц зарплаты, за который документ, YYYY-MM. Дата документа бывает и позже этого месяца.",
+    },
+  ),
+  people: field("people", ["КраткийСоставДокумента"], "string", [], {
+    readOnly: true,
+    preserveAttribute: true,
+    description: "Сотрудники документа одной строкой, как в списке 1С (длинный список 1С обрывает).",
+  }),
   code: field("code", ["Code"], "string", ["код"]),
   name: field("name", ["Description"], "string", ["наименование", "description", "title"]),
   parent: field("parent", ["Parent_Key"], "ref", ["родитель", "folder", "group", "parentRef"]),

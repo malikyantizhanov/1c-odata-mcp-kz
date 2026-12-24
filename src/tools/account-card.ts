@@ -4,7 +4,7 @@ import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { REGISTERS } from "../config/mapping.js";
 import { guidValue } from "../odata/guid.js";
-import { dimensionFields, resolveAccounts } from "../odata/accounting.js";
+import { balanceByAccounts, dimensionFields, resolveAccounts } from "../odata/accounting.js";
 import { requireEntity } from "../odata/publication.js";
 import { fetchAll } from "../odata/pagination.js";
 import { resolveOrganization } from "../odata/orgs.js";
@@ -46,6 +46,12 @@ export interface AccountCardParams {
   subconto?: string | undefined;
 }
 
+/** Остаток: сторона и сумма в тенге; сумма 0 — остатка нет. */
+export interface CardBalance {
+  side: "debit" | "credit";
+  amount: number;
+}
+
 /** Последнее движение по одному значению субконто счёта (банковскому счёту, кассе, контрагенту…). */
 export interface SubcontoLast {
   subconto: string;
@@ -59,10 +65,15 @@ export interface SubcontoLast {
   content?: string;
   lastDebitDate?: string;
   lastCreditDate?: string;
+  /** Остаток по этому значению на конец периода. */
+  closing?: CardBalance;
 }
 
 export interface AccountCard {
   accounts: string[];
+  /** Остаток отбора на начало и конец периода; 1С остаток не отдала — полей нет. */
+  opening?: CardBalance;
+  closing?: CardBalance;
   rows: AccountCardRow[];
   lastDate: string | null;
   documents: number;
@@ -72,6 +83,10 @@ export interface AccountCard {
 }
 
 const LAST_BY_SUBCONTO_MAX = 300;
+const balance = (net: number): CardBalance => ({
+  side: net < 0 ? "credit" : "debit",
+  amount: Math.abs(round2(net)),
+});
 
 /** Движения по счёту за период, свёрнутые по документам; новые первыми, не больше limit. */
 export async function accountCard(conn: Connection, p: AccountCardParams): Promise<AccountCard> {
@@ -91,7 +106,11 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
   const path =
     `${reg}/RecordsWithExtDimensions(StartPeriod=datetime'${p.from}T00:00:00',` +
     `EndPeriod=datetime'${p.to}T23:59:59')`;
-  const { rows: records, truncated } = await fetchAll(conn.client, path, {}, 500, MAX_RECORDS);
+  const [{ rows: records, truncated }, balances] = await Promise.all([
+    fetchAll(conn.client, path, {}, 500, MAX_RECORDS),
+    // Остаток — вторым чтением: по одним оборотам не видно, закрыт ли долг. Не прочитался — карточка без остатка.
+    balanceByAccounts(conn, [...keys], p.org?.replace(/[{}]/g, ""), p.to).catch(() => undefined),
+  ]);
   const org = p.org ? p.org.replace(/[{}]/g, "").toLowerCase() : "";
 
   const hasSub = (r: ODataEntity, side: "Dr" | "Cr"): boolean =>
@@ -174,8 +193,19 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
       ...(a.content ? { content: a.content } : {}),
       ...(a.lastDebitDate ? { lastDebitDate: a.lastDebitDate } : {}),
       ...(a.lastCreditDate ? { lastCreditDate: a.lastCreditDate } : {}),
+      ...(balances ? { closing: balance(closingBySub.get(v) ?? 0) } : {}),
     };
   };
+  let closing = 0;
+  let turnover = 0;
+  const closingBySub = new Map<string, number>();
+  for (const r of balances ?? []) {
+    const values = new Set(dimensionFields(r).flatMap((f) => guidValue(r[f]) ?? []));
+    if (sub && !values.has(sub)) continue;
+    const net = Number(r["СуммаBalanceDr"] ?? 0) - Number(r["СуммаBalanceCr"] ?? 0);
+    closing += net;
+    for (const v of values) closingBySub.set(v, (closingBySub.get(v) ?? 0) + net);
+  }
   for (const r of records) {
     if (r["Active"] === false) continue;
     if (org && str(r["Организация_Key"]).toLowerCase() !== org) continue;
@@ -195,6 +225,7 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
       credit: 0,
     };
     const amount = Number(r["Сумма"] ?? 0);
+    turnover += (dr ? amount : 0) - (cr ? amount : 0);
     if (dr) {
       row.debit = round2(row.debit + amount);
       const cur = Number(r["ВалютнаяСуммаDr"] ?? 0);
@@ -218,6 +249,9 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
     .map(({ period: _p, ...s }) => s);
   return {
     accounts: accounts.map((a) => a.code),
+    ...(balances
+      ? { ...(truncated ? {} : { opening: balance(closing - turnover) }), closing: balance(closing) }
+      : {}),
     rows,
     lastDate: rows[0]?.date ?? null,
     documents: all.length,
@@ -225,6 +259,8 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
     truncated,
   };
 }
+
+const balanceSchema = z.object({ side: z.enum(["debit", "credit"]), amount: z.number() });
 
 export function registerAccountCardTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
@@ -238,7 +274,8 @@ export function registerAccountCardTools(server: McpServer, ctx: ServerContext):
         "владельцем-организацией, контрагент, сотрудник…). lastDate — дата последней операции; lastBySubconto — последняя " +
         "операция по каждому значению субконто (по всем банковским счетам сразу). Отвечает на «когда была " +
         "последняя операция по счёту Kaspi / по долларовому счёту». Проводки за период читаются целиком — для «последней " +
-        "операции» начинайте с короткого периода. Сальдо — read.accounting.get_account_turnover.",
+        "операции» начинайте с короткого периода. opening и closing — остаток отбора на начало и конец периода; остатки по " +
+        "всем значениям аналитики — read.accounting.get_account_turnover.",
       inputSchema: {
         database: databaseField,
         organization: organizationField,
@@ -259,6 +296,12 @@ export function registerAccountCardTools(server: McpServer, ctx: ServerContext):
         organization: z.string().optional(),
         period: z.object({ from: z.string(), to: z.string() }),
         accounts: z.array(z.string()).describe("Коды счетов, вошедших в отбор (счёт и субсчета)"),
+        opening: balanceSchema.optional().describe("Остаток отбора на начало периода"),
+        closing: balanceSchema
+          .optional()
+          .describe(
+            "Остаток отбора на конец периода: credit у 3350/3310 — ещё не выплачено, debit у 1210 — должны нам",
+          ),
         rows: z.array(
           z.object({
             date: z.string(),
@@ -286,6 +329,7 @@ export function registerAccountCardTools(server: McpServer, ctx: ServerContext):
               content: z.string().optional(),
               lastDebitDate: z.string().optional(),
               lastCreditDate: z.string().optional(),
+              closing: balanceSchema.optional().describe("Остаток по этому значению на конец периода"),
             }),
           )
           .describe(

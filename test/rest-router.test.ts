@@ -284,6 +284,8 @@ describe("REST /v1: списки и объекты", () => {
     expect(Object.keys(b)[0]).toBe("totals");
     expect(b.totals).toEqual({
       count: 2,
+      posted: 1,
+      drafts: 1,
       byCurrency: [{ currency: { id: KZT, name: "KZT" }, amount: 3000, count: 2 }],
       complete: true,
     });

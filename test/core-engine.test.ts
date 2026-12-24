@@ -263,6 +263,17 @@ describe("list", () => {
   });
 });
 
+describe("итоги списка: проведённые и черновики", () => {
+  it("посчитаны по всему отбору, даже когда страница короче", async () => {
+    const { f } = setup();
+    const page = await listResource({ conn: f.conn }, "sales", { limit: "1" });
+    expect(page.data).toHaveLength(1);
+    expect(page.totals).toMatchObject({ count: 2, posted: 1, drafts: 1, complete: true });
+    const drafts = await listResource({ conn: f.conn }, "sales", { posted: "false" });
+    expect(drafts.totals).toMatchObject({ count: 1, posted: 0, drafts: 1 });
+  });
+});
+
 describe("e-docs: status / direction / totals", () => {
   const ESF = "Document_ЭСФ";
   const ESF_IDS = { inOk: id(910), outOk: id(911), inDraft: id(912) };
@@ -384,6 +395,24 @@ describe("get", () => {
     await expect(getResourceItem(ctx, "sales", DOC.draft, { expand: "Услуги" })).rejects.toMatchObject({
       problem: { code: "unknown_field", param: "expand" },
     });
+  });
+
+  it("имена ссылок в строках — словарём одним чтением, сами строки прежние", async () => {
+    const { ctx } = setup();
+    const meta = await ctx.conn.getMetadata();
+    meta.entities.set(`${SALES}_Товары`, {
+      ...meta.entities.get(SALES)!,
+      entitySet: `${SALES}_Товары`,
+      navigations: [{ name: "Номенклатура", toType: "Catalog_Номенклатура", collection: false }],
+    });
+    vi.spyOn(ctx.conn, "getMetadata").mockResolvedValue(meta);
+    const plain = await getResourceItem(ctx, "sales", DOC.draft, { expand: "tables" });
+    const named = await getResourceItem(ctx, "sales", DOC.draft, { expand: "tables", names: true });
+    expect(plain.data.rowNames).toBeUndefined();
+    expect(named.data.rowNames).toEqual({ [SERVICE]: expect.stringMatching(/\S/) });
+    expect(named.data.tables).toEqual(plain.data.tables);
+    // Без строк спрашивать нечего.
+    expect((await getResourceItem(ctx, "sales", DOC.draft, { names: true })).data.rowNames).toBeUndefined();
   });
 
   it("404 по GUID — подсказка, в каком ресурсе найден id", async () => {

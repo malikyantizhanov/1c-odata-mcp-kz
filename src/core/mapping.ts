@@ -75,8 +75,13 @@ export function toApi(
     const typeField = field.endsWith("_Key") ? undefined : `${field}_Type`;
     if (typeField) used.add(typeField);
     const value = row[field];
+    if (spec.type === "month" && !/^\d{4}-\d{2}/.test(String(value ?? "").replace(/^0001-.*/, ""))) continue;
     out[spec.name] =
-      spec.type === "ref" ? refValue(spec, value, typeField ? row[typeField] : undefined) : value;
+      spec.type === "ref"
+        ? refValue(spec, value, typeField ? row[typeField] : undefined)
+        : spec.type === "month"
+          ? String(value).slice(0, 7)
+          : value;
   }
   const etag = (row as Record<string, unknown>)["odata.etag"];
   if (out.version === undefined && typeof etag === "string") out.version = etag;
@@ -283,7 +288,12 @@ export async function toOnec(
       const base = onec.replace(/_Key$/, "");
       if (spec.name === "incomingNumber" || spec.name === "incomingDate")
         assertBankNumberValue(spec.name, key, value);
-      put(base, spec.type === "ref" ? refInput(value) : (value as Loose), key);
+      const month = spec.type === "month" && typeof value === "string" && /^\d{4}-\d{2}$/.test(value);
+      put(
+        base,
+        spec.type === "ref" ? refInput(value) : month ? `${value}-01T00:00:00` : (value as Loose),
+        key,
+      );
       continue;
     }
     if (Array.isArray(value) && value.every(isPlainObject)) {

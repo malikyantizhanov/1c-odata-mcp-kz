@@ -1248,6 +1248,8 @@ const SCHEMAS: Json = {
     required: ["complete"],
     properties: {
       count: { type: "integer" },
+      posted: { type: "integer", description: "Сколько документов всего отбора проведено" },
+      drafts: { type: "integer", description: "Сколько документов всего отбора не проведено" },
       byCurrency: {
         type: "array",
         items: {
@@ -1280,6 +1282,10 @@ const SCHEMAS: Json = {
       attributes: { type: "object" },
       tables: { type: "object" },
       tableLinks: { type: "object" },
+      rowNames: {
+        type: "object",
+        description: "Имена карточек справочников из строк tables: {id: имя}. Сами строки — реквизитами 1С",
+      },
     },
     additionalProperties: true,
   },
@@ -1288,6 +1294,16 @@ const SCHEMAS: Json = {
     required: ["page", "appliedFilters", "warnings", "data"],
     properties: {
       totals: ref("Totals"),
+      sameMonths: {
+        type: "object",
+        description:
+          "Зарплатные документы тех же месяцев (accrualMonth), но с датой вне отбора from/to; нет таких — поля нет",
+        properties: {
+          note: { type: "string" },
+          count: { type: "integer" },
+          data: { type: "array", items: ref("Item") },
+        },
+      },
       page: ref("Page"),
       resource: { type: "string" },
       path: { type: "string" },

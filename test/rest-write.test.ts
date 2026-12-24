@@ -473,6 +473,54 @@ function suite(): void {
       expect(store[SALES]!.filter((r) => r.Ref_Key === p.plannedId)).toHaveLength(1);
     });
 
+    it("чтение статуса само находит записанный документ: без confirm и без второй записи", async () => {
+      const { f, store, call, confirm } = setup();
+      const p = body(
+        await call("POST", "/v1/documents/sales", { body: { counterparty: BUYER, comment: "ZZ-TEST" } }),
+      );
+      f.failOn((set) => (set === SALES ? lost() : undefined));
+      expect(body(await confirm(p.operationId)).status).toBe("outcome_unknown");
+      f.failOn(undefined);
+      store[SALES]!.push({ ...sale(p.plannedId, "9", false), Комментарий: "ZZ-TEST" });
+      const seen = await call("GET", `/v1/operations/${p.operationId}`);
+      expect(body(seen)).toMatchObject({
+        status: "applied",
+        result: { outcome: "applied", id: p.plannedId, posted: false, reconciled: true },
+      });
+      expect(f.posts).toEqual([]);
+      expect(body(await confirm(p.operationId))).toMatchObject({ id: p.plannedId, replayed: true });
+      expect(f.posts).toEqual([]);
+    });
+
+    it("документа нет: через 15 минут чтение статуса закрывает операцию, поздний confirm ничего не пишет", async () => {
+      const { f, call, confirm, tick } = setup();
+      const p = body(
+        await call("POST", "/v1/documents/sales", { body: { counterparty: BUYER, comment: "ZZ-TEST" } }),
+      );
+      f.failOn((set) => (set === SALES ? lost() : undefined));
+      await confirm(p.operationId);
+      f.failOn(undefined);
+      tick(14 * 60_000);
+      expect(body(await call("GET", `/v1/operations/${p.operationId}`)).status).toBe("outcome_unknown");
+      tick(60_000);
+      const closed = body(await call("GET", `/v1/operations/${p.operationId}`));
+      expect(closed).toMatchObject({ status: "failed", problem: { code: "not_written" } });
+      expect(body(await confirm(p.operationId))).toMatchObject({ code: "not_written", replayed: true });
+      expect(f.posts).toEqual([]);
+    });
+
+    it("1С не отвечает на чтение — исход остаётся неизвестным и через сутки", async () => {
+      const { f, call, confirm, tick } = setup();
+      const p = body(
+        await call("POST", "/v1/documents/sales", { body: { counterparty: BUYER, comment: "ZZ-TEST" } }),
+      );
+      f.failOn((set) => (set === SALES ? lost() : undefined));
+      await confirm(p.operationId);
+      vi.spyOn(f.conn.client, "readAssigned").mockRejectedValue(lost());
+      tick(24 * 60 * 60_000);
+      expect(body(await call("GET", `/v1/operations/${p.operationId}`)).status).toBe("outcome_unknown");
+    });
+
     it("правка: исход неизвестен, а поля уже записаны — повторный confirm подтверждает без второго PATCH", async () => {
       const { f, store, call, confirm } = setup();
       const p = body(

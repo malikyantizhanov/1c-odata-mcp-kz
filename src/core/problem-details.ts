@@ -70,6 +70,7 @@ const TITLES: Readonly<Record<string, string>> = {
   payload_too_large: "Слишком большое тело запроса",
   unsupported_media_type: "Тип файла не разрешён",
   outcome_unknown: "Исход записи неизвестен",
+  not_written: "Записи в 1С нет",
   post_not_applied: "Проведение не применилось",
   document_not_supported: "Вид документа не поддерживается",
   precondition_failed: "Проверки до записи не пройдены",

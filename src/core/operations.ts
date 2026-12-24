@@ -1102,8 +1102,111 @@ function viewLocation(op: Operation): string | undefined {
   return r && op.plannedId ? `${resourcePath(r)}/${op.plannedId}` : undefined;
 }
 
+/** Запрос на запись 1С столько не выполняет: объекта (или правки) всё ещё нет — запись не состоялась. */
+const NOT_WRITTEN_AFTER_MS = 15 * MINUTE;
+
+/** Что показало чтение 1С: записано, точно не записано или пока не ясно (undefined). */
+async function observeOutcome(
+  ctx: OperationsContext,
+  op: Operation,
+): Promise<{ result?: WriteResult; missing?: boolean } | undefined> {
+  if (op.plan.kind !== "tool") {
+    const result = await reconcile(ctx.conn, op);
+    return result ? { result } : { missing: true };
+  }
+  const plan = op.plan.tool;
+  const base = workflowOf(op.plan.resource, op.plan.action);
+  // У правок с отпечатком карточки своего журнала нет: сверять не с чем.
+  if (!plan || plan.previewHash || !base || !ctx.callWriteTool) return undefined;
+  const def = workflowTarget(base, plan.args);
+  const status = await ctx.callWriteTool("write.operation.status", { operationId: plan.operationId });
+  if (status.isError) return undefined;
+  const sc = (status.structuredContent ?? {}) as Record<string, unknown>;
+  const state = String(sc.status ?? "");
+  if (state === "not_found" || state === "rejected" || state === "prepared") return { missing: true };
+  const known = (state === "succeeded" || state === "found_reconciled") && typeof sc.ref === "string";
+  // Журнал инструмента мог не сохраниться, а ссылка документа назначена в предпросмотре и есть в самой операции. Если по
+  // ней пусто, без журнала это ничего не доказывает: первые шаги сценария могли записаться.
+  const ref = known ? (sc.ref as string) : state === "not_in_journal" ? op.plannedId : undefined;
+  if (!ref) return undefined;
+  let actual: ODataEntity | undefined;
+  for (const set of getResource(def.target)?.onecNames ?? []) {
+    actual = await ctx.conn.client.readAssigned(set, ref).catch(() => undefined);
+    if (actual) break;
+  }
+  if (!known && !actual) return undefined;
+  const doc = {
+    ref,
+    ...((sc.number ?? actual?.Number) ? { number: sc.number ?? actual?.Number } : {}),
+    ...(typeof actual?.Posted === "boolean" ? { posted: actual.Posted } : {}),
+  };
+  const outcome = toolOutcome(def, plan, {
+    content: [],
+    structuredContent: {
+      created: true,
+      reconciled: true,
+      ...(def.resultKey ? { [def.resultKey]: doc } : doc),
+      ...(Array.isArray(sc.operationSteps) ? { operationSteps: sc.operationSteps } : {}),
+    },
+  });
+  return outcome.status === "applied" ? { result: outcome.result } : undefined;
+}
+
+/**
+ * Исход записи неизвестен — спрашиваем саму 1С по назначенной в предпросмотре ссылке (или версии). Только чтение, повторной
+ * отправки нет. Раньше исход выяснял лишь повторный confirm, и без него операция оставалась неизвестной навсегда, хотя
+ * документ в 1С был.
+ */
+async function settleOnRead(ctx: OperationsContext, op: Operation): Promise<Operation> {
+  if (op.status !== "outcome_unknown" || op.damaged) return op;
+  const store = storeOf(ctx);
+  const seen = await observeOutcome(ctx, op).catch(() => undefined);
+  if (!seen) return op;
+  if (seen.missing && store.now() - op.updatedAt < NOT_WRITTEN_AFTER_MS) return op;
+  const settled = await store.update(op.id, op.connKey, (cur) => {
+    if (cur.status !== "outcome_unknown") return false; // тем временем досверил повторный confirm
+    cur.updatedAt = store.now();
+    if (seen.result) {
+      cur.reconciled = true;
+      cur.status = seen.result.outcome;
+      cur.result = seen.result;
+      cur.problem = undefined;
+      return;
+    }
+    cur.status = "failed";
+    cur.result = undefined;
+    cur.problem = problemDetails(
+      new ProblemError({
+        code: "not_written",
+        what: "1С не ответила на запись, и записи в 1С нет.",
+        hint: "Сделайте новый предпросмотр.",
+        details: { writeAttempted: true, operationClosed: true, notApplied: true },
+        status: 409,
+      }),
+      ctx.traceId,
+    );
+  });
+  const now = settled ?? op;
+  if (now.status !== "outcome_unknown") {
+    if (now.plan.kind === "attachment") await store.dropBlob(now.id).catch(() => undefined);
+    logger.info(
+      {
+        operationId: now.id,
+        resource: now.plan.resource,
+        kind: now.plan.kind,
+        status: now.status,
+        ...((now.result?.id ?? now.plannedId) ? { ref: now.result?.id ?? now.plannedId } : {}),
+        base: now.database,
+        traceId: ctx.traceId,
+      },
+      "rest operation settled on read",
+    );
+  }
+  return now;
+}
+
 export async function getOperation(ctx: OperationsContext, id: string): Promise<OpResponse> {
-  const op = await requireOp(ctx, id);
+  const op = await settleOnRead(ctx, await requireOp(ctx, id));
   return {
     status: 200,
     headers: { "Content-Type": JSON_TYPE },

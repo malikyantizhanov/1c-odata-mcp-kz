@@ -585,6 +585,9 @@ false, steps, data}`; изменено / действие — `200` (`posted`, `
   сразу читает объект по этой ссылке (и сверяет реквизиты с командой); не найден — операция `outcome_unknown`.
   Повторный confirm сначала читает объект по `plannedId`: есть — `applied` (`reconciled: true`) без второго POST;
   нет — отправка с той же ссылкой (второй объект с ней 1С не создаст).
+- Чтение статуса (`GET /v1/operations/{id}`) у операции `outcome_unknown` само спрашивает 1С: объект по `plannedId`
+  (правка — по версии и полям, сценарий — `write.operation.status`) найден — `applied`, `reconciled: true`; через 15 минут
+  после записи его нет — `failed`, `not_written` (поздний confirm ничего не отправит); 1С не ответила — исход прежний.
 - Правка, пометка, действия: повторный confirm после `outcome_unknown` читает объект: версия не сдвинулась — в 1С
   ничего не дошло, отправка; сдвинулась и поля / `Posted` / `DeletionMark` как в плане — `applied` без повторной
   записи; repost с непроведённым документом — `incomplete` с инструкцией; иначе — `409 operation_conflict`, повторно
@@ -2377,6 +2380,7 @@ Confirm (бэкенд, `X-Confirm-Token`): `POST /v1/operations/{operationId}/co
 | <a id="payload_too_large"></a>`payload_too_large` | 413 | Тело больше 1 МБ; у вложения (`POST …/attachments`) — файл больше потолка (10 МБ, `ODATA_REST_MAX_UPLOAD_BYTES`) | Разбить запись; файл — уменьшить |
 | <a id="unsupported_media_type"></a>`unsupported_media_type` | 415 | Вложение: расширение не из разрешённых (pdf, jpg, png, xls/xlsx, doc/docx, xml, zip, txt) или содержимое (сигнатура) не того типа, что в имени | Прислать файл разрешённого типа с верным расширением |
 | <a id="outcome_unknown"></a>`outcome_unknown` | 200 / ошибка MCP | Исход записи неизвестен (1С не ответила) | Не создавать заново: повторить confirm (досверка без дубля), список — `GET /v1/operations?status=outcome_unknown` |
+| <a id="not_written"></a>`not_written` | 409 | 1С не ответила на запись, и через 15 минут записи в 1С нет | Новый предпросмотр |
 | <a id="post_not_applied"></a>`post_not_applied` | 409 | 1С приняла проведение (отмену), но `Posted` не изменился | Исправить документ в 1С, новый предпросмотр действия |
 | <a id="document_not_supported"></a>`document_not_supported` | 422 | MCP: вид документа не поддерживается профилем Казахстана | `read.system.capabilities` — доступные документы |
 | <a id="precondition_failed"></a>`precondition_failed` | 409 | Запись с непройденными проверками до записи (начисление зарплаты: никто не работает в месяце, сотрудник не работает, период закрыт, начисление месяца уже есть) — `blockers`; в 1С ничего не записано. В REST предпросмотр с блокерами — `200 needs_input`, confirm — `412` | Исправить тело по `blockers` (дубль — `allowDuplicate=true`), новый предпросмотр |

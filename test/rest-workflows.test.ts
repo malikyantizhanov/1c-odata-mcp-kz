@@ -364,6 +364,53 @@ function suite(kind: "memory" | "file"): void {
       expect(calls.slice(-2).map((c) => c.name)).toEqual(["write.operation.status", QUICK]);
     });
 
+    it("чтение статуса сценария находит документ по журналу инструмента и ничего не пишет", async () => {
+      const { f, calls, call, preview, confirm, dropNext } = setup();
+      const p = body(await preview());
+      dropNext("after");
+      expect(body(await confirm(p.operationId)).status).toBe("outcome_unknown");
+      calls.length = 0;
+      const seen = body(await call("GET", `/v1/operations/${p.operationId}`));
+      expect(seen).toMatchObject({
+        status: "applied",
+        result: { outcome: "applied", id: p.plannedId, posted: false, reconciled: true },
+      });
+      expect(calls.map((c) => c.name)).toEqual(["write.operation.status"]);
+      expect(invoicePosts(f)).toHaveLength(1);
+    });
+
+    it("журнал инструмента потерян: документ находит назначенная ссылка, а её отсутствие ничего не закрывает", async () => {
+      const noJournal: Partial<RestContext> = {
+        callWriteTool: async () => ({ content: [], structuredContent: { status: "not_in_journal" } }),
+      };
+      const { f, call, preview, confirm, dropNext, tick } = setup();
+      const read = async (id: string) => body(await call("GET", `/v1/operations/${id}`, {}, noJournal));
+      const lost = body(await preview());
+      dropNext("before");
+      await confirm(lost.operationId);
+      tick(15 * 60_000);
+      expect((await read(lost.operationId)).status).toBe("outcome_unknown");
+      const p = body(await preview());
+      dropNext("after");
+      await confirm(p.operationId);
+      expect(await read(p.operationId)).toMatchObject({ status: "applied", result: { id: p.plannedId } });
+      expect(invoicePosts(f)).toHaveLength(1);
+    });
+
+    it("сценарий не ушёл в 1С: через 15 минут чтение статуса закрывает операцию", async () => {
+      const { f, call, preview, confirm, dropNext, tick } = setup();
+      const p = body(await preview());
+      dropNext("before");
+      await confirm(p.operationId);
+      expect(body(await call("GET", `/v1/operations/${p.operationId}`)).status).toBe("outcome_unknown");
+      tick(15 * 60_000);
+      expect(body(await call("GET", `/v1/operations/${p.operationId}`))).toMatchObject({
+        status: "failed",
+        problem: { code: "not_written" },
+      });
+      expect(f.posts).toEqual([]);
+    });
+
     it("обрыв до вызова инструмента → outcome_unknown; повтор: журнал — prepared, запись одна", async () => {
       const { f, preview, confirm, dropNext } = setup();
       const p = body(await preview());

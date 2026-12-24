@@ -489,6 +489,13 @@ export async function getDocumentPostings(
   // Счета и организация у соседних документов одни и те же: подтверждения одной пачки читают их один раз.
   const names = <T>(read: () => Promise<T>) => (after ? withSharedReads(conn.client, read) : read());
   const doc = after?.doc ?? (await readDocumentHeader(conn, em, ref));
+  const orgSet = resolveEntity(CATALOGS.organizations, await conn.available());
+  const organization = async (key: string | undefined): Promise<string | undefined> =>
+    key && orgSet ? (await names(() => resolveNames(conn, orgSet, [key]))).get(key) || undefined : undefined;
+  // Организация шапки не зависит от записей регистра: читаем вместе с ними. Отказ назовёт ожидание ниже.
+  const headerOrg = refOrUndefined(doc["Организация_Key"]);
+  const headerName = organization(headerOrg);
+  headerName.catch(() => undefined);
   const { rows, meta, source, filter } = await (after?.entries ??
     fetchRegistrarPostings(conn, documentEntity, ref));
 
@@ -503,16 +510,12 @@ export async function getDocumentPostings(
   const agg = aggregateDocumentPostings(rows, accounts, source);
 
   // Организация: из шапки; если в шапке нет — единственная организация проводок.
-  let orgRef = refOrUndefined(doc["Организация_Key"]);
+  let orgRef = headerOrg;
   if (!orgRef) {
     const fromRows = new Set(agg.postings.map((p) => p.organizationRef).filter(Boolean));
     if (fromRows.size === 1) orgRef = [...fromRows][0];
   }
-  let orgName: string | undefined;
-  if (orgRef) {
-    const orgSet = resolveEntity(CATALOGS.organizations, await conn.available());
-    if (orgSet) orgName = (await names(() => resolveNames(conn, orgSet, [orgRef!]))).get(orgRef) || undefined;
-  }
+  const orgName = headerOrg ? await headerName : await organization(orgRef);
 
   const posted = bool(doc["Posted"]);
   const note =

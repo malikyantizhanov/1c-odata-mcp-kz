@@ -13,7 +13,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { isKazakhstan } from "../tools/write-kz.js";
 import { bankCreationResult } from "./bank-paid.js";
 import { checkObjects, checkSummary, mainObject, type WriteCheck } from "./readback.js";
-import type { WrittenObject } from "../odata/written.js";
+import { seenAfterWrite, trackWritten, type WrittenObject } from "../odata/written.js";
 import { ADMIN_HINT, notWritableMessage, readOnlyMessage } from "../write-status.js";
 import {
   executePlan,
@@ -1433,7 +1433,7 @@ async function confirmClaimed(
     if (!current) throw notFound(ctx, op.id);
     if (current.damaged) throw damagedProblem(current);
     if (response) return response;
-    const check = await execute(ctx, current, retry);
+    const check = await trackWritten(() => execute(ctx, current, retry));
     current.updatedAt = store.now();
     await store.save(current);
     // Файл вложения после результата не нужен (результат остаётся); исход неизвестен — нужен для повтора.
@@ -1778,7 +1778,8 @@ async function execute(
   let check: WriteCheck | undefined = op.result?.verification;
   const target = plannedObject(op);
   if (target && op.status !== "failed" && op.status !== "outcome_unknown")
-    check = await checkObjects(ctx.conn, [target]);
+    // Прочитанное этой же операцией после записи второй раз не запрашиваем.
+    check = await checkObjects(ctx.conn, [{ ...target, seen: seenAfterWrite(target.entitySet, target.ref) }]);
   if (op.result && check) op.result.verification = checkSummary(check);
   const seen = check && mainObject(check, op.result?.id);
   const durationMs = Math.round(performance.now() - started);

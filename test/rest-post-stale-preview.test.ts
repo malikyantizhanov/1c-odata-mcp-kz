@@ -107,6 +107,17 @@ describe.each(["memory", "file"] as const)("проведение после пр
     vi.useRealTimers();
   });
 
+  it("проведение читает документ до записи, сразу после и в конце — ни разу лишнего", async () => {
+    const { f, call } = setup();
+    const preview = body(await call("POST", `/v1/documents/sales/${DOC.draft}/actions/post`));
+    const get = vi.spyOn(f.conn.client, "getEntity");
+    const done = body(await call("POST", `/v1/operations/${preview.operationId}/confirm`));
+    expect(done).toMatchObject({ outcome: "applied", posted: true });
+    const reads = get.mock.calls.map(([path]) => path).filter((path) => path.startsWith(SALES));
+    expect(reads).toHaveLength(3);
+    expect(reads.every((path) => !path.includes("$select"))).toBe(true);
+  });
+
   it("post после правки — новый preview со свежей basisVersion; старый confirm — 412 без записи", async () => {
     const { f, store, call } = setup();
     const post = (req: Partial<RestRequest> = {}) =>

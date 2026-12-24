@@ -360,7 +360,13 @@ const CATALOGS: ResourceDef[] = [
       },
     ],
     extraFilters: [
-      eqFilter("bin", ["ИдентификационныйКодЛичности"], "БИН/ИИН (12 цифр)", ["iin", "inn", "бин", "иин"]),
+      eqFilter(
+        "bin",
+        ["ИдентификационныйКодЛичности"],
+        "БИН/ИИН (12 цифр), можно до 20 через запятую",
+        ["iin", "inn", "bins", "бин", "иин"],
+        { many: true },
+      ),
       specialFilter(
         "counterpartyType",
         "enum",

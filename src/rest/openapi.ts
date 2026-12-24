@@ -1,5 +1,5 @@
 import { BULK_READS_MAX } from "../core/bulk-read.js";
-import { SIMILAR_DOCS_MAX } from "../core/engine.js";
+import { COMPLETE_MAX, SIMILAR_DOCS_MAX } from "../core/engine.js";
 import { z } from "zod";
 import { prepareRequest } from "../core/prepare/rest.js";
 import {
@@ -896,6 +896,47 @@ function subresourcePaths(group: GroupName): Record<string, Json> {
       },
     };
   }
+  if (similar.length)
+    out[`/v1/${group}/{resource}/complete`] = {
+      post: {
+        operationId: opId("query", group, "resource", "complete"),
+        tags: [group],
+        summary: "Дозаполнить черновики по проведённым документам",
+        description:
+          `Только чтение, до ${COMPLETE_MAX} черновиков; тело draft — как у создания. Ответ data — по порядку items: ` +
+          "fields и tables — чего не хватало (договор, счета, номенклатура, аналитика), sample — проведённый документ, " +
+          "по которому заполнено, missing — чего не хватает для проведения. Названное в черновике не меняется.",
+        parameters: [...HEADERS, pathParam("resource", "Ресурс группы", { type: "string", enum: similar })],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["items"],
+                additionalProperties: false,
+                properties: {
+                  items: {
+                    type: "array",
+                    minItems: 1,
+                    maxItems: COMPLETE_MAX,
+                    items: {
+                      type: "object",
+                      required: ["key", "draft"],
+                      properties: {
+                        key: { type: "string" },
+                        draft: { type: "object", additionalProperties: true },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: { "200": json({ type: "object", additionalProperties: true }), ...ERRORS },
+      },
+    };
   op("attachments", "/attachments", "Присоединённые файлы", [], envelope);
   // Вложение (PLAN2 PR 9): предпросмотр создания файла; ресурсы с правкой (PATCH), как у построчной правки.
   const attachable = resources

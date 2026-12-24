@@ -291,6 +291,31 @@ export interface PrepareDocumentArgs {
   sampleRead?: (() => Promise<ODataEntity>) | undefined;
 }
 
+/** Действующий образец; помеченный на удаление или неподтверждённый — отказ. */
+export function assertSample(sample: ODataEntity): void {
+  if (activeDocument(sample)) return;
+  throw new InputError(
+    sample.DeletionMark === true
+      ? "Образец помечен на удаление — такие документы не используют. Возьмите другой проведённый документ того же вида."
+      : "Не удалось подтвердить, что образец не помечен на удаление. Проверьте документ в 1С.",
+  );
+}
+
+/** Что взято из образца — словами для карточки. */
+export function sampleNotes(sample: ODataEntity, filled: { filled: string[]; notes: string[] }): string[] {
+  const notes = [...filled.notes];
+  const number = String(sample["Number"] ?? "");
+  if (filled.filled.length || !filled.notes.length)
+    notes.push(
+      filled.filled.length
+        ? `Из образца № ${number} от ${String(sample["Date"] ?? "").slice(0, 10)} взяты настройки учёта: ${filled.filled.join("; ")}.`
+        : `Образец № ${number}: все настройки учёта уже заданы или в образце пусты — ничего не подставлено.`,
+    );
+  if (sample["Posted"] !== true)
+    notes.push("Образец не проведён — его счета 1С не проверяла; надёжнее взять проведённый документ.");
+  return notes;
+}
+
 export const documentAhead = (conn: Connection, entitySet: string, ref: string) =>
   ahead(() => conn.client.getEntity(`${entitySet}(guid'${guidOf(ref)}')${buildQuery({})}`));
 
@@ -375,13 +400,7 @@ export async function prepareDocument(
   if (sampleRef) {
     const sguid = guidOf(sampleRef);
     const sample = await readSample!();
-    if (!activeDocument(sample)) {
-      throw new InputError(
-        sample.DeletionMark === true
-          ? "Образец помечен на удаление — такие документы не используют. Возьмите другой проведённый документ того же вида."
-          : "Не удалось подтвердить, что образец не помечен на удаление. Проверьте документ в 1С.",
-      );
-    }
+    assertSample(sample);
     const selectedRows: Array<ODataEntity | undefined> = [];
     const samples = new Map([[sguid, sample]]);
     for (const choice of serviceSamples ?? []) {
@@ -419,15 +438,7 @@ export async function prepareDocument(
       serviceAccounting,
     );
     payload = filled.payload;
-    notes.push(...filled.notes);
-    if (filled.filled.length || !filled.notes.length)
-      notes.push(
-        filled.filled.length
-          ? `Из образца № ${String(sample["Number"] ?? "")} от ${String(sample["Date"] ?? "").slice(0, 10)} взяты настройки учёта: ${filled.filled.join("; ")}.`
-          : `Образец № ${String(sample["Number"] ?? "")}: все настройки учёта уже заданы или в образце пусты — ничего не подставлено.`,
-      );
-    if (sample["Posted"] !== true)
-      notes.push("Образец не проведён — его счета 1С не проверяла; надёжнее взять проведённый документ.");
+    notes.push(...sampleNotes(sample, filled));
   }
   // Настройки образца добавили счета и аналитику — их карточки понадобятся проверкам ниже.
   if (sampleRef) await readReferences(conn, entitySet, payload);

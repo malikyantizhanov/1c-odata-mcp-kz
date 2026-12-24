@@ -58,10 +58,20 @@ function invalid(
   });
 }
 
-const asText = (param: string, value: unknown): string => {
+/** Значения через запятую, без пустых и повторов. */
+export const listOf = (v: string | undefined): string[] => [
+  ...new Set(
+    (v ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  ),
+];
+
+const asText = (param: string, value: unknown, many = false): string => {
   if (Array.isArray(value)) {
     const items = [...new Set(value.map((v) => String(v)))];
-    if (items.length > 1 && !["fields", "ids", "numbers"].includes(param))
+    if (items.length > 1 && !many && !["fields", "ids", "numbers"].includes(param))
       throw new ProblemError({
         code: "conflicting_params",
         what: `Параметр «${param}» передан несколько раз с разными значениями.`,
@@ -241,8 +251,10 @@ export function parseListQuery(
       continue;
     }
     const { spec } = hit;
-    const text = asText(spec.name, rawValue);
+    const text = asText(spec.name, rawValue, spec.many);
     const value = normalize(spec, aliasValue(spec, key, text), true);
+    if (spec.many && listOf(value).length > MAX_KEYS)
+      throw invalid(spec.name, `${spec.name}: не больше ${MAX_KEYS} значений за запрос.`);
     if (Object.hasOwn(filters, spec.name) && filters[spec.name] !== value)
       throw new ProblemError({
         code: "conflicting_params",
@@ -298,14 +310,7 @@ export function parseListQuery(
     throw invalid("limit", `limit — целое от 1 до ${MAX_LIMIT}, получено ${filters.limit}.`);
   const limit = Math.min(asked, MAX_LIMIT);
   if (asked > limit) warnings.push(limitCapped(asked, limit));
-  const list = (v: string | undefined) =>
-    v
-      ? v
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : [];
-  const numbers = list(filters.numbers);
+  const numbers = listOf(filters.numbers);
   if (numbers.length > MAX_KEYS)
     throw invalid("numbers", `numbers: не больше ${MAX_KEYS} номеров за запрос.`);
   const offsetParam = filters.offset ? Number(filters.offset) : 0;
@@ -326,8 +331,8 @@ export function parseListQuery(
     limit,
     offset: offsetParam,
     ...(filters.sort ? { sort: filters.sort } : {}),
-    fields: list(filters.fields),
-    ids: list(filters.ids),
+    fields: listOf(filters.fields),
+    ids: listOf(filters.ids),
     totals: filters.totals !== "false",
     warnings,
   };

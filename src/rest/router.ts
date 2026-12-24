@@ -15,6 +15,7 @@ import type { CallWarning } from "../tools/call-log.js";
 import { bulkRead } from "../core/bulk-read.js";
 import {
   getResourceItem,
+  completeDrafts,
   similarDocs,
   listLines,
   listResource,
@@ -596,6 +597,12 @@ async function entityRoute(
     if (!isGet && method !== "POST") throw notAllowed(["GET", "POST"], "similar-docs — только чтение.");
     return similarList(ctx, req, r, isGet, warnings);
   }
+  // Дозаполнить черновики по проведённым документам: POST {items: [{key, draft}]}. Только чтение.
+  if (sub[0] === "complete" && sub.length === 1 && r.kind === "document") {
+    if (method !== "POST")
+      throw notAllowed(["POST"], "complete — POST {items: [{key, draft}]}, только чтение.");
+    return completeList(ctx, req, r, warnings);
+  }
   // Действие на коллекции: POST /actions/{name}.
   if (sub[0] === "actions") {
     const action = r.actions.find((a) => a.collection && a.name === sub[1]);
@@ -971,6 +978,42 @@ async function similarList(
     notes: [...notes],
     data,
     examples: [...examples.values()],
+  });
+}
+
+/** `POST …/{ресурс}/complete` — пустые реквизиты черновиков по проведённым документам тем же контрагентам. */
+async function completeList(
+  ctx: RestContext,
+  req: RestRequest,
+  r: ResourceDef,
+  warnings: CallWarning[],
+): Promise<RestResponse> {
+  noParams(req);
+  const body = isPlainObject(req.body) ? req.body : {};
+  const items = Array.isArray(body.items) ? body.items : [];
+  const extra = Object.keys(body).filter((k) => k !== "items");
+  const keys = items.map((x) => (isPlainObject(x) ? String(x.key ?? "") : ""));
+  if (extra.length || !items.length || keys.some((k) => !k) || new Set(keys).size !== keys.length)
+    throw new ProblemError({
+      code: extra.length ? "unknown_field" : "required",
+      what: extra.length
+        ? `Неизвестные поля: ${extra.join(", ")}.`
+        : "Укажите items — массив {key, draft} с разными key.",
+      hint: `POST ${resourcePath(r)}/complete {"items":[{"key":"1","draft":{…}}]}`,
+      param: extra[0] ?? "items",
+      status: 422,
+    });
+  const res = await completeDrafts(
+    core(ctx),
+    r.name,
+    items.map((x, i) => ({ key: keys[i]!, draft: (x as Record<string, unknown>).draft })),
+  );
+  return ok({
+    resource: res.resource,
+    path: res.path,
+    warnings: [...warnings, ...res.warnings],
+    traceId: ctx.traceId,
+    data: res.items,
   });
 }
 

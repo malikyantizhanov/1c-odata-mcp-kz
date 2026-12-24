@@ -172,6 +172,35 @@ describe("фильтры списков: синонимы с прода", () => 
   });
 });
 
+describe("несколько ИИН одним отбором", () => {
+  const people = getResource("counterparties")!;
+  const props = new Set([
+    "Ref_Key",
+    "Description",
+    "ИдентификационныйКодЛичности",
+    "DeletionMark",
+    "IsFolder",
+  ]);
+
+  it("принимает список через запятую и повторённый параметр", () => {
+    expect(parseListQuery(people, { bin: "000101500001,000101600008" }, props).filters.bin).toBe(
+      "000101500001,000101600008",
+    );
+    expect(parseListQuery(people, { bin: ["000101500001", "000101600008"] }, props).filters.bin).toBe(
+      "000101500001,000101600008",
+    );
+  });
+
+  it("больше 20 значений — отказ, а не тихое урезание", () => {
+    const many = Array.from({ length: 21 }, (_, n) => String(100000000000 + n)).join(",");
+    expect(() => parseListQuery(people, { bin: many }, props)).toThrow(/не больше 20/);
+  });
+
+  it("у отбора с одним значением список по-прежнему не принимается", () => {
+    expect(() => parseListQuery(people, { code: ["1", "2"] }, props)).toThrow(/несколько раз/);
+  });
+});
+
 describe("сортировка и курсор", () => {
   it("whitelist, тай-брейк id, 1С-формы принимаются", () => {
     expect(orderBy(sales, undefined, salesProps)).toEqual({

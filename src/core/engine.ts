@@ -11,6 +11,7 @@ import {
   isDocumentHistorySet,
   type DocumentHistoryResult,
 } from "./prepare/document-history.js";
+import { completeFromHistory, type Completion } from "./prepare/complete-from-history.js";
 import { linkedDocuments } from "./prepare/linked-documents.js";
 import { sourcePayment } from "./source-payment.js";
 import { applyStatementDate, docDate } from "../odata/kz-time.js";
@@ -50,7 +51,10 @@ import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { collectWarnings, noteCallWarning, type CallWarning } from "../tools/call-log.js";
 import { assertBankDocumentAmounts, isOwnCurrencyExchange } from "../odata/bank-document-amounts.js";
 import { fillPoaSupplier, POA_DOCUMENT, POA_SUPPLIER_FIELDS } from "../tools/poa-supplier.js";
+import { kzNow } from "../odata/kz-time.js";
 import { ensureHeaderCurrency } from "../tools/header-currency.js";
+import { fillFromSample } from "../tools/kz-flow.js";
+import { assertSample, documentAhead, sampleNotes } from "../tools/write-documents.js";
 import { fillSettlementActiveLines, fillSettlementRates } from "../tools/settlement-rate.js";
 import { codeFilterValues } from "../tools/catalog-read.js";
 import { PAYROLL_SUM_SETS, payrollPostRefusal } from "../tools/payroll-sums.js";
@@ -78,6 +82,7 @@ import {
   queryHash,
   type ParsedQuery,
   type RawQuery,
+  listOf,
 } from "./query.js";
 import {
   getResource,
@@ -596,10 +601,17 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
               cmp(field, "le", `datetime'${value}T23:59:59'`),
             ),
           );
-        else
+        else {
+          const values = spec.many ? listOf(value) : [value];
+          if (values.length > 1) applied[name] = values;
           parts.push(
-            cmp(field, "eq", spec.type === "number" ? String(Number(value)) : literal(field, value, em)),
+            or(
+              ...values.map((v) =>
+                cmp(field, "eq", spec.type === "number" ? String(Number(v)) : literal(field, v, em)),
+              ),
+            ),
           );
+        }
     }
   }
   for (const [field, value] of Object.entries(q.attributeFilters)) {
@@ -1511,6 +1523,8 @@ export interface SimilarDocsResult {
 
 /** Документов в одном запросе similar-docs. */
 export const SIMILAR_DOCS_MAX = 100;
+/** Черновики одного поручения идут вместе: у нового контрагента учёт берётся как у остальных в списке. */
+export const COMPLETE_MAX = 1_000;
 
 /**
  * Прошлые похожие документы для выбора образца — для одного документа или массива. Запросы к 1С не умножаются на
@@ -1588,6 +1602,67 @@ export async function similarDocs(
           ? { id: ref, number: row.Number, date: row.Date, similar: results.get(ref)! }
           : { id: ref };
       }),
+    };
+  });
+  return { ...value, warnings: [...value.warnings, ...warnings] };
+}
+
+export interface CompletedDraft extends Partial<Completion> {
+  key: string;
+  /** Черновик не разобран: остальные дозаполнены. */
+  error?: { code: string; detail: string; param?: string };
+}
+
+/**
+ * Дозаполнить черновики документов по проведённым: договор, счета, номенклатура, аналитика (complete-from-history).
+ * Тело черновика — как у создания. Только чтение, ошибка одного черновика не останавливает остальные.
+ */
+export async function completeDrafts(
+  ctx: CoreContext,
+  name: string,
+  items: ReadonlyArray<{ key: string; draft: unknown }>,
+): Promise<{ resource: string; path: string; warnings: CallWarning[]; items: CompletedDraft[] }> {
+  const { value, warnings } = await collectWarnings(async () => {
+    const t = await target(ctx, name, "get");
+    if (t.r.kind !== "document" || !isDocumentHistorySet(t.entitySet) || !t.em)
+      throw new ProblemError({
+        code: "not_supported",
+        what: `Для ${t.path} дозаполнение по прошлым документам не поддерживается.`,
+        status: 404,
+      });
+    if (!items.length || items.length > COMPLETE_MAX)
+      throw new ProblemError({
+        code: "invalid_value",
+        what: `items — от 1 до ${COMPLETE_MAX} черновиков, получено ${items.length}.`,
+        param: "items",
+        status: 422,
+      });
+    const chosen = await requestOrganization(ctx.conn, { header: ctx.organizationHeader, required: true });
+    const org = chosen.organization!.ref;
+    const parsed = await Promise.all(
+      items.map(async ({ key, draft }) => {
+        try {
+          const { organization: _own, ...input } = plainBody(draft);
+          const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false });
+          mapped.fields.Date ??= kzNow().date;
+          return { key, draft: mapped };
+        } catch (e) {
+          if (!(e instanceof ProblemError)) throw e;
+          const { code, what, param } = e.problem;
+          return { key, error: { code, detail: what, ...(param ? { param } : {}) } };
+        }
+      }),
+    );
+    const ready = parsed.flatMap((p) => (p.draft ? [p.draft] : []));
+    const done = await completeFromHistory(ctx.conn, t.entitySet, t.em, org, ready);
+    const results = new Map(ready.map((draft, i) => [draft, done[i]!]));
+    return {
+      resource: t.r.name,
+      path: `${t.path}/complete`,
+      warnings: t.warnings,
+      items: parsed.map((p): CompletedDraft =>
+        p.draft ? { key: p.key, ...results.get(p.draft)! } : { key: p.key, error: p.error! },
+      ),
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
@@ -2122,11 +2197,42 @@ function assertUnpostedPayrollDraft(entitySet: string, payload: Row): void {
     });
 }
 
+/** Образец создания: id документа и его вид (по умолчанию — вид создаваемого). */
+function sampleSource(t: Target, ref: unknown, set: unknown): { ref: string; set: string } | undefined {
+  if (ref === undefined || ref === null || ref === "") return undefined;
+  const wrong = (param: string, what: string): ProblemError =>
+    new ProblemError({ code: "invalid_value", what, param, status: 422 });
+  const id = guidValue(ref);
+  const kind = set === undefined || set === null || set === "" ? t.entitySet : String(set);
+  if (t.r.kind !== "document") throw wrong("sampleRef", "Образец применим только к документам.");
+  if (!id) throw wrong("sampleRef", "sampleRef — GUID документа-образца.");
+  if (!/^Document_[\p{L}\p{N}_]+$/u.test(kind))
+    throw wrong("sampleEntitySet", `sampleEntitySet должен быть документом (Document_…), получено: ${kind}.`);
+  return { ref: id, set: kind };
+}
+
+async function applySample(
+  conn: Connection,
+  t: Target,
+  mapped: { fields: Record<string, unknown>; tables: Record<string, Array<Record<string, unknown>>> },
+  source: { ref: string; set: string },
+): Promise<string[]> {
+  if (!t.em) return [];
+  const sample = await documentAhead(conn, source.set, source.ref)();
+  assertSample(sample);
+  const filled = fillFromSample(await conn.getMetadata(), t.em, payloadOf(mapped), sample);
+  for (const [key, value] of Object.entries(filled.payload))
+    if (Object.hasOwn(mapped.tables, key)) mapped.tables[key] = value as Array<Record<string, unknown>>;
+    else mapped.fields[key] = value;
+  return sampleNotes(sample, filled);
+}
+
 /** POST коллекции: черновик (документ никогда не проводится при создании). */
 export async function prepareCreate(ctx: CoreContext, name: string, body: unknown): Promise<WritePlan> {
   const { value, warnings } = await collectWarnings(async () => {
     const t = await target(ctx, name, "create");
-    const input = { ...plainBody(body) };
+    const { sampleRef, sampleEntitySet, ...input } = plainBody(body);
+    const sampleOf = sampleSource(t, sampleRef, sampleEntitySet);
     const offset = advanceOffset(t.r, input);
     const orgField = firstPresent(["Организация_Key"], t.props);
     const hasOrg = Object.keys(input).some((k) =>
@@ -2143,6 +2249,8 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     // в 1С не уходят; договор сам не подбирается.
     await assertReferenceValues(ctx.conn, t.entitySet, payloadOf(mapped));
     await assertContractExists(ctx.conn, t.entitySet, mapped.fields);
+    // Образец — то же правило, что у write.document.create_document: пустые счета, субконто, виды НДС.
+    const fromSample = sampleOf ? await applySample(ctx.conn, t, mapped, sampleOf) : [];
     // Шапка с курсом взаиморасчётов: валюта из проверенного договора (не дефолт базы) — до плана и подписи.
     const unitNotes = await fillDocumentUnits(ctx.conn, t.entitySet, mapped);
     const supplierNotes = await fillPoaSupplier(ctx.conn, t.entitySet, mapped.fields);
@@ -2190,6 +2298,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     await assertBankDocumentAmounts(t.entitySet, payload, (path) => ctx.conn.client.getEntity(path));
     const notes = [
       ...rules,
+      ...fromSample,
       ...settlementNotes,
       ...unitNotes,
       ...purchaseCurrency.notes,

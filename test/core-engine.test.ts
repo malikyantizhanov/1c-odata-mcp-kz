@@ -128,6 +128,15 @@ describe("list", () => {
     expect(sent).not.toContain("Товары");
   });
 
+  it("контрагенты по нескольким ИИН — одно чтение, отбор «любое из»", async () => {
+    const { ctx, f } = setup();
+    const res = await listResource(ctx, "counterparties", { bin: "000101300009,000101400005" });
+    expect(res.appliedFilters.bin).toEqual(["000101300009", "000101400005"]);
+    const sent = f.gets.map((g) => decodeURIComponent(g)).find((g) => g.includes("000101300009"));
+    expect(sent).toContain("ИдентификационныйКодЛичности eq '000101300009'");
+    expect(sent).toContain(" or ИдентификационныйКодЛичности eq '000101400005'");
+  });
+
   it("пусто — 200 и [] с complete=true, не 404", async () => {
     const { ctx } = setup();
     const res = await listResource(ctx, "counterparties", { q: "нет такого контрагента" });

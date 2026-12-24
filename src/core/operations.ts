@@ -508,6 +508,7 @@ async function buildPreview(ctx: OperationsContext, req: WriteRequest): Promise<
               : `${r.title}: ${VERB[plan.kind].toLowerCase()}${r.kind === "document" && plan.kind === "create" ? " (черновик, без проведения)" : ""}`,
         steps: plan.steps.map((s, i) => ({ n: i + 1, ...s })),
         notes: shapes && r.writeNotes ? [...plan.notes, ...r.writeNotes] : plan.notes,
+        ...(plan.postedTogether ? { postedTogether: plan.postedTogether } : {}),
         warnings: plan.warnings,
         ...(repost ? { repost: true, temporarilyUnposted: true } : {}),
         ...(hints ? { postingHints: hints } : {}),

@@ -586,6 +586,26 @@ describe("write.esf.link_invoice", () => {
     expect(f.actions).toHaveLength(posted ? 2 : 1);
   });
 
+  it.each([true, false])(
+    "замена связи на другую СФ того же вида записывается вместе с типом ссылки (проведён: %s)",
+    async (posted) => {
+      const f = make({ Document_СчетФактураПолученный: [invRow(), invRow({ Ref_Key: INV2 })] });
+      Object.assign(f.store["Document_ЭСФ"]![0]!, {
+        Posted: posted,
+        СчетФактура: INV2,
+        СчетФактура_Type: T_INV,
+      });
+      const r = await link(f, { replaceExisting: true, confirm: true, ...(posted ? { repost: true } : {}) });
+      expect(r.isError, text(r)).toBeFalsy();
+      expect(f.patches[0]!.body).toMatchObject({ СчетФактура: INV, СчетФактура_Type: T_INV });
+      expect(f.store["Document_ЭСФ"]![0]).toMatchObject({ Posted: posted, СчетФактура: INV });
+      // В «было → станет» прежний тип не показываем: для бухгалтера изменилась только счёт-фактура.
+      expect(
+        (r.structuredContent?.["changes"] as Array<{ field: string }> | undefined)?.map((c) => c.field) ?? [],
+      ).not.toContain("СчетФактура_Type");
+    },
+  );
+
   it("repost=true, confirm: отмена проведения → запись связи → проведение, проверено перечитыванием", async () => {
     const f = make();
     f.store["Document_ЭСФ"]![0]!["Posted"] = true;
@@ -599,7 +619,7 @@ describe("write.esf.link_invoice", () => {
     expect(esf["СчетФактура"]).toBe(INV);
   });
 
-  it("repost=true: 1С не провела заново — ошибка «ЭСФ НЕ проведён»; отказ PATCH оставляет явный частичный результат", async () => {
+  it("repost=true: 1С не провела заново — ошибка «ЭСФ НЕ проведён»; отказ PATCH возвращает прежнее проведение", async () => {
     const f = make();
     f.store["Document_ЭСФ"]![0]!["Posted"] = true;
     f.failOn((set) =>
@@ -619,15 +639,37 @@ describe("write.esf.link_invoice", () => {
     }) as typeof g.conn.client.patch;
     const r2 = await link(g, { repost: true, confirm: true });
     expect(r2.isError).toBe(true);
-    expect(r2.structuredContent).toMatchObject({
-      outcome: "incomplete",
-      incomplete: true,
-      posted: false,
-      savedRef: ESF,
-    });
-    expect(g.store["Document_ЭСФ"]![0]!["Posted"]).toBe(false);
-    expect(g.actions).toEqual(["Document_ЭСФ/Unpost"]);
+    expect(text(r2)).toMatch(/Поле не найдено.*проведение документа восстановлено/s);
+    expect(r2.structuredContent?.["incomplete"]).toBeUndefined();
+    expect(g.store["Document_ЭСФ"]![0]!["Posted"]).toBe(true);
+    expect(g.actions).toEqual(["Document_ЭСФ/Unpost", "Document_ЭСФ/Post"]);
   });
+
+  it.each([
+    ["конфликт версий", { kind: "bad_request", status: 412, message: "Объект изменён" }],
+    ["таймаут", { kind: "timeout", message: "Нет ответа" }],
+    ["обратное проведение отклонено", { kind: "bad_request", status: 400, message: "Поле не найдено" }],
+  ] as const)(
+    "repost=true, %s: проведение вслепую не возвращается, результат частичный",
+    async (why, error) => {
+      const g = make();
+      g.store["Document_ЭСФ"]![0]!["Posted"] = true;
+      g.conn.client.patch = (async () => {
+        throw new ODataError({ ...error });
+      }) as typeof g.conn.client.patch;
+      if (why.startsWith("обратное"))
+        g.failOn((set) =>
+          set === "Document_ЭСФ/Post"
+            ? new ODataError({ kind: "bad_request", status: 400, message: "Ошибка проведения" })
+            : undefined,
+        );
+      const r = await link(g, { repost: true, confirm: true });
+      expect(r.isError).toBe(true);
+      expect(r.structuredContent).toMatchObject({ incomplete: true, posted: false, savedRef: ESF });
+      expect(g.store["Document_ЭСФ"]![0]!["Posted"]).toBe(false);
+      expect(g.actions).toEqual(["Document_ЭСФ/Unpost"]);
+    },
+  );
 
   it("отказ: исходящий ЭСФ уже отправлен в ИС (рег. номер, история)", async () => {
     const f = make({ Document_СчетФактураВыданный: [invRow()] });
@@ -802,6 +844,17 @@ describe("write.avr.set_basis", () => {
       СостоянияЭАВР: "ПодтвержденПолучателем",
     });
     expect(text(await setBasis(r))).toMatch(/регистр АктуальныеЭАВР/);
+  });
+
+  it("замена основания на другое того же вида записывается вместе с типом ссылки", async () => {
+    const f = make({ Document_ПоступлениеТоваровУслуг: [basisRow(), basisRow({ Ref_Key: BASIS2 })] });
+    Object.assign(f.store["Document_ЭлектронныйАктВыполненныхРабот"]![0]!, {
+      ДокументОснование: BASIS2,
+      ДокументОснование_Type: T_BASIS,
+    });
+    const r = await setBasis(f, { replaceExisting: true, confirm: true });
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(f.patches[0]!.body).toMatchObject({ ДокументОснование: BASIS, ДокументОснование_Type: T_BASIS });
   });
 
   it("то же основание — менять нечего; другое — отказ, replaceExisting — план", async () => {

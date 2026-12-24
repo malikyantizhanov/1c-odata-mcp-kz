@@ -458,7 +458,7 @@ problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (�
            "counterparty": {"id": "…", "name": "ТОО …", "type": "catalogs/counterparties"}, "attributes": {…}}]}
 ```
 
-- `totals` — у документов по всему отбору (`count`, суммы по валютам в тиынах без float-дрейфа). Отбор уместился в
+- `totals` — у документов по всему отбору (`count`, `posted` и `drafts` — сколько проведено и сколько черновиков, суммы по валютам в тиынах без float-дрейфа). Отбор уместился в
   страницу — считается по ней без второго запроса; иначе отдельный проход только с полями суммы и валюты до 5 000
   строк; больше — `totals: {complete: false}` и `totals_incomplete`, выдуманных сумм нет. `totals=false` — не считать.
 - `page.complete=false` и `nextCursor` — при продолжении; пусто — `data: []` и `complete: true` (200, не 404).
@@ -487,6 +487,15 @@ problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (�
 в `allowedValues`, при отсутствии совпадений возвращается `422 not_found`. Выбранная запись видна в
 `appliedFilters.subconto` (id, name и доступный bin). Такой отбор автоматически включает `byAnalytics` в ОСВ.
 Итоги `totals` охватывают все отобранные строки, независимо от страницы.
+
+**Остаток в карточке счёта.** `account-card` отдаёт `opening` и `closing` — `{side, amount}` по всему отбору на начало и
+конец периода, и `closing` у каждого значения в `lastBySubconto`. Остаток читается вторым запросом к 1С; не прочитался —
+этих полей нет.
+
+**Месяц зарплаты.** У документов зарплатного месяца (`accruals`, `deductions`, `payout-statements`, перечисления в фонды…)
+в списке есть `accrualMonth` (YYYY-MM) и `people` — сотрудники одной строкой. Дата документа бывает позже месяца: отбор
+`accrualMonth=2026-08` находит их независимо от даты, а список за `from`/`to` называет документы тех же месяцев с датой
+вне отбора в `sameMonths` (`count` и до 20 строк). `employee` отбирает по строкам: id сотрудника или физлица, ФИО.
 
 **Дебиторка и кредиторка** (`src/core/settlements.ts`, правило §11 п.2): `/v1/reports/debtors` — долг 1210 и
 авансы полученные 3510 **отдельными блоками** (`includeAdvances`, по умолчанию `true`), `/v1/reports/creditors` —
@@ -523,7 +532,7 @@ Ajv, покрытие всех ресурсов В1 и их фильтров), `
 | `PUT /v1/{group}/{resource}/{id}` | замена всех записываемых полей и табличных частей | `If-Match` обязателен (`428`), не хватает полей — `422 missing_fields` |
 | `PATCH /v1/{group}/{resource}/{id}` | merge-patch шапки; указанная табличная часть заменяется целиком | `If-Match` необязателен — версия фиксируется в предпросмотре |
 | `DELETE /v1/{group}/{resource}/{id}` | только пометка на удаление (`DeletionMark=true`) | уже помечен — `200 already_applied, alreadyMarked:true` без операции; проведённый — `409 document_posted`; папка с живыми элементами — `409 folder_not_empty` |
-| `POST …/{id}/actions/post` · `unpost` · `restore` | проведение, отмена проведения, снятие пометки | уже в нужном состоянии — `200 already_applied`; помеченный на удаление не проводится — `409 deletion_marked` |
+| `POST …/{id}/actions/post` · `unpost` · `restore` | проведение, отмена проведения, снятие пометки | уже в нужном состоянии — `200 already_applied`; помеченный на удаление не проводится — `409 deletion_marked`; у реализации и поступления 1С вместе с документом проводит (снимает) его счёт-фактуру — `card.notes` и `card.postedTogether` |
 | `?postedPolicy=repost` на `PUT`/`PATCH` | одна операция из трёх шагов: unpost → изменение → post (DECISIONS #6) | по умолчанию `reject` — `409 document_posted` с `restSteps` и `alternative` |
 
 Параметры запроса у записи — только `postedPolicy` (у `PUT`/`PATCH`); прочие — `422 unknown_filter`. Тело — JSON-объект

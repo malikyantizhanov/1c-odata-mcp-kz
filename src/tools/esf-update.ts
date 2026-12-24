@@ -1,3 +1,4 @@
+import { restorePosting } from "../odata/restore-posting.js";
 import { guidOf, sameRef } from "../odata/guid.js";
 import { stageExecution } from "../odata/write-operation-context.js";
 import { fingerprintWriteInput } from "../odata/write-operation-context.js";
@@ -314,7 +315,10 @@ export function esfEditKey(ref: string, snapshot: ODataEntity, fields: ODataEnti
 
 export const repostSteps = ["Unpost", "PATCH", "Post"];
 
-/** Не проводим заново при конфликте или неподтверждённом PATCH. Каждый шаг использует версию предыдущего. */
+/**
+ * Не проводим заново при конфликте или неподтверждённом PATCH. Каждый шаг использует версию предыдущего.
+ * Явный отказ 1С на PATCH ничего не изменил: прежнее проведение возвращается.
+ */
 export async function patchAndRepost(
   conn: Connection,
   path: string,
@@ -345,11 +349,16 @@ export async function patchAndRepost(
     },
     check(before, { Posted: false }),
   );
+  let refusal: unknown;
   try {
     const patched = await conn.client.writeStep(
       "PATCH",
       ref,
-      () => conn.client.patch(path + "?$format=json", fields, unposted, "step"),
+      () =>
+        conn.client.patch(path + "?$format=json", fields, unposted, "step").catch((error: unknown) => {
+          refusal = error;
+          throw error;
+        }),
       check(unposted, { ...fields, Posted: false }),
     );
     return await conn.client.writeStep(
@@ -364,6 +373,8 @@ export async function patchAndRepost(
     );
   } catch (error) {
     if (!(error instanceof WriteReview) || error.report.outcome !== "incomplete") throw error;
+    const restored = await restorePosting(conn.client, path, refusal, unposted);
+    if (restored) throw restored;
     const patched = error.report.operationSteps?.some((s) => s.name === "PATCH" && s.state === "succeeded");
     throw new WriteReview(
       {

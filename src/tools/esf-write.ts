@@ -201,6 +201,21 @@ function buildChanges(
     }));
 }
 
+/** Ссылка составного поля уходит вместе с типом, даже если тип прежний: одну ссылку 1С отклоняет (400). */
+function changedFields(changes: Change[], fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    changes.flatMap(({ field, will }) => {
+      const type = `${field}_Type`;
+      return type in fields
+        ? [
+            [field, will],
+            [type, fields[type]],
+          ]
+        : [[field, will]];
+    }),
+  );
+}
+
 const NOMENCLATURE = "Catalog_Номенклатура";
 
 /**
@@ -711,7 +726,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
 
         if (refuse.length) return refusal("Привязка основания к ЭАВР", refuse, warnings, checks);
         const changes = buildChanges(avr, fields, texts);
-        const changed = Object.fromEntries(changes.map((c) => [c.field, c.will]));
+        const changed = changedFields(changes, fields);
         return applyOrPreview(
           conn,
           set,
@@ -1021,7 +1036,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
 
         if (refuse.length) return refusal("Привязка счёта-фактуры к ЭСФ", refuse, warnings, checks);
         const changes = buildChanges(esf, fields, texts);
-        const changed = Object.fromEntries(changes.map((c) => [c.field, c.will]));
+        const changed = changedFields(changes, fields);
         const info = result(conn, `ЭСФ ${docLabel(esf)}`, set, esfRef, changed, changes, checks, warnings);
         if (posted) {
           if (changes.length === 0)

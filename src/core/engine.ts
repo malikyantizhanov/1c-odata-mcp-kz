@@ -55,6 +55,7 @@ import { fillSettlementActiveLines, fillSettlementRates } from "../tools/settlem
 import { codeFilterValues } from "../tools/catalog-read.js";
 import { PAYROLL_SUM_SETS, payrollPostRefusal } from "../tools/payroll-sums.js";
 import { sameDocNumber } from "../tools/print.js";
+import { resolveNames } from "../tools/readable.js";
 import { changedSlotAccount } from "../tools/subconto.js";
 import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mapping.js";
 import { requestOrganization } from "./organization.js";
@@ -62,6 +63,8 @@ import { isPaymentHistorySet, paymentContexts, type PaymentHistory } from "./pay
 import { paymentFields } from "./payment-history.js";
 import { bankCreationResult, needsBankReadback } from "./bank-paid.js";
 import { seenAfterWrite } from "../odata/written.js";
+import { restorePosting } from "../odata/restore-posting.js";
+import { postedTogether, postedTogetherNote, type PostedTogether } from "../odata/linked-tax-invoices.js";
 import type { WriteCheck } from "./readback.js";
 import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
 import {
@@ -498,6 +501,10 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     if (f.status === "active") client.push((row) => !dismissed(row));
     if (f.status === "dismissed") client.push(dismissed);
     applied.status = f.status;
+  } else if (r.name === "employees" && f.q && props.has("ДатаУвольнения")) {
+    // Человека назвали по имени: уволенный тоже ответ, дата увольнения — в строке. Пустой список читали как «нет в 1С».
+    select.add("ДатаУвольнения");
+    applied.status = "all";
   } else if (r.name === "employees" && props.has("ДатаУвольнения")) {
     select.add("ДатаУвольнения");
     const today = new Date().toISOString().slice(0, 10);
@@ -537,7 +544,12 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     const value = named?.id ?? given;
     // Колонка табличной части (PLAN2 PR 6): в шапке её нет — документы по строкам части.
     if (spec?.rows && !(props.size && firstPresent(spec.onec, props))) {
-      const found = await documentsByRows(ctx, t, spec, value);
+      const found = await documentsByRows(
+        ctx,
+        t,
+        spec,
+        spec.ref === "employees" ? await employeeKeys(ctx, value) : () => [value],
+      );
       if (found.size <= ROW_FILTER_KEYS) only(found);
       else client.push((row) => found.has(guidValue(row["Ref_Key"]) ?? ""));
       applied[name] = value;
@@ -576,7 +588,8 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
           // Перечисления 1С: сравнение без регистра/ё (как при разборе enum в query).
           const want = nameKey(value);
           client.push((row) => nameKey(String(row[field] ?? "")) === want);
-        } else if (spec.type === "date")
+        } else if (spec.type === "month") parts.push(cmp(field, "eq", `datetime'${value}-01T00:00:00'`));
+        else if (spec.type === "date")
           parts.push(
             and(
               cmp(field, "ge", `datetime'${value}T00:00:00'`),
@@ -608,7 +621,8 @@ async function documentsByRows(
   ctx: CoreContext,
   t: Target,
   spec: FilterSpec,
-  value: string,
+  /** Значения для колонки: сотрудник в одних строках — карточкой сотрудника, в других — физлицом. */
+  values: (column: string) => readonly string[],
 ): Promise<Set<string>> {
   const { entities } = await ctx.conn.getMetadata();
   const targets = rowFilterTargets(entities, t.entitySet, t.em, spec);
@@ -623,8 +637,18 @@ async function documentsByRows(
       details: { useEndpoint: `/v1/schema/${t.r.name}` },
       status: 422,
     });
-  const { refs, tooMany } = await refsByRows(ctx.conn.client, targets, (x) =>
-    cmp(x.column, "eq", literal(x.column, value, entities.get(x.rowSet))),
+  const { refs, tooMany } = await refsByRows(
+    ctx.conn.client,
+    targets.filter((x) => values(x.column).length),
+    (x) =>
+      or(
+        ...values(x.column).map((v) =>
+          // Составная ссылка строк расчёта («ФизЛицо») сравнивается только вместе с видом справочника.
+          x.column === "ФизЛицо"
+            ? cmp(x.column, "eq", `cast(${odataGuid(v)}, 'Catalog_ФизическиеЛица')`)
+            : cmp(x.column, "eq", literal(x.column, v, entities.get(x.rowSet))),
+        ),
+      )!,
   );
   if (tooMany)
     throw new ProblemError({
@@ -639,6 +663,72 @@ async function documentsByRows(
       status: 422,
     });
   return refs;
+}
+
+/** Сотрудник отбора: все его карточки и физлицо. На входе — id карточки сотрудника или самого физлица. */
+async function employeeKeys(ctx: CoreContext, id: string): Promise<(column: string) => readonly string[]> {
+  const set = publishedEntitySet(getResource("employees")!, await ctx.conn.available());
+  if (!set) return () => [id];
+  const read = async (field: string, ref: string) =>
+    (
+      await ctx.conn.client.getCollection<ODataEntity>(
+        set +
+          buildQuery({
+            select: ["Ref_Key", "Физлицо_Key"],
+            filter: cmp(field, "eq", odataGuid(ref)),
+            top: 100,
+          }),
+      )
+    ).value ?? [];
+  const person = guidValue((await read("Ref_Key", id))[0]?.["Физлицо_Key"]) ?? id;
+  const cards = (await read("Физлицо_Key", person)).map((row) => guidValue(row.Ref_Key) ?? "");
+  const employees = [...new Set([id, ...cards])].filter((ref) => ref && ref !== person);
+  return (column) => (column.startsWith("Сотрудник") ? employees : [person]);
+}
+
+/** Сколько документов тех же месяцев назвать; больше — сказать об остатке. */
+const SAME_MONTHS = 20;
+
+/**
+ * Зарплатный документ датируют и позже месяца, за который он сделан: ведомость за август бывает от декабря. Список за
+ * период по дате такие документы не показывает — называем их отдельно, чтобы «ведомости нет» не было ложным выводом.
+ */
+async function sameMonths(ctx: CoreContext, t: Target, q: ParsedQuery): Promise<SameMonths | undefined> {
+  const spec = t.r.fields.find((f) => f.name === "accrualMonth");
+  const month = spec && firstPresent(spec.onec, t.props);
+  const { from, to, ...filters } = q.filters;
+  if (!month || (!from && !to) || filters.accrualMonth || q.offset || q.ids.length) return undefined;
+  const built = await buildFilter(ctx, t, { ...q, filters });
+  const select = listSelect(t, q, built.select);
+  const { value = [] } = await ctx.conn.client.getCollection<ODataEntity>(
+    t.entitySet +
+      buildQuery({
+        filter: and(
+          built.filter,
+          from ? cmp(month, "ge", `datetime'${from.slice(0, 7)}-01T00:00:00'`) : undefined,
+          to ? cmp(month, "le", `datetime'${to}T23:59:59'`) : undefined,
+          or(
+            from ? cmp("Date", "lt", `datetime'${from}T00:00:00'`) : undefined,
+            to ? cmp("Date", "gt", `datetime'${to}T23:59:59'`) : undefined,
+          ),
+        ),
+        ...(select ? { select } : {}),
+        orderby: "Date desc",
+        top: ctx.conn.behavior.pageSize,
+      }),
+  );
+  const rows = value.filter(
+    (row) =>
+      visibleDocument(t, built, row) &&
+      built.client.every((fn) => fn(row)) &&
+      (!built.refs || built.refs.has(guidValue(row.Ref_Key) ?? "")),
+  );
+  if (!rows.length) return undefined;
+  return {
+    note: "Документы за эти же месяцы зарплаты, но с датой вне отбора from/to.",
+    count: rows.length,
+    data: rows.slice(0, SAME_MONTHS).map((row) => toApi(t.r, row, t.props)),
+  };
 }
 
 /** Строки выборки по условию $orderby: «Поле desc,Поле». Пачки по ссылкам приходят каждая в своём порядке. */
@@ -811,10 +901,20 @@ async function counterpartyLookup(
 export interface ListTotals {
   /** Документов во всём отборе (не на странице). */
   count?: number;
+  /** Сколько из них проведено и сколько черновиков — по всему отбору, а не по странице. */
+  posted?: number;
+  drafts?: number;
   /** Суммы по валютам документа по всему отбору. */
   byCurrency?: Array<{ currency: { id: string; name?: string } | null; amount: number; count: number }>;
   /** false — отбор больше потолка сканирования: итогов нет (выдуманных сумм не бывает). */
   complete: boolean;
+}
+
+/** Документы тех же месяцев зарплаты с датой вне отбора from/to. */
+export interface SameMonths {
+  note: string;
+  count: number;
+  data: Array<Record<string, unknown>>;
 }
 
 export interface ListResult {
@@ -823,6 +923,7 @@ export interface ListResult {
   entitySet: string;
   /** Итоги по всему отбору — у документов (план §4: «итоги первыми»). */
   totals?: ListTotals;
+  sameMonths?: SameMonths;
   page: { limit: number; hasMore: boolean; complete: boolean; nextCursor?: string };
   appliedFilters: Record<string, unknown>;
   sort: string;
@@ -1077,12 +1178,14 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
               }) применяются на коннекторе. Сузьте период или уточните фильтры.`
             : `Итоги не посчитаны: в отборе больше ${TOTALS_SCAN_ROWS} документов. Сузьте период или фильтры.`,
       });
-    await attachRefNames(ctx.conn, data);
+    const others = await sameMonths(ctx, t, q);
+    await attachRefNames(ctx.conn, [...data, ...(others?.data ?? [])]);
     return {
       resource: t.r.name,
       path: t.path,
       entitySet: t.entitySet,
       ...(totals ? { totals } : {}),
+      ...(others ? { sameMonths: others } : {}),
       page: {
         limit: q.limit,
         hasMore,
@@ -1121,7 +1224,9 @@ async function documentTotals(
   let rows = pageRows;
   if (!rows) {
     const select = [
-      ...new Set(["Ref_Key", amountField, currencyField, ...built.select].filter((f): f is string => !!f)),
+      ...new Set(
+        ["Ref_Key", "Posted", amountField, currencyField, ...built.select].filter((f): f is string => !!f),
+      ),
     ].filter((f) => !t.props.size || t.props.has(f));
     const scanned = allRows
       ? { rows: allRows }
@@ -1144,7 +1249,11 @@ async function documentTotals(
         built.client.every((fn) => fn(row)),
     );
   }
-  if (!amountField) return { count: rows.length, complete: true };
+  const posted = rows.filter((row) => row.Posted === true).length;
+  const drafts = rows.filter((row) => row.Posted === false).length;
+  // Признака нет хотя бы у одной строки — счёт был бы неполным, не отдаём его вовсе.
+  const states = posted + drafts === rows.length ? { posted, drafts } : {};
+  if (!amountField) return { count: rows.length, ...states, complete: true };
   const byCurrency = new Map<string, { cents: number; count: number }>();
   for (const row of rows) {
     const cur = currencyField ? (guidValue(row[currencyField]) ?? "") : "";
@@ -1162,6 +1271,7 @@ async function documentTotals(
     : new Map<string, string>();
   return {
     count: rows.length,
+    ...states,
     byCurrency: [...byCurrency.entries()]
       .sort((a, b) => b[1].cents - a[1].cents)
       .map(([id, v]) => ({
@@ -1250,6 +1360,33 @@ export async function attachRefNames(conn: Connection, items: Array<Record<strin
       Object.assign(ref, { id, name, ...rest });
     }
   }
+}
+
+/**
+ * Имена карточек, на которые ссылаются строки развёрнутых таблиц: `{guid: имя}`. Сами строки остаются как в 1С —
+ * их возвращают в правку. Без словаря каждого сотрудника ведомости и каждый товар читали отдельным запросом.
+ */
+async function rowNames(conn: Connection, set: string, tables: unknown): Promise<Record<string, string>> {
+  const meta = await conn.getMetadata();
+  const wanted = new Map<string, Set<string>>();
+  for (const [table, rows] of Object.entries((tables ?? {}) as Record<string, ODataEntity[]>)) {
+    const type = meta.entities.get(set)?.properties.find((p) => p.name === table)?.type ?? "";
+    const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${set}_${table}`;
+    const links = meta.entities.get(rowSet)?.navigations ?? [];
+    for (const row of rows)
+      for (const [field, value] of Object.entries(row)) {
+        const guid = field === "Ref_Key" ? undefined : guidValue(value);
+        if (!guid || guid === EMPTY_GUID) continue;
+        const base = field.replace(/_Key$/, "");
+        const typed = row[`${base}_Type`];
+        const target = (
+          typeof typed === "string" ? typed : links.find((n) => n.name === base)?.toType
+        )?.replace(/^StandardODATA\./, "");
+        if (!target?.startsWith("Catalog_") || !meta.entities.has(target)) continue;
+        wanted.set(target, (wanted.get(target) ?? new Set()).add(guid));
+      }
+  }
+  return wanted.size ? Object.fromEntries(await resolveNames(conn, wanted)) : {};
 }
 
 export interface GetResult {
@@ -1468,6 +1605,8 @@ export async function getResourceItem(
     fields?: readonly string[] | string | undefined;
     expand?: string | undefined;
     context?: boolean;
+    /** Имена ссылок строк — `data.rowNames`. */
+    names?: boolean;
   } = {},
 ): Promise<GetResult> {
   const { value, warnings } = await collectWarnings(async () => {
@@ -1541,7 +1680,11 @@ export async function getResourceItem(
     const rowId = String(guidValue(row.Ref_Key) ?? id);
     if (notExpanded.length && !fields.length)
       data.tableLinks = Object.fromEntries(notExpanded.map((c) => [c, `${t.path}/${rowId}/lines/${c}`]));
-    await attachRefNames(ctx.conn, [data]);
+    const [names] = await Promise.all([
+      opts.names && expand.length ? rowNames(ctx.conn, t.entitySet, data.tables).catch(() => ({})) : {},
+      attachRefNames(ctx.conn, [data]),
+    ]);
+    if (Object.keys(names).length) data.rowNames = names;
     const etag = entityTag(row);
     return {
       resource: t.r.name,
@@ -1731,6 +1874,8 @@ export interface WritePlan {
   attachment?: AttachmentPlan;
   warnings: CallWarning[];
   notes: string[];
+  /** Счета-фактуры, которые 1С проведёт или снимет с проведения вместе с документом. */
+  postedTogether?: PostedTogether[];
 }
 
 export interface WriteResult {
@@ -2951,13 +3096,21 @@ export async function prepareAction(
     writable: writableDb(ctx),
     warnings: t.warnings,
   };
-  const step = (op: WriteOp, title: string): WritePlan => ({
-    ...base,
-    steps: [
-      { op, method: op === "restore" ? "PATCH" : "POST", path: `${obj}/actions/${action.name}`, title },
-    ],
-    notes: [],
-  });
+  const step = async (op: WriteOp, title: string): Promise<WritePlan> => {
+    const together =
+      op === "post" || op === "unpost"
+        ? await postedTogether(ctx.conn, t.entitySet, guid, op === "post")
+        : [];
+    const note = postedTogetherNote(together, op === "post");
+    return {
+      ...base,
+      steps: [
+        { op, method: op === "restore" ? "PATCH" : "POST", path: `${obj}/actions/${action.name}`, title },
+      ],
+      notes: note ? [note] : [],
+      ...(together.length ? { postedTogether: together } : {}),
+    };
+  };
   const done = (note: string): WritePlan => ({ ...base, steps: [], alreadyApplied: true, notes: [note] });
   switch (action.name) {
     case "post":
@@ -3103,6 +3256,10 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
       steps[i] = { op: step.op, status: "done" };
     } catch (e) {
       if (i === 0) throw e;
+      if (step.op === "patch" && plan.steps[i - 1]!.op === "unpost") {
+        const restored = await restorePosting(conn.client, entityPath, e);
+        if (restored) throw restored;
+      }
       steps[i] = { op: step.op, status: "failed", error: e instanceof Error ? e.message : String(e) };
       return {
         outcome: "incomplete",

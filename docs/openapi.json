@@ -55758,7 +55758,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -56362,7 +56365,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -57132,7 +57135,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -57736,7 +57742,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -58307,7 +58313,7 @@
             "$ref": "#/components/parameters/q_deleted_1jupsfd"
           },
           {
-            "$ref": "#/components/parameters/q_status_e83zgv"
+            "$ref": "#/components/parameters/q_status_1jy7p2w"
           },
           {
             "$ref": "#/components/parameters/q_organization_1xynqo5"
@@ -58512,7 +58518,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -58714,7 +58720,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -58916,7 +58922,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -59118,7 +59124,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -59320,7 +59326,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -59688,7 +59694,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -59890,7 +59899,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -60258,7 +60267,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -60460,7 +60469,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -60662,7 +60671,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -60864,7 +60873,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -61468,7 +61480,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -61670,7 +61682,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -62274,7 +62289,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -62476,7 +62494,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -62678,7 +62696,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -63363,7 +63384,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -63565,7 +63586,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -64099,7 +64120,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -64301,7 +64322,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -64503,7 +64524,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -64705,7 +64729,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -64907,7 +64931,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -65511,7 +65538,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -65713,7 +65740,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -66317,7 +66347,10 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
+          },
+          {
+            "$ref": "#/components/parameters/q_accrualMonth_fe0mbf"
           }
         ],
         "responses": {
@@ -66921,7 +66954,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -67525,7 +67558,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -67727,7 +67760,7 @@
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
           },
           {
-            "$ref": "#/components/parameters/q_employee_j097wp"
+            "$ref": "#/components/parameters/q_employee_196r10z"
           }
         ],
         "responses": {
@@ -77308,6 +77341,16 @@
           "type": "string"
         }
       },
+      "q_accrualMonth_fe0mbf": {
+        "name": "accrualMonth",
+        "in": "query",
+        "required": false,
+        "description": "Месяц зарплаты, за который документ, YYYY-MM — независимо от даты документа. Синонимы (принимаются с предупреждением): ПериодНачисленияЗарплаты, ПериодРегистрации, месяцначисления, payrollMonth",
+        "schema": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        }
+      },
       "q_amount_1n88hx9": {
         "name": "amount",
         "in": "query",
@@ -77789,6 +77832,16 @@
           "type": "string"
         }
       },
+      "q_employee_196r10z": {
+        "name": "employee",
+        "in": "query",
+        "required": false,
+        "description": "Сотрудник в строках: id сотрудника или физлица, ФИО. Синонимы (принимаются с предупреждением): сотрудник, физлицо, person",
+        "schema": {
+          "type": "string",
+          "description": "GUID"
+        }
+      },
       "q_employee_1o4ra9l": {
         "name": "employee",
         "in": "query",
@@ -77796,16 +77849,6 @@
         "description": "Сотрудник: id или часть ФИО. Синонимы (принимаются с предупреждением): сотрудник, employeeRef",
         "schema": {
           "type": "string"
-        }
-      },
-      "q_employee_j097wp": {
-        "name": "employee",
-        "in": "query",
-        "required": false,
-        "description": "Сотрудник: id. Синонимы (принимаются с предупреждением): сотрудник, Сотрудник_Key",
-        "schema": {
-          "type": "string",
-          "description": "GUID"
         }
       },
       "q_fields_1o2rbg9": {
@@ -78577,11 +78620,11 @@
           "type": "string"
         }
       },
-      "q_status_e83zgv": {
+      "q_status_1jy7p2w": {
         "name": "status",
         "in": "query",
         "required": false,
-        "description": "active (по умолчанию) | dismissed | all. Синонимы (принимаются с предупреждением): includeDismissed",
+        "description": "active (по умолчанию; при поиске q — all) | dismissed | all. Синонимы (принимаются с предупреждением): includeDismissed",
         "schema": {
           "type": "string",
           "enum": [
@@ -79636,6 +79679,14 @@
           "count": {
             "type": "integer"
           },
+          "posted": {
+            "type": "integer",
+            "description": "Сколько документов всего отбора проведено"
+          },
+          "drafts": {
+            "type": "integer",
+            "description": "Сколько документов всего отбора не проведено"
+          },
           "byCurrency": {
             "type": "array",
             "items": {
@@ -79704,6 +79755,10 @@
           },
           "tableLinks": {
             "type": "object"
+          },
+          "rowNames": {
+            "type": "object",
+            "description": "Имена карточек справочников из строк tables: {id: имя}. Сами строки — реквизитами 1С"
           }
         },
         "additionalProperties": true
@@ -79719,6 +79774,24 @@
         "properties": {
           "totals": {
             "$ref": "#/components/schemas/Totals"
+          },
+          "sameMonths": {
+            "type": "object",
+            "description": "Зарплатные документы тех же месяцев (accrualMonth), но с датой вне отбора from/to; нет таких — поля нет",
+            "properties": {
+              "note": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer"
+              },
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Item"
+                }
+              }
+            }
           },
           "page": {
             "$ref": "#/components/schemas/Page"

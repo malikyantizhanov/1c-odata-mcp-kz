@@ -134,6 +134,8 @@ export function baseStore(): Store {
   };
 }
 
+const GUID_VALUE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
 /** Глубина разбора or в 1С: плоская цепочка вкладывается лестницей, условия в скобках — отдельной ветвью. */
 export function orDepth(filter: string): number {
   const levels = [{ ors: 0, inner: 0 }];
@@ -584,6 +586,16 @@ export function fake1C(
       const row = (store[set] ?? []).find((r) => r["Ref_Key"] === ref);
       if (!ref || !row)
         throw new ODataError({ kind: "not_found", status: 404, message: `${set}(${ref}) не найден` });
+      // Как настоящая 1С (24.12.2026): ссылка составного поля без «…_Type» рядом — 400, даже если тип прежний.
+      const untyped = Object.keys(body ?? {}).find(
+        (k) => `${k}_Type` in row && !(`${k}_Type` in body!) && GUID_VALUE.test(String(body![k])),
+      );
+      if (untyped)
+        throw new ODataError({
+          kind: "bad_request",
+          status: 400,
+          message: `Для свойства '${untyped}' составного или бинарного типа не найдено поле с указанием типа!`,
+        });
       advance(row);
       Object.assign(row, storedFields(body ?? {}));
       patches.push({ set, ref, body: body ?? {} });

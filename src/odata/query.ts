@@ -25,7 +25,14 @@ export function odataGuid(value: string): string {
 
 /** Условие «поле содержит подстроку» (OData v3: substringof). */
 export function contains(field: string, substr: string): string {
-  return `substringof(${odataString(substr)}, ${field})`;
+  // Казахская «ә» и похожая латинская «ə» смешаны и в запросах, и в карточках одной базы — ищем обе.
+  const spellings = new Set([
+    substr,
+    substr.replaceAll("ə", "ә").replaceAll("Ə", "Ә"),
+    substr.replaceAll("ә", "ə").replaceAll("Ә", "Ə"),
+  ]);
+  const found = [...spellings].map((text) => `substringof(${odataString(text)}, ${field})`);
+  return found.length > 1 ? `(${found.join(" or ")})` : found[0]!;
 }
 
 export type Comparison = "eq" | "ne" | "gt" | "ge" | "lt" | "le";

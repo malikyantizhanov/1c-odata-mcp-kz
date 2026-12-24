@@ -63,6 +63,7 @@ import { isPaymentHistorySet, paymentContexts, type PaymentHistory } from "./pay
 import { paymentFields } from "./payment-history.js";
 import { bankCreationResult, needsBankReadback } from "./bank-paid.js";
 import { seenAfterWrite } from "../odata/written.js";
+import { postedTogether, postedTogetherNote, type PostedTogether } from "../odata/linked-tax-invoices.js";
 import type { WriteCheck } from "./readback.js";
 import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
 import {
@@ -1872,6 +1873,8 @@ export interface WritePlan {
   attachment?: AttachmentPlan;
   warnings: CallWarning[];
   notes: string[];
+  /** Счета-фактуры, которые 1С проведёт или снимет с проведения вместе с документом. */
+  postedTogether?: PostedTogether[];
 }
 
 export interface WriteResult {
@@ -3092,13 +3095,21 @@ export async function prepareAction(
     writable: writableDb(ctx),
     warnings: t.warnings,
   };
-  const step = (op: WriteOp, title: string): WritePlan => ({
-    ...base,
-    steps: [
-      { op, method: op === "restore" ? "PATCH" : "POST", path: `${obj}/actions/${action.name}`, title },
-    ],
-    notes: [],
-  });
+  const step = async (op: WriteOp, title: string): Promise<WritePlan> => {
+    const together =
+      op === "post" || op === "unpost"
+        ? await postedTogether(ctx.conn, t.entitySet, guid, op === "post")
+        : [];
+    const note = postedTogetherNote(together, op === "post");
+    return {
+      ...base,
+      steps: [
+        { op, method: op === "restore" ? "PATCH" : "POST", path: `${obj}/actions/${action.name}`, title },
+      ],
+      notes: note ? [note] : [],
+      ...(together.length ? { postedTogether: together } : {}),
+    };
+  };
   const done = (note: string): WritePlan => ({ ...base, steps: [], alreadyApplied: true, notes: [note] });
   switch (action.name) {
     case "post":

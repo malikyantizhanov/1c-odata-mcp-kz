@@ -4,6 +4,7 @@ import {
   SALE_SETTLEMENT_REQUIRED,
   salePostingFields,
 } from "./sale-settlement-accounts.js";
+import { postedTogether, postedTogetherNote } from "../odata/linked-tax-invoices.js";
 import { activeDocument } from "../odata/active-documents.js";
 import { assertBankDocumentAmounts } from "../odata/bank-document-amounts.js";
 import { checkNewCatalogName } from "../odata/catalog-names.js";
@@ -2122,8 +2123,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           if (saleRefusal) notes.push(SALE_SETTLEMENT_REQUIRED);
           if (refusal) notes.push(refusal);
           else if (payroll.reflection) notes.push(payroll.reflection);
+          const together = await postedTogether(conn, entitySet, guid, post);
+          const linked = postedTogetherNote(together, post);
+          if (linked) notes.push(linked);
           return ok({
             dryRun: true,
+            ...(together.length ? { postedTogether: together } : {}),
             ...(missing
               ? {
                   ready: false,

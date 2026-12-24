@@ -532,7 +532,7 @@ Ajv, покрытие всех ресурсов В1 и их фильтров), `
 | `PUT /v1/{group}/{resource}/{id}` | замена всех записываемых полей и табличных частей | `If-Match` обязателен (`428`), не хватает полей — `422 missing_fields` |
 | `PATCH /v1/{group}/{resource}/{id}` | merge-patch шапки; указанная табличная часть заменяется целиком | `If-Match` необязателен — версия фиксируется в предпросмотре |
 | `DELETE /v1/{group}/{resource}/{id}` | только пометка на удаление (`DeletionMark=true`) | уже помечен — `200 already_applied, alreadyMarked:true` без операции; проведённый — `409 document_posted`; папка с живыми элементами — `409 folder_not_empty` |
-| `POST …/{id}/actions/post` · `unpost` · `restore` | проведение, отмена проведения, снятие пометки | уже в нужном состоянии — `200 already_applied`; помеченный на удаление не проводится — `409 deletion_marked` |
+| `POST …/{id}/actions/post` · `unpost` · `restore` | проведение, отмена проведения, снятие пометки | уже в нужном состоянии — `200 already_applied`; помеченный на удаление не проводится — `409 deletion_marked`; у реализации и поступления 1С вместе с документом проводит (снимает) его счёт-фактуру — `card.notes` и `card.postedTogether` |
 | `?postedPolicy=repost` на `PUT`/`PATCH` | одна операция из трёх шагов: unpost → изменение → post (DECISIONS #6) | по умолчанию `reject` — `409 document_posted` с `restSteps` и `alternative` |
 
 Параметры запроса у записи — только `postedPolicy` (у `PUT`/`PATCH`); прочие — `422 unknown_filter`. Тело — JSON-объект

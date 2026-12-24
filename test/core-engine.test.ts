@@ -381,6 +381,83 @@ describe("e-docs: status / direction / totals", () => {
   });
 });
 
+describe("строки документов в списке", () => {
+  /** Строки названы: у набора строк есть навигация на номенклатуру. */
+  async function named(ctx: CoreContext) {
+    const meta = await ctx.conn.getMetadata();
+    meta.entities.set(`${SALES}_Товары`, {
+      ...meta.entities.get(SALES)!,
+      entitySet: `${SALES}_Товары`,
+      navigations: [{ name: "Номенклатура", toType: "Catalog_Номенклатура", collection: false }],
+    });
+    vi.spyOn(ctx.conn, "getMetadata").mockResolvedValue(meta);
+  }
+
+  it("expand=tables отдаёт строки и их названия всех документов одним запросом к документам", async () => {
+    const { ctx, f } = setup();
+    await named(ctx);
+    const res = await listResource(ctx, "sales", { expand: "tables", totals: "false" });
+    expect(res.data).toHaveLength(2);
+    for (const row of res.data) {
+      const card = await getResourceItem(ctx, "sales", String(row.id), { expand: "tables", names: true });
+      expect(row.tables).toEqual(card.data.tables);
+      expect(row.rowNames).toEqual(card.data.rowNames);
+    }
+    const lists = f.gets.filter((g) => g.startsWith(`${SALES}?`));
+    expect(lists).toHaveLength(1);
+    expect(decodeURIComponent(lists[0]!)).toContain("Товары");
+  });
+
+  it("часть по имени — как tables, незнакомая — 422 с перечнем частей", async () => {
+    const { ctx } = setup();
+    const res = await listResource(ctx, "sales", { expand: "Товары" });
+    expect((res.data[0]!.tables as Record<string, unknown[]>).Товары).toHaveLength(1);
+    await expect(listResource(ctx, "sales", { expand: "Услуги" })).rejects.toMatchObject({
+      problem: { code: "unknown_field", param: "expand", allowedValues: ["Товары"] },
+    });
+  });
+
+  it("большой документ не обрезается молча: строки все, остальные документы — по курсору со строками", async () => {
+    const { ctx, store } = setup();
+    const line = store[SALES]![0]!.Товары as Array<Record<string, unknown>>;
+    store[SALES]![0]!.Товары = Array.from({ length: 150 }, (_, i) => ({
+      ...line[0],
+      LineNumber: String(i + 1),
+    }));
+    ctx.conn.behavior.maxResponseChars = 5_000;
+    const first = await listResource(ctx, "sales", { expand: "tables" });
+    expect((first.data[0]!.tables as Record<string, unknown[]>).Товары).toHaveLength(150);
+    expect(first.data[0]!.tablesTruncated).toBeUndefined();
+    expect(first.page).toMatchObject({ hasMore: true, complete: false });
+    // Условия — внутри курсора: строки приходят и на следующей странице.
+    const next = await listResource(ctx, "sales", { cursor: first.page.nextCursor });
+    expect(next.data.map((d) => d.id)).toEqual([DOC.draft]);
+    expect((next.data[0]!.tables as Record<string, unknown[]>).Товары).toHaveLength(1);
+    await expect(
+      listResource(ctx, "sales", { cursor: first.page.nextCursor, expand: "Товары" }),
+    ).rejects.toMatchObject({ problem: { code: "cursor_mismatch" } });
+  });
+});
+
+it("договоры нескольких контрагентов — одним запросом, лишних владельцев нет", async () => {
+  const other = id(431);
+  const store = baseStore();
+  const own = store.Catalog_ДоговорыКонтрагентов![0]!;
+  store.Catalog_ДоговорыКонтрагентов = [
+    own,
+    { ...own, Ref_Key: id(432), Owner_Key: other },
+    { ...own, Ref_Key: id(433), Owner_Key: id(434) },
+  ];
+  const f = fake1C({ store });
+  const res = await listResource({ conn: f.conn }, "contracts", { owner: `${BUYER},${other}` });
+  expect(res.data.map((d) => d.id).sort()).toEqual([CONTRACT, id(432)].sort());
+  expect(res.appliedFilters.owner).toEqual({ ids: [BUYER, other] });
+  expect(f.gets.filter((g) => g.startsWith("Catalog_ДоговорыКонтрагентов?"))).toHaveLength(1);
+  expect((await listResource({ conn: f.conn }, "contracts", { owner: BUYER })).appliedFilters.owner).toEqual({
+    id: BUYER,
+  });
+});
+
 it("поля REST в списке документов разрешаются через метаданные, неизвестное поле не игнорируется", async () => {
   const { ctx } = setup();
   const page = await listResource(ctx, "sales", { fields: "number,date,amount,counterparty,posted" });

@@ -196,6 +196,15 @@ describe("несколько ИИН одним отбором", () => {
     expect(() => parseListQuery(people, { bin: many }, props)).toThrow(/не больше 20/);
   });
 
+  it("владельцев можно назвать списком до 40, каждый — ссылка", () => {
+    const ids = Array.from({ length: 41 }, (_, n) => id(600 + n));
+    expect(parseListQuery(catalogs, { owner: ids.slice(0, 40) }).filters.owner).toBe(
+      ids.slice(0, 40).join(","),
+    );
+    expect(() => parseListQuery(catalogs, { owner: ids.join(",") })).toThrow(/не больше 40/);
+    expect(() => parseListQuery(catalogs, { owner: `${ids[0]},ТОО` })).toThrow(/ожидается id/);
+  });
+
   it("у отбора с одним значением список по-прежнему не принимается", () => {
     expect(() => parseListQuery(people, { code: ["1", "2"] }, props)).toThrow(/несколько раз/);
   });

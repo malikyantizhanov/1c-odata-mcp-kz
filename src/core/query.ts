@@ -25,6 +25,8 @@ export interface ParsedQuery {
   sort?: string;
   fields: string[];
   ids: string[];
+  /** Табличные части, которые отдаются вместе с документами списка. */
+  expand: string[];
   /** Считать итоги по всему отбору (документы; totals=false — не считать). */
   totals: boolean;
   warnings: CallWarning[];
@@ -71,7 +73,7 @@ export const listOf = (v: string | undefined): string[] => [
 const asText = (param: string, value: unknown, many = false): string => {
   if (Array.isArray(value)) {
     const items = [...new Set(value.map((v) => String(v)))];
-    if (items.length > 1 && !many && !["fields", "ids", "numbers"].includes(param))
+    if (items.length > 1 && !many && !["fields", "ids", "numbers", "expand"].includes(param))
       throw new ProblemError({
         code: "conflicting_params",
         what: `Параметр «${param}» передан несколько раз с разными значениями.`,
@@ -255,10 +257,16 @@ export function parseListQuery(
       continue;
     }
     const { spec } = hit;
-    const text = asText(spec.name, rawValue, spec.many);
-    const value = normalize(spec, aliasValue(spec, key, text), true);
-    if (spec.many && listOf(value).length > MAX_KEYS)
-      throw invalid(spec.name, `${spec.name}: не больше ${MAX_KEYS} значений за запрос.`);
+    const text = asText(spec.name, rawValue, !!spec.many);
+    const value =
+      spec.many && spec.type === "ref"
+        ? listOf(text)
+            .map((one) => normalize(spec, one, true))
+            .join(",") || normalize(spec, text, true)
+        : normalize(spec, aliasValue(spec, key, text), true);
+    const most = typeof spec.many === "number" ? spec.many : MAX_KEYS;
+    if (spec.many && listOf(value).length > most)
+      throw invalid(spec.name, `${spec.name}: не больше ${most} значений за запрос.`);
     if (Object.hasOwn(filters, spec.name) && filters[spec.name] !== value)
       throw new ProblemError({
         code: "conflicting_params",
@@ -328,7 +336,7 @@ export function parseListQuery(
   const parsed: ParsedQuery = {
     filters: Object.fromEntries(
       Object.entries(filters).filter(
-        ([k]) => !["limit", "cursor", "offset", "sort", "fields", "ids", "totals"].includes(k),
+        ([k]) => !["limit", "cursor", "offset", "sort", "fields", "ids", "totals", "expand"].includes(k),
       ),
     ),
     attributeFilters,
@@ -337,6 +345,7 @@ export function parseListQuery(
     ...(filters.sort ? { sort: filters.sort } : {}),
     fields: listOf(filters.fields),
     ids: listOf(filters.ids),
+    expand: listOf(filters.expand),
     totals: filters.totals !== "false",
     warnings,
   };
@@ -464,7 +473,7 @@ export function paramsHash(r: ResourceDef, params: Record<string, string>): stri
 /** Отпечаток запроса для курсора: фильтры, сортировка, поля (не limit и не позиция). */
 export function queryHash(
   r: ResourceDef,
-  q: Pick<ParsedQuery, "filters" | "attributeFilters" | "sort" | "fields" | "ids">,
+  q: Pick<ParsedQuery, "filters" | "attributeFilters" | "sort" | "fields" | "ids"> & { expand?: string[] },
 ) {
   const canonical = JSON.stringify([
     r.name,
@@ -473,6 +482,7 @@ export function queryHash(
     q.sort ?? "",
     [...q.fields].sort(),
     [...q.ids].sort(),
+    ...(q.expand?.length ? [[...q.expand].sort()] : []),
   ]);
   return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }
@@ -488,7 +498,7 @@ export function encodeCursor(offset: number, hash: string, query?: Record<string
 
 /** Отбор, сортировка и поля списка для курсора — каноническими именами. */
 export function continuation(
-  q: Pick<ParsedQuery, "filters" | "attributeFilters" | "sort" | "fields" | "ids">,
+  q: Pick<ParsedQuery, "filters" | "attributeFilters" | "sort" | "fields" | "ids"> & { expand?: string[] },
 ): Record<string, string> {
   return {
     ...q.filters,
@@ -496,6 +506,7 @@ export function continuation(
     ...(q.sort ? { sort: q.sort } : {}),
     ...(q.fields.length ? { fields: q.fields.join(",") } : {}),
     ...(q.ids.length ? { ids: q.ids.join(",") } : {}),
+    ...(q.expand?.length ? { expand: q.expand.join(",") } : {}),
   };
 }
 

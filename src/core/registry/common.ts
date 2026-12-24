@@ -193,6 +193,14 @@ export const PAGE_FILTERS: readonly FilterSpec[] = [
 export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
   ...PAGE_FILTERS,
   filter(
+    "expand",
+    "string",
+    "special",
+    "Строки документов сразу в списке: tables — все табличные части, либо их имена через запятую. " +
+      "Читать карточки по одной ради строк не нужно",
+    ["$expand", "строки"],
+  ),
+  filter(
     "totals",
     "boolean",
     "special",
@@ -346,13 +354,14 @@ export const CATALOG_FILTERS: readonly FilterSpec[] = [
     "Description",
   ]),
   filter("code", "string", "special", "Код точно (с учётом ведущих нулей)", ["код", "Code"]),
-  filter("owner", "ref", "special", "Владелец: id", [
-    "ownerRef",
-    "owner_key",
-    "владелец",
-    "Owner_Key",
-    "Владелец_Key",
-  ]),
+  filter(
+    "owner",
+    "ref",
+    "special",
+    "Владелец: id, можно до 40 через запятую",
+    ["ownerRef", "owner_key", "owners", "владелец", "Owner_Key", "Владелец_Key"],
+    { many: 40 },
+  ),
   filter("parent", "ref", "eq", "Родитель (папка): id", ["folder", "родитель", "Parent_Key", "parentRef"], {
     onec: ["Parent_Key"],
   }),

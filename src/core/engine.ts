@@ -497,7 +497,8 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     applied.code = f.code;
   }
   if (f.owner) {
-    const sel = await ownerFilter(conn, entitySet, f.owner);
+    const owners = listOf(f.owner);
+    const sel = await ownerFilter(conn, entitySet, owners[0]!);
     if (!sel)
       throw new ProblemError({
         code: "unknown_filter",
@@ -505,13 +506,21 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
         param: "owner",
         status: 422,
       });
-    if (sel.filter) parts.push(sel.filter);
-    if (sel.clientField) {
-      const field = sel.clientField;
+    const field = sel.clientField;
+    if (field) {
       select.add(field);
-      client.push((row) => sameOwner(row[field], f.owner!));
+      client.push((row) => owners.some((id) => sameOwner(row[field], id)));
+    } else {
+      // Владельцы одного списка — карточки одного справочника: вид у остальных тот же, что у первого.
+      const rest = await Promise.all(
+        owners.slice(1).map((id) => ownerFilter(conn, entitySet, id, sel.ownerType)),
+      );
+      parts.push(orTree([sel, ...rest].flatMap((s) => s?.filter ?? [])));
     }
-    applied.owner = { id: f.owner, ...(sel.ownerType ? { onecType: sel.ownerType } : {}) };
+    applied.owner = {
+      ...(owners.length > 1 ? { ids: owners } : { id: f.owner }),
+      ...(sel.ownerType ? { onecType: sel.ownerType } : {}),
+    };
   }
   if (f.recorder) {
     select.add("Recorder");
@@ -733,7 +742,7 @@ async function sameMonths(ctx: CoreContext, t: Target, q: ParsedQuery): Promise<
   const { from, to, ...filters } = q.filters;
   if (!month || (!from && !to) || filters.accrualMonth || q.offset || q.ids.length) return undefined;
   const built = await buildFilter(ctx, t, { ...q, filters });
-  const select = listSelect(t, q, built.select);
+  const select = listSelect(t, q, built.select, []);
   const { value = [] } = await ctx.conn.client.getCollection<ODataEntity>(
     t.entitySet +
       buildQuery({
@@ -1038,8 +1047,8 @@ function unknownHeaderFields(t: Target, bad: string[], asked: number): void {
   const tables = bad.filter((name) => [...collections].some((c) => nameKey(c) === nameKey(name)));
   const what = `fields: у ${t.entitySet} нет полей шапки ${bad.join(", ")}.`;
   const hint =
-    (tables.length ? `Табличная часть — GET ${t.path}/{id}?expand=${tables.join(",")}. ` : "") +
-    `Поля — GET /v1/schema/${t.r.name}; табличные части — GET /{id}?expand=…` +
+    (tables.length ? `Табличная часть — expand=${tables.join(",")} в списке или у /{id}. ` : "") +
+    `Поля — GET /v1/schema/${t.r.name}; табличные части — expand=…` +
     (available.length ? ` Доступно: ${available.join(", ")}.` : "");
   if (bad.length === asked)
     throw new ProblemError({
@@ -1058,7 +1067,12 @@ function unknownHeaderFields(t: Target, bad: string[], asked: number): void {
 }
 
 /** Компактный набор полей списка: общие поля ресурса (не табличные части) — никогда не документ целиком. */
-function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | undefined {
+function listSelect(
+  t: Target,
+  q: ParsedQuery,
+  extra: Set<string>,
+  tables: readonly string[],
+): string[] | undefined {
   if (!t.props.size || t.r.kind.endsWith("register")) return undefined;
   const collections = new Set(collectionProps(t.em));
   const base = t.r.fields.flatMap((spec) => {
@@ -1099,9 +1113,25 @@ function listSelect(t: Target, q: ParsedQuery, extra: Set<string>): string[] | u
     );
   }
   const scalarLinks = links.filter((field) => !collections.has(field));
-  return [...new Set(["Ref_Key", ...base, ...projected, ...extra, ...scalarLinks])].filter((f) =>
+  return [...new Set(["Ref_Key", ...base, ...projected, ...extra, ...scalarLinks, ...tables])].filter((f) =>
     t.props.has(f),
   );
+}
+
+/** Табличные части из expand: tables (all, *) — все, иначе названные; незнакомое имя — 422 со списком. */
+function expandedTables(t: Target, asked: readonly string[]): string[] {
+  const collections = collectionProps(t.em);
+  if (asked.some((name) => /^(tables|all|\*)$/i.test(name))) return collections;
+  const unknown = asked.filter((name) => !collections.includes(name));
+  if (unknown.length && t.props.size)
+    throw new ProblemError({
+      code: "unknown_field",
+      what: `expand: у ${t.entitySet} нет табличных частей ${unknown.join(", ")}.`,
+      param: "expand",
+      allowedValues: collections,
+      status: 422,
+    });
+  return [...asked];
 }
 
 function visibleDocument(t: Target, built: Built, row: ODataEntity) {
@@ -1119,7 +1149,8 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     const q = parseListQuery(t.r, raw, t.props);
     const built = await buildFilter(ctx, t, q);
     const order = orderBy(t.r, q.sort, t.props);
-    const select = listSelect(t, q, built.select);
+    const tables = expandedTables(t, q.expand);
+    const select = listSelect(t, q, built.select, tables);
     const maxRows = ctx.conn.behavior.maxRows;
     const scanLimit = built.client.length ? maxRows : q.limit;
     const rows: ODataEntity[] = [];
@@ -1234,6 +1265,16 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     const linkedCards = data.map((row) => attributeRefs(t, row));
     await attachRefNames(ctx.conn, [...data, ...(others?.data ?? []), ...linkedCards.filter((x) => !!x)]);
     data = data.map((row, i) => (linkedCards[i] ? { ...row, attributeRefs: linkedCards[i] } : row));
+    if (tables.length) {
+      const names = await rowNames(
+        ctx.conn,
+        t.entitySet,
+        data.map((row) => row.tables),
+      ).catch(() => []);
+      data = data.map((row, i) =>
+        Object.keys(names[i] ?? {}).length ? { ...row, rowNames: names[i] } : row,
+      );
+    }
     return {
       resource: t.r.name,
       path: t.path,
@@ -1443,28 +1484,52 @@ function attributeRefs(t: Target, data: Record<string, unknown>): Record<string,
 /**
  * Имена карточек, на которые ссылаются строки развёрнутых таблиц: `{guid: имя}`. Сами строки остаются как в 1С —
  * их возвращают в правку. Без словаря каждого сотрудника ведомости и каждый товар читали отдельным запросом.
+ * У списка документов словарь у каждого свой, а читаются названия вместе.
  */
-async function rowNames(conn: Connection, set: string, tables: unknown): Promise<Record<string, string>> {
+async function rowNames(
+  conn: Connection,
+  set: string,
+  documents: readonly unknown[],
+): Promise<Array<Record<string, string>>> {
   const meta = await conn.getMetadata();
   const wanted = new Map<string, Set<string>>();
-  for (const [table, rows] of Object.entries((tables ?? {}) as Record<string, ODataEntity[]>)) {
-    const type = meta.entities.get(set)?.properties.find((p) => p.name === table)?.type ?? "";
-    const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${set}_${table}`;
-    const links = meta.entities.get(rowSet)?.navigations ?? [];
-    for (const row of rows)
-      for (const [field, value] of Object.entries(row)) {
-        const guid = field === "Ref_Key" ? undefined : guidValue(value);
-        if (!guid || guid === EMPTY_GUID) continue;
-        const base = field.replace(/_Key$/, "");
-        const typed = row[`${base}_Type`];
-        const target = (
-          typeof typed === "string" ? typed : links.find((n) => n.name === base)?.toType
-        )?.replace(/^StandardODATA\./, "");
-        if (!target?.startsWith("Catalog_") || !meta.entities.has(target)) continue;
-        wanted.set(target, (wanted.get(target) ?? new Set()).add(guid));
-      }
-  }
-  return wanted.size ? Object.fromEntries(await resolveNames(conn, wanted)) : {};
+  const linksOf = new Map<string, NonNullable<EntityMeta["navigations"]>>();
+  const linksIn = (table: string) => {
+    let links = linksOf.get(table);
+    if (!links) {
+      const type = meta.entities.get(set)?.properties.find((p) => p.name === table)?.type ?? "";
+      const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${set}_${table}`;
+      linksOf.set(table, (links = meta.entities.get(rowSet)?.navigations ?? []));
+    }
+    return links;
+  };
+  const used = documents.map((tables) => {
+    const own = new Set<string>();
+    for (const [table, rows] of Object.entries((tables ?? {}) as Record<string, ODataEntity[]>))
+      for (const row of rows)
+        for (const [field, value] of Object.entries(row)) {
+          const guid = field === "Ref_Key" ? undefined : guidValue(value);
+          if (!guid || guid === EMPTY_GUID) continue;
+          const base = field.replace(/_Key$/, "");
+          const typed = row[`${base}_Type`];
+          const target = (
+            typeof typed === "string" ? typed : linksIn(table).find((n) => n.name === base)?.toType
+          )?.replace(/^StandardODATA\./, "");
+          if (!target?.startsWith("Catalog_") || !meta.entities.has(target)) continue;
+          wanted.set(target, (wanted.get(target) ?? new Set()).add(guid));
+          own.add(guid);
+        }
+    return own;
+  });
+  const names = wanted.size ? await resolveNames(conn, wanted) : new Map<string, string>();
+  return used.map((own) =>
+    Object.fromEntries(
+      [...own].flatMap((guid) => {
+        const name = names.get(guid);
+        return name === undefined ? [] : [[guid, name] as const];
+      }),
+    ),
+  );
 }
 
 export interface GetResult {
@@ -1930,29 +1995,10 @@ export async function getResourceItem(
             .map((s) => s.trim())
             .filter(Boolean)
         : [...(opts.fields ?? [])];
-    const expandRaw = opts.expand?.trim();
-    const expand = !expandRaw
-      ? []
-      : /^(tables|all|\*)$/i.test(expandRaw)
-        ? collections
-        : expandRaw
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean);
+    const expand = expandedTables(t, listOf(opts.expand));
     const resolvedFields = fields.map((name) => ({ name, hit: resolveHeaderField(t, name) }));
     const badFields = resolvedFields.filter((x) => x.hit.kind !== "ok").map((x) => x.name);
-    if (t.props.size) {
-      const badExpand = expand.filter((n) => !collections.includes(n));
-      if (!badExpand.length) unknownHeaderFields(t, badFields, fields.length);
-      else
-        throw new ProblemError({
-          code: "unknown_field",
-          what: `expand: у ${t.entitySet} нет табличных частей ${badExpand.join(", ")}.`,
-          param: "expand",
-          allowedValues: collections,
-          status: 422,
-        });
-    }
+    if (t.props.size) unknownHeaderFields(t, badFields, fields.length);
     const projectedFields = resolvedFields.map((x) => (x.hit as { onec: string }).onec);
     const header = (t.em?.properties ?? []).filter((p) => !collections.includes(p.name)).map((p) => p.name);
     const select = !t.props.size
@@ -1993,11 +2039,11 @@ export async function getResourceItem(
       data.tableLinks = Object.fromEntries(notExpanded.map((c) => [c, `${t.path}/${rowId}/lines/${c}`]));
     const linkedCards = opts.names ? attributeRefs(t, data) : undefined;
     const [names] = await Promise.all([
-      opts.names && expand.length ? rowNames(ctx.conn, t.entitySet, data.tables).catch(() => ({})) : {},
+      opts.names && expand.length ? rowNames(ctx.conn, t.entitySet, [data.tables]).catch(() => []) : [],
       attachRefNames(ctx.conn, linkedCards ? [data, linkedCards] : [data]),
     ]);
     if (linkedCards) data.attributeRefs = linkedCards;
-    if (Object.keys(names).length) data.rowNames = names;
+    if (Object.keys(names[0] ?? {}).length) data.rowNames = names[0];
     const etag = entityTag(row);
     return {
       resource: t.r.name,

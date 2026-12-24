@@ -81,6 +81,10 @@ const line = (n: number, more: Row = {}): Row => ({
   СубконтоЗатратБУ3_Type: "StandardODATA.Undefined",
   СчетУчетаНДС_Key: EMPTY,
   СчетЗатратНУ_Key: TAX_COST,
+  СубконтоЗатратНУ1: "",
+  СубконтоЗатратНУ1_Type: "StandardODATA.Undefined",
+  СубконтоЗатратНУ2: "",
+  СубконтоЗатратНУ2_Type: "StandardODATA.Undefined",
   "СчетЗатратБУ@navigationLinkUrl": "Document_ПоступлениеТоваровУслуг_Услуги(1)/СчетЗатратБУ",
   ...more,
 });
@@ -96,7 +100,7 @@ const card = (n: number, more: Row = {}): Row => ({
   ...more,
 });
 
-function setup(docs: Row[], lines: Row[], contracts: Row[]) {
+function setup(docs: Row[], lines: Row[], contracts: Row[], more: Record<string, Row[]> = {}) {
   const f = fake1C({
     store: {
       ...baseStore(),
@@ -116,6 +120,7 @@ function setup(docs: Row[], lines: Row[], contracts: Row[]) {
       Catalog_ПодразделенияОрганизаций: [
         { Ref_Key: DEPARTMENT, Description: "Основное", DeletionMark: false, Owner_Key: ORG },
       ],
+      ...more,
     },
     entities: {
       [DOC]: props(receipt(1, 1, "2026-01-01"), { Услуги: LINES }),
@@ -180,6 +185,23 @@ describe("complete: реквизиты черновика по проведён�
       СчетЗатратНУ_Key: TAX_COST,
     });
     expect((data[0]!.fields as Row).Комментарий).toBeUndefined();
+  });
+
+  it("контрагент назван названием или ссылкой без _Key — история его, найденная ссылка в ответе", async () => {
+    const f = people(1);
+    const named = (who: string) => {
+      const { counterparty: _ref, ...rest } = draft(1, {}, { Контрагент: who });
+      return rest;
+    };
+    const { data } = await f.complete([
+      { key: "имя", draft: named("Исполнитель") },
+      { key: "ссылка", draft: named(party(1)) },
+      { key: "никто", draft: named("Нет такого") },
+    ]);
+    for (const n of [0, 1])
+      expect(data[n]).toMatchObject({ party: party(1), fields: { ДоговорКонтрагента_Key: contract(1) } });
+    expect(data[2]).toMatchObject({ error: { detail: expect.any(String) } });
+    expect(data[2]).not.toHaveProperty("party");
   });
 
   it("услуга названа другая — номенклатура своя, счёт и аналитика поставщика", async () => {
@@ -304,7 +326,8 @@ describe("complete: реквизиты черновика по проведён�
     const [row] = (data[0]!.tables as { Услуги: Row[] }).Услуги;
     expect(row).not.toHaveProperty("СчетЗатратБУ_Key");
     expect(row).not.toHaveProperty("СубконтоЗатратБУ1");
-    expect(row).toMatchObject({ СчетЗатратНУ_Key: TAX_COST });
+    // Налоговый счёт прошлого документа — пара к его счёту, а не к названному.
+    expect(row).not.toHaveProperty("СчетЗатратНУ_Key");
     expect(data[0]!.fields).not.toHaveProperty("УчитыватьНДС");
   });
 
@@ -326,7 +349,11 @@ describe("complete: реквизиты черновика по проведён�
     const { data } = await f.complete([1, 2].map((n) => ({ key: String(n), draft: draft(n) })));
     expect(data[0]!.missing).toEqual(["ДоговорКонтрагента_Key"]);
     expect(data[1]!.sample).toBeUndefined();
-    expect(data[1]!.missing).toEqual(["СчетУчетаРасчетовСКонтрагентом_Key", "Услуги[1].СчетЗатратБУ_Key"]);
+    expect(data[1]!.missing).toEqual([
+      "СчетУчетаРасчетовСКонтрагентом_Key",
+      "Услуги[1].Номенклатура_Key",
+      "Услуги[1].СчетЗатратБУ_Key",
+    ]);
   });
 
   it("ошибка одного черновика не останавливает остальные; пустой список и чужой метод — отказ", async () => {
@@ -553,5 +580,481 @@ describe("проведение документа с пустыми реквиз
       "СчетУчетаРасчетовСКонтрагентом_Key",
     ]);
     expect(postingGaps("Document_СчетНаОплатуПокупателю", empty)).toBeUndefined();
+  });
+});
+
+describe("статья затрат и подразделение, названные по смыслу", () => {
+  // 24.12.2026: «Нужно указывать договор, счет затрат, статьи затрат и подразделение» — план уходил отдельным
+  // инструментом: без прошлых документов, без описания услуги и без отсева уже внесённого.
+  const [K_ART, K_DEP, K_PARTY, RENT, SALES, WITH_PARTY, NO_ARTICLE] = [71, 72, 73, 74, 75, 76, 77].map(id);
+  const dims = (...kinds: string[]) =>
+    kinds.map((k, i) => ({ LineNumber: String(i + 1), ExtDimensionType_Key: k }));
+  const named = (Ref_Key: string, Description: string, more: Row = {}) => ({
+    Ref_Key,
+    Description,
+    DeletionMark: false,
+    ...more,
+  });
+  const accounting = {
+    ChartOfCharacteristicTypes_ВидыСубконтоТиповые: [
+      named(K_ART, "Статьи затрат", { ValueType: { Types: ["CatalogRef.СтатьиЗатрат"] } }),
+      named(K_DEP, "Подразделения", { ValueType: { Types: ["CatalogRef.ПодразделенияОрганизаций"] } }),
+      named(K_PARTY, "Контрагенты", { ValueType: { Types: ["CatalogRef.Контрагенты"] } }),
+    ],
+    ChartOfAccounts_Типовой: [
+      { Ref_Key: COST, Code: "7210", ExtDimensionTypes: dims(K_ART, K_DEP) },
+      { Ref_Key: TAX_COST, Code: "7210Н", ExtDimensionTypes: dims(K_ART) },
+      { Ref_Key: WITH_PARTY, Code: "7310", ExtDimensionTypes: dims(K_ART, K_PARTY) },
+      { Ref_Key: NO_ARTICLE, Code: "7110", ExtDimensionTypes: dims(K_DEP) },
+    ],
+    Catalog_СтатьиЗатрат: [named(ARTICLE, "Услуги ГПХ"), named(RENT, "Аренда", { Code: "00007" })],
+    Catalog_ПодразделенияОрганизаций: [
+      named(DEPARTMENT, "Основное", { Owner_Key: ORG }),
+      named(SALES, "Отдел продаж", { Owner_Key: ORG }),
+    ],
+  };
+  const people = (n: number, more: (i: number) => Row = () => ({})) => {
+    const who = Array.from({ length: n }, (_, i) => i + 1);
+    return setup(
+      who.map((i) => receipt(i, i, "2026-10-31")),
+      who.map((i) => line(i, more(i))),
+      who.map((i) => card(i)),
+      accounting,
+    );
+  };
+  const row = (data: Row[], n = 0) => (data[n]!.tables as { Услуги: Row[] }).Услуги[0]!;
+
+  it("счёт — из прошлого документа, названное — на место по этому счёту; что поставлено, сказано", async () => {
+    const f = people(1);
+    const { data } = await f.complete([
+      { key: "1", draft: draft(1, { СтатьяЗатрат: "Аренда", Подразделение: "Отдел продаж" }) },
+    ]);
+    expect(data[0]).toMatchObject({ missing: [], placed: { Услуги: [["СтатьяЗатрат", "Подразделение"]] } });
+    expect(row(data)).toMatchObject({
+      СчетЗатратБУ_Key: COST,
+      СубконтоЗатратБУ1: RENT,
+      СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+      СубконтоЗатратБУ2: SALES,
+      СубконтоЗатратБУ2_Type: "StandardODATA.Catalog_ПодразделенияОрганизаций",
+      СубконтоЗатратНУ1: RENT,
+    });
+    // Налоговый счёт устроен иначе: подразделения в нём нет, это не потеря.
+    expect(data[0]).not.toHaveProperty("skipped");
+  });
+
+  it("английские имена, код статьи и счёт, названный человеком; прошлых документов нет", async () => {
+    const f = people(0);
+    const { data } = await f.complete([
+      {
+        key: "1",
+        draft: draft(5, { СчетЗатратБУ_Key: COST, costArticle: "00007", department: { ref: SALES } }),
+      },
+    ]);
+    expect(data[0]!.placed).toEqual({ Услуги: [["costArticle", "department"]] });
+    expect(row(data)).toMatchObject({ СубконтоЗатратБУ1: RENT, СубконтоЗатратБУ2: SALES });
+  });
+
+  it("счёта нет — поля остаются в черновике, счёт назван; неверная статья — ошибка только этого черновика", async () => {
+    const f = people(1);
+    const { data } = await f.complete([
+      { key: "new", draft: draft(5, { СтатьяЗатрат: "Аренда" }) },
+      { key: "bad", draft: draft(1, { СтатьяЗатрат: "Космос" }) },
+      { key: "account", draft: draft(1, { СтатьяЗатрат: "Аренда", СчетЗатратБУ_Key: NO_ARTICLE }) },
+      { key: "ok", draft: draft(1) },
+    ]);
+    expect(data[0]!.missing).toContain("Услуги[1].СчетЗатратБУ_Key");
+    expect(data[0]).not.toHaveProperty("placed");
+    expect(data[1]!.error).toMatchObject({
+      code: "invalid_input",
+      detail: expect.stringContaining("«Космос»"),
+    });
+    expect(data[2]!.error).toMatchObject({ detail: expect.stringContaining("7110") });
+    expect(data[3]!.missing).toEqual([]);
+  });
+
+  it("у счёта затрат нет такой аналитики — сказано, что не записано", async () => {
+    const f = people(1, () => ({ СчетЗатратБУ_Key: WITH_PARTY, СубконтоЗатратБУ2: EMPTY }));
+    const { data } = await f.complete([
+      { key: "1", draft: draft(1, { СтатьяЗатрат: "Аренда", Подразделение: "Отдел продаж" }) },
+    ]);
+    expect(row(data)).toMatchObject({ СубконтоЗатратБУ1: RENT, СубконтоЗатратБУ2: party(1) });
+    expect(data[0]!.skipped).toEqual([{ table: "Услуги", line: 1, what: "подразделение", account: "7310" }]);
+  });
+
+  it("сотня строк — справочники и счета читаются один раз", async () => {
+    const f = people(100);
+    const single = vi.spyOn(f.conn.client, "getEntity");
+    const items = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        key: String(i),
+        draft: draft(i + 1, { СтатьяЗатрат: "Аренда", Подразделение: "Отдел продаж" }),
+      }));
+    await f.complete(items(1));
+    const [entities, collections] = [single.mock.calls.length, f.reads.mock.calls.length];
+    single.mockClear();
+    const { data } = await f.complete(items(100));
+    expect(data.every((_, i) => row(data, i).СубконтоЗатратБУ1 === RENT)).toBe(true);
+    expect(single.mock.calls.length).toBeLessThanOrEqual(entities);
+    expect(f.reads.mock.calls.length).toBeLessThan(collections + 20);
+  });
+
+  it("истории нет ни у кого — как такие строки вела организация, готовыми вариантами с образцом", async () => {
+    // 24.12.2026: без этого агент 80 с читал справочники, чтобы задать бухгалтеру один вопрос.
+    const other = { СубконтоЗатратБУ1: RENT, СубконтоЗатратБУ2: SALES };
+    const f = setup(
+      [
+        receipt(1, 1, "2026-08-31"),
+        receipt(2, 2, "2026-10-31"),
+        receipt(3, 3, "2026-11-10", { Услуги: [line(3, other)] }),
+        receipt(4, 4, "2026-11-20"),
+        receipt(5, 5, "2026-11-25", { ВидОперации: "Оборудование" }),
+      ],
+      // № 4 учтён двумя способами: образцом он быть не может.
+      [
+        line(1),
+        line(2),
+        line(3, other),
+        line(4),
+        { ...line(4, other), LineNumber: "2" },
+        line(5, { СубконтоЗатратБУ2: SALES }),
+      ],
+      [card(1), card(2), card(3), card(4), card(5), card(9)],
+      accounting,
+    );
+    const { data, body } = await f.complete([{ key: "9", draft: draft(9) }]);
+    expect(data[0]!.missing).toContain("Услуги[1].СчетЗатратБУ_Key");
+    expect(body.ways).toEqual([
+      {
+        table: "Услуги",
+        names: { СчетЗатратБУ: "7210", СубконтоЗатратБУ1: "Услуги ГПХ", СубконтоЗатратБУ2: "Основное" },
+        documents: 2,
+        sample: { id: id(2), number: "2", date: "2026-10-31", amount: 102 },
+      },
+      {
+        table: "Услуги",
+        names: { СчетЗатратБУ: "7210", СубконтоЗатратБУ1: "Аренда", СубконтоЗатратБУ2: "Отдел продаж" },
+        documents: 1,
+        sample: { id: id(3), number: "3", date: "2026-11-10", amount: 103 },
+      },
+    ]);
+    // Выбранный вариант передаётся одним sampleRef.
+    const chosen = await f.complete([{ key: "9", draft: { ...draft(9), sampleRef: id(3) } }]);
+    expect(row(chosen.data)).toMatchObject({ СчетЗатратБУ_Key: COST, ...other });
+    expect(chosen.body).not.toHaveProperty("ways");
+  });
+
+  it("одно название в сотне черновиков ищется в справочнике один раз", async () => {
+    // Стенд, 24.12.2026: 118 черновиков со статьёй «Услуги ГПХ» — сотни одинаковых запросов разом и 10 с вместо 2.
+    const f = people(100);
+    const cost = { СчетЗатратБУ_Key: COST, СубконтоЗатратБУ1: "Услуги ГПХ", СубконтоЗатратБУ2: "Основное" };
+    const sent = vi.mocked(f.conn.client.request).mock.calls;
+    const before = sent.length;
+    const { data } = await f.complete(
+      Array.from({ length: 100 }, (_, i) => ({ key: String(i + 1), draft: draft(i + 1, cost) })),
+    );
+    expect(data.every((d) => !d.error && d.sample)).toBe(true);
+    const asked = sent
+      .slice(before)
+      .filter(([path]) => /^Catalog_(СтатьиЗатрат|Подразделения)/.test(decodeURIComponent(path)));
+    expect(asked.length).toBeLessThanOrEqual(4);
+  });
+
+  it("счёта с таким guid в 1С нет — ошибка одного черновика, остальные дозаполнены", async () => {
+    const f = people(2);
+    const lost = { СчетЗатратБУ_Key: id(999), СубконтоЗатратБУ1: "Услуги ГПХ" };
+    const { status, data } = await f.complete([
+      { key: "1", draft: draft(1, lost) },
+      { key: "2", draft: draft(2) },
+    ]);
+    expect(status).toBe(200);
+    expect(data[0]).toMatchObject({ error: { code: "ref_not_found" } });
+    expect(data[1]).toMatchObject({ missing: [], fields: { ДоговорКонтрагента_Key: contract(2) } });
+  });
+
+  it("контрагент в аналитике прошлого документа — контрагент нового; чужой документ не переносится", async () => {
+    const slots = (i: number): Row => ({
+      СчетЗатратБУ_Key: WITH_PARTY,
+      СубконтоЗатратБУ2: id(7_000 + i),
+      СубконтоЗатратБУ2_Type: "StandardODATA.Catalog_Контрагенты",
+      СубконтоЗатратБУ3: id(9_999),
+      СубконтоЗатратБУ3_Type: "StandardODATA.Document_ПоступлениеТоваровУслуг",
+    });
+    const f = people(2, slots);
+    const { data } = await f.complete([
+      { key: "1", draft: draft(1) },
+      { key: "2", draft: draft(2, { СтатьяЗатрат: "Аренда" }) },
+    ]);
+    expect(row(data)).toMatchObject({
+      СубконтоЗатратБУ2: id(7_001),
+      СубконтоЗатратБУ2_Type: "StandardODATA.Catalog_Контрагенты",
+    });
+    expect(row(data)).not.toHaveProperty("СубконтоЗатратБУ3");
+    expect(row(data, 1)).toMatchObject({ СубконтоЗатратБУ1: RENT, СубконтоЗатратБУ2: id(7_002) });
+  });
+
+  it("создание документа: то же самое, счёт — свой или из образца; без счёта — понятный отказ", async () => {
+    const f = setup([receipt(1, 1, "2026-10-31", { Услуги: [line(1)] })], [line(1)], [card(1)], accounting);
+    const create = (row: Row, more: Row = {}) =>
+      dispatch(
+        { conn: f.conn, channel: "http" },
+        {
+          method: "POST",
+          path: "/v1/documents/purchases",
+          body: {
+            ...draft(
+              1,
+              { Номенклатура_Key: ITEM, СтатьяЗатрат: "Аренда", ...row },
+              { ВалютаДокумента_Key: KZT },
+            ),
+            ...more,
+          },
+        },
+      );
+    for (const res of [
+      await create({ СчетЗатратБУ_Key: COST, Подразделение: "Отдел продаж" }),
+      await create({ department: "Отдел продаж" }, { sampleRef: id(1) }),
+    ]) {
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      const text = JSON.stringify(res.body);
+      expect(text).toContain(RENT);
+      expect(text).toContain(SALES);
+      expect(text).not.toContain('"СтатьяЗатрат"');
+    }
+    const refused = await create({});
+    expect(refused.status).toBe(422);
+    expect(JSON.stringify(refused.body)).toMatch(/счёт в строке не указан; укажите СчетЗатратБУ_Key/);
+  });
+});
+
+describe("налоговый учёт строки — по бухгалтерскому", () => {
+  // 25.12.2026: в трёх поступлениях сверка нашла расхождение — тип аналитики НУ ушёл без значения, а счёта НУ
+  // в документе не было. Правило взято из 28 тыс. строк проведённых документов 55 баз.
+  const [K_ART, K_DEP, K_ITEM, RENT, SALES, CHILD, OTHER, TAX_OTHER, LONE] = [
+    81, 82, 83, 84, 85, 86, 87, 88, 89,
+  ].map(id);
+  // 1С отдаёт виды субконто и не по порядку: место — LineNumber.
+  const dims = (...kinds: string[]) =>
+    kinds.map((k, i) => ({ LineNumber: String(i + 1), ExtDimensionType_Key: k })).reverse();
+  const named = (Ref_Key: string, Description: string) => ({ Ref_Key, Description, DeletionMark: false });
+  const account = (Ref_Key: string, Code: string, kinds: string[], Parent_Key = EMPTY) => ({
+    Ref_Key,
+    Code,
+    Description: Code,
+    Parent_Key,
+    ExtDimensionTypes: dims(...kinds),
+  });
+  const pair = (book: string, tax: string, more: Row = {}) => ({
+    Period: "1980-01-01T00:00:00",
+    Active: true,
+    СчетБУ_Key: book,
+    СчетНУ_Key: tax,
+    СчетКоррБУ_Key: EMPTY,
+    ...more,
+  });
+  const MAP = "InformationRegister_СоответствиеСчетовБУиНУ";
+  const books = (pairs: Row[] = [pair(COST, TAX_COST), pair(OTHER, TAX_OTHER)]): Record<string, Row[]> => ({
+    ChartOfCharacteristicTypes_ВидыСубконтоТиповые: [
+      named(K_ART, "Статьи затрат"),
+      named(K_DEP, "Подразделения"),
+      named(K_ITEM, "Номенклатура"),
+    ],
+    ChartOfAccounts_Типовой: [
+      account(COST, "7210", [K_ART, K_DEP]),
+      account(CHILD, "7211", [K_ART, K_DEP], COST),
+      account(OTHER, "7110", [K_DEP, K_ART]),
+      account(LONE, "9999", [K_ART]),
+      account(TAX_COST, "7200Н", [K_ART]),
+      account(TAX_OTHER, "7100Н", [K_ART, K_ITEM]),
+    ],
+    Catalog_СтатьиЗатрат: [named(ARTICLE, "Услуги ГПХ"), named(RENT, "Аренда")],
+    Catalog_ПодразделенияОрганизаций: [
+      { ...named(DEPARTMENT, "Основное"), Owner_Key: ORG },
+      { ...named(SALES, "Отдел продаж"), Owner_Key: ORG },
+    ],
+    Catalog_Номенклатура: [{ ...named(ITEM, "Услуги по договору"), Услуга: true, IsFolder: false }],
+    [MAP]: pairs.length ? [{ Recorder: EMPTY, RecordSet: pairs }] : [],
+  });
+  const withTax = {
+    СубконтоЗатратНУ1: ARTICLE,
+    СубконтоЗатратНУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+  };
+  const one = (pairs?: Row[], more: Row = {}) =>
+    setup(
+      [receipt(1, 1, "2026-10-31")],
+      [line(1, { ...withTax, ...more })],
+      [card(1), card(2)],
+      books(pairs),
+    );
+  const row = (data: Row[], n = 0) => (data[n]!.tables as { Услуги: Row[] }).Услуги[0]!;
+  const lone = (r: Row) =>
+    Object.keys(r).filter((k) => k.endsWith("_Type") && !Object.hasOwn(r, k.replace(/_Type$/, "")));
+
+  it("назван другой счёт — счёт НУ по соответствию, аналитика НУ из БУ, номенклатура — своя", async () => {
+    const f = one();
+    const { data } = await f.complete([
+      {
+        key: "1",
+        draft: draft(1, { СчетЗатратБУ_Key: OTHER, СтатьяЗатрат: "Аренда", Номенклатура_Key: ITEM }),
+      },
+    ]);
+    expect(row(data)).toMatchObject({
+      СубконтоЗатратБУ2: RENT,
+      СчетЗатратНУ_Key: TAX_OTHER,
+      СубконтоЗатратНУ1: RENT,
+      СубконтоЗатратНУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+      СубконтоЗатратНУ2: ITEM,
+    });
+    expect(row(data)).not.toHaveProperty("СубконтоЗатратБУ1");
+    expect(data[0]!.missing).toEqual([]);
+  });
+
+  it("названа другая статья — в НУ она же, а не прошлая", async () => {
+    const { data } = await one().complete([{ key: "1", draft: draft(1, { СубконтоЗатратБУ1: RENT }) }]);
+    expect(row(data)).toMatchObject({
+      СчетЗатратНУ_Key: TAX_COST,
+      СубконтоЗатратБУ2: DEPARTMENT,
+      СубконтоЗатратНУ1: RENT,
+    });
+    expect(lone(row(data))).toEqual([]);
+  });
+
+  it("счёта нет в соответствии — как у старшего, и это сказано; старшего нет — сказано и это", async () => {
+    const { data } = await one().complete([
+      { key: "1", draft: draft(1, { СчетЗатратБУ_Key: CHILD }) },
+      { key: "2", draft: draft(1, { СчетЗатратБУ_Key: LONE }) },
+    ]);
+    expect(row(data)).toMatchObject({ СчетЗатратНУ_Key: TAX_COST });
+    expect(data[0]!.notes).toEqual([
+      "Услуги, строка 1: для счёта 7211 соответствия в 1С нет, счёт НУ взят как у старшего 7210.",
+    ]);
+    expect(row(data, 1)).not.toHaveProperty("СчетЗатратНУ_Key");
+    expect(data[1]!.notes).toEqual([
+      "Услуги, строка 1: для счёта 9999 соответствия в 1С нет, счёт НУ не заполнен.",
+    ]);
+  });
+
+  it("проведённые документы организации важнее соответствия; спорное соответствие — не ответ", async () => {
+    const own = one([pair(COST, TAX_OTHER)]);
+    // У второго истории нет, счёт назван: политика видна по документу первого.
+    const { data } = await own.complete([
+      { key: "1", draft: draft(1) },
+      { key: "2", draft: draft(2, { СчетЗатратБУ_Key: COST }) },
+    ]);
+    expect(row(data, 1)).toMatchObject({ СчетЗатратНУ_Key: TAX_COST });
+    const doubt = one([pair(OTHER, TAX_OTHER), pair(OTHER, TAX_COST), pair(COST, TAX_COST)]);
+    const { data: unsure } = await doubt.complete([
+      { key: "1", draft: draft(1, { СчетЗатратБУ_Key: OTHER }) },
+    ]);
+    expect(row(unsure)).not.toHaveProperty("СчетЗатратНУ_Key");
+  });
+
+  it("сотня строк — соответствие и счета читаются один раз; без регистра документ дозаполняется как раньше", async () => {
+    const f = one();
+    const { data } = await f.complete(
+      Array.from({ length: 100 }, (_, i) => ({
+        key: String(i),
+        draft: draft(1, { СчетЗатратБУ_Key: OTHER }),
+      })),
+    );
+    expect(data.every((_, i) => row(data, i).СчетЗатратНУ_Key === TAX_OTHER)).toBe(true);
+    expect(f.reads.mock.calls.filter(([set]) => String(set).startsWith(MAP)).length).toBe(1);
+    const { data: bare } = await one([]).complete([
+      { key: "1", draft: draft(1, { СчетЗатратБУ_Key: OTHER }) },
+    ]);
+    expect(row(bare)).not.toHaveProperty("СчетЗатратНУ_Key");
+    expect(bare[0]).not.toHaveProperty("error");
+  });
+
+  it("новый человек, у остальных разные статьи: тип без значения не переносится, аналитика — только со счётом", async () => {
+    const f = setup(
+      [receipt(1, 1, "2026-10-31"), receipt(2, 2, "2026-10-31")],
+      [line(1, withTax), line(2, { СубконтоЗатратБУ1: RENT, ...withTax, СубконтоЗатратНУ1: RENT })],
+      [card(1), card(2), card(3)],
+      books(),
+    );
+    const { data } = await f.complete([1, 2, 3].map((n) => ({ key: String(n), draft: draft(n) })));
+    expect(data[2]).toMatchObject({ likeOthers: true });
+    expect(row(data, 2)).toMatchObject({ СчетЗатратБУ_Key: COST, СчетЗатратНУ_Key: TAX_COST });
+    expect(row(data, 2)).not.toHaveProperty("СубконтоЗатратБУ1");
+    for (const n of [0, 1, 2]) expect(lone(row(data, n))).toEqual([]);
+  });
+
+  it("услуга без номенклатуры не проводится — это сказано до карточки", async () => {
+    const { data } = await one().complete([
+      { key: "new", draft: draft(2, { СчетЗатратБУ_Key: COST }) },
+      { key: "old", draft: draft(1) },
+    ]);
+    expect(data.map((d) => d.missing)).toEqual([
+      ["СчетУчетаРасчетовСКонтрагентом_Key", "Услуги[1].Номенклатура_Key"],
+      [],
+    ]);
+  });
+
+  it("создание документа: налоговый счёт и аналитика — в предпросмотре, тип без значения не уходит", async () => {
+    const f = setup(
+      [receipt(1, 1, "2026-10-31", { Услуги: [line(1, withTax)] })],
+      [line(1, withTax)],
+      [card(1)],
+      books(),
+    );
+    const create = async (more: Row, sampleRef?: string) => {
+      const res = await dispatch(
+        { conn: f.conn, channel: "http" },
+        {
+          method: "POST",
+          path: "/v1/documents/purchases",
+          body: {
+            ...draft(1, { Номенклатура_Key: ITEM, ...more }, { ВалютаДокумента_Key: KZT }),
+            ...(sampleRef ? { sampleRef } : {}),
+          },
+        },
+      );
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      return JSON.stringify(res.body);
+    };
+    const plain = await create({
+      СчетЗатратБУ_Key: COST,
+      СтатьяЗатрат: "Аренда",
+      СубконтоЗатратБУ3_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+    });
+    expect(plain, plain).toContain(TAX_COST);
+    expect(plain).toMatch(new RegExp(`СубконтоЗатратНУ1"?:\\s*"${RENT}`));
+    expect(plain).not.toContain("СубконтоЗатратБУ3_Type");
+    // Счёт назван другой: налоговый счёт образца к нему не относится.
+    const other = await create({ СчетЗатратБУ_Key: OTHER, СубконтоЗатратБУ2: RENT }, id(1));
+    expect(other).toContain(TAX_OTHER);
+    expect(other).not.toContain(TAX_COST);
+  });
+
+  it("правка строки: сменили счёт или статью — налоговый учёт меняется следом; другая правка его не трогает", async () => {
+    const tax = { ...withTax, СубконтоЗатратНУ2: "" };
+    const doc = receipt(1, 1, "2026-10-31", { Posted: false, Услуги: [line(1, tax)] });
+    const f = setup([doc], [line(1, tax)], [card(1)], books());
+    const edit = async (body: Row) => {
+      const res = await dispatch(
+        { conn: f.conn, channel: "http" },
+        { method: "PATCH", path: `/v1/documents/purchases/${id(1)}/lines/Услуги/1`, body },
+      );
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      const { payload } = res.body as { payload: { Услуги: Row[] } };
+      return payload.Услуги[0]!;
+    };
+    expect(await edit({ СубконтоЗатратБУ1: RENT })).toMatchObject({
+      СчетЗатратНУ_Key: TAX_COST,
+      СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+      СубконтоЗатратНУ1: RENT,
+    });
+    const moved = await edit({ СчетЗатратБУ_Key: OTHER, СубконтоЗатратБУ2: RENT });
+    expect(moved).toMatchObject({
+      СчетЗатратНУ_Key: TAX_OTHER,
+      СубконтоЗатратНУ1: RENT,
+      СубконтоЗатратНУ2: ITEM,
+    });
+    expect(moved).not.toHaveProperty("СубконтоЗатратБУ1");
+    expect(await edit({ Содержание: "Аренда за ноябрь" })).toMatchObject({
+      СчетЗатратНУ_Key: TAX_COST,
+      СубконтоЗатратБУ1: ARTICLE,
+      СубконтоЗатратНУ1: ARTICLE,
+    });
   });
 });

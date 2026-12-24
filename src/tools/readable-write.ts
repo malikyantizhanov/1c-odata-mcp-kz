@@ -17,6 +17,7 @@ import { HEADER_FROM, HEADER_FROM_ALL, ROW_FROM_ALL, TABLES, TABLES_FROM } from 
 import type { ODataEntity } from "../types/odata.js";
 import { catalogCandidates, type CatalogHit } from "./catalog-lookup.js";
 import { ACCOUNT_CODE, resolveAccountCodes } from "./kz-flow.js";
+import { costAnalyticsName, costAnalyticsPlacer, type CostAnalytics } from "./line-analytics.js";
 import { accountChartTarget, COMMON_TARGETS } from "./preview-view.js";
 import { noteCallWarning } from "./call-log.js";
 
@@ -45,7 +46,19 @@ export interface ReadableContext {
   organization?: (() => Promise<string | undefined>) | undefined;
   /** Поле, которого нет у объекта: "error" — 422 unknown_field здесь; "keep" — как есть (REST проверяет сам). */
   unknownFields?: "error" | "keep";
+  /**
+   * Статья затрат и подразделение строк по смыслу (costAnalyticsName): "place" — сразу на место по счёту строки; "return" —
+   * отдать в costs: счёт ещё возьмут из образца или прошлого документа.
+   */
+  costs?: "place" | "return";
 }
+/** Аналитика затрат строки по смыслу и поля, которыми её назвали. */
+export interface NamedCost {
+  values: CostAnalytics;
+  keys: string[];
+}
+/** Таблица → по строкам. */
+export type NamedCosts = Record<string, Array<NamedCost | undefined>>;
 interface FieldContext extends ReadableContext {
   entitySet: string;
   unknown: Array<{ name: string; tried: string[]; other: string[] }>;
@@ -419,6 +432,23 @@ function unknownFields(
   });
 }
 
+/** Значение ссылки объектом {guid|ref|id|name|code} — строкой. */
+const referenceText = (o: Exclude<Loose, string | number | boolean | null>): string | undefined =>
+  o.guid ?? o.ref ?? o.id ?? o.name ?? o.code;
+
+/** Аналитика затрат — на место по счёту строки; пропущенное (у счёта нет такого субконто) видно в warnings. */
+export async function placeCosts(
+  place: ReturnType<typeof costAnalyticsPlacer>,
+  row: Record<string, unknown>,
+  cost: CostAnalytics,
+  where: string,
+  counterparty?: string,
+): Promise<void> {
+  const options = { account: "СчетЗатратБУ_Key", counterparty, keepFilled: true };
+  for (const detail of (await place(row, cost, where, options)).warnings)
+    noteCallWarning({ code: "analytics_skipped", param: where, detail });
+}
+
 /** Одно поле: понятное имя → реквизит 1С, значение-ссылка → guid (с _Type у составного поля). */
 async function field(
   conn: Connection,
@@ -480,7 +510,7 @@ async function field(
     return;
   }
   const obj = typeof value === "object" ? value : undefined;
-  const text = obj ? (obj.guid ?? obj.ref ?? obj.id ?? obj.name ?? obj.code ?? "") : String(value);
+  const text = obj ? (referenceText(obj) ?? "") : String(value);
   // Для составной ссылки тип может находиться и перед значением в JSON. Не заменяем
   // его эвристикой по названию поля. Навигацию конкретной таблицы клиент не меняет.
   const hint = refField === base ? input[base + "_Type"] : undefined;
@@ -565,7 +595,11 @@ export async function fromReadable(
   tables: Record<string, Array<Record<string, Loose>>>,
   editing = false,
   context: ReadableContext = {},
-): Promise<{ fields: Record<string, Scalar>; tables: Record<string, Array<Record<string, Scalar>>> }> {
+): Promise<{
+  fields: Record<string, Scalar>;
+  tables: Record<string, Array<Record<string, Scalar>>>;
+  costs?: NamedCosts;
+}> {
   const meta = await conn.getMetadata();
   const entities = meta.entities as ReadonlyMap<string, EntityMeta>;
   const ctx: FieldContext = { ...context, entitySet: em.entitySet, unknown: [] };
@@ -606,6 +640,7 @@ export async function fromReadable(
     );
   if (ctx.unknown.length) throw unknownFields(em, em.entitySet, ctx.unknown, rowTables);
   const outTables: Record<string, Array<Record<string, Scalar>>> = {};
+  const costs: NamedCosts = {};
   for (const [tname, rows] of Object.entries(tables)) {
     const ru = TABLES_FROM[tname] ?? tname;
     const rowSet = rowSetOf(ru);
@@ -616,10 +651,21 @@ export async function fromReadable(
       ...rowTables.filter((t) => t.label !== `поле строк табличной части ${ru}`),
     ];
     outTables[ru] = [];
+    const columns = new Set(rm.properties.map((p) => p.name));
+    const place = costAnalyticsPlacer(conn, rm as never);
     for (const [i, row] of rows.entries()) {
       const r: Record<string, Scalar> = {};
       const where = `${ru}, строка ${i + 1}`;
+      const cost: NamedCost = { values: {}, keys: [] };
       for (const [name, value] of Object.entries(row).sort(dimensionsLast)) {
+        const meaning = editing ? undefined : costAnalyticsName(name, columns);
+        if (meaning) {
+          const text =
+            value && typeof value === "object" ? (referenceText(value) ?? "") : String(value ?? "");
+          if (text.trim()) cost.values[meaning] = text.trim();
+          cost.keys.push(name);
+          continue;
+        }
         if (name === "line_number" && !editing) continue;
         if (editing && (name === "line_number" || name === "LineNumber")) {
           if (
@@ -636,8 +682,12 @@ export async function fromReadable(
         await field(conn, rm, name, value, where, r, ROW_FROM_ALL, ctx, row, ROW_SYNONYMS, ru);
       }
       if (ctx.unknown.length) throw unknownFields(rm, where, ctx.unknown, elsewhere);
+      if (Object.keys(cost.values).length) {
+        if (context.costs === "return") (costs[ru] ??= [])[i] = cost;
+        else await placeCosts(place, r, cost.values, where, ctx.counterparty);
+      }
       outTables[ru].push(r);
     }
   }
-  return { fields: header, tables: outTables };
+  return { fields: header, tables: outTables, ...(Object.keys(costs).length ? { costs } : {}) };
 }

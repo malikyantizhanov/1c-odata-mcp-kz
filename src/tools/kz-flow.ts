@@ -13,6 +13,7 @@ import { isGuid, sameRef } from "../odata/guid.js";
 import { fetchAll } from "../odata/pagination.js";
 import { cmp, odataString, or } from "../odata/query.js";
 import { PAYROLL_FORM_HINT } from "./payroll-sums.js";
+import { taxSource } from "./tax-source.js";
 
 export type KzBlock =
   | "продажи"
@@ -1502,7 +1503,8 @@ export function fillFromSample(
   };
   if (autoFromSample)
     for (const f of setupFields(em)) {
-      if (copySetting(out, sample, f, em, "")) filled.push(f);
+      const source = taxSource(sample, payload, f);
+      if (source && copySetting(out, source, f, em, "")) filled.push(f);
     }
   for (const p of em.properties) {
     const m = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(p.type);
@@ -1594,6 +1596,12 @@ export function fillFromSample(
             continue;
           }
           source = agreed;
+        }
+        // Налоговый учёт образца относится к его счёту БУ и его аналитике.
+        if (source !== approved) {
+          const own = taxSource(source, row, f);
+          if (!own) continue;
+          source = own;
         }
         // Если бухгалтер сменил счет, его аналитика может иметь другой состав и порядок.
         if (

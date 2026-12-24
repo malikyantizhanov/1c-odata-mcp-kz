@@ -1055,6 +1055,7 @@ async function completeList(
     warnings: [...warnings, ...res.warnings],
     traceId: ctx.traceId,
     data: res.items,
+    ...(res.ways.length ? { ways: res.ways } : {}),
   });
 }
 

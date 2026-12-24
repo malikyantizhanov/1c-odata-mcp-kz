@@ -112,28 +112,18 @@ it.each([false, true])("согласование и запись услуги с
     lines: [{ nomenclatureRef: SERVICE, price: 100, expenseAccount: account, taxExpenseAccount: taxAccount }],
   };
   const preview = await db.call(tool, args);
-  const questions = preview.structuredContent?.questions;
-  const stopped =
-    Boolean(preview.isError) ||
-    preview.structuredContent?.ready === false ||
-    (Array.isArray(questions) && questions.length > 0);
-  if (!filled && stopped) return;
-  expect(stopped, JSON.stringify(preview.content)).toBe(false);
+  expect(preview.isError, JSON.stringify(preview.content)).toBeFalsy();
+  expect(preview.structuredContent?.ready).not.toBe(false);
+  // В образце статьи НУ нет — она та же, что в БУ, и человек видит её до подтверждения.
+  expect((preview.structuredContent!.payload as { Услуги: Row[] }).Услуги[0]!.СубконтоЗатратНУ1).toBe(
+    article,
+  );
   expect(db.posts).toHaveLength(0);
   const result = await db.call(tool, {
     ...args,
     operationId: preview.structuredContent!.operationId,
     confirm: true,
   });
-  if (!filled) {
-    const row = ((db.posts[0]?.body.Услуги ?? []) as Row[])[0];
-    throw Error(
-      result.isError
-        ? "1С сообщает об обязательной статье НУ только после подтверждения: " +
-            JSON.stringify(result.content)
-        : "Записано поступление. Статья НУ: " + JSON.stringify(row?.СубконтоЗатратНУ1 ?? null),
-    );
-  }
   expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
   expect((db.posts[0]!.body.Услуги as Row[])[0]!.СубконтоЗатратНУ1).toBe(article);
 });

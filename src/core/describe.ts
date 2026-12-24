@@ -26,6 +26,7 @@ import { rowFilterTargets } from "./row-filter.js";
 import { workflowBodyWithValues, workflowBodySchema, workflowOf, workflowPath } from "./workflows.js";
 import { ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES } from "./attachments.js";
 import { enumsOf, fieldValuesOf, tableColumns } from "./field-values.js";
+import { COST_BY_MEANING } from "../tools/line-analytics.js";
 
 /**
  * Самоописание API из реестра (план §10): индекс групп `GET /v1`, ресурсы группы `GET /v1/{group}` (с published для
@@ -318,6 +319,7 @@ export async function describeResource(name: string | ResourceDef, conn?: Connec
             onecType: c.type,
             calculatedBy1c: !!r.calculatedTables?.includes(c.name),
             ...(columns ? { columns } : {}),
+            ...(columns?.some((x) => x.name === "СубконтоЗатратБУ1") ? { byMeaning: COST_BY_MEANING } : {}),
           };
         })
       : (r.tables ?? []).map((t) => ({ name: t, calculatedBy1c: !!r.calculatedTables?.includes(t) })),

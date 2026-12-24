@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Connection } from "../src/context.js";
-import { CHART_CACHE_TTL_MS, getAccount, invalidateChart, loadChart } from "../src/tools/chart.js";
+import { CHART_CACHE_TTL_MS, invalidateChart, loadChart } from "../src/odata/chart-snapshot.js";
+import { getAccount } from "../src/tools/chart.js";
 
 const account = (code: string) => ({
   Ref_Key: `00000000-0000-0000-0000-${code.padStart(12, "0")}`,

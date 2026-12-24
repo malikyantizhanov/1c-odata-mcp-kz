@@ -53,6 +53,11 @@ const DEFAULT_CHART: Record<Stage, string> = {
   НУ: "ChartOfAccounts_Налоговый",
 };
 
+/** План счетов реквизита: по навигации строки, иначе — обычный для БУ и НУ. */
+export const chartOf = (meta: EntityMeta | undefined, name: string, stage: Stage): string =>
+  meta?.navigations?.find((n) => n.name === name)?.toType.replace(/^StandardODATA\./, "") ??
+  DEFAULT_CHART[stage];
+
 export interface SubcontoSlot {
   index: number;
   /** Наименование вида субконто («Статьи затрат»); undefined — вид не удалось прочитать. */
@@ -106,7 +111,11 @@ async function kindNames(conn: Connection, pvc: string): Promise<Map<string, str
   return map;
 }
 
-/** Субконто счёта затрат (ExtDimensionTypes плана счетов) с видами и справочниками значений. */
+/**
+ * Субконто счёта (ExtDimensionTypes плана счетов) с видами и справочниками значений. Место субконто — LineNumber:
+ * 25.12.2026 у 2 375 из 24 887 счетов 55 баз 1С отдала строки не по порядку (7210: «2: Подразделения, 1: Статьи
+ * затрат»), и статья затрат уходила на место подразделения.
+ */
 export async function accountLayout(
   conn: Connection,
   chart: string,
@@ -124,11 +133,17 @@ export async function accountLayout(
   const names = new Map<string, string>();
   for (const kinds of await Promise.all([...available].filter(isKindSet).map((set) => kindNames(conn, set))))
     for (const [k, v] of kinds) names.set(k, v);
-  const slots = dims.map((d, i): SubcontoSlot => {
-    const kind = names.get(String(d["ExtDimensionType_Key"]).toLowerCase());
-    const entity = kind ? SUBCONTO_ENTITY_BY_KIND[kind.trim().toLowerCase()] : undefined;
-    return { index: i + 1, kind, entity: entity && meta.entities.has(entity) ? entity : undefined };
-  });
+  const slots = dims
+    .map((d, i): SubcontoSlot => {
+      const kind = names.get(String(d["ExtDimensionType_Key"]).toLowerCase());
+      const entity = kind ? SUBCONTO_ENTITY_BY_KIND[kind.trim().toLowerCase()] : undefined;
+      return {
+        index: Number(d["LineNumber"]) || i + 1,
+        kind,
+        entity: entity && meta.entities.has(entity) ? entity : undefined,
+      };
+    })
+    .sort((a, b) => a.index - b.index);
   return { code: String(acc["Code"] ?? ""), slots };
 }
 
@@ -162,9 +177,11 @@ export function placeAnalytics(
     quiet?: ReadonlyArray<keyof AnalyticsWant>;
     filled?: (field: string) => boolean;
   } = {},
-): { fields: Record<string, string>; warnings: string[]; error?: string } {
+): { fields: Record<string, string>; warnings: string[]; skipped: string[]; error?: string } {
   const fields: Record<string, string> = {};
   const warnings: string[] = [];
+  /** Что назвали, а места у счёта нет: «подразделение». */
+  const skipped: string[] = [];
   for (const [key, kind, label] of WANT_KINDS) {
     const ref = want[key];
     if (!ref) continue;
@@ -174,14 +191,21 @@ export function placeAnalytics(
       if (opts.quiet?.includes(key)) continue;
       const text = `У счёта затрат ${layout.code} (${stage}) нет субконто «${kind}» — ${label} не задаётся. Субконто счёта: ${have}.`;
       if (key === "article" && opts.strict)
-        return { fields, warnings, error: `${text} Выберите другой счёт затрат или уберите ${label}.` };
+        return {
+          fields,
+          warnings,
+          skipped,
+          error: `${text} Выберите другой счёт затрат или уберите ${label}.`,
+        };
       warnings.push(`${text} Пропущено.`);
+      skipped.push(label);
       continue;
     }
     if (!slot.entity) {
       const text = `Не удалось определить справочник для субконто «${slot.kind}» счёта ${layout.code} (${stage}) — тип значения неизвестен.`;
-      if (key === "article" && opts.strict) return { fields, warnings, error: text };
+      if (key === "article" && opts.strict) return { fields, warnings, skipped, error: text };
       warnings.push(`${text} Пропущено.`);
+      skipped.push(label);
       continue;
     }
     const field = "СубконтоЗатрат" + stage + slot.index;
@@ -189,7 +213,7 @@ export function placeAnalytics(
     fields[field] = ref;
     fields[`СубконтоЗатрат${stage}${slot.index}_Type`] = typeName(slot.entity);
   }
-  return { fields, warnings };
+  return { fields, warnings, skipped };
 }
 
 const rowSetOf = (type: string): string | undefined =>
@@ -245,10 +269,7 @@ export async function fillSubcontoTypes(
             );
           continue;
         }
-        const chart =
-          rowMeta.navigations
-            ?.find((n) => n.name === `СчетЗатрат${stage}`)
-            ?.toType.replace(/^StandardODATA\./, "") ?? DEFAULT_CHART[stage];
+        const chart = chartOf(rowMeta, `СчетЗатрат${stage}`, stage);
         const key = `${chart}|${accRef}`;
         if (!layouts.has(key)) layouts.set(key, accountLayout(conn, chart, accRef));
         const layout = await layouts.get(key)!;
@@ -296,7 +317,7 @@ export async function fillSubcontoTypes(
           lines.push(`${slot.index}) ${slot.kind ?? ent}: ${label ? `«${label}»` : String(value)} [${ent}]`);
         }
         for (const n of subs)
-          if (n > layout.slots.length)
+          if (!layout.slots.some((s) => s.index === n))
             notes.push(
               `${where}: ${stage}-субконто ${n} задано, а у счёта ${layout.code} всего ${layout.slots.length} субконто.`,
             );
@@ -364,10 +385,12 @@ export async function fillCompositeTypes(
   conn: Connection,
   em: EntityMeta,
   payload: Record<string, unknown>,
-): Promise<{ payload: Record<string, unknown>; notes: string[] }> {
+): Promise<{ payload: Record<string, unknown>; notes: string[]; unresolved: string[] }> {
   const meta = await conn.getMetadata();
   const available = await conn.available();
   const notes: string[] = [];
+  /** Из notes — только то, что 1С без ответа человека не примет. */
+  const unresolved: string[] = [];
   const layouts = new Map<string, Promise<AccountLayout | undefined>>();
   const located = new Map<string, Promise<string | undefined>>();
   const candidates = COMPOSITE_REF_CATALOGS.filter((c) => available.has(c));
@@ -383,6 +406,11 @@ export async function fillCompositeTypes(
   ): Promise<Record<string, unknown>> => {
     const names = new Set(rowMeta.properties.map((p) => p.name));
     const out = { ...row };
+    // Тип без значения 1С не хранит (вернёт Undefined), и сверка записи называла это расхождением.
+    for (const key of Object.keys(out)) {
+      const field = key.replace(/_Type$/, "");
+      if (field !== key && names.has(field) && !Object.hasOwn(out, field)) delete out[key];
+    }
     for (const [field, value] of Object.entries(row)) {
       if (field.endsWith("_Type") || !names.has(`${field}_Type`)) continue;
       if (!filled(value) || !isGuid(value)) continue;
@@ -393,8 +421,7 @@ export async function fillCompositeTypes(
       const sub = subcontoAccount(field);
       const acc = sub ? out[sub.account] : undefined;
       if (sub && filled(acc) && isGuid(acc)) {
-        const nav = rowMeta.navigations?.find((n) => n.name === sub.account.replace(/_Key$/, ""));
-        const chart = nav?.toType.replace(/^StandardODATA\./, "") ?? DEFAULT_CHART[sub.stage];
+        const chart = chartOf(rowMeta, sub.account.replace(/_Key$/, ""), sub.stage);
         const key = `${chart}|${acc}`;
         if (!layouts.has(key)) layouts.set(key, accountLayout(conn, chart, acc));
         const slot = (await layouts.get(key)!)?.slots.find((s) => s.index === sub.index);
@@ -409,10 +436,11 @@ export async function fillCompositeTypes(
       }
       if (!entity && !sub) {
         // Не субконто (ДокументОснование и т.п. — бывает и документом): не гадаем, подсказываем.
-        notes.push(
+        const text =
           `${where}: ${field} — составное поле без ${field}_Type; тип ссылки ${value} не определён (в справочниках её нет) — ` +
-            `передайте ${field}_Type (напр. «StandardODATA.Document_…»), иначе 1С запись не примет.`,
-        );
+          `передайте ${field}_Type (напр. «StandardODATA.Document_…»), иначе 1С запись не примет.`;
+        notes.push(text);
+        unresolved.push(text);
         continue;
       }
       if (!entity)
@@ -439,5 +467,5 @@ export async function fillCompositeTypes(
       next.push(await fill(r, rowMeta, `${part.name}, строка ${i + 1}`));
     out = { ...out, [part.name]: next };
   }
-  return { payload: out, notes };
+  return { payload: out, notes, unresolved };
 }

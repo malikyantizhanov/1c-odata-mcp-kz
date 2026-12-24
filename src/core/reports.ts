@@ -22,7 +22,8 @@ import { DOCUMENTS, CATALOGS, resolveEntity } from "../config/mapping.js";
 import { activeReferences, type ActiveReference } from "../odata/active-reference.js";
 import { EMPTY_GUID, guidValue } from "../odata/guid.js";
 import { nameKey } from "../odata/name-match.js";
-import { accountInfo, loadChart, subcontoKinds } from "../tools/chart.js";
+import { loadChart } from "../odata/chart-snapshot.js";
+import { accountInfo, subcontoKinds } from "../tools/chart.js";
 import { kzNow } from "../odata/kz-time.js";
 
 /**

@@ -5,6 +5,10 @@ import { EMPTY_GUID, guidValue, sameRef } from "../../odata/guid.js";
 import { fetchByKeys } from "../../odata/pagination.js";
 import { ownerFieldOf } from "../../odata/owner.js";
 import { cmp, odataGuid } from "../../odata/query.js";
+import { resolveNames } from "../../tools/readable.js";
+import { accountChartTarget } from "../../tools/preview-view.js";
+import { taxAccounting } from "../../tools/tax-accounts.js";
+import { taxSource } from "../../tools/tax-source.js";
 import type { EntityMeta } from "../../types/odata.js";
 import { moment, runHistories, type HistorySteps, type SampleRequest } from "../history-samples.js";
 
@@ -66,6 +70,17 @@ export interface Completion {
   notes: string[];
 }
 
+/** Как организация учитывала такие строки: готовый вариант ответа на вопрос, какой счёт и какая аналитика. */
+export interface AccountingWay {
+  table: string;
+  /** Названия по реквизитам: СчетЗатратБУ — «7210 Административные расходы», СубконтоЗатратБУ1 — «Услуги ГПХ». */
+  names: Record<string, string>;
+  /** Сколько последних документов учтено так. */
+  documents: number;
+  /** Последний из них: названный в черновике как sampleRef, он передаёт этот учёт целиком. */
+  sample: SampleCard;
+}
+
 const CONTRACT = "ДоговорКонтрагента_Key";
 const PARTY = "Контрагент_Key";
 const ORG = "Организация_Key";
@@ -89,6 +104,8 @@ const HEADER_VAT = /^(?:УчитыватьНДС|СуммаВключаетНД�
 const ROW =
   /^(?:Номенклатура_Key|ЕдиницаИзмерения(?:_Key)?|Счет.+_Key|Субконто.+|СтатьяЗатрат_Key|Подразделение_Key)$/;
 const ROW_VAT = /^(?:НДСВид.+|СтавкаНДС_Key|СуммаНДС)$/;
+/** Аналитика вида «Номенклатура» — номенклатура самой строки: в 55 базах 4 406 из 4 406 (25.12.2026). */
+const OWN_ITEM = /^(?:StandardODATA\.)?Catalog_Номенклатура$/;
 /** Без этого счёта строка не проводится; у вида нет такой колонки — не требуется. */
 const REQUIRED: Record<string, readonly string[]> = {
   Услуги: ["СчетЗатратБУ_Key", "СчетДоходовБУ_Key"],
@@ -165,17 +182,37 @@ const foreign = (type: unknown): boolean =>
     String(type ?? ""),
   );
 
+/** Контрагент и договор прошлого документа → те же реквизиты черновика: в аналитике строки они свои у каждого. */
+function ownRefs(sample: Row, draft: CompletionDraft): ReadonlyMap<string, string> {
+  return new Map(
+    [PARTY, CONTRACT].flatMap((name) => {
+      const [was, now] = [ref(sample[name]), ref(draft.fields[name])];
+      return was && now ? [[was, now] as const] : [];
+    }),
+  );
+}
+
 /** Реквизиты, которые строка получает из образца. */
-function rowValues(sample: Row, line: Row, vat: boolean): Row {
+function rowValues(sample: Row, line: Row, vat: boolean, own?: ReadonlyMap<string, string>): Row {
   const out: Row = {};
-  for (const [key, value] of Object.entries(sample)) {
-    if (annotation(key) || empty(value) || !empty(line[key])) continue;
+  for (const key of Object.keys(sample)) {
+    // Тип составного поля идёт только вместе со значением: один тип 1С не хранит.
+    if (annotation(key) || key.endsWith("_Type") || empty(sample[key]) || !empty(line[key])) continue;
+    if (!ROW.test(key) && !(vat && ROW_VAT.test(key)) && key !== TEXT) continue;
     const account = accountOf(key);
     // Счёт назван человеком и он другой — чужая аналитика к нему не подходит.
     if (account && !empty(line[account]) && !same(line[account], sample[account])) continue;
-    if (key.startsWith("Субконто") && foreign(key.endsWith("_Type") ? value : sample[`${key}_Type`]))
-      continue;
-    if (ROW.test(key) || (vat && ROW_VAT.test(key)) || key === TEXT) out[key] = value;
+    const source = taxSource(sample, line, key);
+    if (!source) continue;
+    let value = source[key];
+    const type = source[`${key}_Type`];
+    if (key.startsWith("Субконто") && source === sample) {
+      if (foreign(type)) value = own?.get(ref(value) ?? "");
+      else if (OWN_ITEM.test(String(type ?? "")) && !empty(line[ITEM])) value = line[ITEM];
+      if (empty(value)) continue;
+    }
+    out[key] = value;
+    if (!empty(type)) out[`${key}_Type`] = type;
   }
   // Сумму налога по ненулевой ставке считает тот, кто знает цену: из образца — только «без НДС».
   if (!vat || Number(sample[VAT_SUM] ?? 0) !== 0) {
@@ -230,15 +267,22 @@ function settings(sample: Row, draft: CompletionDraft): Pick<Completion, "fields
     if ((HEADER.test(key) || (vat && HEADER_VAT.test(key))) && !empty(value) && empty(draft.fields[key]))
       fields[key] = value;
   const tables: Record<string, Row[]> = {};
+  const own = ownRefs(sample, draft);
   for (const [table, lines] of Object.entries(draft.tables)) {
     const samples = rowsOf(sample, table);
     tables[table] = lines.map((line) => {
       const row = sampleRow(samples, line, table);
-      return row ? rowValues(row, line, vat) : {};
+      return row ? rowValues(row, line, vat, own) : {};
     });
   }
   return { fields, tables };
 }
+
+/** Строка черновика вместе с найденным: названное человеком важнее. */
+export const mergedRow = (line: Row, found: Row | undefined): Row => ({
+  ...line,
+  ...Object.fromEntries(Object.entries(found ?? {}).filter(([k]) => empty(line[k]))),
+});
 
 const mergeRows = (own: Record<string, Row[]>, more: Record<string, Row[]>): Record<string, Row[]> =>
   Object.fromEntries(
@@ -495,7 +539,7 @@ export async function completeFromHistory(
     const sample = contract ? docs.find((d) => ref(d[CONTRACT]) === contract) : docs[0];
     if (!sample) return out;
     out.sample = sampleCard(sample);
-    const { fields, tables } = settings(sample, draft);
+    const { fields, tables } = settings(sample, { ...draft, fields: { ...draft.fields, ...out.fields } });
     Object.assign(out.fields, fields);
     out.tables = tables;
     return out;
@@ -515,6 +559,20 @@ export async function completeFromHistory(
       if (none && empty(fields[CONTRACT]) && !out.fields[CONTRACT]) out.newContract = usual;
     });
   const rowProps = await rowColumns(conn, entitySet, drafts);
+  const policy = taxAccounting(conn, [
+    ...found.flatMap((f) => f.docs),
+    ...given.flatMap((d, i) => (named[i] ? [d.named!] : [])),
+  ]);
+  for (const [i, { tables }] of drafts.entries())
+    for (const [table, lines] of Object.entries(tables))
+      for (const [n, line] of lines.entries()) {
+        const out = results[i]!;
+        const row = mergedRow(line, out.tables[table]?.[n]);
+        const tax = await policy.accounts(row, rowProps.get(table) ?? new Set());
+        out.notes.push(...tax.notes.map((note) => `${table}, строка ${n + 1}: ${note}.`));
+        if (Object.keys(tax.fields).length)
+          (out.tables[table] ??= lines.map(() => ({})))[n] = { ...out.tables[table]![n], ...tax.fields };
+      }
   drafts.forEach((draft, i) => {
     const out = results[i]!;
     const { docs, failed } = twins[i]!;
@@ -523,7 +581,10 @@ export async function completeFromHistory(
     for (const name of headerRequired(entitySet, draft.fields[OPERATION]))
       if (props.has(name) && empty(draft.fields[name]) && empty(out.fields[name])) out.missing.push(name);
     for (const [table, lines] of Object.entries(draft.tables)) {
-      const needed = (REQUIRED[table] ?? []).filter((c) => rowProps.get(table)?.has(c));
+      // Услуги без номенклатуры 1С не проводит: в 55 базах среди проведённых нет ни одной такой строки.
+      const needed = [...(table === "Услуги" ? [ITEM] : []), ...(REQUIRED[table] ?? [])].filter((c) =>
+        rowProps.get(table)?.has(c),
+      );
       lines.forEach((line, n) => {
         for (const c of needed)
           if (empty(line[c]) && empty(out.tables[table]?.[n]?.[c]))
@@ -569,14 +630,20 @@ function likeOthers(drafts: readonly CompletionDraft[], results: Completion[], f
   const filled = results.map((r, i) => ({ r, d: drafts[i]! })).filter(({ r }) => r.sample);
   if (filled.length < 2) return;
   const agreed = (values: Row[]): Row => {
+    const first = values[0]!;
+    const alike = (key: string): boolean =>
+      values.every((v) => Object.hasOwn(v, key) && same(v[key], first[key]));
     const out: Row = {};
-    for (const key of Object.keys(values[0]!))
-      if (
-        key !== TEXT &&
-        key !== CONTRACT &&
-        values.every((v) => Object.hasOwn(v, key) && same(v[key], values[0]![key]))
-      )
-        out[key] = values[0]![key];
+    for (const key of Object.keys(first)) {
+      if (key === TEXT || key === CONTRACT || !alike(key)) continue;
+      // Аналитика — только вместе со своим счётом, тип — только со значением, счёт НУ — со счётом БУ.
+      const slot = key.replace(/_Type$/, "");
+      const account = accountOf(slot);
+      const book = slot.replace(/^((?:Счет|Субконто).+)НУ(_Key|\d)$/, "$1БУ$2");
+      const books = accountOf(book) ?? book;
+      if (alike(slot) && (!account || alike(account)) && (books === slot || alike(books)))
+        out[key] = first[key];
+    }
     return out;
   };
   const header = agreed(filled.map(({ r, d }) => ({ ...d.fields, ...r.fields })));
@@ -598,6 +665,94 @@ function likeOthers(drafts: readonly CompletionDraft[], results: Completion[], f
         if ((HEADER.test(key) || HEADER_VAT.test(key)) && !empty(value) && empty(draft.fields[key]))
           out.fields[key] = value;
   });
+}
+
+/** Последних документов организации, по которым видно, как ведут строки. */
+const WAYS_DOCS = 100;
+const WAYS_MAX = 5;
+const WAY_COLUMN = /^(?:Счет(?:Затрат|Доходов|Учета)БУ_Key|Субконто(?:Затрат|Доходов)?БУ\d)$/;
+
+/**
+ * Способы учёта строк, которым не хватило счёта, — по последним документам организации у любых контрагентов. 24.12.2026
+ * у трёх новых исполнителей истории нет, и агент 80 с собирал варианты для вопроса чтениями по одному. Документ,
+ * где строки учтены по-разному, образцом не служит.
+ */
+export async function accountingWays(
+  conn: Connection,
+  entitySet: string,
+  em: EntityMeta,
+  org: string,
+  drafts: readonly CompletionDraft[],
+  results: readonly Completion[],
+): Promise<AccountingWay[]> {
+  const lacking = drafts.filter((_, i) => results[i]!.missing.some((m) => /\]\.Счет/.test(m)));
+  const tables = [
+    ...new Set(
+      drafts.flatMap((_, i) => results[i]!.missing.flatMap((m) => /^(.+)\[\d+\]\.Счет/.exec(m)?.[1] ?? [])),
+    ),
+  ];
+  const days = lacking.flatMap((d) => moment(String(d.fields.Date ?? "").slice(0, 10)) ?? []);
+  if (!tables.length || !days.length) return [];
+  const day = Math.max(...days);
+  const known = new Set(em.properties.map((p) => p.name));
+  const operations = new Set(lacking.map((d) => String(d.fields[OPERATION] ?? "")));
+  const operation = operations.size === 1 ? [...operations][0]! : "";
+  async function* recent(): HistorySteps<Row[]> {
+    const { value } = yield {
+      entitySet,
+      select: ["Ref_Key", "Number", "Date", "СуммаДокумента", OPERATION, ...tables].filter((n) =>
+        known.has(n),
+      ),
+      scope: [
+        cmp(ORG, "eq", odataGuid(org)),
+        cmp("Posted", "eq", "true"),
+        ...(known.has("DeletionMark") ? [cmp("DeletionMark", "eq", "false")] : []),
+      ],
+      own: [],
+      dateType: em.properties.find((p) => p.name === "Date")?.type ?? "Edm.DateTime",
+      since: day - LOOK_BACK_MS,
+      before: day + DAY_MS,
+      top: WAYS_DOCS,
+    };
+    return value.filter((d) => !operation || d[OPERATION] === operation);
+  }
+  const [docs] = await runHistories(conn, [recent()]);
+  const ways = new Map<string, { table: string; row: Row; documents: number; last: Row }>();
+  for (const doc of docs!)
+    for (const table of tables) {
+      const rows = rowsOf(doc, table).map((row) =>
+        Object.fromEntries(
+          Object.entries(row).filter(
+            ([k, v]) => WAY_COLUMN.test(k) && !empty(v) && !foreign(row[`${k}_Type`]),
+          ),
+        ),
+      );
+      const own = new Set(rows.map(pattern));
+      if (own.size !== 1 || !(REQUIRED[table] ?? []).some((c) => !empty(rows[0]![c]))) continue;
+      const key = `${table}|${[...own][0]}`;
+      const way = ways.get(key) ?? { table, row: rowsOf(doc, table)[0]!, documents: 0, last: doc };
+      way.documents++;
+      ways.set(key, way);
+    }
+  const best = [...ways.values()].sort((a, b) => b.documents - a.documents).slice(0, WAYS_MAX);
+  const columns = (row: Row): Array<[column: string, set: string, id: string]> =>
+    Object.keys(row).flatMap((k) => {
+      const id = WAY_COLUMN.test(k) ? ref(row[k]) : undefined;
+      const type = String(row[`${k}_Type`] ?? "").replace(/^StandardODATA\./, "");
+      const name = k.replace(/_Key$/, "");
+      const set = k.endsWith("_Key") ? accountChartTarget(name) : type;
+      return id && set && !foreign(type) ? [[name, set, id] as [string, string, string]] : [];
+    });
+  const wanted = new Map<string, Set<string>>();
+  for (const { row } of best)
+    for (const [, set, id] of columns(row)) wanted.set(set, (wanted.get(set) ?? new Set()).add(id));
+  const names = await resolveNames(conn, wanted);
+  return best.map(({ table, row, documents, last }) => ({
+    table,
+    names: Object.fromEntries(columns(row).map(([column, , id]) => [column, names.get(id) ?? id])),
+    documents,
+    sample: sampleCard(last),
+  }));
 }
 
 async function rowColumns(

@@ -21,6 +21,7 @@ import { ahead, readReferences } from "./read-ahead.js";
 import { sharesReads } from "../odata/read-scope.js";
 import { currencyRows } from "./currency-kz.js";
 import { changedSlotAccount, fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
+import { fillTaxAccounting } from "./tax-accounts.js";
 import { fillPoaSupplier } from "./poa-supplier.js";
 import { fillPoaTerm } from "./poa-term.js";
 import { ensureHeaderCurrency } from "./header-currency.js";
@@ -398,12 +399,14 @@ export async function prepareDocument(
   payload = codes.payload;
   if (codes.resolved.length)
     notes.push(`Счета по кодам Типового плана заменены на ссылки: ${codes.resolved.join(", ")}.`);
+  /** Образцы документа: их налоговые счета важнее общего соответствия. */
+  const samples = new Map<string, ODataEntity>();
   if (sampleRef) {
     const sguid = guidOf(sampleRef);
     const sample = await readSample!();
     assertSample(sample);
     const selectedRows: Array<ODataEntity | undefined> = [];
-    const samples = new Map([[sguid, sample]]);
+    samples.set(sguid, sample);
     for (const choice of serviceSamples ?? []) {
       if (!choice) {
         selectedRows.push(undefined);
@@ -454,6 +457,9 @@ export async function prepareDocument(
   const units = await fillLineUnits(conn, em, payload);
   payload = units.payload;
   notes.push(...units.notes);
+  const tax = await fillTaxAccounting(conn, em, payload, [...samples.values()]);
+  payload = tax.payload;
+  notes.push(...tax.notes);
   const subconto = await fillSubcontoTypes(conn, em, payload, requireServiceArticles);
   payload = subconto.payload;
   notes.push(...subconto.notes);

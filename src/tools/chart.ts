@@ -2,17 +2,16 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
-import { CHART_CANDIDATES } from "../odata/accounting.js";
 import { ODataError } from "../odata/errors.js";
 import { checkNewCatalogName } from "../odata/catalog-names.js";
-import { fetchAll } from "../odata/pagination.js";
+import { currentChart, loadChart } from "../odata/chart-snapshot.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, odataGuid } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok } from "./_shared.js";
 import { clean, confirmField, createOrPreview } from "./write.js";
-import { invalidateSubcontoKinds, subcontoKinds, type SubcontoKind } from "../odata/subconto-kinds.js";
+import { subcontoKinds, type SubcontoKind } from "../odata/subconto-kinds.js";
 
 export { subcontoKinds, odataTypeOf, type SubcontoKind } from "../odata/subconto-kinds.js";
 
@@ -96,69 +95,6 @@ export function accountInfo(
   };
 }
 
-const ACCOUNT_SELECT = [
-  "Ref_Key",
-  "Code",
-  "Description",
-  "Parent_Key",
-  "Type",
-  "OffBalance",
-  "DeletionMark",
-  "Валютный",
-  "Количественный",
-  "ЗапретитьИспользоватьВПроводках",
-  "ExtDimensionTypes",
-];
-
-export const CHART_CACHE_TTL_MS = 60_000;
-interface ChartSnapshot {
-  chart: string;
-  rows: ODataEntity[];
-  loadedAt: string;
-}
-interface ChartEntry {
-  promise: Promise<ChartSnapshot>;
-  expiresAt: number;
-  pending: boolean;
-}
-const chartCache = new WeakMap<object, ChartEntry>();
-
-/** Explicit invalidation, including related subconto definitions; only this connection is affected. */
-export function invalidateChart(conn: Connection): void {
-  chartCache.delete(conn);
-  invalidateSubcontoKinds(conn);
-}
-
-/** Bounded snapshot; concurrent readers share an in-flight refresh. Failed refresh never serves stale rows. */
-export function loadChart(conn: Connection, refresh = false): Promise<ChartSnapshot> {
-  const cached = chartCache.get(conn);
-  if (cached && (cached.pending || (!refresh && Date.now() < cached.expiresAt))) return cached.promise;
-  invalidateSubcontoKinds(conn);
-  const entry: ChartEntry = {
-    promise: undefined as unknown as Promise<ChartSnapshot>,
-    expiresAt: 0,
-    pending: true,
-  };
-  entry.promise = (async () => {
-    const chart = await requireEntity(conn, CHART_CANDIDATES, "План счетов");
-    const props = new Set(
-      ((await conn.getMetadata()).entities.get(chart)?.properties ?? []).map((x) => x.name),
-    );
-    const select = props.size ? ACCOUNT_SELECT.filter((f) => props.has(f)) : ACCOUNT_SELECT;
-    const { rows, truncated } = await fetchAll(conn.client, chart, { select, orderby: "Code" }, 500, 5000);
-    if (truncated) throw new Error("План счетов больше 5000 счетов — чтение прервано.");
-    entry.expiresAt = Date.now() + CHART_CACHE_TTL_MS;
-    entry.pending = false;
-    return { chart, rows, loadedAt: new Date().toISOString() };
-  })();
-  chartCache.set(conn, entry);
-  void entry.promise.catch(() => {
-    // An older rejected request must not evict a newer refresh after invalidation.
-    if (chartCache.get(conn) === entry) chartCache.delete(conn);
-  });
-  return entry.promise;
-}
-
 /** Exact code/ref lookup; a miss gets one fresh snapshot, never an endless retry loop. */
 export async function getAccount(conn: Connection, codeOrRef: string, refresh = false): Promise<AccountInfo> {
   let snapshot = await loadChart(conn, refresh);
@@ -169,8 +105,7 @@ export async function getAccount(conn: Connection, codeOrRef: string, refresh = 
   let row = find(snapshot.rows);
   if (!row && !refresh) {
     // Another miss may already have started/completed the refresh while this call awaited its snapshot.
-    const current = chartCache.get(conn);
-    const latest = current ? await current.promise : undefined;
+    const latest = await currentChart(conn);
     snapshot = latest && latest !== snapshot ? latest : await loadChart(conn, true);
     row = find(snapshot.rows);
   }

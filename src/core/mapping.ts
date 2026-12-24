@@ -4,7 +4,7 @@ import { ProblemError } from "../errors.js";
 import { EMPTY_GUID, guidValue } from "../odata/guid.js";
 import { nameKey, nameSimilarity } from "../odata/name-match.js";
 import type { ODataEntity } from "../types/odata.js";
-import { fromReadable, type Loose } from "../tools/readable-write.js";
+import { fromReadable, type Loose, type NamedCosts } from "../tools/readable-write.js";
 import { getResource, resourceForEntitySet, resourceType } from "./registry/index.js";
 import type { FieldSpec, ResourceDef } from "./registry/types.js";
 import { firstPresent } from "./query.js";
@@ -221,8 +221,8 @@ export async function toOnec(
   r: ResourceDef,
   entitySet: string,
   body: Record<string, unknown>,
-  opts: { editing: boolean },
-): Promise<OnecBody & { warnings: WriteWarning[] }> {
+  opts: { editing: boolean; costs?: "return" },
+): Promise<OnecBody & { warnings: WriteWarning[]; costs?: NamedCosts }> {
   const meta = await conn.getMetadata();
   const em = meta.entities.get(entitySet) ?? { entitySet, properties: [], navigations: [] };
   const props = new Set(em.properties.map((p) => p.name));
@@ -302,7 +302,10 @@ export async function toOnec(
     }
     put(key, isPlainObject(value) ? refInput(value) : (value as Loose), key);
   }
-  const converted = await fromReadable(conn, em, fields, tables, opts.editing, { unknownFields: "keep" });
+  const converted = await fromReadable(conn, em, fields, tables, opts.editing, {
+    unknownFields: "keep",
+    ...(opts.costs ? { costs: opts.costs } : {}),
+  });
   // Проверка имён: всё, что не узнали словари, должно быть реквизитом объекта (иначе 1С ответит 400 без подсказки).
   if (props.size) {
     const known = (n: string) => props.has(n) || props.has(`${n}_Key`);
@@ -320,7 +323,12 @@ export async function toOnec(
         );
     }
   }
-  return { fields: converted.fields, tables: converted.tables, warnings };
+  return {
+    fields: converted.fields,
+    tables: converted.tables,
+    warnings,
+    ...(converted.costs ? { costs: converted.costs } : {}),
+  };
 }
 
 /** Служебные реквизиты, которые запись не задаёт. */

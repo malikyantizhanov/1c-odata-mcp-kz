@@ -18,17 +18,14 @@ import { normalizeEntity } from "../odata/write-verification.js";
 import { ensurePublished } from "../odata/publication.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, fail, guard, ok, organizationField } from "./_shared.js";
-import { resolveCatalogItem } from "./catalog-lookup.js";
 import { resolveAccountCodes, setupFields } from "./kz-flow.js";
-import { accountLayout, placeAnalytics, STAGES, type Stage } from "./subconto.js";
+import { costAnalyticsPlacer } from "./line-analytics.js";
 import { confirmField, createOrPreview } from "./write.js";
 import { documentAhead, prepareDocument, readDocumentAhead } from "./write-documents.js";
 
 const RECEIPT = "Document_ПоступлениеТоваровУслуг";
 const ARTICLES = "Catalog_СтатьиЗатрат";
 const DEPARTMENTS = "Catalog_ПодразделенияОрганизаций";
-const GROUPS = "Catalog_НоменклатурныеГруппы";
-const COUNTERPARTIES = "Catalog_Контрагенты";
 
 const analyticsFields = {
   expenseAccount: z
@@ -205,17 +202,6 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
         if (!em) throw new InputError(`Документа ${RECEIPT} нет в $metadata базы.`);
         const rowMeta = meta.entities.get(`${RECEIPT}_Услуги`);
         const pick = (l: Line, k: keyof typeof analyticsFields): string | undefined => l[k] ?? a[k];
-        const lookups = new Map<string, Promise<string>>();
-        const lookup = (entity: string, value: string | undefined, label: string) => {
-          if (!value) return Promise.resolve(undefined);
-          const key = `${entity}|${value}`;
-          if (!lookups.has(key))
-            lookups.set(
-              key,
-              resolveCatalogItem(conn, entity, value, label).then((r) => r.ref),
-            );
-          return lookups.get(key)!;
-        };
         const sampleRef = a.sampleRef ?? a.lines.find((item) => item.costSample)?.costSample?.ref;
         const sampleRead = sampleRef ? documentAhead(conn, RECEIPT, sampleRef) : undefined;
         await readDocumentAhead(
@@ -250,32 +236,11 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
           (await resolveAccountCodes(conn, em, { Услуги: stubs })).payload["Услуги"] as Row[]
         ).map((r) => r);
         const notes: string[] = [];
-        const layouts = new Map<string, ReturnType<typeof accountLayout>>();
-        const layoutOf = (stage: Stage, ref: string) => {
-          const chart =
-            rowMeta?.navigations
-              ?.find((n) => n.name === `СчетЗатрат${stage}`)
-              ?.toType.replace(/^StandardODATA\./, "") ??
-            (stage === "БУ" ? "ChartOfAccounts_Типовой" : "ChartOfAccounts_Налоговый");
-          const key = `${chart}|${ref}`;
-          if (!layouts.has(key)) layouts.set(key, accountLayout(conn, chart, ref));
-          return layouts.get(key)!;
-        };
+        const place = costAnalyticsPlacer(conn, rowMeta);
         const rows: Row[] = [];
         for (const [i, l] of a.lines.entries()) {
           const where = `Услуги, строка ${i + 1}`;
           const qty = l.quantity ?? 1;
-          const article = await lookup(ARTICLES, pick(l, "costArticle"), "Статья затрат");
-          const department = await lookup(DEPARTMENTS, pick(l, "department"), "Подразделение");
-          const group = await lookup(GROUPS, pick(l, "nomenclatureGroup"), "Номенклатурная группа");
-          const cpExplicit = await lookup(
-            COUNTERPARTIES,
-            pick(l, "subcontoCounterparty"),
-            "Контрагент (субконто)",
-          );
-          const want = { article, department, group, counterparty: cpExplicit ?? a.counterpartyRef };
-          const explicit = !!(article || department || group || cpExplicit);
-          const quiet = cpExplicit ? [] : (["counterparty"] as const);
           const row: Row = {
             Номенклатура_Key: l.nomenclatureRef,
             ...(l.content === undefined ? {} : { Содержание: l.content }),
@@ -286,33 +251,20 @@ export function registerServicesReceiptTool(server: McpServer, ctx: ServerContex
             ...(l.vatAmount === undefined ? {} : { СуммаНДС: l.vatAmount }),
             ...resolvedAccounts[i],
           };
-          for (const stage of STAGES) {
-            const acc = row[`СчетЗатрат${stage}_Key`];
-            if (typeof acc !== "string") {
-              if (explicit && stage === "БУ")
-                throw new InputError(
-                  `${where}: статья затрат/подразделение — субконто счёта затрат; укажите expenseAccount (напр. '7210').`,
-                );
-              continue;
-            }
-            const layout = await layoutOf(stage, acc);
-            if (!layout) {
-              if (explicit && stage === "БУ")
-                throw new InputError(
-                  `${where}: счёт затрат ${acc} не прочитан в плане счетов — не удалось определить субконто.`,
-                );
-              notes.push(
-                `${where}: счёт затрат ${stage} не прочитан в плане счетов — субконто не определены.`,
-              );
-              continue;
-            }
-            // Статья затрат обязательна для БУ-счёта (ошибка, если у счёта нет такого субконто); остальное и всё по НУ —
-            // предупреждение: налоговый счёт часто устроен иначе, и пропуск лучше, чем отказ.
-            const placed = placeAnalytics(layout, stage, want, { strict: stage === "БУ", quiet });
-            if (placed.error) throw new InputError(`${where}: ${placed.error}`);
-            Object.assign(row, placed.fields);
-            notes.push(...placed.warnings.map((w) => `${where}: ${w}`));
-          }
+          const named = {
+            costArticle: pick(l, "costArticle"),
+            department: pick(l, "department"),
+            nomenclatureGroup: pick(l, "nomenclatureGroup"),
+            subcontoCounterparty: pick(l, "subcontoCounterparty"),
+          };
+          notes.push(
+            ...(
+              await place(row, named, where, {
+                counterparty: a.counterpartyRef,
+                account: "expenseAccount",
+              })
+            ).warnings,
+          );
           rows.push(row);
         }
         const sumIncludesVat = a.fields?.СуммаВключаетНДС ?? a.sumIncludesVat;

@@ -1,11 +1,13 @@
 import { z } from "zod";
 import type { Connection } from "../context.js";
-import { isEmptyReferenceValue, sameRef } from "../odata/guid.js";
+import { guidValue, isEmptyReferenceValue, sameRef } from "../odata/guid.js";
+import type { EntityMeta } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { resolveCatalogItem } from "./catalog-lookup.js";
 import { resolveAccountCodes } from "./kz-flow.js";
 import {
   accountLayout,
+  chartOf,
   fillCompositeTypes,
   fillSubcontoTypes,
   isGuid,
@@ -103,6 +105,131 @@ type Row = Record<string, unknown>;
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 const isFilled = (v: unknown): boolean =>
   typeof v === "string" && v.trim() !== "" && v.replace(/[{}']/g, "") !== EMPTY;
+
+/** Аналитика затрат по смыслу, без номера субконто: место каждой в строке определяет счёт затрат этой строки. */
+export type CostAnalytics = Partial<
+  Pick<LineAnalytics, "costArticle" | "department" | "nomenclatureGroup" | "subcontoCounterparty">
+>;
+const COST_NAMES: Readonly<Record<string, keyof CostAnalytics>> = {
+  costarticle: "costArticle",
+  costitem: "costArticle",
+  статьязатрат: "costArticle",
+  department: "department",
+  подразделение: "department",
+  подразделениезатрат: "department",
+  nomenclaturegroup: "nomenclatureGroup",
+  номенклатурнаягруппа: "nomenclatureGroup",
+  subcontocounterparty: "subcontoCounterparty",
+};
+
+/** Подсказка схемы ресурса: какие поля строки можно назвать по смыслу. */
+export const COST_BY_MEANING = {
+  fields: ["СтатьяЗатрат", "Подразделение", "НоменклатурнаяГруппа"],
+  note: "При создании — названием, кодом или guid: место в СубконтоЗатрат определит счёт затрат строки.",
+} as const;
+
+/**
+ * Поле строки — аналитика затрат по смыслу («СтатьяЗатрат», costArticle, «Подразделение»)? Только если у строк есть
+ * субконто затрат, а своей колонки с этим именем нет: у начислений и ОС «Подразделение» — обычный реквизит.
+ */
+export function costAnalyticsName(
+  name: string,
+  columns: ReadonlySet<string>,
+): keyof CostAnalytics | undefined {
+  const bare = name.replace(/_Key$/, "");
+  if (!columns.has("СубконтоЗатратБУ1") || columns.has(bare) || columns.has(`${bare}_Key`)) return undefined;
+  return COST_NAMES[bare.replace(/[\s_-]+/g, "").toLowerCase()];
+}
+
+/**
+ * Раскладка аналитики затрат по субконто счёта строки: статья затрат, подразделение, номенклатурная группа и
+ * контрагент — ссылкой, кодом или названием. Один экземпляр на запрос: справочники и счета читаются один раз на все
+ * строки. Меняет строку на месте. Возвращает предупреждения и названное, чему нет места у счёта затрат БУ.
+ */
+export function costAnalyticsPlacer(conn: Connection, rowMeta: EntityMeta | undefined) {
+  const lookups = new Map<string, Promise<string>>();
+  const lookup = (entity: string, value: string | undefined, label: string) => {
+    if (!value) return Promise.resolve(undefined);
+    const key = `${entity}|${value}`;
+    if (!lookups.has(key))
+      lookups.set(
+        key,
+        resolveCatalogItem(conn, entity, value, label).then((r) => r.ref),
+      );
+    return lookups.get(key)!;
+  };
+  const layouts = new Map<string, ReturnType<typeof accountLayout>>();
+  const layoutOf = (stage: Stage, account: string) => {
+    const name = `СчетЗатрат${stage}`;
+    const chart = chartOf(rowMeta, name, stage);
+    const key = `${chart}|${account}`;
+    if (!layouts.has(key))
+      layouts.set(
+        key,
+        (async () => {
+          if (guidValue(account)) return accountLayout(conn, chart, account);
+          const meta = { ...rowMeta, properties: [] } as unknown as EntityMeta;
+          const { payload } = await resolveAccountCodes(conn, meta, { [`${name}_Key`]: account });
+          return accountLayout(conn, chart, String(payload[`${name}_Key`]));
+        })(),
+      );
+    return layouts.get(key)!;
+  };
+  return async (
+    row: Row,
+    named: CostAnalytics,
+    where: string,
+    opts: {
+      /** Контрагент документа — в слот «Контрагенты», молча, если такого слота у счёта нет. */
+      counterparty?: string | undefined;
+      /** Как называется параметр счёта затрат у вызывающего — для текста ошибки. */
+      account: string;
+      /** Слот «Контрагенты», заполненный раньше, контрагентом документа не затирать. */
+      keepFilled?: boolean;
+    },
+  ): Promise<{ warnings: string[]; skipped: Array<{ what: string; account: string }> }> => {
+    const article = await lookup(ARTICLES, named.costArticle, "Статья затрат");
+    const department = await lookup(DEPARTMENTS, named.department, "Подразделение");
+    const group = await lookup(GROUPS, named.nomenclatureGroup, "Номенклатурная группа");
+    const own = await lookup(COUNTERPARTIES, named.subcontoCounterparty, "Контрагент (субконто)");
+    const explicit = !!(article || department || group || own);
+    const want = { article, department, group, counterparty: own ?? opts.counterparty };
+    const warnings: string[] = [];
+    const skipped: Array<{ what: string; account: string }> = [];
+    for (const stage of STAGES) {
+      const account = row[`СчетЗатрат${stage}_Key`];
+      if (!isFilled(account)) {
+        if (explicit && stage === "БУ")
+          throw new InputError(
+            `${where}: статья затрат/подразделение — субконто счёта затрат, а счёт в строке не указан; укажите ${opts.account} (напр. '7210').`,
+          );
+        continue;
+      }
+      const layout = await layoutOf(stage, account as string);
+      if (!layout) {
+        if (explicit && stage === "БУ")
+          throw new InputError(
+            `${where}: счёт затрат ${String(account)} не прочитан в плане счетов — не удалось определить субконто.`,
+          );
+        warnings.push(`${where}: счёт затрат ${stage} не прочитан в плане счетов — субконто не определены.`);
+        continue;
+      }
+      // Статья затрат обязательна для БУ-счёта (ошибка, если у счёта нет такого субконто). Остальное и всё по НУ —
+      // предупреждение: налоговый счёт часто устроен иначе, и пропуск лучше, чем отказ.
+      const placed = placeAnalytics(layout, stage, want, {
+        strict: stage === "БУ",
+        quiet: own ? [] : ["counterparty"],
+        ...(opts.keepFilled ? { filled: (field: string) => isFilled(row[field]) } : {}),
+      });
+      if (placed.error) throw new InputError(`${where}: ${placed.error}`);
+      Object.assign(row, placed.fields);
+      warnings.push(...placed.warnings.map((w) => `${where}: ${w}`));
+      if (stage === "БУ") skipped.push(...placed.skipped.map((what) => ({ what, account: layout.code })));
+    }
+    return { warnings, skipped };
+  };
+}
+
 const watched = (k: string) => /^СчетЗатрат(БУ|НУ)_Key$/.test(k) || /^Субконто\p{L}*[1-3](_Type)?$/u.test(k);
 
 /**
@@ -165,70 +292,22 @@ export async function applyLineAnalytics(
     return out;
   });
 
-  const lookups = new Map<string, Promise<string>>();
-  const lookup = (entity: string, value: string | undefined, label: string) => {
-    if (!value) return Promise.resolve(undefined);
-    const key = `${entity}|${value}`;
-    if (!lookups.has(key))
-      lookups.set(
-        key,
-        resolveCatalogItem(conn, entity, value, label).then((r) => r.ref),
-      );
-    return lookups.get(key)!;
-  };
-  const layouts = new Map<string, ReturnType<typeof accountLayout>>();
-  const layoutOf = (stage: Stage, ref: string) => {
-    const chart =
-      rowMeta.navigations
-        ?.find((n) => n.name === `СчетЗатрат${stage}`)
-        ?.toType.replace(/^StandardODATA\./, "") ??
-      (stage === "БУ" ? "ChartOfAccounts_Типовой" : "ChartOfAccounts_Налоговый");
-    const key = `${chart}|${ref}`;
-    if (!layouts.has(key)) layouts.set(key, accountLayout(conn, chart, ref));
-    return layouts.get(key)!;
-  };
-
+  const place = costAnalyticsPlacer(conn, rowMeta);
   const notes: string[] = [];
   for (const [i, spec] of p.specs.entries()) {
     if (!spec) continue;
     const row = rows[i]!;
     const where = `${p.section}, строка ${i + 1}`;
-    const article = await lookup(ARTICLES, spec.costArticle, "Статья затрат");
-    const department = await lookup(DEPARTMENTS, spec.department, "Подразделение");
-    const group = await lookup(GROUPS, spec.nomenclatureGroup, "Номенклатурная группа");
-    const cpExplicit = await lookup(COUNTERPARTIES, spec.subcontoCounterparty, "Контрагент (субконто)");
-    const want = { article, department, group, counterparty: cpExplicit ?? p.documentCounterparty };
-    const byName = !!(article || department || group || cpExplicit);
-    const quiet = cpExplicit ? [] : (["counterparty"] as const);
-    if (byName) {
-      for (const stage of STAGES) {
-        const acc = row[`СчетЗатрат${stage}_Key`];
-        if (!isFilled(acc) || !isGuid(acc)) {
-          if (stage === "БУ")
-            throw new InputError(
-              `${where}: статья затрат/подразделение — субконто счёта затрат, а в строке нет счёта затрат БУ; укажите costAccount (напр. '7310').`,
-            );
-          continue;
-        }
-        const layout = await layoutOf(stage, acc as string);
-        if (!layout) {
-          if (stage === "БУ")
-            throw new InputError(
-              `${where}: счёт затрат ${String(acc)} не прочитан в плане счетов — не удалось определить субконто.`,
-            );
-          notes.push(`${where}: счёт затрат ${stage} не прочитан в плане счетов — субконто не определены.`);
-          continue;
-        }
-        const placed = placeAnalytics(layout, stage, want, {
-          strict: stage === "БУ",
-          quiet,
-          filled: (field) => isFilled(row[field]),
-        });
-        if (placed.error) throw new InputError(`${where}: ${placed.error}`);
-        Object.assign(row, placed.fields);
-        notes.push(...placed.warnings.map((w) => `${where}: ${w}`));
-      }
-    }
+    if (spec.costArticle || spec.department || spec.nomenclatureGroup || spec.subcontoCounterparty)
+      notes.push(
+        ...(
+          await place(row, spec, where, {
+            counterparty: p.documentCounterparty,
+            account: "costAccount",
+            keepFilled: true,
+          })
+        ).warnings,
+      );
     for (const [field, value] of Object.entries(spec.subconto ?? {})) {
       if (!SUBCONTO_FIELD_RE.test(field)) throw new InputError(`${where}: недопустимое поле ${field}.`);
       if (!rowMeta.properties.some((x) => x.name === field))

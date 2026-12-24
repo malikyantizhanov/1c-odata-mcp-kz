@@ -12,10 +12,14 @@ import {
   type DocumentHistoryResult,
 } from "./prepare/document-history.js";
 import {
+  accountingWays,
+  type AccountingWay,
   completeFromHistory,
+  mergedRow,
   POSTED_WITH_ACCOUNTS,
   postingGaps,
   type Completion,
+  type CompletionDraft,
 } from "./prepare/complete-from-history.js";
 import { linkedDocuments } from "./prepare/linked-documents.js";
 import { sourcePayment } from "./source-payment.js";
@@ -28,13 +32,14 @@ import { DOC_FIELDS } from "../config/mapping.js";
 import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { ODataError } from "../odata/errors.js";
 import { documentAmounts } from "../odata/document-totals.js";
-import { EMPTY_GUID, guidValue, sameRef } from "../odata/guid.js";
+import { EMPTY_GUID, guidValue, isEmptyReferenceValue, sameRef } from "../odata/guid.js";
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { refsByRows, ROW_FILTER_SCAN_ROWS, rowFilterTargets } from "./row-filter.js";
 import { locateRef } from "../odata/locate-ref.js";
 import { ownerFilter, sameOwner } from "../odata/owner.js";
 import { publicationHelp } from "../odata/publication.js";
 import { assertDocumentDimensions, touchesDimensions } from "../odata/document-dimensions.js";
+import { WRITE_READS, withReadScope } from "../odata/read-scope.js";
 import { assertContractExists, assertReferenceValues } from "../odata/ref-values.js";
 import { nameKey } from "../odata/name-match.js";
 import {
@@ -67,7 +72,11 @@ import { PAYROLL_SUM_SETS, payrollPostRefusal } from "../tools/payroll-sums.js";
 import { sameDocNumber } from "../tools/print.js";
 import { resolveNames } from "../tools/readable.js";
 import { catalogCandidates } from "../tools/catalog-lookup.js";
-import { changedSlotAccount } from "../tools/subconto.js";
+import { costAnalyticsPlacer } from "../tools/line-analytics.js";
+import { fillTaxAccounting, taxAccounting } from "../tools/tax-accounts.js";
+import { taxSource } from "../tools/tax-source.js";
+import { placeCosts, type NamedCosts } from "../tools/readable-write.js";
+import { changedSlotAccount, fillCompositeTypes } from "../tools/subconto.js";
 import { onecFieldOf, SERVICE_WRITE, refTypeOf, toApi, toOnec, unknownField } from "./mapping.js";
 import { requestOrganization } from "./organization.js";
 import { isPaymentHistorySet, paymentContexts, type PaymentHistory } from "./payment-context.js";
@@ -1657,8 +1666,143 @@ export async function similarDocs(
 
 export interface CompletedDraft extends Partial<Completion> {
   key: string;
+  /** Контрагент черновика, найденный в справочнике: в черновике он может быть назван текстом. */
+  party?: string;
   /** Черновик не разобран: остальные дозаполнены. */
   error?: { code: string; detail: string; param?: string };
+  /**
+   * Статья затрат, подразделение и номенклатурная группа, названные по смыслу, уже стоят в tables на месте по счёту
+   * строки: таблица → по строкам поля черновика, которые больше не нужны.
+   */
+  placed?: Record<string, string[][]>;
+  /** Названное, чему нет места у счёта затрат строки: в документ не попадёт. */
+  skipped?: Array<{ table: string; line: number; what: string; account: string }>;
+}
+
+/** Неверно названное в одном черновике (в том числе ссылка, которой в 1С нет) — ошибка его одного; сбой связи — общий. */
+const draftError = (e: unknown): NonNullable<CompletedDraft["error"]> => {
+  if (e instanceof ProblemError)
+    return {
+      code: e.problem.code,
+      detail: e.problem.what,
+      ...(e.problem.param ? { param: e.problem.param } : {}),
+    };
+  if (e instanceof InputError) return { code: "invalid_input", detail: e.message };
+  if (e instanceof ODataError && e.kind === "not_found") return { code: "ref_not_found", detail: e.message };
+  throw e;
+};
+
+/** Строковый набор таблицы документа. */
+const rowSetName = (t: Target, table: string): string => {
+  const type = t.em?.properties.find((p) => p.name === table)?.type ?? "";
+  return /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${t.entitySet}_${table}`;
+};
+
+/** Раскладка аналитики затрат по таблицам документа: счета и справочники — один раз на весь запрос. */
+async function costPlacers(conn: Connection, t: Target) {
+  const { entities } = await conn.getMetadata();
+  const made = new Map<string, ReturnType<typeof costAnalyticsPlacer>>();
+  return (table: string) => {
+    const place = made.get(table) ?? costAnalyticsPlacer(conn, entities.get(rowSetName(t, table)));
+    made.set(table, place);
+    return place;
+  };
+}
+
+/** Аналитика, названная по смыслу, — в строки создаваемого документа. */
+async function placeAllCosts(
+  conn: Connection,
+  t: Target,
+  tables: Record<string, Row[]>,
+  costs: NamedCosts,
+  counterparty: string | undefined,
+): Promise<void> {
+  const placers = await costPlacers(conn, t);
+  for (const [table, rows] of Object.entries(costs))
+    for (const [n, cost] of rows.entries())
+      if (cost)
+        await placeCosts(
+          placers(table),
+          tables[table]![n]!,
+          cost.values,
+          `${table}, строка ${n + 1}`,
+          counterparty,
+        );
+}
+
+interface ParsedDraft {
+  key: string;
+  draft?: CompletionDraft;
+  costs?: NamedCosts;
+  error?: NonNullable<CompletedDraft["error"]>;
+}
+
+/**
+ * То же для дозаполняемых черновиков: счёт строки назван или найден в прошлом документе. Названное важнее найденного.
+ * Без счёта поля остаются в черновике, а счёт — в missing.
+ */
+async function placeDraftCosts(
+  conn: Connection,
+  t: Target,
+  parsed: readonly ParsedDraft[],
+  results: ReadonlyMap<CompletionDraft, Completion>,
+): Promise<Map<string, Pick<CompletedDraft, "placed" | "skipped" | "error">>> {
+  const placers = await costPlacers(conn, t);
+  const out = new Map<string, Pick<CompletedDraft, "placed" | "skipped" | "error">>();
+  for (const { key, draft, costs } of parsed) {
+    if (!draft || !costs) continue;
+    const result = results.get(draft)!;
+    const party = guidValue(draft.fields.Контрагент_Key ?? result.fields.Контрагент_Key);
+    const placed: Record<string, string[][]> = {};
+    const skipped: NonNullable<CompletedDraft["skipped"]> = [];
+    try {
+      for (const [table, rows] of Object.entries(costs)) {
+        const found = (result.tables[table] ??= draft.tables[table]!.map(() => ({})));
+        for (const [n, cost] of rows.entries()) {
+          if (!cost) continue;
+          const row = mergedRow(draft.tables[table]![n]!, found[n]);
+          const account = row.СчетЗатратБУ_Key;
+          if (account === undefined || account === "" || isEmptyReferenceValue(account)) continue;
+          const before = { ...row };
+          const where = `${table}, строка ${n + 1}`;
+          const options = {
+            account: "СчетЗатратБУ_Key",
+            counterparty: party ?? undefined,
+            keepFilled: true,
+          };
+          const done = await placers(table)(row, cost.values, where, options);
+          skipped.push(...done.skipped.map((x) => ({ table, line: n + 1, ...x })));
+          found[n] = {
+            ...found[n],
+            ...Object.fromEntries(Object.entries(row).filter(([k, v]) => before[k] !== v)),
+          };
+          (placed[table] ??= draft.tables[table]!.map(() => []))[n] = cost.keys;
+        }
+      }
+      if (Object.keys(placed).length) out.set(key, { placed, ...(skipped.length ? { skipped } : {}) });
+    } catch (e) {
+      out.set(key, { error: draftError(e) });
+    }
+  }
+  return out;
+}
+
+/** Аналитика НУ — по аналитике БУ, когда вся она уже на местах: из прошлого документа и названная в черновике. */
+async function placeTaxAnalytics(
+  conn: Connection,
+  t: Target,
+  results: ReadonlyMap<CompletionDraft, Completion>,
+): Promise<void> {
+  const { entities } = await conn.getMetadata();
+  const tax = taxAccounting(conn);
+  for (const [draft, result] of results)
+    for (const [table, lines] of Object.entries(draft.tables))
+      for (const [n, line] of lines.entries()) {
+        const row = mergedRow(line, result.tables[table]?.[n]);
+        const more = await tax.analytics(row, entities.get(rowSetName(t, table)));
+        if (Object.keys(more).length)
+          (result.tables[table] ??= lines.map(() => ({})))[n] = { ...result.tables[table]![n], ...more };
+      }
 }
 
 /**
@@ -1669,7 +1813,26 @@ export async function completeDrafts(
   ctx: CoreContext,
   name: string,
   items: ReadonlyArray<{ key: string; draft: unknown }>,
-): Promise<{ resource: string; path: string; warnings: CallWarning[]; items: CompletedDraft[] }> {
+): Promise<CompletedDrafts> {
+  // Черновики списка называют одну и ту же статью, счёт и подразделение: каждое название ищется один раз.
+  const { value } = await withReadScope(ctx.conn.client, () => complete(ctx, name, items), WRITE_READS);
+  return value;
+}
+
+interface CompletedDrafts {
+  resource: string;
+  path: string;
+  warnings: CallWarning[];
+  /** Чьим-то строкам не хватило счёта: как такие строки учитывала эта организация, частые первыми. */
+  ways: AccountingWay[];
+  items: CompletedDraft[];
+}
+
+async function complete(
+  ctx: CoreContext,
+  name: string,
+  items: ReadonlyArray<{ key: string; draft: unknown }>,
+): Promise<CompletedDrafts> {
   const { value, warnings } = await collectWarnings(async () => {
     const t = await target(ctx, name, "get");
     if (t.r.kind !== "document" || !isDocumentHistorySet(t.entitySet) || !t.em)
@@ -1697,30 +1860,44 @@ export async function completeDrafts(
       return reading;
     };
     const parsed = await Promise.all(
-      items.map(async ({ key, draft }) => {
+      items.map(async ({ key, draft }): Promise<ParsedDraft> => {
         try {
           const { organization: _own, sampleRef, sampleEntitySet, ...input } = plainBody(draft);
           const reading = namedSample(sampleSource(t, sampleRef, sampleEntitySet));
-          const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false });
+          const { costs, ...mapped } = await toOnec(ctx.conn, t.r, t.entitySet, input, {
+            editing: false,
+            costs: "return",
+          });
           mapped.fields.Date ??= kzNow().date;
           const named = await reading;
-          return { key, draft: { ...mapped, ...(named ? { named } : {}) } };
+          return { key, draft: { ...mapped, ...(named ? { named } : {}) }, ...(costs ? { costs } : {}) };
         } catch (e) {
-          if (!(e instanceof ProblemError)) throw e;
-          const { code, what, param } = e.problem;
-          return { key, error: { code, detail: what, ...(param ? { param } : {}) } };
+          return { key, error: draftError(e) };
         }
       }),
     );
+    const partyOf = (draft: CompletionDraft): { party?: string } => {
+      const party = guidValue(draft.fields.Контрагент_Key);
+      return party && !isEmptyReferenceValue(party) ? { party } : {};
+    };
     const ready = parsed.flatMap((p) => (p.draft ? [p.draft] : []));
     const done = await completeFromHistory(ctx.conn, t.entitySet, t.em, org, ready);
     const results = new Map(ready.map((draft, i) => [draft, done[i]!]));
+    const [placed, ways] = await Promise.all([
+      placeDraftCosts(ctx.conn, t, parsed, results),
+      // Подсказка для вопроса: не прочиталась — ответ и без неё полный.
+      accountingWays(ctx.conn, t.entitySet, t.em, org, ready, done).catch((): AccountingWay[] => []),
+    ]);
+    await placeTaxAnalytics(ctx.conn, t, results);
     return {
+      ways,
       resource: t.r.name,
       path: `${t.path}/complete`,
       warnings: t.warnings,
       items: parsed.map((p): CompletedDraft =>
-        p.draft ? { key: p.key, ...results.get(p.draft)! } : { key: p.key, error: p.error! },
+        p.draft
+          ? { key: p.key, ...partyOf(p.draft), ...results.get(p.draft)!, ...placed.get(p.key) }
+          : { key: p.key, error: p.error! },
       ),
     };
   });
@@ -2277,15 +2454,40 @@ async function applySample(
   t: Target,
   mapped: { fields: Record<string, unknown>; tables: Record<string, Array<Record<string, unknown>>> },
   source: { ref: string; set: string },
-): Promise<string[]> {
-  if (!t.em) return [];
+): Promise<{ notes: string[]; docs: Row[] }> {
+  if (!t.em) return { notes: [], docs: [] };
   const sample = await documentAhead(conn, source.set, source.ref)();
   assertSample(sample);
   const filled = fillFromSample(await conn.getMetadata(), t.em, payloadOf(mapped), sample);
-  for (const [key, value] of Object.entries(filled.payload))
+  assignPayload(mapped, filled.payload);
+  return { notes: sampleNotes(sample, filled), docs: [sample as Row] };
+}
+
+/** Дополненные реквизиты — обратно в шапку и таблицы. */
+function assignPayload(
+  mapped: { fields: Record<string, unknown>; tables: Record<string, Array<Record<string, unknown>>> },
+  payload: Row,
+): void {
+  for (const [key, value] of Object.entries(payload))
     if (Object.hasOwn(mapped.tables, key)) mapped.tables[key] = value as Array<Record<string, unknown>>;
     else mapped.fields[key] = value;
-  return sampleNotes(sample, filled);
+}
+
+/**
+ * Учёт, который форма 1С ставит сама, а запись через OData — нет: счёт и аналитика НУ по бухгалтерским, тип аналитики
+ * по счёту. Заполненное не меняется. docs — документы, чья учётная политика важнее общего соответствия счетов.
+ */
+async function fillAccounting(
+  conn: Connection,
+  t: Target,
+  mapped: { fields: Record<string, unknown>; tables: Record<string, Array<Record<string, unknown>>> },
+  docs: readonly Row[] = [],
+): Promise<string[]> {
+  if (!t.em || t.r.kind !== "document") return [];
+  const tax = await fillTaxAccounting(conn, t.em, payloadOf(mapped), docs);
+  const typed = await fillCompositeTypes(conn, t.em, tax.payload);
+  assignPayload(mapped, typed.payload);
+  return [...tax.notes, ...typed.unresolved];
 }
 
 /** POST коллекции: черновик (документ никогда не проводится при создании). */
@@ -2305,13 +2507,23 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
       input.organization = org.organization!.ref;
       orgNote = `Организация: ${org.organization!.name} (${org.source === "header" ? "X-Organization" : "единственная в базе"}).`;
     }
-    const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false });
+    const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false, costs: "return" });
     // Текст в реквизите-ссылке (ДоговорКонтрагента_Key: "б/н") и id договора не из этой базы — 422 с вариантами,
     // в 1С не уходят; договор сам не подбирается.
     await assertReferenceValues(ctx.conn, t.entitySet, payloadOf(mapped));
     await assertContractExists(ctx.conn, t.entitySet, mapped.fields);
     // Образец — то же правило, что у write.document.create_document: пустые счета, субконто, виды НДС.
-    const fromSample = sampleOf ? await applySample(ctx.conn, t, mapped, sampleOf) : [];
+    const sampled = sampleOf ? await applySample(ctx.conn, t, mapped, sampleOf) : { notes: [], docs: [] };
+    // Статья затрат и подразделение по смыслу — после образца: счёт строки мог прийти из него.
+    if (mapped.costs)
+      await placeAllCosts(
+        ctx.conn,
+        t,
+        mapped.tables,
+        mapped.costs,
+        guidValue(mapped.fields.Контрагент_Key) ?? undefined,
+      );
+    const accountingNotes = await fillAccounting(ctx.conn, t, mapped, sampled.docs);
     // Шапка с курсом взаиморасчётов: валюта из проверенного договора (не дефолт базы) — до плана и подписи.
     const unitNotes = await fillDocumentUnits(ctx.conn, t.entitySet, mapped);
     const supplierNotes = await fillPoaSupplier(ctx.conn, t.entitySet, mapped.fields);
@@ -2360,7 +2572,8 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     await assertBankDocumentAmounts(t.entitySet, payload, (path) => ctx.conn.client.getEntity(path));
     const notes = [
       ...rules,
-      ...fromSample,
+      ...sampled.notes,
+      ...accountingNotes,
       ...settlementNotes,
       ...unitNotes,
       ...purchaseCurrency.notes,
@@ -2523,6 +2736,7 @@ export async function prepareUpdate(
       });
     checkCalculated(t, mapped.tables);
     const supplierNotes = await fillPoaSupplier(ctx.conn, t.entitySet, mapped.fields, current);
+    const accountingNotes = await fillAccounting(ctx.conn, t, mapped);
     // Доп. расходы (PLAN2 PR 7): сумма шапки и распределение строк — после правки, с текущим документом.
     let rules: string[] = [];
     const given = { ...mapped.fields, ...mapped.tables };
@@ -2594,7 +2808,13 @@ export async function prepareUpdate(
       posted,
       writable: writableDb(ctx),
       warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
-      notes: [...rules, ...settlementNotes, ...supplierNotes, ...(repost ? [REPOST_NOTE] : [])],
+      notes: [
+        ...rules,
+        ...accountingNotes,
+        ...settlementNotes,
+        ...supplierNotes,
+        ...(repost ? [REPOST_NOTE] : []),
+      ],
     };
   });
   return { ...value, warnings: [...value.warnings, ...warnings] };
@@ -2716,9 +2936,7 @@ function tableOf(t: Target, given: string): { table: string; warnings: CallWarni
 
 /** Колонки строки части по $metadata (тип строки Collection(StandardODATA.X_RowType)); нет метаданных — пусто. */
 async function rowColumns(ctx: CoreContext, t: Target, table: string): Promise<Set<string>> {
-  const type = t.em?.properties.find((p) => p.name === table)?.type ?? "";
-  const rowSet = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(type)?.[1] ?? `${t.entitySet}_${table}`;
-  const rm = (await ctx.conn.getMetadata()).entities.get(rowSet);
+  const rm = (await ctx.conn.getMetadata()).entities.get(rowSetName(t, table));
   return new Set((rm?.properties ?? []).map((p) => p.name));
 }
 
@@ -2755,16 +2973,26 @@ function dropLineNumber(row: Row, expected: number | undefined, table: string): 
   return out;
 }
 
-/** Правка строки (merge-patch): присланные колонки поверх прежних; субконто сменённого счёта и тип заменённого составного поля не переносятся. */
+/**
+ * Правка строки (merge-patch): присланные колонки поверх прежних; субконто сменённого счёта и тип заменённого составного
+ * поля не переносятся. Налоговый учёт следует за бухгалтерским: сменили счёт БУ — прежний счёт НУ и его аналитика не
+ * остаются, сменили статью — в НУ она же.
+ */
 function mergeRow(prev: Row, patch: Row): Row {
-  const kept = Object.entries(prev).filter(
-    ([k]) =>
-      !serviceColumn(k) &&
-      !Object.hasOwn(patch, k) &&
-      !(k.endsWith("_Type") && Object.hasOwn(patch, k.slice(0, -5))) &&
-      !changedSlotAccount(k, prev as ODataEntity, patch as ODataEntity),
-  );
-  return { ...Object.fromEntries(kept), ...patch };
+  const kept: Row = {};
+  for (const k of Object.keys(prev)) {
+    const field = k.replace(/_Type$/, "");
+    if (
+      serviceColumn(k) ||
+      Object.hasOwn(patch, k) ||
+      (field !== k && Object.hasOwn(patch, field)) ||
+      changedSlotAccount(k, prev as ODataEntity, patch as ODataEntity)
+    )
+      continue;
+    const source = taxSource(prev, patch, field);
+    if (source) kept[k] = source[k];
+  }
+  return { ...kept, ...patch };
 }
 
 const shown = (v: unknown): string => (v === undefined || v === null || v === "" ? "—" : String(v));
@@ -2938,11 +3166,22 @@ export async function prepareLines(
     let next = old.map(cleanRow);
     const changes: Row[] = [];
     const notes: string[] = [];
+    // Счёт и аналитика НУ и тип аналитики — до сравнения строк: в карточке видно и их.
+    const account = async (rows: Row[], line: (i: number) => number): Promise<void> => {
+      const mine = { fields: {}, tables: { [table]: rows } };
+      const said = await fillAccounting(ctx.conn, t, mine);
+      for (const [i, row] of mine.tables[table]!.entries()) {
+        for (const k of Object.keys(rows[i]!)) if (!Object.hasOwn(row, k)) delete rows[i]![k];
+        Object.assign(rows[i]!, row);
+      }
+      notes.push(...said.map((n) => n.replace(/строка (\d+)/, (_, i) => `строка ${line(Number(i) - 1)}`)));
+    };
     let title = "";
     switch (spec.op) {
       case "add": {
         const row = patchRows[0]!;
         requireAmounts(table, old.length + 1, row, undefined, amountColumns);
+        await account([row], () => old.length + 1);
         next.push(row);
         changes.push({
           table,
@@ -2975,6 +3214,7 @@ export async function prepareLines(
             { [table]: [merged] },
             current,
           );
+        if (touchesDimensions(patch)) await account([merged], () => position!);
         next[index] = merged;
         changes.push(...cellChanges(table, position!, cleanRow(prev), merged));
         const nom = Object.keys(patch).find((k) => baseColumn(k) === "Номенклатура");
@@ -3010,6 +3250,7 @@ export async function prepareLines(
             i < old.length ? cleanRow(old[i]!) : undefined,
             amountColumns,
           );
+        await account(patchRows, (i) => i + 1);
         next = patchRows;
         changes.push({
           table,

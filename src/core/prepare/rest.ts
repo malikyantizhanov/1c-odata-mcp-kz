@@ -279,7 +279,8 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
   const available = await conn.available();
   const native = /^(Document|Catalog)_[\p{L}\d_]+$/u.test(requested) && available.has(requested);
   const doc = requested.startsWith("Document_");
-  // Пользовательское расширение базы доступно для анализа. Оно не расширяет список разрешённых записей.
+  // Документ вне реестра (оплата картой, больничный лист) пишет общий инструмент create_document/update_document:
+  // своего раздела REST у него нет. Справочник вне реестра только читается.
   const custom: ResourceDef | undefined = native
     ? {
         name: requested,
@@ -290,7 +291,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         aliases: [],
         wave: 1,
         actions: [],
-        methods: ["list", "get"],
+        methods: doc ? ["list", "get", "create", "patch"] : ["list", "get"],
         fields: doc ? DOCUMENT_FIELDS : CATALOG_FIELDS,
         filters: [],
         sorts: [],

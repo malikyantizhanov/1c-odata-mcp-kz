@@ -5,9 +5,9 @@ import { dispatch, type RestContext, type RestResponse } from "../src/rest/route
 import { baseStore, fake1C, id, ORG, type Row, type Store } from "./support/fake-1c.js";
 
 /**
- * Вторая волна, уровень B — только чтение (PLAN2 PR 8; DECISIONS2 #7, #13; расчёты 1С — DECISIONS #1): справочники,
- * документы (налоговые, регламентные, ЭДВС), 17 регистров (только записи) и зарплатные документы читаются как первая
- * волна — 200 или 424 not_published, но не 501; запись — 405 с причиной (`readOnlyNote`) и, где есть, `useEndpoint`.
+ * Вторая волна, уровень B (PLAN2 PR 8): всё читается как первая волна — 200 или 424 not_published, но не 501.
+ * Классификаторы, расчёты 1С (DECISIONS #1), ЭДВС и 17 регистров — только чтение: запись — 405 с причиной
+ * (`readOnlyNote`) и, где есть, `useEndpoint`. Документы бухгалтера пишутся черновиком, его карточки правятся.
  * Регистр, подчинённый регистратору, читается набором записей `<Регистр>_RecordType`.
  */
 
@@ -147,11 +147,22 @@ function setup() {
 
 const body = (res: RestResponse) => res.body as Record<string, any>;
 
-describe("PLAN2 PR 8: уровень B второй волны — только чтение", () => {
+describe("PLAN2 PR 8: уровень B второй волны", () => {
   it("каждый ресурс уровня B — 200 или 424 not_published (не 501); planned в индексе и publication нет", async () => {
     const { get } = setup();
-    const levelB = RESOURCES.filter((r) => r.readOnlyNote || REGISTERS.includes(r.name));
-    expect(levelB).toHaveLength(55);
+    const editable = [
+      ...["processing-services-sales", "nonresident-vat", "tax-reporting-entries", "deferred-income"],
+      ...["activity-kinds", "biological-assets", "construction-objects", "storage-places"],
+      ...["other-payment-kinds", "ipn-deductions"],
+    ];
+    const levelB = RESOURCES.filter(
+      (r) =>
+        r.readOnlyNote ||
+        REGISTERS.includes(r.name) ||
+        editable.includes(r.name) ||
+        (r.group === "payroll" && r.writeNotes?.some((n) => /API зарплату/.test(n))),
+    );
+    expect(levelB).toHaveLength(56); // 55 уровня B и устаревшее «Перечисление в фонды»
     const published = new Set([
       "stock",
       "item-accounts",
@@ -175,7 +186,11 @@ describe("PLAN2 PR 8: уровень B второй волны — только 
     const index = body(await get("/v1"));
     expect(index.groups.map((g: any) => g.planned)).toEqual(index.groups.map(() => 0));
     const payroll = Object.fromEntries(body(await get("/v1/payroll")).resources.map((r: any) => [r.name, r]));
-    expect(payroll["salary-deposits"]).toMatchObject({ wave: 1, status: "published", methods: ["GET"] });
+    expect(payroll["salary-deposits"]).toMatchObject({
+      wave: 1,
+      status: "published",
+      methods: ["GET", "POST", "PATCH", "DELETE"],
+    });
     expect(payroll["writs"]).toMatchObject({ wave: 1, status: "not_published", published: false });
     const publication = body(await get("/v1/system/publication"));
     expect(publication.data.planned).toEqual([]);
@@ -261,12 +276,6 @@ describe("PLAN2 PR 8: уровень B второй волны — только 
       expect.objectContaining({ name: "Удержания", calculatedBy1c: true }),
     ]);
     expect(schema.postingHints?.block).toBe("зарплата");
-    // Зарплатный документ без расчёта — та же запрет записи, своя причина.
-    const deposit = await call("POST", "/v1/payroll/salary-deposits", {}, { comment: "ZZ-TEST" });
-    expect(body(deposit).detail).toMatch(/Зарплатный документ второй волны — только чтение/);
-    const tax = await call("POST", "/v1/documents/nonresident-vat", {}, { comment: "ZZ-TEST" });
-    expect(body(tax)).toMatchObject({ status: 405 });
-    expect(body(tax).detail).toMatch(/DECISIONS2 #13/);
   });
 
   it("ЭДВС читаются (Location сценария kitting-edvs), запись — 405 с useEndpoint сценария", async () => {
@@ -291,6 +300,7 @@ describe("PLAN2 PR 8: уровень B второй волны — только 
     expect(schema.filters.find((x: any) => x.name === "item")).toMatchObject({ applicable: true });
     const activity = body(await get(`/v1/catalogs/activity-kinds/${id(880)}`));
     expect(activity.data).toMatchObject({ id: id(880), name: "Торговля", code: "01" });
-    expect(body(await get("/v1/schema/activity-kinds")).readOnlyNote).toMatch(/Справочник второй волны/);
+    expect(body(await get("/v1/schema/activity-kinds")).methods).toEqual(["GET", "PATCH", "DELETE"]);
+    expect(body(await get("/v1/schema/excise-rates")).readOnlyNote).toMatch(/классификатор/);
   });
 });

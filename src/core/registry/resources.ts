@@ -34,6 +34,11 @@ import type { ActionSpec, FieldSpec, FilterSpec, GroupName, Method, ResourceDef 
 const ALL: readonly Method[] = ["list", "get", "create", "replace", "patch", "delete"];
 const NO_PUT: readonly Method[] = ["list", "get", "create", "patch", "delete"];
 const RO: readonly Method[] = ["list", "get"];
+/**
+ * Справочник, который ведёт бухгалтер, а создаёт свой инструмент (create_entity, приём на работу): карточку можно
+ * поправить и пометить на удаление — иначе ошибочно созданный элемент остаётся в базе.
+ */
+const EDIT: readonly Method[] = ["list", "get", "patch", "delete"];
 const LIST: readonly Method[] = ["list"];
 
 type Opts = Partial<Omit<ResourceDef, "name" | "title" | "group" | "kind">> & {
@@ -162,7 +167,13 @@ export function publishedObject(entitySet: string): ResourceDef | undefined {
   if (!prefix || !name) return undefined;
   const words = name.replace(/([а-яёa-z0-9])([А-ЯЁA-Z])/g, "$1 $2");
   const opts: Opts = { readOnlyNote: "Объект вне справочника API: по имени 1С он только читается." };
-  if (prefix === "Document") return document(entitySet, entitySet, words, { ...opts, methods: RO });
+  if (prefix === "Document")
+    return document(entitySet, entitySet, words, {
+      methods: RO,
+      readOnlyNote:
+        "Своего раздела записи у этого вида нет: черновик готовит инструмент create_document, правку — update_document " +
+        `(entitySet ${entitySet}).`,
+    });
   if (prefix === "InformationRegister")
     return register("information-register", entitySet, entitySet, words, opts);
   if (prefix === "AccumulationRegister")
@@ -320,11 +331,17 @@ const print = (...forms: string[]) => ({ printForms: forms });
 
 /** Почему ресурс второй волны уровня B только читается (PLAN2 PR 8): подсказка 405 и `readOnlyNote` схемы. */
 const RO_CATALOG =
-  "Справочник второй волны — только чтение (DECISIONS2 #7: запись второй волны — только уровень A); элементы ведутся в 1С.";
-const RO_DOCUMENT = "Документ второй волны — только чтение (DECISIONS2 #7); создаётся и проводится в 1С.";
-const RO_TAX = "Налоговый документ второй волны — только чтение (DECISIONS2 #13); оформляется в 1С.";
-const RO_PAYROLL =
-  "Зарплатный документ второй волны — только чтение (DECISIONS2 #7); оформляется в 1С. API зарплату не считает.";
+  "Только чтение: классификатор — его элементы ведёт 1С или портал госорганов, а не бухгалтер.";
+/**
+ * Документы, которые заполняет бухгалтер, пишутся через REST все: черновик, правка, проведение отдельным согласием.
+ * Пока рядом работал MCP, их создавал общий create_document, а раздел REST отвечал 405; без MCP это потеря (24.12.2026:
+ * исполнительный лист, приём на работу, требование-накладная и ещё 18 видов). Закрыты только расчёты самой 1С
+ * (DECISIONS #1) и ЭДВС — у неё свой сценарий. Полноту проверяет core-registry.test.ts по KZ_FLOW.
+ */
+const WN_PAYROLL = [
+  "Суммы, проценты и сроки — из запроса или документа-основания: API зарплату, налоги и удержания не считает.",
+];
+const WN_TAX = ["Базу и сумму налога передаёт клиент: API их не считает."];
 const RO_CALCULATED =
   "Только чтение: расчёт 1С (DECISIONS #1) — документ заполняет и рассчитывает 1С, API суммы не считает и не записывает.";
 
@@ -468,7 +485,7 @@ const CATALOGS: ResourceDef[] = [
     ["Catalog_КлассификаторЕдиницИзмерения", "Catalog_ЕдиницыИзмерения"],
     "Единицы измерения",
     {
-      methods: RO,
+      methods: EDIT,
     },
   ),
   catalog("warehouses", "Catalog_Склады", "Склады", {
@@ -501,7 +518,6 @@ const CATALOGS: ResourceDef[] = [
     extraFilters: [eqFilter("rate", ["Ставка"], "Ставка (число)", ["ставка"])],
   }),
   catalog("banks", "Catalog_Банки", "Банки", {
-    methods: ["list", "get", "create"],
     prod: { read: 6, write: 0 },
     extraFilters: [eqFilter("bik", ["БИК", "Code"], "БИК банка", ["бик", "bic", "swift"])],
     tools: ["write.catalog.create_bank"],
@@ -565,20 +581,24 @@ const CATALOGS: ResourceDef[] = [
       ["intangible-assets", "Catalog_НематериальныеАктивы", "Нематериальные активы"],
     ] as const
   ).map(([name, onec, title]) => catalog(name, onec, title)),
-  // Вторая волна, уровень B: только чтение (PLAN2 PR 8; запись второй волны — только уровень A, DECISIONS2 #7).
+  // Вторая волна, уровень B (PLAN2 PR 8): карточки, которые ведёт бухгалтер, правятся; классификаторы — только чтение.
   ...(
     [
       ["activity-kinds", "Catalog_ВидыДеятельности", "Виды деятельности"],
       ["biological-assets", "Catalog_БиологическиеАктивы", "Биологические активы"],
       ["construction-objects", "Catalog_ОбъектыСтроительства", "Объекты строительства"],
+      ["deferred-income", "Catalog_ДоходыБудущихПериодов", "Доходы будущих периодов"],
+      ["storage-places", "Catalog_СкладыМеста", "Места хранения"],
+    ] as const
+  ).map(([name, onec, title]) => catalog(name, onec, title, { methods: EDIT })),
+  ...(
+    [
       ["virtual-warehouses", "Catalog_ВиртуальныеСклады", "Виртуальные склады"],
       ["tax-accounting-kinds", "Catalog_ВидыУчетаНУ", "Виды учёта НУ"],
       ["contact-info-kinds", "Catalog_ВидыКонтактнойИнформации", "Виды контактной информации"],
       ["origin-sources", "Catalog_ИсточникиПроисхождения", "Источники происхождения"],
       ["excise-rates", "Catalog_СтавкиАкциза", "Ставки акциза"],
-      ["deferred-income", "Catalog_ДоходыБудущихПериодов", "Доходы будущих периодов"],
       ["cash-movements", "Catalog_ДвижениеДенежныхСредств", "Движение денежных средств"],
-      ["storage-places", "Catalog_СкладыМеста", "Места хранения"],
     ] as const
   ).map(([name, onec, title]) => catalog(name, onec, title, { methods: RO, readOnlyNote: RO_CATALOG })),
 ];
@@ -713,7 +733,6 @@ const DOCUMENTS: ResourceDef[] = [
       "manual-entries с согласием. Долг 1210 и аванс 3510 раздельно, автозачёта нет.",
   }),
   document("opening-balances", "Document_ВводНачальныхОстатков", "Ввод начальных остатков", {
-    ...RO_DOC,
     prod: { read: 5, write: 7 },
   }),
   document("expense-reports", "Document_АвансовыйОтчет", "Авансовый отчёт", {
@@ -740,7 +759,6 @@ const DOCUMENTS: ResourceDef[] = [
     tools: ["write.warehouse.create_kitting", "write.warehouse.update_kitting"],
   }),
   document("material-requisitions", "Document_ТребованиеНакладная", "Требование-накладная", {
-    ...RO_DOC,
     prod: { read: 5, write: 0 },
     extraFilters: [DF.item],
   }),
@@ -772,7 +790,6 @@ const DOCUMENTS: ResourceDef[] = [
   ),
   document("customs-declarations", "Document_ГТДИмпорт", "ГТД по импорту", { prod: { read: 1, write: 1 } }),
   document("retail-sales-reports", "Document_ОтчетОРозничныхПродажах", "Отчёт о розничных продажах", {
-    ...RO_DOC,
     prod: { read: 52, write: 0 },
     tables: ["Товары"],
     extraFilters: [DF.warehouse],
@@ -781,10 +798,7 @@ const DOCUMENTS: ResourceDef[] = [
     "settlement-documents",
     "Document_ДокументРасчетовСКонтрагентом",
     "Документ расчётов с контрагентом",
-    {
-      ...RO_DOC,
-      prod: { read: 4, write: 1 },
-    },
+    { prod: { read: 4, write: 1 } },
   ),
   document(
     "asset-receipt-tax-calculations",
@@ -820,11 +834,7 @@ const DOCUMENTS: ResourceDef[] = [
     "commission-sales-reports",
     "Document_ОтчетКомиссионераОПродажах",
     "Отчёт комиссионера о продажах",
-    {
-      ...RO_DOC,
-      oftenUnpublished: true,
-      prod: { read: 7, write: 0 },
-    },
+    { oftenUnpublished: true, prod: { read: 7, write: 0 } },
   ),
   // Вторая волна, уровень A (DECISIONS2 #7): чтение (PLAN2 PR 6) и запись (PR 7) как у первой волны — черновик,
   // проведение отдельным согласием. Что API не считает — writeNotes (в карточке предпросмотра и /v1/schema).
@@ -912,22 +922,20 @@ const DOCUMENTS: ResourceDef[] = [
       "Цены записываются только этим документом: регистр «Цены номенклатуры» (/v1/registers/information/item-prices) — только чтение. Цены действуют с даты документа после проведения; API их не считает.",
     ],
   }),
-  // Вторая волна, уровень B: только чтение (PLAN2 PR 8; налоговые — DECISIONS2 #13, расчёты 1С — DECISIONS #1).
+  // Вторая волна, уровень B (PLAN2 PR 8): документы бухгалтера — как все; расчёты 1С — только чтение (DECISIONS #1).
   document(
     "processing-services-sales",
     "Document_РеализацияУслугПоПереработке",
     "Реализация услуг по переработке",
-    { ...RO_DOC, readOnlyNote: RO_DOCUMENT },
   ),
   document("nonresident-vat", "Document_РегистрацияНДСЗаНерезидента", "Регистрация НДС за нерезидента", {
-    ...RO_DOC,
-    readOnlyNote: RO_TAX,
+    writeNotes: WN_TAX,
   }),
   document(
     "tax-reporting-entries",
     "Document_ОтражениеНалоговойОтчетностиВРеглУчете",
     "Отражение налоговой отчётности в регл. учёте",
-    { ...RO_DOC, readOnlyNote: RO_TAX },
+    { writeNotes: WN_TAX },
   ),
   document("routine-operations", "Document_РегламентнаяОперация", "Регламентная операция", {
     ...RO_DOC,
@@ -1642,7 +1650,7 @@ const PAYROLL: ResourceDef[] = [
     "Catalog_СотрудникиОрганизаций",
     "Сотрудники организаций",
     {
-      methods: RO,
+      methods: EDIT,
       prod: { read: 42, write: 0 },
       aliases: ["Catalog_Сотрудники", "Catalog_СотрудникиОрганизации", "Сотрудники"],
       extraFilters: [
@@ -1670,7 +1678,7 @@ const PAYROLL: ResourceDef[] = [
     "positions",
     "Catalog_ДолжностиОрганизаций",
     "Должности организаций",
-    { methods: RO, prod: { read: 1, write: 0 } },
+    { methods: EDIT, prod: { read: 1, write: 0 } },
     "payroll",
   ),
   catalog(
@@ -1691,7 +1699,7 @@ const PAYROLL: ResourceDef[] = [
     "reflection-methods",
     "Catalog_СпособыОтраженияЗарплатыВРеглУчете",
     "Способы отражения зарплаты в учёте",
-    { methods: RO },
+    { methods: EDIT },
     "payroll",
   ),
   register(
@@ -1703,7 +1711,6 @@ const PAYROLL: ResourceDef[] = [
     "payroll",
   ),
   payrollDoc("hirings", "Document_ПриемНаРаботуВОрганизацию", "Приём на работу", {
-    methods: RO,
     prod: { read: 38, write: 0 },
   }),
   payrollDoc("transfers", "Document_КадровоеПеремещениеОрганизаций", "Кадровое перемещение", {
@@ -1758,7 +1765,7 @@ const PAYROLL: ResourceDef[] = [
     tools: ["write.payroll.create_fund_transfer"],
   }),
   payrollDoc("fund-transfers", "Document_ПеречислениеВФонды", "Перечисление в фонды", {
-    methods: RO,
+    writeNotes: WN_PAYROLL,
     oftenUnpublished: true,
     prod: { read: 1, write: 0 },
   }),
@@ -1806,7 +1813,7 @@ const PAYROLL: ResourceDef[] = [
       ["pension-refunds", "Document_ОПВВозвратВзносов", "Возврат взносов ОПВ"],
       ["social-refunds", "Document_СОВозвратОтчислений", "Возврат отчислений СО"],
     ] as const
-  ).map(([name, onec, title]) => payrollDoc(name, onec, title, { methods: RO, readOnlyNote: RO_PAYROLL })),
+  ).map(([name, onec, title]) => payrollDoc(name, onec, title, { writeNotes: WN_PAYROLL })),
   // Расчёты 1С второй волны — только чтение навсегда (DECISIONS #1, PLAN2 §1.4): части с суммами — как в
   // src/tools/payroll-sums.ts и KZ_FLOW.
   monthDoc("single-payment-calculations", "Document_РасчетЕдиногоПлатежа", "Расчёт единого платежа", {
@@ -1829,16 +1836,10 @@ const PAYROLL: ResourceDef[] = [
     "other-payment-kinds",
     "Catalog_ВидыПрочихВыплат",
     "Виды прочих выплат",
-    { methods: RO, readOnlyNote: RO_CATALOG },
+    { methods: EDIT },
     "payroll",
   ),
-  catalog(
-    "ipn-deductions",
-    "Catalog_ВычетыИПН",
-    "Вычеты ИПН",
-    { methods: RO, readOnlyNote: RO_CATALOG },
-    "payroll",
-  ),
+  catalog("ipn-deductions", "Catalog_ВычетыИПН", "Вычеты ИПН", { methods: EDIT }, "payroll"),
 ];
 
 // ─── /v1/workflows, /v1/operations, /v1/system ─────────────────────────────────────────────────────────────────

@@ -23,7 +23,7 @@
  *    перемещение и инвентаризация проводятся и распроводятся, цены — только услуги ZZ-TEST из PR 3, доп. расходы и
  *    принятие ОС (только для ОС «ZZ-TEST» базы) — черновики; строка перемещения — копия строки проведённого
  *    перемещения базы (сам образец только читается);
- *  - PR 8: ресурсы уровня B второй волны — только чтение (200 или 424 not_published) и проверка, что запись — 405
+ *  - PR 8: ресурсы уровня B второй волны — чтение (200 или 424 not_published) и проверка, что запись расчётов 1С — 405
  *    (до 1С не доходит, предпросмотра нет);
  *  - PR 9: вложение — только файл с «ZZ-TEST» в имени и только к объекту ZZ-TEST (владелец перечитывается); файл в
  *    конце помечается на удаление MCP-инструментом write.entity.mark_for_deletion (удаления вложений через REST нет),
@@ -158,7 +158,7 @@ export const LEVEL_A_READS: readonly string[] = [
 const pathsOf = (group: string, names: string) => names.split(" ").map((n) => `/v1/${group}/${n}`);
 
 /**
- * Ресурсы уровня B второй волны (PLAN2 PR 8): только чтение — справочники, налоговые и регламентные документы, ЭДВС,
+ * Ресурсы уровня B второй волны (PLAN2 PR 8) — справочники, налоговые и регламентные документы, ЭДВС,
  * 17 регистров (только записи), зарплатные документы и справочники. Стенд их только читает.
  */
 export const LEVEL_B_READS: readonly string[] = [
@@ -1508,9 +1508,9 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     pr: "PR 8",
-    name: "чтение уровня B второй волны: 200 или 424 (не 501), объект по id; запись — 405 (только чтение)",
+    name: "чтение уровня B второй волны: 200 или 424 (не 501), объект по id; запись расчётов 1С и ЭДВС — 405",
     async run(t) {
-      // Только чтение (DECISIONS2 #7, #13; расчёты 1С — DECISIONS #1). Неопубликованное не публикуется (#8б).
+      // Расчёты 1С — только чтение (DECISIONS #1). Неопубликованное не публикуется (DECISIONS2 #8б).
       const table: string[] = [];
       for (const path of LEVEL_B_READS) {
         const name = path.split("/").pop()!;
@@ -1535,8 +1535,8 @@ export const SCENARIOS: Scenario[] = [
       // Запись отвергается до обращения к 1С (405, без предпросмотра); метка ZZ-TEST — на случай ошибки маршрута.
       for (const path of [
         "/v1/payroll/single-payment-calculations",
-        "/v1/payroll/salary-deposits",
-        "/v1/documents/nonresident-vat",
+        "/v1/payroll/penalty-calculations",
+        "/v1/documents/routine-operations",
         "/v1/e-docs/virtual-warehouse-docs",
       ]) {
         const res = await t.rest("POST", path, { body: { comment: `${ZZ} PR 8` } });

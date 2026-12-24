@@ -224,19 +224,23 @@ onec-calc в rag-buh (DECISIONS #1), коннектор его не вызыва
 | catalogs | securities, countries, customs-numbers, packages, item-gsvs, intangible-assets |
 | documents | goods-transfers, goods-surplus, inventory-counts, supplier-returns, additional-costs, fixed-asset-acceptance, fixed-asset-disposal, intangible-receipts, intangible-acceptance, price-settings |
 
-Вторая волна, уровень B (PLAN2 PR 8; DECISIONS2 #7, #13) — только чтение (`wave: 1`, `GET`; запись — `405` с
-причиной):
+Вторая волна, уровень B (PLAN2 PR 8). Документы, которые заполняет бухгалтер (строки `documents` и `payroll` без
+пометки ⁵), пишутся как все остальные: черновик, правка, проведение отдельным согласием, пометка на удаление.
+Карточки, которые ведёт бухгалтер (activity-kinds, biological-assets, construction-objects, deferred-income,
+storage-places, other-payment-kinds, ipn-deductions, а из первой волны — employees, positions, reflection-methods,
+units), — `PATCH` и `DELETE`; создаёт их свой инструмент. Классификаторы, расчёты 1С⁵, ЭДВС и регистры — только чтение
+(`405` с причиной). Правило проверяет `test/core-registry.test.ts`: всё, что умеет `write.document.create_document`
+(`KZ_FLOW`), пишется и через REST.
 
 | Группа | Ресурсы уровня B |
 |---|---|
 | catalogs | activity-kinds, biological-assets, construction-objects, virtual-warehouses, tax-accounting-kinds, contact-info-kinds, origin-sources, excise-rates, deferred-income, cash-movements, storage-places |
-| documents | processing-services-sales, nonresident-vat⁴, routine-operations⁵, tax-reporting-entries⁴ |
+| documents | processing-services-sales, nonresident-vat, routine-operations⁵, tax-reporting-entries |
 | e-docs | virtual-warehouse-docs (создание ЭДВС комплектации — `/v1/workflows/kitting-edvs`) |
 | registers/information | item-accounts, item-gsvs-details |
 | registers/accumulation | stock, stock-by-organization, virtual-stock, vat, vat-refundable, employee-settlements, ipn, opv, opvr, oppv, so, vosms, oosms, ep, ep-income |
 | payroll | payroll-opening-balances, planned-deductions-input, planned-accruals-input, salary-returns, one-time-deductions, ipn-opv-tax-deductions⁵, salary-deposits, writs, writ-transfers, ipn-deduction-applications, ipn-deduction-requests, ipn-deduction-terminations, other-payment-statements, other-payment-returns, other-payments, single-payment-calculations⁵, penalty-calculations⁵, single-payment-refunds, pension-refunds, social-refunds, other-payment-kinds, ipn-deductions |
 
-⁴ Налоговые документы второй волны — только чтение (DECISIONS2 #13).
 ⁵ Расчёты 1С — только чтение навсегда (DECISIONS #1): «Только чтение: расчёт 1С».
 
 В индексе `planned` больше нет. Ресурсы со 100 % ошибок (vat-receipt-kinds, budget-payment-kinds,
@@ -1231,6 +1235,10 @@ not_published» для описания PR.
 
 ### Волна 2, PR 8 — только чтение уровня B второй волны
 
+> С 24.12.2026 документы уровня B, которые заполняет бухгалтер, пишутся через REST: без MCP создать их было нечем
+> (DECISIONS2 #7 и #13 в этой части отменены); карточки, которые ведёт бухгалтер, правятся и помечаются на удаление.
+> Только чтение осталось у расчётов 1С, ЭДВС, классификаторов и регистров.
+
 В индексе не осталось `planned`: 55 ресурсов уровня B (11 справочников, 4 документа, ЭДВС, 17 регистров, 20 зарплатных
 документов и 2 зарплатных справочника) читаются как первая волна — `200` или `424 not_published` с подсказкой «добавить
 в Состав OData» (публикацию коннектор не делает, DECISIONS2 #8б), но не `501`. Вместе с уровнем A (PR 6–7) — все 71
@@ -1238,13 +1246,12 @@ not_published» для описания PR.
 
 | Ресурсы | Методы | Запись |
 |---|---|---|
-| справочники и документы уровня B, ЭДВС, зарплатные документы и справочники | `GET` списка и объекта, подресурсы как у первой волны (`/lines`, у документов `/entries`, `/movements`, `/history`, `/attachments`) | `POST`/`PUT`/`PATCH`/`DELETE`, `/lines` — `405 method_not_allowed` (`allow: ["GET"]`), действия — `404 action_unknown` (действий нет) |
+| классификаторы, расчёты 1С, ЭДВС | `GET` списка и объекта, подресурсы как у первой волны (`/lines`, у документов `/entries`, `/movements`, `/history`, `/attachments`) | `POST`/`PUT`/`PATCH`/`DELETE`, `/lines` — `405 method_not_allowed` (`allow: ["GET"]`), действия — `404 action_unknown` (действий нет) |
 | 17 регистров | `GET` списка записей | `GET /{id}` и запись — `405`, «регистры меняются проведением документов» |
 
 **Почему только чтение** — новое поле реестра `readOnlyNote`: подсказка `405` (`detail`), `readOnlyNote` в
-`/v1/schema/{ресурс}`, описание `GET` в OpenAPI. Тексты: справочник второй волны (DECISIONS2 #7); документ второй волны;
-налоговый документ (`nonresident-vat`, `tax-reporting-entries` — DECISIONS2 #13); зарплатный документ (DECISIONS2 #7, «API
-зарплату не считает»); **«Только чтение: расчёт 1С»** у `single-payment-calculations`, `penalty-calculations`,
+`/v1/schema/{ресурс}`, описание `GET` в OpenAPI. Тексты: классификатор;
+**«Только чтение: расчёт 1С»** у `single-payment-calculations`, `penalty-calculations`,
 `routine-operations`, `ipn-opv-tax-deductions` (DECISIONS #1). У расчётов ЕП и пени — `calculatedTables`
 (`ИсчисленныйЕП`, `Удержания`; `ИсчислениеПени` — имена из `payroll-sums.ts` и `KZ_FLOW`), в схеме — `calculatedBy1c`.
 ЭДВС: `useEndpoint: /v1/workflows/kitting-edvs` в `405` (запись ЭДВС через OData запрещена, `capabilities.ts`);

@@ -22,6 +22,7 @@ const SET = {
   costs: "Document_ПоступлениеДопРасходов",
   securities: "Catalog_ЦенныеБумаги",
   countries: "Catalog_КлассификаторСтранМира",
+  writs: "Document_ИсполнительныйЛист",
 };
 const WH = { main: id(500), shop: id(501) };
 const ITEM = id(510);
@@ -78,6 +79,7 @@ function setup(opts: { store?: Store; writeTools?: string[] } = {}) {
         ["Контрагент_Key", "Сумма", "СуммаНДС", "СпособРаспределения"],
         ["Товары"],
       ),
+      [SET.writs]: meta(SET.writs, ["Физлицо_Key", "Получатель_Key", "Размер", "СпособПеречисления"]),
       [SET.securities]: {
         properties: ["Ref_Key", "DataVersion", "Code", "Description", "DeletionMark"].map((name) => ({
           name,
@@ -254,6 +256,42 @@ describe("PLAN2 PR 7: запись уровня A второй волны", () =
     const security = await call("POST", "/v1/catalogs/securities", { body: { name: "ZZ-TEST облигация" } });
     expect(body(security)).toMatchObject({ writable: false, writeBlocked: { code: "write_not_allowed" } });
     expect((await confirm(body(security).operationId)).status).toBe(403);
+  });
+
+  it("зарплатный документ бухгалтера (исполнительный лист): черновик, правка, пометка; суммы API не считает", async () => {
+    const { store, apply, call } = setup();
+    const path = "/v1/payroll/writs";
+    const { preview, done } = await apply("POST", path, {
+      body: { comment: "ZZ-TEST лист", Физлицо_Key: SUPPLIER, Размер: 25, СпособПеречисления: "ЧерезБанк" },
+    });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(202);
+    expect(body(preview)).toMatchObject({
+      equivalentTools: ["write.document.create_document"],
+      writable: true,
+    });
+    expect(body(preview).card.notes.join(" ")).toMatch(/API зарплату, налоги и удержания не считает/);
+    expect(done.status).toBe(201);
+    const obj = `${path}/${body(done).id}`;
+    expect(done.headers.Location).toBe(obj);
+    expect((await apply("PATCH", obj, { body: { Размер: 50 } })).done.status).toBe(200);
+    expect(rowOf(store, SET.writs, body(done).id)).toMatchObject({ Размер: 50, Организация_Key: ORG });
+    expect(body((await apply("DELETE", obj)).done)).toMatchObject({ outcome: "applied", deleted: true });
+    const schema = body(await call("GET", "/v1/schema/writs"));
+    expect(schema.methods).toEqual(expect.arrayContaining(["POST", "PATCH", "DELETE"]));
+    expect(schema.readOnlyNote).toBeUndefined();
+
+    // Подготовка тоже ведёт к записи, а не отвечает «действие недоступно».
+    const ready = await call("POST", "/v1/prepare", {
+      body: {
+        target: SET.writs,
+        action: "create",
+        date: "2026-12-16",
+        organization: ORG,
+        draft: { Физлицо_Key: SUPPLIER, Размер: 25 },
+      },
+    });
+    expect(ready.status, JSON.stringify(ready.body)).toBe(200);
+    expect(JSON.stringify(ready.body)).not.toMatch(/действие недоступно/);
   });
 
   it("действие copy у документа уровня A — предпросмотр, calculate нет", async () => {

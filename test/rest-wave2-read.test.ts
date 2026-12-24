@@ -284,12 +284,12 @@ describe("PLAN2 PR 6: уровень A второй волны — чтение"
     expect(body(os).detail).toMatch(/ОС \/ ОсновныеСредства/);
   });
 
-  it("запись уровня B — 405, только чтение (запись уровня A — PLAN2 PR 7); справочник читается по id", async () => {
+  it("запись расчётов 1С — 405, только чтение (запись документов — rest-wave2-write); справочник читается по id", async () => {
     const { call, get } = setup();
-    // Уровень A пишется с PR 7 (test/rest-wave2-write.test.ts); зарплатные и налоговые второй волны — нет.
+    // Документы бухгалтера пишутся (test/rest-wave2-write.test.ts); то, что считает 1С, — нет.
     for (const [method, path] of [
-      ["POST", "/v1/documents/nonresident-vat"],
-      ["POST", "/v1/payroll/salary-deposits"],
+      ["POST", "/v1/documents/routine-operations"],
+      ["POST", "/v1/payroll/single-payment-calculations"],
     ] as const) {
       const res = await call(method, path, {}, { comment: "ZZ-TEST" });
       expect(res.status, `${method} ${path}`).toBe(405);

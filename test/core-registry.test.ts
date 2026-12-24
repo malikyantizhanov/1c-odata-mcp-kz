@@ -7,12 +7,14 @@ import {
   getResource,
   legacyEntityAliases,
   resolveResource,
+  resourceForEntitySet,
   resourcePath,
   RESOURCES,
 } from "../src/core/registry/index.js";
 import { apiIndex, describeResource, groupIndex, resolveName } from "../src/core/describe.js";
 import { createServer } from "../src/mcp/server.js";
 import { ENTITY_ALIASES } from "../src/odata/resource-names.js";
+import { KZ_DOCUMENTS } from "../src/tools/write-kz.js";
 import { fake1C } from "./support/fake-1c.js";
 
 /**
@@ -224,53 +226,26 @@ describe("реестр ресурсов /v1", () => {
     expect(docs.resources.find((r) => r.name === "processing-services-sales")).toMatchObject({
       wave: 1,
       status: "published",
-      methods: ["GET"],
-      actions: [],
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     });
     expect(apiIndex().groups.find((g) => g.name === "documents")).toMatchObject({ path: "/v1/documents" });
-    // Уровень B: справочники и документы — list/get без действий, у каждого — причина «только чтение»; регистры — list.
+    // Уровень B: классификаторы, расчёты 1С и ЭДВС — list/get без действий и с причиной «только чтение»; регистры — list.
     const levelB = [
       ...[
-        "activity-kinds",
-        "biological-assets",
-        "construction-objects",
         "virtual-warehouses",
         "tax-accounting-kinds",
         "contact-info-kinds",
         "origin-sources",
         "excise-rates",
-        "deferred-income",
         "cash-movements",
-        "storage-places",
-        "other-payment-kinds",
-        "ipn-deductions",
       ],
-      ...["processing-services-sales", "nonresident-vat", "routine-operations", "tax-reporting-entries"],
+      "routine-operations",
       "virtual-warehouse-docs",
-      ...[
-        "payroll-opening-balances",
-        "planned-deductions-input",
-        "planned-accruals-input",
-        "salary-returns",
-        "one-time-deductions",
-        "ipn-opv-tax-deductions",
-        "salary-deposits",
-        "writs",
-        "writ-transfers",
-        "ipn-deduction-applications",
-        "ipn-deduction-requests",
-        "ipn-deduction-terminations",
-        "other-payment-statements",
-        "other-payment-returns",
-        "other-payments",
-        "single-payment-calculations",
-        "penalty-calculations",
-        "single-payment-refunds",
-        "pension-refunds",
-        "social-refunds",
-      ],
+      "ipn-opv-tax-deductions",
+      "single-payment-calculations",
+      "penalty-calculations",
     ];
-    expect(levelB).toHaveLength(38);
+    expect(levelB).toHaveLength(11);
     for (const name of levelB) {
       const r = getResource(name)!;
       expect(r.methods, name).toEqual(["list", "get"]);
@@ -297,7 +272,6 @@ describe("реестр ресурсов /v1", () => {
       "ep-income",
     ];
     for (const name of registers) expect(getResource(name)!.methods, name).toEqual(["list"]);
-    expect(levelB.length + registers.length).toBe(55); // + 16 уровня A = 71 ресурс второй волны (PLAN2 §1.4)
     // Расчёты 1С — только чтение навсегда (DECISIONS #1): пометка и расчётные части.
     for (const name of [
       "single-payment-calculations",
@@ -311,11 +285,55 @@ describe("реестр ресурсов /v1", () => {
       "Удержания",
     ]);
     expect(getResource("penalty-calculations")!.calculatedTables).toEqual(["ИсчислениеПени"]);
-    expect(getResource("nonresident-vat")!.readOnlyNote).toMatch(/DECISIONS2 #13/);
     expect(getResource("virtual-warehouse-docs")!.useInstead).toBe("/v1/workflows/kitting-edvs");
     expect(getResource("stock")!.filters.map((f) => f.name)).toEqual(
       expect.arrayContaining(["item", "warehouse", "recorder", "organization"]),
     );
+  });
+
+  it("всё, что пишет create_document, пишется и через REST; закрыты только расчёты 1С и ЭДВС", () => {
+    const closed = new Set([
+      "Document_РасчетЕдиногоПлатежа",
+      "Document_РасчетПениОПВиСО",
+      "Document_УдержаниеИПНиОПВНУ",
+      "Document_ЭлектронныйДокументВС",
+    ]);
+    for (const set of KZ_DOCUMENTS) {
+      const r = resourceForEntitySet(set);
+      expect(r, set).toBeDefined();
+      const writes = ["create", "patch", "delete"].filter((m) =>
+        (r!.methods as readonly string[]).includes(m),
+      );
+      if (closed.has(set)) {
+        expect(writes, set).toEqual([]);
+        expect(r!.readOnlyNote, set).toMatch(/только чтение/i);
+      } else if (r!.createPreviewOnly) expect(r!.useInstead, set).toBeTruthy();
+      else {
+        expect(writes, set).toEqual(["create", "patch", "delete"]);
+        expect(
+          r!.actions.map((a) => a.name),
+          set,
+        ).toEqual(expect.arrayContaining(["post", "unpost", "restore"]));
+        expect(r!.readOnlyNote, set).toBeUndefined();
+      }
+    }
+    // Карточки, которые создаёт create_entity или сам бухгалтер, можно поправить и пометить на удаление.
+    for (const name of [
+      ...["employees", "positions", "reflection-methods", "individuals", "warehouses", "departments"],
+      ...["cost-items", "cash-flow-items", "fixed-assets", "price-types", "item-groups", "units", "banks"],
+      ...["activity-kinds", "biological-assets", "construction-objects", "deferred-income", "storage-places"],
+      ...["other-payment-kinds", "ipn-deductions"],
+    ]) {
+      const r = getResource(name)!;
+      expect(r.methods, name).toEqual(expect.arrayContaining(["patch", "delete"]));
+      expect(
+        r.actions.map((a) => a.name),
+        name,
+      ).toContain("restore");
+    }
+    // Документ закрыт для записи только с причиной.
+    for (const r of RESOURCES.filter((x) => x.kind === "document" && !x.methods.includes("create")))
+      expect(r.readOnlyNote, r.name).toBeTruthy();
   });
 
   it("PLAN2 PR 6–7 (DECISIONS2 #7): уровень A — первая волна, чтение и запись, фильтры и табличные части", () => {
@@ -368,14 +386,6 @@ describe("реестр ресурсов /v1", () => {
       uniqueName: true,
       tools: ["write.catalog.create_security"],
     });
-    // Зарплатные и налоговые документы второй волны записи не получили (DECISIONS2 #7, #13).
-    for (const name of [
-      "salary-deposits",
-      "single-payment-calculations",
-      "nonresident-vat",
-      "tax-reporting-entries",
-    ])
-      expect(getResource(name)!.methods, name).toEqual(["list", "get"]);
     for (const name of docs) expect(getResource(name)!.group, name).toBe("documents");
     for (const name of catalogs) expect(getResource(name)!.group, name).toBe("catalogs");
     const filters = (name: string) => getResource(name)!.filters.map((f) => f.name);

@@ -182,12 +182,12 @@ describe("REST /v1: самоописание", () => {
       wave: 1,
       path: "/v1/documents/sales",
     });
-    // Вторая волна уровня B (PLAN2 PR 8) — только чтение, как первая волна: не опубликована — not_published.
+    // Вторая волна уровня B (PLAN2 PR 8) — как первая волна: не опубликована — not_published.
     expect(byName["processing-services-sales"]).toMatchObject({
       published: false,
       status: "not_published",
       wave: 1,
-      methods: ["GET"],
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     });
     expect(index.groups.every((g: any) => g.planned === 0)).toBe(true);
     expect(byName["goods-transfers"]).toMatchObject({ published: false, status: "not_published", wave: 1 });
@@ -264,6 +264,8 @@ describe("REST /v1: объекты 1С вне справочника API", () =>
     const { get } = shop();
     const schema = body(await get(`/v1/schema/${CARD}`));
     expect(schema).toMatchObject({ entitySet: CARD, path: `/v1/documents/${CARD}` });
+    // Создать такой документ можно — общим инструментом: «только читается» агент понимал как отказ.
+    expect(schema.readOnlyNote).toMatch(/create_document/);
     expect(body(await get("/v1/resolve", { name: "Страны мира" }))).toMatchObject({
       path: "/v1/catalogs/Catalog_СтраныМира",
     });

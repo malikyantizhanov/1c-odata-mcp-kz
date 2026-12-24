@@ -1911,10 +1911,12 @@ Confirm (бэкенд, `X-Confirm-Token`): `POST /v1/operations/{operationId}/co
 61. **Любое поле тела вне входной схемы инструмента — `422 unknown_field`** (план называет только запрещённые поля):
     MCP SDK лишние ключи молча отбрасывает, а REST по плану §5 тихого пропуска не допускает. Значения проверяются той же
     схемой (zod) до вызова — `422 invalid_value` с путём поля.
-62. **`creation_conflict` и `incomplete` инструмента — операция `outcome_unknown`** (`problem.code = outcome_unknown`,
-    `toolOutcome`, шаги), а не `applied_with_conflict`/`incomplete` ядра: состояние шагов знает журнал инструмента, и
-    повтор confirm только досверяет его (`write.operation.status`), ничего не отправляя. Отказ 1С по шагу (`rejected`)
-    при досверке — `422 onec_rejected`.
+62. **`creation_conflict` инструмента — операция `applied_with_conflict`**: `Ref_Key` назначен в предпросмотре, поэтому
+    документ по нему — наш и запись состоялась. Коннектор сам перечитывает его и называет отличия в `verification` и
+    `instruction`; прежнее расхождение, исправленное в 1С, при чтении статуса становится `applied`, удалённый документ —
+    `failed` с кодом `not_written`. `incomplete` инструмента остаётся `outcome_unknown` (`toolOutcome`, шаги): состояние
+    шагов знает журнал инструмента, повтор confirm только досверяет его (`write.operation.status`), ничего не отправляя.
+    Отказ 1С по шагу (`rejected`) при досверке — `422 onec_rejected`.
 63. **`payload` у операции `tool` нет** — вместо него `card.summary` (сводка инструмента) и `card.possibleDuplicates`;
     `changes` — «Создать: …» по шагам. Аргументы и operationId инструмента — только в зашифрованной части журнала, в
     ответах их нет. Если запись в базу закрыта (read-only / нет `writable`), инструмент группу не готовит — шаги карточки

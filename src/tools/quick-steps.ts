@@ -98,12 +98,21 @@ export async function groupStatus(
       const child = await conn.client.operationEntry(id);
       if (!child) return;
       current.state = child.state;
-      if (child.state === "creation_conflict") details ??= child.review;
       if (child.state === "succeeded") current.savedRef = child.result?.Ref_Key;
-      if (!reconcile || !child.refKey || (child.state !== "outcome_unknown" && child.state !== "executing"))
+      // Прежнее расхождение перечитываем тоже: в 1С его могли исправить, а правила сверки — уточнить.
+      if (
+        !reconcile ||
+        !child.refKey ||
+        !["outcome_unknown", "executing", "creation_conflict"].includes(child.state)
+      ) {
+        if (child.state === "creation_conflict") details ??= child.review;
         return;
+      }
       const actual = await conn.client.readAssigned(child.entitySet, child.refKey).catch(() => undefined);
-      if (!actual) return;
+      if (!actual) {
+        if (child.state === "creation_conflict") details ??= child.review;
+        return;
+      }
       try {
         await conn.client.checkAssigned(child, actual);
         await conn.client.reconcileOperation(id, actual);

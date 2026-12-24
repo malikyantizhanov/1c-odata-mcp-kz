@@ -96,7 +96,7 @@ import {
   tengeRef,
   unitRef,
 } from "./write-kz.js";
-import { ODataError, htmlText } from "../odata/errors.js";
+import { ODataError, UncertainWrite, htmlText } from "../odata/errors.js";
 import { resolveCurrency } from "./currency-kz.js";
 import { readRegisters, type RegisterReads } from "./registers.js";
 import { PAYROLL_SUM_SETS, payrollPostRefusal, payrollReflectionHint } from "./payroll-sums.js";
@@ -1522,6 +1522,33 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         };
         if (entry.operationSteps?.[0]?.operationId)
           return ok({ ...common, ...(await groupStatus(conn, entry)) });
+        // Прежнее расхождение созданного документа перечитываем: в 1С его могли исправить, а правила сверки — уточнить.
+        if (
+          entry.state === "creation_conflict" &&
+          entry.refKey &&
+          entry.command &&
+          !entry.check &&
+          !entry.importKey &&
+          !entry.operationSteps?.length
+        ) {
+          const actual = await conn.client.readAssigned(entry.entitySet, entry.refKey).catch(() => undefined);
+          try {
+            if (actual) {
+              await conn.client.checkAssigned(entry, actual);
+              await conn.client.reconcileOperation(operationId, actual);
+              return ok({
+                ...common,
+                status: "found_reconciled",
+                ref: actual.Ref_Key,
+                number: actual.Number,
+                note: "Документ найден в 1С и совпадает с согласованным.",
+              });
+            }
+          } catch (error) {
+            if (!(error instanceof WriteReview || error instanceof UncertainWrite)) throw error;
+            if (error instanceof WriteReview) entry.review = error.report;
+          }
+        }
         const partial = pendingSteps(entry);
         // У правки между шагами нет активного запроса для сверки и нет метки создания.
         const betweenSteps =

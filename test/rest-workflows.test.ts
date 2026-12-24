@@ -397,6 +397,83 @@ function suite(kind: "memory" | "file"): void {
       expect(invoicePosts(f)).toHaveLength(1);
     });
 
+    /** 1С сохранила документ, но часть полей записала по-своему. */
+    const storedDifferently = (
+      f: ReturnType<typeof fake1C>,
+      change: (row: Record<string, unknown>) => void,
+    ) => {
+      const http = vi.mocked(f.conn.client.request);
+      const send = http.getMockImplementation()!;
+      http.mockImplementation(async (...req) => {
+        const out = await send(...req);
+        if (req[1] !== "POST" || !String(req[0]).startsWith(INVOICES)) return out;
+        const row = f.store[INVOICES]!.at(-1)!;
+        change(row);
+        return structuredClone(row);
+      });
+    };
+
+    /** Версия до исправления документ не перечитывала: операция оставалась неизвестной. */
+    const withoutStatus = (f: ReturnType<typeof fake1C>): Partial<RestContext> => {
+      const real = toolWriteCaller(f.conn);
+      return {
+        callWriteTool: async (name, args) =>
+          name === "write.operation.status" ? { isError: true, content: [] } : real(name, args),
+      };
+    };
+
+    it("документ записан с отличием: исход известен, поле названо, второй записи нет", async () => {
+      const { f, call, preview, confirm } = setup();
+      storedDifferently(f, (row) => (row.СуммаДокумента = 999));
+      const p = body(await preview());
+      const done = await confirm(p.operationId);
+      expect(done.status, JSON.stringify(done.body)).toBe(200);
+      expect(body(done).instruction).toMatch(/записан в 1С.*СуммаДокумента.*Создавать заново не нужно/);
+      const difference = {
+        status: "applied_with_conflict",
+        outcome: "applied_with_conflict",
+        id: p.plannedId,
+        reconciled: true,
+        verification: { status: "different", objects: [{ ref: p.plannedId, status: "different" }] },
+      };
+      expect(body(done)).toMatchObject(difference);
+      expect(body(done).verification.objects[0].differences).toContainEqual(
+        expect.objectContaining({ field: "СуммаДокумента", actual: 999 }),
+      );
+      const { id: _id, status: _status, ...result } = difference;
+      expect(body(await call("GET", `/v1/operations/${p.operationId}`))).toMatchObject({
+        status: "applied_with_conflict",
+        result: { ...result, id: p.plannedId },
+      });
+      expect(invoicePosts(f)).toHaveLength(1);
+    });
+
+    it("прежняя запись, закрытая расхождением как неизвестная, выясняется чтением статуса", async () => {
+      const { f, call, preview, confirm } = setup();
+      storedDifferently(f, (row) => (row.СуммаДокумента = 999));
+      const p = body(await preview());
+      expect(body(await confirm(p.operationId, withoutStatus(f))).status).toBe("outcome_unknown");
+      f.store[INVOICES]!.at(-1)!.СуммаДокумента = 47; // бухгалтер исправил документ в 1С
+      expect(body(await call("GET", `/v1/operations/${p.operationId}`))).toMatchObject({
+        status: "applied",
+        result: { id: p.plannedId, reconciled: true },
+      });
+      expect(invoicePosts(f)).toHaveLength(1);
+    });
+
+    it("документ с отличием потом удалили из 1С: операция закрыта, новый предпросмотр возможен", async () => {
+      const { f, call, preview, confirm } = setup();
+      storedDifferently(f, (row) => (row.СуммаДокумента = 999));
+      const p = body(await preview());
+      await confirm(p.operationId, withoutStatus(f));
+      f.store[INVOICES]!.pop();
+      expect(body(await call("GET", `/v1/operations/${p.operationId}`))).toMatchObject({
+        status: "failed",
+        problem: { code: "not_written", detail: expect.stringContaining("сейчас его в 1С нет") },
+      });
+      expect(invoicePosts(f)).toHaveLength(1);
+    });
+
     it("сценарий не ушёл в 1С: через 15 минут чтение статуса закрывает операцию", async () => {
       const { f, call, preview, confirm, dropNext, tick } = setup();
       const p = body(await preview());

@@ -1105,11 +1105,15 @@ function viewLocation(op: Operation): string | undefined {
 /** Запрос на запись 1С столько не выполняет: объекта (или правки) всё ещё нет — запись не состоялась. */
 const NOT_WRITTEN_AFTER_MS = 15 * MINUTE;
 
+interface Observed {
+  result?: WriteResult;
+  missing?: boolean;
+  /** Документ был в 1С, но его удалили. */
+  removed?: boolean;
+}
+
 /** Что показало чтение 1С: записано, точно не записано или пока не ясно (undefined). */
-async function observeOutcome(
-  ctx: OperationsContext,
-  op: Operation,
-): Promise<{ result?: WriteResult; missing?: boolean } | undefined> {
+async function observeOutcome(ctx: OperationsContext, op: Operation): Promise<Observed | undefined> {
   if (op.plan.kind !== "tool") {
     const result = await reconcile(ctx.conn, op);
     return result ? { result } : { missing: true };
@@ -1120,9 +1124,11 @@ async function observeOutcome(
   if (!plan || plan.previewHash || !base || !ctx.callWriteTool) return undefined;
   const def = workflowTarget(base, plan.args);
   const status = await ctx.callWriteTool("write.operation.status", { operationId: plan.operationId });
-  if (status.isError) return undefined;
   const sc = (status.structuredContent ?? {}) as Record<string, unknown>;
   const state = String(sc.status ?? "");
+  // Расхождение инструмент отдаёт ошибкой, но документ при этом в 1С есть.
+  if (state === "creation_conflict") return observeConflict(ctx, op, def, plan);
+  if (status.isError) return undefined;
   if (state === "not_found" || state === "rejected" || state === "prepared") return { missing: true };
   const known = (state === "succeeded" || state === "found_reconciled") && typeof sc.ref === "string";
   // Журнал инструмента мог не сохраниться, а ссылка документа назначена в предпросмотре и есть в самой операции. Если по
@@ -1153,6 +1159,63 @@ async function observeOutcome(
 }
 
 /**
+ * Документ по назначенной ссылке нашёлся, но часть полей отличается от отправленных. Ссылку назначили мы сами, поэтому
+ * запись состоялась: исход известен, а отличия названы в verification. Раньше такая операция навсегда оставалась
+ * «неизвестной», хотя документ в 1С был.
+ */
+async function observeConflict(
+  ctx: OperationsContext,
+  op: Operation,
+  def: WorkflowDef,
+  plan: NonNullable<WritePlan["tool"]>,
+): Promise<Observed | undefined> {
+  const { client } = ctx.conn;
+  const ref = op.plannedId;
+  const entry = ref ? await client.operationEntry(plan.operationId) : undefined;
+  if (!ref || !entry) return undefined;
+  const steps = entry.operationSteps ?? [];
+  const candidates = steps.length
+    ? await Promise.all(steps.map((s) => (s.operationId ? client.operationEntry(s.operationId) : undefined)))
+    : [entry];
+  const created = candidates.find((e) => e?.refKey?.toLowerCase() === ref.toLowerCase());
+  if (!created) return undefined;
+  const check = await checkObjects(ctx.conn, [
+    { entitySet: created.entitySet, ref, ops: ["create"], fields: await client.preparedCommand(created) },
+  ]);
+  const seen = check?.objects[0];
+  if (!check || !seen || seen.status === "unread") return undefined;
+  // Расхождение нашли в самом документе — значит, он был записан, а теперь удалён. Расхождение в другом шаге
+  // (договор, номенклатура) о документе ничего не говорит.
+  if (seen.status === "missing")
+    return created.state === "creation_conflict" ? { missing: true, removed: true } : undefined;
+  const doc = {
+    ref,
+    ...(seen.number ? { number: seen.number } : {}),
+    ...(typeof seen.posted === "boolean" ? { posted: seen.posted } : {}),
+  };
+  const outcome = toolOutcome(def, plan, {
+    content: [],
+    structuredContent: {
+      created: true,
+      reconciled: true,
+      ...(def.resultKey ? { [def.resultKey]: doc } : doc),
+      verification: checkSummary(check),
+    },
+  });
+  if (outcome.status !== "applied") return undefined;
+  const fields = seen.differences.map((d) => d.field);
+  return {
+    result: fields.length
+      ? {
+          ...outcome.result,
+          outcome: "applied_with_conflict",
+          instruction: `Документ записан в 1С, но часть полей отличается от согласованных: ${fields.join(", ")}. Создавать заново не нужно.`,
+        }
+      : outcome.result,
+  };
+}
+
+/**
  * Исход записи неизвестен — спрашиваем саму 1С по назначенной в предпросмотре ссылке (или версии). Только чтение, повторной
  * отправки нет. Раньше исход выяснял лишь повторный confirm, и без него операция оставалась неизвестной навсегда, хотя
  * документ в 1С был.
@@ -1162,7 +1225,7 @@ async function settleOnRead(ctx: OperationsContext, op: Operation): Promise<Oper
   const store = storeOf(ctx);
   const seen = await observeOutcome(ctx, op).catch(() => undefined);
   if (!seen) return op;
-  if (seen.missing && store.now() - op.updatedAt < NOT_WRITTEN_AFTER_MS) return op;
+  if (seen.missing && !seen.removed && store.now() - op.updatedAt < NOT_WRITTEN_AFTER_MS) return op;
   const settled = await store.update(op.id, op.connKey, (cur) => {
     if (cur.status !== "outcome_unknown") return false; // тем временем досверил повторный confirm
     cur.updatedAt = store.now();
@@ -1178,7 +1241,9 @@ async function settleOnRead(ctx: OperationsContext, op: Operation): Promise<Oper
     cur.problem = problemDetails(
       new ProblemError({
         code: "not_written",
-        what: "1С не ответила на запись, и записи в 1С нет.",
+        what: seen.removed
+          ? "Документ был записан, но сейчас его в 1С нет."
+          : "1С не ответила на запись, и записи в 1С нет.",
         hint: "Сделайте новый предпросмотр.",
         details: { writeAttempted: true, operationClosed: true, notApplied: true },
         status: 409,
@@ -1679,6 +1744,23 @@ async function runTool(
   return toolOutcome(def, plan, result);
 }
 
+/** Инструмент не назвал исход: расхождение полей видно сразу, потерянный ответ 1С — с паузами. Только чтение. */
+async function settleTool(
+  ctx: OperationsContext,
+  op: Operation,
+  problem: ProblemError,
+): Promise<WriteResult | undefined> {
+  const conflict = [problem.problem.details?.toolOutcome, problem.problem.details?.toolStatus].includes(
+    "creation_conflict",
+  );
+  for (const delay of conflict ? [0] : (ctx.settleDelaysMs ?? [])) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    const seen = await observeOutcome(ctx, op).catch(() => undefined);
+    if (seen?.result) return seen.result;
+  }
+  return undefined;
+}
+
 async function executeTool(ctx: OperationsContext, op: Operation, retry: boolean): Promise<void> {
   const plan = op.plan.tool;
   const baseDef = workflowOf(op.plan.resource, op.plan.action);
@@ -1709,10 +1791,14 @@ async function executeTool(ctx: OperationsContext, op: Operation, retry: boolean
               ),
       };
     }
+  if (outcome.status === "outcome_unknown") {
+    const found = await settleTool(ctx, op, outcome.problem);
+    if (found) outcome = { status: "applied", result: found, reconciled: true };
+  }
   if (outcome.status === "applied") {
     op.result = outcome.result;
     op.problem = undefined;
-    op.status = "applied";
+    op.status = outcome.result.outcome;
     if (retry || outcome.reconciled) op.reconciled = true;
   } else {
     op.result = undefined;
@@ -2118,7 +2204,7 @@ function confirmResponse(op: Operation, replayed: boolean): OpResponse {
         outcome: "outcome_unknown",
         retryable: true,
         instruction:
-          "Исход записи неизвестен (1С не ответила). Не создавайте заново: повторите POST …/confirm — он сначала досверит " +
+          "Исход записи неизвестен. Не создавайте заново: повторите POST …/confirm — он сначала досверит " +
           `объект${op.plannedId ? ` по назначенной ссылке ${op.plannedId}` : " по версии"} и отправит запись, только если в 1С её нет. Статус — GET /v1/operations/${op.id}.`,
         ...(op.problem ? { problem: op.problem } : {}),
       },

@@ -459,3 +459,56 @@ describe("ODATA_MCP_ENABLED=false", () => {
     expect((await fetch(`${url}/mcp`, list)).status).toBe(200);
   });
 });
+
+describe("POST /v1/tools/{имя}", () => {
+  const headers = { ...CONN, "Content-Type": "application/json" };
+  const tool = (name: string, args: unknown, extra: Record<string, string> = {}) =>
+    fetch(`${url}/v1/tools/${name}`, {
+      method: "POST",
+      headers: { ...headers, ...extra },
+      body: JSON.stringify(args),
+    });
+
+  it("отвечает тем же, что вызов по MCP, и работает при закрытом /mcp", async () => {
+    const args = { entitySet: SALES, ref: ROW.Ref_Key };
+    const rpc = await fetch(`${url}/mcp`, {
+      method: "POST",
+      headers: { ...headers, Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "read.document.get_document", arguments: args },
+      }),
+    });
+    const expected = ((await rpc.json()) as { result: Record<string, unknown> }).result;
+    dispatcher = restOnly;
+    const res = await tool("read.document.get_document", args);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-connector-version")).toMatch(/^\d+\.\d+\.\d+/);
+    const got = (await res.json()) as Record<string, unknown>;
+    expect(got.isError).toBe(expected.isError);
+    expect(got.structuredContent).toStrictEqual(expected.structuredContent);
+    expect(got.content).toStrictEqual(expected.content);
+  });
+
+  it("отказ инструмента — ответ, а не сбой связи; чужой инструмент не вызвать", async () => {
+    const bad = await tool("read.document.get_document", { entitySet: "Document_Нет" });
+    expect(bad.status).toBe(200);
+    expect(((await bad.json()) as { isError?: boolean }).isError).toBe(true);
+    const closed = await tool("write.document.post_document", {}, { "X-Confirm-Token": CONFIRM });
+    expect(closed.status).toBe(200);
+    expect(((await closed.json()) as { isError?: boolean }).isError).toBe(true);
+  });
+
+  it("пишущий инструмент — только с токеном подтверждения, без подключения и с чужим телом — отказ", async () => {
+    expect((await tool("write.document.post_document", {})).status).toBe(403);
+    expect(
+      (await tool("write.document.post_document", {}, { "X-Confirm-Token": "x".repeat(40) })).status,
+    ).toBe(403);
+    expect((await tool("read.document.get_document", [1])).status).toBe(400);
+    const res = await fetch(`${url}/v1/tools/read.document.get_document`, { method: "POST", headers: AUTH });
+    expect(res.status).toBe(400);
+    expect((await fetch(`${url}/v1/tools/read.document.get_document`, { headers })).status).toBe(404);
+  });
+});

@@ -5,11 +5,13 @@ import { decode, encode } from "@toon-format/toon";
 import type { ConnectionConfig } from "../config/env.js";
 import { MAX_ATTACHMENT_BYTES, maxUploadBytesFrom, uploadBodyLimit } from "../core/attachments.js";
 import type { OperationStore } from "../core/operation-store.js";
+import type { Connection } from "../context.js";
 import { ProblemError } from "../errors.js";
 import { parseConnectionHeader, type ConnectionPool } from "../http/pool.js";
 import { logger } from "../logger.js";
+import { serverVersion } from "../version.js";
 import { dispatch, problemResponse, type RestResponse } from "./router.js";
-import { connectionToolCaller, toolWriteCaller, sharedToolSchemas } from "./tool-caller.js";
+import { connectionToolCaller, sharedToolCaller, sharedToolSchemas, toolWriteCaller } from "./tool-caller.js";
 
 /**
  * REST `/v1` в общем HTTP-режиме (src/http.ts): тот же процесс, пул подключений и Bearer-ключ, что у /mcp
@@ -240,6 +242,49 @@ function readBody(req: IncomingMessage, method: string, limit = MAX_BODY_BYTES):
   });
 }
 
+/** Аргументы инструмента крупнее тела обычного запроса: план с табличными частями целиком. */
+const MAX_TOOL_BODY_BYTES = 4 * MAX_BODY_BYTES;
+
+/** POST /v1/tools/{имя} — служебный вход backend вместо протокола MCP: агенту (шлюз, OpenAPI) он не показывается. */
+export const toolCallName = (method: string, path: string): string | undefined =>
+  method === "POST" ? /^\/v1\/tools\/([A-Za-z0-9_.-]+)\/?$/.exec(path)?.[1] : undefined;
+
+/**
+ * Инструмент отвечает тем же, что по MCP: содержимое, structuredContent, isError. Отказ инструмента — тоже 200: статус
+ * HTTP говорит только о доставке. Пишущий инструмент — как подтверждение REST: только с токеном подтверждения backend.
+ */
+async function callTool(
+  conn: Connection | undefined,
+  name: string,
+  body: unknown,
+  writeTools: ReadonlySet<string>,
+  confirm: { configured: boolean; authorized: boolean },
+): Promise<RestResponse> {
+  if (!conn)
+    throw new ProblemError({
+      code: "malformed_request",
+      what: "Нужен заголовок X-OneC-Connection с подключением к базе 1С.",
+      status: 400,
+    });
+  if (body !== undefined && (typeof body !== "object" || body === null || Array.isArray(body)))
+    throw new ProblemError({
+      code: "malformed_request",
+      what: "Тело запроса — объект с аргументами инструмента.",
+      status: 400,
+    });
+  if (name.startsWith("write.") && confirm.configured && !confirm.authorized)
+    throw new ProblemError({
+      code: "forbidden_scope",
+      what: "Пишущий инструмент вызывает только backend с токеном подтверждения (X-Confirm-Token).",
+      status: 403,
+    });
+  return {
+    status: 200,
+    headers: { "Content-Type": "application/json; charset=utf-8", "X-Connector-Version": serverVersion() },
+    body: await sharedToolCaller(conn, writeTools)(name, (body ?? {}) as Record<string, unknown>),
+  };
+}
+
 /** Обработать запрос /v1/* (ключ /mcp уже проверен вызывающим). */
 export async function handleRest(
   req: IncomingMessage,
@@ -256,12 +301,17 @@ export async function handleRest(
   const traceId = randomUUID();
   const url = new URL(req.url ?? "/", "http://rest.invalid");
   const method = (req.method ?? "GET").toUpperCase();
+  const tool = toolCallName(method, url.pathname);
   // Тело читается до места в пуле: медленный клиент не держит подключение к 1С.
   const maxUploadBytes = opts.rest.maxUploadBytes ?? MAX_ATTACHMENT_BYTES;
   const body = readBody(
     req,
     method,
-    isAttachmentUpload(method, url.pathname) ? uploadBodyLimit(maxUploadBytes) : MAX_BODY_BYTES,
+    isAttachmentUpload(method, url.pathname)
+      ? uploadBodyLimit(maxUploadBytes)
+      : tool
+        ? MAX_TOOL_BODY_BYTES
+        : MAX_BODY_BYTES,
   );
   body.catch(() => undefined); // ошибку тела отдаёт await ниже; ранний отказ (заголовок) не должен ронять процесс
   let cfg: ConnectionConfig | undefined;
@@ -289,6 +339,15 @@ export async function handleRest(
     if (res.destroyed) return lease?.release();
     release = lease?.release;
     const confirmToken = opts.rest.confirmToken;
+    const confirm = {
+      configured: !!confirmToken,
+      authorized: !!confirmToken && secretEquals(header(req, "x-confirm-token"), confirmToken),
+    };
+    if (tool) {
+      const out = await callTool(lease?.conn, tool, payload, opts.writeTools ?? new Set(), confirm);
+      status = out.status;
+      return send(res, out, false);
+    }
     const out = await dispatch(
       {
         conn: lease?.conn,
@@ -297,10 +356,7 @@ export async function handleRest(
         callWriteTool: lease ? toolWriteCaller(lease.conn) : undefined,
         tools: lease ? sharedToolSchemas(lease.conn, opts.writeTools ?? new Set()) : undefined,
         channel: "http",
-        confirm: {
-          configured: !!confirmToken,
-          authorized: !!confirmToken && secretEquals(header(req, "x-confirm-token"), confirmToken),
-        },
+        confirm,
         writeTools: opts.writeTools,
         ...(opts.operations ? { operations: opts.operations } : {}),
         maxUploadBytes,

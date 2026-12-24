@@ -1493,8 +1493,8 @@ async function operations(
 }
 
 /**
- * `GET /v1/tools` — описания инструментов общего режима (имя, заголовок, схема входа) для бэкенда. Вызова здесь нет:
- * чтение и запись — ресурсы /v1. Модели маршрут закрыт.
+ * `GET /v1/tools` — описания инструментов общего режима (имя, заголовок, схема входа) для бэкенда. Вызов —
+ * `POST /v1/tools/{имя}` — только по HTTP (src/rest/http.ts), здесь его нет: модели он недоступен и через шлюз.
  */
 async function toolSchemas(ctx: RestContext, req: RestRequest, tail: string[]): Promise<RestResponse> {
   if (ctx.channel === "gateway" || tail.length || !ctx.tools)

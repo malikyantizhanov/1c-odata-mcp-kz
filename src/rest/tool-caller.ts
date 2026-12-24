@@ -40,11 +40,12 @@ function caller(
   cache: WeakMap<Connection, Promise<Client>>,
   conn: Connection,
   opts: ServerOptions,
+  context?: Parameters<typeof ServerContext.forConnection>[1],
 ): ToolCaller {
   return async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     let client = cache.get(conn);
     if (!client) {
-      client = connect(conn, opts);
+      client = connect(conn, opts, context);
       cache.set(conn, client);
       client.catch(() => cache.delete(conn));
     }
@@ -97,6 +98,29 @@ export function sharedToolSchemas(
       listed.catch(() => known.delete(key));
     }
     return listed;
+  };
+}
+
+const shared = new Map<string, WeakMap<Connection, Promise<Client>>>();
+
+/**
+ * Любой инструмент общего режима одним REST-запросом (POST /v1/tools/{имя}): тот же отфильтрованный реестр, что был у
+ * /mcp, — без сессии и рукопожатия протокола MCP. Один сервер на подключение пула и набор пишущих инструментов.
+ */
+export function sharedToolCaller(conn: Connection, writeTools: ReadonlySet<string>): ToolCaller {
+  const writes = [...writeTools].sort();
+  const key = writes.join(",");
+  let cache = shared.get(key);
+  if (!cache) shared.set(key, (cache = new WeakMap()));
+  const call = caller(
+    cache,
+    conn,
+    { toolFilter: (name) => sharedToolFilter(name, writeTools) },
+    { writeTools: writes },
+  );
+  return async (name, args) => {
+    await conn.client.checkJournalOnStartup();
+    return call(name, args);
   };
 }
 

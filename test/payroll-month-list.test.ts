@@ -57,13 +57,21 @@ function setup() {
     { Ref_Key: id(10), ФизЛицо: OTHER, ФизЛицо_Type: "StandardODATA.Catalog_ФизическиеЛица" },
   ];
   store[EMPLOYEES] = [
-    { Ref_Key: CARD, Description: "Иванов Иван", Code: "1", DeletionMark: false, Физлицо_Key: PERSON },
+    {
+      Ref_Key: CARD,
+      Description: "Иванов Иван Нəби",
+      Code: "1",
+      DeletionMark: false,
+      Физлицо_Key: PERSON,
+      ДатаУвольнения: "0001-01-01T00:00:00",
+    },
     {
       Ref_Key: FIRED,
-      Description: "Иванов Иван (прежний)",
+      Description: "Иванов Иван (прежний) Әли",
       Code: "2",
       DeletionMark: false,
       Физлицо_Key: PERSON,
+      ДатаУвольнения: "2026-08-04T00:00:00",
     },
   ];
   const columns = (set: string, table: string) => ({
@@ -138,6 +146,20 @@ describe("списки зарплатных документов", () => {
     });
     expect(numbers(list.data)).toEqual(["24"]);
     expect(list.sameMonths).toBeUndefined();
+  });
+
+  it("названного по имени сотрудника находят и после увольнения", async () => {
+    const { ctx } = setup();
+    const ids = async (query: Record<string, string>) =>
+      (await listResource(ctx, "employees", query)).data.map((row) => row.id).sort();
+    expect(await ids({})).toEqual([CARD]);
+    expect(await ids({ q: "Иванов" })).toEqual([CARD, FIRED]);
+    expect(await ids({ q: "Иванов", status: "active" })).toEqual([CARD]);
+    expect(await ids({ status: "any" })).toEqual([CARD, FIRED]);
+    // Латинская «Ə» вместо казахской «Ә» и наоборот.
+    expect(await ids({ q: "Əли" })).toEqual([FIRED]);
+    expect(await ids({ q: "Нəби" })).toEqual([CARD]);
+    expect(await ids({ q: "Нәби" })).toEqual([CARD]);
   });
 
   it("месяц зарплаты записывается первым числом", async () => {

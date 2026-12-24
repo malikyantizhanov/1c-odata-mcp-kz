@@ -58313,7 +58313,7 @@
             "$ref": "#/components/parameters/q_deleted_1jupsfd"
           },
           {
-            "$ref": "#/components/parameters/q_status_e83zgv"
+            "$ref": "#/components/parameters/q_status_1jy7p2w"
           },
           {
             "$ref": "#/components/parameters/q_organization_1xynqo5"
@@ -78620,11 +78620,11 @@
           "type": "string"
         }
       },
-      "q_status_e83zgv": {
+      "q_status_1jy7p2w": {
         "name": "status",
         "in": "query",
         "required": false,
-        "description": "active (по умолчанию) | dismissed | all. Синонимы (принимаются с предупреждением): includeDismissed",
+        "description": "active (по умолчанию; при поиске q — all) | dismissed | all. Синонимы (принимаются с предупреждением): includeDismissed",
         "schema": {
           "type": "string",
           "enum": [

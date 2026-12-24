@@ -499,6 +499,10 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     if (f.status === "active") client.push((row) => !dismissed(row));
     if (f.status === "dismissed") client.push(dismissed);
     applied.status = f.status;
+  } else if (r.name === "employees" && f.q && props.has("ДатаУвольнения")) {
+    // Человека назвали по имени: уволенный тоже ответ, дата увольнения — в строке. Пустой список читали как «нет в 1С».
+    select.add("ДатаУвольнения");
+    applied.status = "all";
   } else if (r.name === "employees" && props.has("ДатаУвольнения")) {
     select.add("ДатаУвольнения");
     const today = new Date().toISOString().slice(0, 10);

@@ -148,7 +148,11 @@ function normalize(spec: FilterSpec, value: string, named = false): string {
     case "boolean":
       return String(bool(p, value));
     case "enum": {
-      const hit = spec.values?.find((x) => nameKey(x) === nameKey(value));
+      // «Любой» у одних фильтров — any, у других — all: принимаем оба слова.
+      const every = spec.values?.find((x) => x === "any" || x === "all");
+      const hit =
+        spec.values?.find((x) => nameKey(x) === nameKey(value)) ??
+        (["any", "all"].includes(nameKey(value)) ? every : undefined);
       // Допустимые значения заданы явно — отклоняем чужие (в т.ч. у фильтров с реквизитом 1С: direction, Type…).
       if (!hit && spec.values?.length)
         throw invalid(

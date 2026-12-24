@@ -1617,7 +1617,7 @@ const PAYROLL: ResourceDef[] = [
           "status",
           "enum",
           "special",
-          "active (по умолчанию) | dismissed | all",
+          "active (по умолчанию; при поиске q — all) | dismissed | all",
           ["includeDismissed"],
           {
             values: ["active", "dismissed", "all"],

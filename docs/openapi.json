@@ -119,6 +119,183 @@
         }
       }
     },
+    "/v1/accounting/{resource}/{id}/lines": {
+      "get": {
+        "operationId": "get_accounting_resource_lines",
+        "tags": [
+          "accounting"
+        ],
+        "summary": "Табличные части объекта",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "accounts",
+                "tax-accounts"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/accounting/{resource}/{id}/lines/{table}": {
+      "get": {
+        "operationId": "get_accounting_resource_lines_table",
+        "tags": [
+          "accounting"
+        ],
+        "summary": "Строки табличной части постранично",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "resource",
+            "in": "path",
+            "required": true,
+            "description": "Ресурс группы",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "accounts",
+                "tax-accounts"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Ref_Key (GUID)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "required": true,
+            "description": "Имя табличной части 1С",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Строк на страницу (1–500, по умолчанию 100)",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Продолжение из page.nextCursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "424": {
+            "$ref": "#/components/responses/NotPublished"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
     "/v1/accounting/accounts": {
       "get": {
         "operationId": "list_accounting_accounts",
@@ -80148,6 +80325,10 @@
           },
           "tableLinks": {
             "type": "object"
+          },
+          "attributeRefs": {
+            "type": "object",
+            "description": "Карточки, на которые ссылаются реквизиты attributes: {реквизит: {id, name, type, onecType}}"
           },
           "rowNames": {
             "type": "object",

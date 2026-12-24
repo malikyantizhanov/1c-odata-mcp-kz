@@ -167,6 +167,12 @@ export function fromHttpStatus(status: number, url: string, body?: string): ODat
         (detail ? `: ${detail}` : ""),
     });
   if (status === 400) return base("Некорректный запрос к OData (400)", "bad_request");
+  // Предел адреса у веб-серверов публикации разный: 414 — около 8 КБ, 420 «Not found» — уже с 4 КБ (long-address.ts).
+  if (status === 414 || (status === 420 && url.length >= 3_000))
+    return base(
+      `Адрес запроса слишком длинный для веб-сервера базы (${status}): сократите набор полей или список значений`,
+      "bad_request",
+    );
   if ([429, 502, 503, 504].includes(status)) {
     const page = body && looksLikeHtml(body) ? htmlText(body, 300) : "";
     const notForwarded =

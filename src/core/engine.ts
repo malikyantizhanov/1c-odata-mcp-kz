@@ -65,8 +65,9 @@ import { codeFilterValues } from "../tools/catalog-read.js";
 import { PAYROLL_SUM_SETS, payrollPostRefusal } from "../tools/payroll-sums.js";
 import { sameDocNumber } from "../tools/print.js";
 import { resolveNames } from "../tools/readable.js";
+import { catalogCandidates } from "../tools/catalog-lookup.js";
 import { changedSlotAccount } from "../tools/subconto.js";
-import { onecFieldOf, SERVICE_WRITE, toApi, toOnec, unknownField } from "./mapping.js";
+import { onecFieldOf, SERVICE_WRITE, refTypeOf, toApi, toOnec, unknownField } from "./mapping.js";
 import { requestOrganization } from "./organization.js";
 import { isPaymentHistorySet, paymentContexts, type PaymentHistory } from "./payment-context.js";
 import { paymentFields } from "./payment-history.js";
@@ -394,13 +395,14 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     const resolved = await resolveCounterpartyRef(ctx, f.counterparty);
     const guid = resolved.id;
     const cards = resolved.twins?.map((c) => c.id) ?? [guid];
-    if (field.endsWith("_Key")) parts.push(or(...cards.map((id) => cmp(field, "eq", odataGuid(id)))));
+    if (resolved.absent) parts.push(cmp(props.has("Ref_Key") ? "Ref_Key" : field, "eq", odataGuid(NO_CARD)));
+    else if (field.endsWith("_Key")) parts.push(or(...cards.map((id) => cmp(field, "eq", odataGuid(id)))));
     else {
       select.add(field);
       client.push((row) => cards.some((id) => sameRef(row[field], id)));
     }
     applied.counterparty = {
-      id: guid,
+      ...(resolved.absent ? { bin: f.counterparty, found: false } : { id: guid }),
       ...(resolved.name ? { name: resolved.name } : {}),
       ...(resolved.matchedBy ? { matchedBy: resolved.matchedBy } : {}),
       ...(resolved.twins ? { all: resolved.twins } : {}),
@@ -777,7 +779,12 @@ interface ResolvedCounterparty {
   twins?: Array<{ id: string; name?: string }>;
   name?: string;
   matchedBy?: "bin" | "name";
+  /** Карточки с таким БИН/ИИН в базе нет — значит, нет и её документов. */
+  absent?: boolean;
 }
+
+/** Ссылка, которой нет ни у одного объекта: отбор по ней пуст в любой базе. */
+const NO_CARD = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 
 /** Контрагент из фильтра: GUID как есть; 12 цифр — по БИН/ИИН; иначе — по названию (ровно одно вхождение). */
 async function resolveCounterpartyRef(ctx: CoreContext, raw: string): Promise<ResolvedCounterparty> {
@@ -804,14 +811,15 @@ async function resolveCounterpartyRef(ctx: CoreContext, raw: string): Promise<Re
         });
       return { ...cards[0]!, matchedBy: "bin", ...(cards.length > 1 ? { twins: cards } : {}) };
     }
-    throw new ProblemError({
-      code: "ref_not_found",
-      what: `Контрагента с БИН/ИИН ${raw} нет.`,
-      hint: "Проверьте БИН или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
+    // Номер точный: нет карточки — нет и документов. Отказ здесь обрывал проверку всего списка людей на одном новом.
+    noteCallWarning({
+      code: "counterparty_not_found",
       param: "counterparty",
-      details: { candidates: [] },
-      status: 422,
+      detail:
+        `Контрагента с БИН/ИИН ${raw} в этой базе нет, поэтому список пуст. ` +
+        "Если он должен быть, проверьте номер: GET /v1/catalogs/counterparties?q=…",
     });
+    return { id: NO_CARD, absent: true };
   }
   const q = raw.trim();
   const rows = await counterpartyLookup(ctx, {
@@ -829,22 +837,34 @@ async function resolveCounterpartyRef(ctx: CoreContext, raw: string): Promise<Re
     const id = String(guidValue(hits[0]!.Ref_Key) ?? hits[0]!.Ref_Key);
     return { id, name: String(hits[0]!.Description ?? "") || undefined, matchedBy: "name" };
   }
+  // Похожие по написанию — сразу в отказе: иначе следующий шаг агента — искать их отдельным чтением.
+  const set = hits.length
+    ? undefined
+    : publishedEntitySet(getResource("counterparties")!, await ctx.conn.available());
+  const near = set
+    ? await catalogCandidates(ctx.conn, set, q, { limit: 5 })
+        .then((found) => found.candidates)
+        .catch(() => [])
+    : [];
   throw new ProblemError({
     code: hits.length ? "ambiguous_reference" : "ref_not_found",
     what: hits.length
       ? `По названию «${q}» найдено несколько контрагентов (${hits.length}).`
-      : `Контрагента «${q}» нет (ни по id, ни по БИН/ИИН, ни по названию).`,
+      : `Контрагента «${q}» нет (ни по id, ни по БИН/ИИН, ни по названию).` +
+        (near.length ? ` Похожие: ${near.map((h) => `${h.name} (${h.ref})`).join("; ")}.` : ""),
     hint: hits.length
       ? "Уточните название или передайте id / БИН из списка candidates."
       : "Проверьте написание или найдите контрагента: GET /v1/catalogs/counterparties?q=…",
     param: "counterparty",
     allowedValues: hits.length ? hits.slice(0, 20).map((r) => String(r.Description ?? r.Ref_Key)) : undefined,
     details: {
-      candidates: hits.slice(0, 20).map((r) => ({
-        id: r.Ref_Key,
-        name: r.Description,
-        ...(r.ИдентификационныйКодЛичности ? { bin: r.ИдентификационныйКодЛичности } : {}),
-      })),
+      candidates: hits.length
+        ? hits.slice(0, 20).map((r) => ({
+            id: r.Ref_Key,
+            name: r.Description,
+            ...(r.ИдентификационныйКодЛичности ? { bin: r.ИдентификационныйКодЛичности } : {}),
+          }))
+        : near.map((h) => ({ id: h.ref, name: h.name, score: h.score })),
     },
     status: 422,
   });
@@ -1201,7 +1221,9 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
             : `Итоги не посчитаны: в отборе больше ${TOTALS_SCAN_ROWS} документов. Сузьте период или фильтры.`,
       });
     const others = await sameMonths(ctx, t, q);
-    await attachRefNames(ctx.conn, [...data, ...(others?.data ?? [])]);
+    const linkedCards = data.map((row) => attributeRefs(t, row));
+    await attachRefNames(ctx.conn, [...data, ...(others?.data ?? []), ...linkedCards.filter((x) => !!x)]);
+    data = data.map((row, i) => (linkedCards[i] ? { ...row, attributeRefs: linkedCards[i] } : row));
     return {
       resource: t.r.name,
       path: t.path,
@@ -1367,13 +1389,15 @@ export async function attachRefNames(conn: Connection, items: Array<Record<strin
   const bySet = new Map<string, string[]>();
   for (const { ref, set } of refs) bySet.set(set, [...(bySet.get(set) ?? []), String(ref.id)]);
   const names = new Map<string, Map<string, string>>();
-  for (const [set, ids] of bySet) {
-    try {
-      names.set(set, await cachedNames(conn, set, ids));
-    } catch {
-      // имена — удобство: без них ответ остаётся верным
-    }
-  }
+  await Promise.all(
+    [...bySet].map(async ([set, ids]) => {
+      try {
+        names.set(set, await cachedNames(conn, set, ids));
+      } catch {
+        // имена — удобство: без них ответ остаётся верным
+      }
+    }),
+  );
   for (const { ref, set } of refs) {
     const name = names.get(set)?.get(String(ref.id));
     if (name !== undefined) {
@@ -1382,6 +1406,28 @@ export async function attachRefNames(conn: Connection, items: Array<Record<strin
       Object.assign(ref, { id, name, ...rest });
     }
   }
+}
+
+/**
+ * Чьи ссылки лежат в attributes: `{реквизит: {id, name, type}}`. Сами реквизиты остаются как в 1С. По одному id не видно,
+ * сотрудник это, физлицо или контрагент: агент угадывал справочник и получал 404 (24.12.2026).
+ */
+function attributeRefs(t: Target, data: Record<string, unknown>): Record<string, unknown> | undefined {
+  const own = (data.attributes ?? {}) as Record<string, unknown>;
+  const refs: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(own)) {
+    const id = guidValue(value);
+    if (!id || id === EMPTY_GUID) continue;
+    const base = field.replace(/_Key$/, "");
+    const typed = own[`${base}_Type`];
+    const onecType = (
+      typeof typed === "string" ? typed : t.em?.navigations?.find((n) => n.name === base)?.toType
+    )?.replace(/^StandardODATA\./, "");
+    if (!onecType?.startsWith("Catalog_")) continue;
+    const type = refTypeOf(onecType);
+    refs[field] = { id, ...(type ? { type } : {}), onecType };
+  }
+  return Object.keys(refs).length ? refs : undefined;
 }
 
 /**
@@ -1483,18 +1529,9 @@ async function readEntity(ctx: CoreContext, t: Target, id: string, select?: stri
   }
   const guid = requireGuid(id);
   try {
-    const path = `${t.entitySet}(guid'${guid}')`;
-    try {
-      return await ctx.conn.client.getEntity(path + buildQuery(select ? { select } : {}));
-    } catch (error) {
-      // Широкие шапки с кириллицей могут превысить лимит URI прокси. Повторяем только
-      // GET одного объекта по тому же ключу, применяя исходную проекцию до преобразования.
-      if (!(error instanceof ODataError && error.status === 414 && select?.length)) throw error;
-      const row = await ctx.conn.client.getEntity(path + buildQuery({}));
-      return Object.fromEntries(
-        select.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]),
-      );
-    }
+    return await ctx.conn.client.getEntity(
+      `${t.entitySet}(guid'${guid}')${buildQuery(select ? { select } : {})}`,
+    );
   } catch (e) {
     if (e instanceof ODataError && e.kind === "not_found") throw await notFound(ctx, t, guid);
     throw e;
@@ -1776,10 +1813,12 @@ export async function getResourceItem(
     const rowId = String(guidValue(row.Ref_Key) ?? id);
     if (notExpanded.length && !fields.length)
       data.tableLinks = Object.fromEntries(notExpanded.map((c) => [c, `${t.path}/${rowId}/lines/${c}`]));
+    const linkedCards = opts.names ? attributeRefs(t, data) : undefined;
     const [names] = await Promise.all([
       opts.names && expand.length ? rowNames(ctx.conn, t.entitySet, data.tables).catch(() => ({})) : {},
-      attachRefNames(ctx.conn, [data]),
+      attachRefNames(ctx.conn, linkedCards ? [data, linkedCards] : [data]),
     ]);
+    if (linkedCards) data.attributeRefs = linkedCards;
     if (Object.keys(names).length) data.rowNames = names;
     const etag = entityTag(row);
     return {

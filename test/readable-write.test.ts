@@ -699,3 +699,91 @@ describe("fromReadable: значение перечисления в соста�
     );
   });
 });
+
+describe("fromReadable: аналитика строки названием", () => {
+  // прод 24.12.2026: СубконтоЗатратБУ1 «Услуги ГПХ» — «не известен справочник — передайте guid», план отклонялся целиком
+  const KINDS = "ChartOfCharacteristicTypes_ВидыСубконтоТиповые";
+  const CHART = "ChartOfAccounts_Типовой";
+  const ROWS = "Document_Поступление_Услуги";
+  const doc = {
+    entitySet: "Document_Поступление",
+    properties: [p("Услуги", "Collection(StandardODATA.Document_Поступление_Услуги_RowType)")],
+  };
+  const data: Record<string, Array<Record<string, unknown>>> = {
+    Catalog_СтатьиЗатрат: [
+      { Ref_Key: R(501), Description: "Услуги ГПХ", DeletionMark: false },
+      { Ref_Key: R(502), Description: "Аренда", DeletionMark: false },
+    ],
+    [KINDS]: [
+      {
+        Ref_Key: R(510),
+        Description: "Статьи затрат",
+        DeletionMark: false,
+        ValueType: { Types: ["CatalogRef.СтатьиЗатрат"] },
+      },
+    ],
+    [CHART]: [
+      {
+        Ref_Key: R(520),
+        Code: "7210",
+        Description: "Административные расходы",
+        ExtDimensionTypes: [{ LineNumber: "1", ExtDimensionType_Key: R(510) }],
+      },
+    ],
+  };
+  const entities = new Map<string, unknown>([
+    [doc.entitySet, doc],
+    [
+      ROWS,
+      {
+        entitySet: ROWS,
+        properties: ["СчетЗатратБУ_Key", "СубконтоЗатратБУ1", "СубконтоЗатратБУ1_Type"].map((n) => p(n)),
+        navigations: [{ name: "СчетЗатратБУ", toType: CHART }],
+      },
+    ],
+    ...Object.entries(data).map(
+      ([set, rows]) => [set, { entitySet: set, properties: Object.keys(rows[0]!).map((k) => p(k)) }] as const,
+    ),
+  ]);
+  const rows = (path: string) => {
+    const q = new URLSearchParams(path.slice(path.indexOf("?") + 1));
+    return (data[path.split(/[?(]/)[0]!] ?? []).filter((r) =>
+      matches(r as never, q.get("$filter") ?? undefined),
+    );
+  };
+  const db = () => ({
+    getMetadata: async () => ({ entities }),
+    available: async () => new Set(entities.keys()),
+    behavior: { pageSize: 100, maxRows: 1000 },
+    client: {
+      getCollection: async (path: string) => ({ value: /\$skip=[1-9]/.test(path) ? [] : rows(path) }),
+      getEntity: async (path: string) =>
+        (data[path.split("(")[0]!] ?? []).find((r) => path.includes(String(r.Ref_Key))),
+    },
+  });
+  const run = (row: Record<string, unknown>) =>
+    fromReadable(db() as never, doc as never, {}, { Услуги: [row] } as never);
+
+  it.each([
+    ["код", "7210"],
+    ["ссылка", R(520)],
+  ])("справочник узнаётся по счёту строки (%s), порядок полей не важен", async (_how, account) => {
+    const out = await run({ СубконтоЗатратБУ1: "Услуги ГПХ", СчетЗатратБУ_Key: account });
+    expect(out.tables["Услуги"]).toEqual([
+      {
+        СчетЗатратБУ_Key: account,
+        СубконтоЗатратБУ1: R(501),
+        СубконтоЗатратБУ1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+      },
+    ]);
+  });
+
+  it("счёта в строке нет — сказано, чего не хватает; названия нет в справочнике — назван справочник", async () => {
+    await expect(run({ СубконтоЗатратБУ1: "Услуги ГПХ" })).rejects.toThrow(
+      /СчетЗатратБУ_Key в ней не указан/,
+    );
+    await expect(run({ СубконтоЗатратБУ1: "Космос", СчетЗатратБУ_Key: "7210" })).rejects.toThrow(
+      /счёт 7210, «Статьи затрат».*Catalog_СтатьиЗатрат/,
+    );
+  });
+});

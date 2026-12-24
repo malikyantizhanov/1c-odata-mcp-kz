@@ -210,6 +210,10 @@ function normalize(spec: FilterSpec, value: string, named = false): string {
   }
 }
 
+/** Отбор по имени или синониму; у отбора по ссылке принимается и окончание Id: counterpartyId — это counterparty. */
+const filterNamed = <T>(index: ReadonlyMap<string, T>, key: string): T | undefined =>
+  index.get(nameKey(key)) ?? (/[a-z]Id$/.test(key) ? index.get(nameKey(key.slice(0, -2))) : undefined);
+
 /** Синоним → спецификация фильтра ресурса. */
 function filterIndex(r: ResourceDef): Map<string, { spec: FilterSpec; alias: boolean }> {
   const index = new Map<string, { spec: FilterSpec; alias: boolean }>();
@@ -240,7 +244,7 @@ export function parseListQuery(
   const unknown: string[] = [];
   for (const [key, rawValue] of Object.entries(raw)) {
     if (rawValue === undefined || SERVICE_PARAMS.has(key)) continue;
-    const hit = index.get(nameKey(key));
+    const hit = filterNamed(index, key);
     if (!hit) {
       // Регистры: отбор по измерению/реквизиту именем 1С (план §2.3: «измерения по схеме»).
       if (isRegister(r) && props.has(key)) {
@@ -381,7 +385,7 @@ export function parseParams(r: ResourceDef, input: RawQuery): ParsedParams {
   const unknown: string[] = [];
   for (const [key, rawValue] of Object.entries(raw)) {
     if (rawValue === undefined || SERVICE_PARAMS.has(key)) continue;
-    const hit = index.get(nameKey(key));
+    const hit = filterNamed(index, key);
     if (!hit) {
       unknown.push(key);
       continue;

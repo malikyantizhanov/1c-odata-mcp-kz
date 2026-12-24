@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { Connection } from "../src/context.js";
+import { ODataError } from "../src/odata/errors.js";
 import { accountCard } from "../src/tools/account-card.js";
 
 const REG = "AccountingRegister_Типовой";
@@ -128,8 +129,45 @@ describe("accountCard", () => {
     expect(reg).toContain(
       "RecordsWithExtDimensions(StartPeriod=datetime'2026-10-01T00:00:00',EndPeriod=datetime'2026-11-13T23:59:59')",
     );
-    // 1С не принимает $filter по полям RecordsWithExtDimensions (500 «Операция не разрешена в предложении ГДЕ»).
-    expect(reg).not.toContain("$filter");
+    expect(reg).toContain(
+      `$filter=(AccountDr_Key eq guid'${A1030}' or AccountCr_Key eq guid'${A1030}') and Организация_Key eq guid'${ORG}'`,
+    );
+  });
+
+  it("база не принимает отбор движений — период целиком, результат тот же, второй раз не пробуем", async () => {
+    const { conn, paths } = fakeConn([
+      rec("d1", "2026-10-20T10:00:00", 10, { cr: [A1030, KASPI] }),
+      rec("d2", "2026-10-21T10:00:00", 20, {}), // другой счёт — отбор остаётся и здесь
+    ]);
+    const read = conn.client.getCollection.bind(conn.client);
+    conn.client.getCollection = (async (path: string) => {
+      if (path.includes("RecordsWithExtDimensions") && path.includes("$filter")) {
+        paths.push("отказ");
+        throw new ODataError({
+          kind: "server",
+          status: 500,
+          message: "Операция не разрешена в предложении ГДЕ",
+        });
+      }
+      return read(path);
+    }) as typeof conn.client.getCollection;
+    const p = { account: "1030", from: "2026-10-01", to: "2026-11-13", limit: 5, org: ORG };
+    expect((await accountCard(conn, p)).rows.map((r) => r.documentRef)).toEqual(["d1"]);
+    expect((await accountCard(conn, p)).rows.map((r) => r.documentRef)).toEqual(["d1"]);
+    expect(paths.filter((x) => x === "отказ")).toHaveLength(1);
+  });
+
+  it("сбой площадки не выдаётся за запрет отбора", async () => {
+    const { conn } = fakeConn([]);
+    const read = conn.client.getCollection.bind(conn.client);
+    conn.client.getCollection = (async (path: string) => {
+      if (path.includes("RecordsWithExtDimensions"))
+        throw new ODataError({ kind: "unavailable", status: 503, message: "недоступно" });
+      return read(path);
+    }) as typeof conn.client.getCollection;
+    await expect(
+      accountCard(conn, { account: "1030", from: "2026-10-01", to: "2026-11-13", limit: 5 }),
+    ).rejects.toThrow("недоступно");
   });
 
   it("валютный платёж и курсовая разница под одним документом — основное движение (списание), а не курсовая", async () => {

@@ -328,17 +328,71 @@ describe("REST /v1: списки и объекты", () => {
     expect(ok.warnings.map((w: any) => w.code)).toEqual(["autocorrected", "autocorrected"]);
   });
 
-  it("алиас ресурса в пути исполняется с предупреждением; ресурс из другой группы — 404 с подсказкой", async () => {
-    const { get } = setup();
+  it("алиас и узнанный раздел из другой группы читаются с предупреждением; запись по такому пути — 404", async () => {
+    const { get, ctx } = setup();
     const res = await get("/v1/documents/Document_РеализацияТоваровИУслуг");
     expect(res.status).toBe(200);
     expect(body(res).warnings[0]).toMatchObject({ code: "autocorrected", to: "sales" });
-    const wrong = await get("/v1/catalogs/sales");
-    expect(wrong.status).toBe(404);
-    expect(body(wrong)).toMatchObject({ code: "resource_unknown", useEndpoint: "/v1/documents/sales" });
-    const noGroup = await get("/v1/sales");
-    expect(noGroup.status).toBe(404);
-    expect(body(noGroup).suggestion).toBe("/v1/documents/sales");
+    // Бой 24.12.2026: каждый такой 404 с готовым ответом внутри стоил агенту лишнего круга.
+    for (const path of ["/v1/catalogs/sales", "/v1/sales"]) {
+      const moved = await get(path);
+      expect(moved.status).toBe(200);
+      expect(body(moved).data.map((d: any) => d.id)).toContain(DOC.posted);
+      expect(body(moved).warnings[0]).toMatchObject({ code: "autocorrected", to: "sales" });
+      expect(body(moved).warnings[0].detail).toContain("/v1/documents/sales");
+    }
+    const one = await get(`/v1/sales/${DOC.draft}`);
+    expect(body(one).data).toMatchObject({ id: DOC.draft });
+    for (const path of ["/v1/catalogs/sales", "/v1/sales"]) {
+      const written = await dispatch(ctx(), { method: "POST", path, query: {}, body: {} });
+      expect(written.status).toBe(404);
+      expect(body(written)).toMatchObject({ code: "resource_unknown", suggestion: "/v1/documents/sales" });
+    }
+  });
+
+  it("одноимённый отчёт вместо документов не подставляется; отчёт из чужой группы — по-прежнему 404", async () => {
+    const { get, calls } = setup({
+      extra: { Document_НачислениеЗарплатыРаботникамОрганизаций: [sale(id(810), "8", true, false, 5)] },
+    });
+    const accruals = await get("/v1/documents/payroll-accruals");
+    expect(accruals.status).toBe(200);
+    expect(body(accruals).data.map((d: any) => d.id)).toEqual([id(810)]);
+    expect(body(accruals).warnings[0]).toMatchObject({ code: "autocorrected", to: "accruals" });
+    const report = await get("/v1/documents/trial-balance");
+    expect(report.status).toBe(404);
+    expect(calls).toEqual([]);
+  });
+
+  it("параметры, которые ничего не меняют, чтению не мешают; остальные — 422", async () => {
+    const { get } = setup();
+    const card = await get(`/v1/documents/sales/${DOC.draft}`, { limit: "1", organization: ORG });
+    expect(card.status).toBe(200);
+    expect(body(card).data).toMatchObject({ id: DOC.draft });
+    expect(body(card).warnings).toContainEqual(
+      expect.objectContaining({ code: "ignored_param", param: "limit" }),
+    );
+    expect((await get("/v1/e-docs", { limit: "3" })).status).toBe(200);
+    expect((await get("/v1/e-docs", { q: "ЭСФ" })).status).toBe(422);
+    const linked = await get("/v1/documents/sales", { counterpartyId: BUYER });
+    expect(body(linked).appliedFilters.counterparty).toMatchObject({ id: BUYER });
+    expect((await get("/v1/documents/sales", { vatRateId: BUYER })).status).toBe(422);
+  });
+
+  it("…/{id}/tables — те же строки, что …/lines; у счёта плана счетов lines есть", async () => {
+    const { get } = setup();
+    const lines = body(await get(`/v1/documents/sales/${DOC.draft}/lines`));
+    const tables = body(await get(`/v1/documents/sales/${DOC.draft}/tables`));
+    expect(tables.data).toEqual(lines.data);
+    expect((await get(`/v1/accounting/accounts/${ACC.a1210}/lines`)).status).toBe(200);
+  });
+
+  it("контрагента с таким названием нет — в отказе похожие карточки с id", async () => {
+    const { get } = setup();
+    const res = await get("/v1/documents/sales", { counterparty: "ТОО Покупательь-2" });
+    expect(res.status).toBe(422);
+    expect(body(res)).toMatchObject({ code: "ref_not_found" });
+    expect(body(res).detail).toContain(OTHER);
+    expect(body(res).candidates[0]).toMatchObject({ id: OTHER });
   });
 
   it("объект: ETag, общие поля, ссылки на табличные части; 404 по чужому GUID — где он найден", async () => {

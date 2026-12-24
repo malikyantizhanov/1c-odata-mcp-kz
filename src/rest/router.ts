@@ -379,7 +379,10 @@ async function groupRoute(
 ): Promise<RestResponse> {
   const g = GROUPS.find((x) => x.name === group);
   if (!g) {
-    // /v1/sales, /v1/Document_РеализацияТоваровУслуг — подсказка канонического пути, а не голое 404.
+    // /v1/sales, /v1/Document_РеализацияТоваровУслуг: чтение узнанного раздела — сразу, иначе подсказка пути.
+    const known = isRead(method) ? resolveResource(group, { allowFuzzy: false })?.resource : undefined;
+    if (known && ENTITY_KINDS.has(known.kind))
+      return entityRoute(ctx, req, method, known, rest, [movedPath(group, known)]);
     const hit = resolveResource([group, ...rest].join("/"), { allowFuzzy: true }) ?? resolveResource(group);
     throw notFound(`Группы «${group}» нет в API.`, {
       hint: hit
@@ -394,7 +397,7 @@ async function groupRoute(
   if (!rest.length) {
     if (method !== "GET" && method !== "HEAD")
       throw notAllowed(["GET"], `${method} к группе не применяется.`);
-    noParams(req);
+    noParams(req, ["limit"]); // список разделов отдаётся целиком
     return ok(await groupIndex(g.name, ctx.conn));
   }
   const { r, warnings } = resourceInGroup(g.name, rest[0]!, method);
@@ -424,7 +427,33 @@ async function groupRoute(
   }
 }
 
-/** Ресурс в группе: каноническое имя; алиас (чтение — ещё и нечёткий) — с предупреждением; из другой группы — 404. */
+const isRead = (method: string): boolean => method === "GET" || method === "HEAD";
+
+const movedPath = (from: string, r: ResourceDef): CallWarning => ({
+  code: "autocorrected",
+  param: "resource",
+  from,
+  to: r.name,
+  detail: `Путь /v1/${from} принят как ${resourcePath(r)}.`,
+});
+
+/**
+ * Раздел, который точно узнан, но лежит в другой группе: /v1/documents/snt — это /v1/e-docs/snt. Только для чтения и
+ * только объекты 1С: у отчёта другие параметры и другой ответ. «payroll-accruals» среди документов — сами документы
+ * начисления, а не одноимённый отчёт.
+ */
+function otherGroup(group: GroupName, name: string): ResourceDef | undefined {
+  const own = /^payroll-(.+)/.exec(name)?.[1];
+  const payroll = own ? resolveResource(own, { allowFuzzy: false })?.resource : undefined;
+  if (payroll?.group === "payroll" && (group === "documents" || group === "payroll")) return payroll;
+  const known = resolveResource(name, { allowFuzzy: false })?.resource;
+  return known && known.group !== group && ENTITY_KINDS.has(known.kind) ? known : undefined;
+}
+
+/**
+ * Ресурс в группе: каноническое имя; алиас (чтение — ещё и нечёткий) — с предупреждением; из другой группы — на чтении
+ * с предупреждением, на записи 404.
+ */
 function resourceInGroup(
   group: GroupName,
   name: string,
@@ -432,6 +461,8 @@ function resourceInGroup(
 ): { r: ResourceDef; warnings: CallWarning[] } {
   const direct = getResource(group === "workflows" && name === "kitting" ? "create-kitting" : name);
   if (direct?.group === group) return { r: direct, warnings: [] };
+  const moved = isRead(method) ? otherGroup(group, name) : undefined;
+  if (moved) return { r: moved, warnings: [movedPath(`${group}/${name}`, moved)] };
   let hit: { r: ResourceDef; warnings: CallWarning[] } | undefined;
   try {
     hit = requireResource(name, { write: method !== "GET" && method !== "HEAD" });
@@ -497,6 +528,8 @@ async function toolAction(
 }
 
 const ITEM_PARAMS = ["fields", "expand"] as const;
+/** Параметры списка, которые у одной карточки ничего не меняют: из-за них чтение не отклоняется. */
+const CARD_IGNORED = ["limit", "organization"] as const;
 
 /**
  * Контракт чтения для агента: вместе с карточкой счёта (GET …/customer-invoices/{id},
@@ -621,8 +654,15 @@ async function entityRoute(
   const id = sub[0]!;
   if (sub.length === 1) {
     if (isGet) {
-      noParams(req, ITEM_PARAMS);
+      noParams(req, [...ITEM_PARAMS, ...CARD_IGNORED]);
       const q = queryOf(req);
+      const ignored = CARD_IGNORED.filter((k) => q[k] !== undefined);
+      if (ignored.length)
+        warnings.push({
+          code: "ignored_param",
+          param: ignored[0]!,
+          detail: `Карточка по id одна: ${ignored.join(", ")} на неё не влияет.`,
+        });
       const res = await getResourceItem(core(ctx), r.name, id, {
         context: method === "GET",
         names: method === "GET",
@@ -720,6 +760,7 @@ async function entityRoute(
     throw notFound("Неизвестное действие.");
   }
   const subs = subresourcesOf(r);
+  if (isGet && kind === "tables") return subresource(ctx, req, r, id, "lines", more, warnings);
   if (!subs.includes(kind!))
     throw notFound(`У ${resourcePath(r)} нет подресурса «${kind}».`, {
       allowedValues: subs,

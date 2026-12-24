@@ -1328,6 +1328,11 @@ const SCHEMAS: Json = {
       attributes: { type: "object" },
       tables: { type: "object" },
       tableLinks: { type: "object" },
+      attributeRefs: {
+        type: "object",
+        description:
+          "Карточки, на которые ссылаются реквизиты attributes: {реквизит: {id, name, type, onecType}}",
+      },
       rowNames: {
         type: "object",
         description: "Имена карточек справочников из строк tables: {id: имя}. Сами строки — реквизитами 1С",

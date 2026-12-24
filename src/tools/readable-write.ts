@@ -7,6 +7,7 @@ import {
   counterpartyMainContract,
   resolveContractText,
 } from "../odata/contracts.js";
+import { dimensionAccount, dimensionCatalogs, isDimension } from "../odata/document-dimensions.js";
 import { enumValue } from "../odata/enums.js";
 import { normalizeName } from "../odata/fuzzy.js";
 import { guidValue } from "../odata/guid.js";
@@ -15,7 +16,7 @@ import { nameSimilarity } from "../odata/resource-names.js";
 import { HEADER_FROM, HEADER_FROM_ALL, ROW_FROM_ALL, TABLES, TABLES_FROM } from "../odata/vocab.js";
 import type { ODataEntity } from "../types/odata.js";
 import { catalogCandidates, type CatalogHit } from "./catalog-lookup.js";
-import { ACCOUNT_CODE } from "./kz-flow.js";
+import { ACCOUNT_CODE, resolveAccountCodes } from "./kz-flow.js";
 import { accountChartTarget, COMMON_TARGETS } from "./preview-view.js";
 import { noteCallWarning } from "./call-log.js";
 
@@ -142,6 +143,49 @@ async function findRef(
     details: { candidates: similar.map((h) => ({ ...option(h), score: h.score })) },
     status: 422,
   });
+}
+
+/**
+ * Аналитика строки названием («СубконтоЗатратБУ1»: «Услуги ГПХ»): справочник задаёт счёт этой же строки. Поле не
+ * аналитика — undefined.
+ */
+async function findDimension(
+  conn: Connection,
+  em: EntityMeta,
+  base: string,
+  row: Readonly<Record<string, Scalar>>,
+  text: string,
+  where: string,
+  param: string,
+): Promise<(FoundRef & { set: string }) | undefined> {
+  const own = dimensionAccount(base, em.navigations as never);
+  if (!own) return undefined;
+  const given = row[own.field];
+  if (typeof given !== "string" || !given)
+    throw new ProblemError({
+      code: "invalid_value",
+      what: `${where}: вид аналитики задаёт счёт строки, а ${own.field} в ней не указан.`,
+      hint: `Укажите ${own.field} в той же строке (код или guid) либо передайте guid аналитики.`,
+      param,
+      status: 422,
+    });
+  const { payload } = guidValue(given)
+    ? { payload: { [own.field]: given } }
+    : await resolveAccountCodes(conn, { ...em, properties: [] } as never, { [own.field]: given });
+  const slot = await dimensionCatalogs(conn, own, String(payload[own.field]));
+  if (!slot?.catalogs.length) return undefined;
+  let refused: unknown;
+  for (const set of slot.catalogs)
+    try {
+      return {
+        ...(await findRef(conn, set, text, `${where} (счёт ${slot.code}, «${slot.kind}»)`, param)),
+        set,
+      };
+    } catch (error) {
+      if (!(error instanceof ProblemError)) throw error;
+      refused ??= error;
+    }
+  throw refused;
 }
 
 /**
@@ -451,7 +495,7 @@ async function field(
       hint: "Укажите один тип и выберите элемент соответствующего справочника.",
       status: 422,
     });
-  const target = targetOf(em, base, declared ?? explicit);
+  let target = targetOf(em, base, declared ?? explicit);
   let guid: string;
   const given = guidValue(text);
   if (given) guid = given;
@@ -474,6 +518,11 @@ async function field(
         return;
       }
     }
+    const counterparty = base === "ДоговорКонтрагента" ? ctx.counterparty : undefined;
+    const analytics = target
+      ? undefined
+      : await findDimension(conn, em, base, out, text, `${where}, ${name}`, param);
+    target ??= analytics?.set;
     if (!target)
       throw new ProblemError({
         code: "invalid_value",
@@ -483,10 +532,11 @@ async function field(
         param,
         status: 422,
       });
-    const counterparty = base === "ДоговорКонтрагента" ? ctx.counterparty : undefined;
-    const found = counterparty
-      ? await findContract(conn, text, `${where}, ${name}`, param, { ...ctx, counterparty })
-      : await findRef(conn, target, text, `${where}, ${name}`, param);
+    const found =
+      analytics ??
+      (counterparty
+        ? await findContract(conn, text, `${where}, ${name}`, param, { ...ctx, counterparty })
+        : await findRef(conn, target, text, `${where}, ${name}`, param));
     guid = guidValue(found.ref) ?? found.ref;
     // Подстановка видна в warnings (MCP и REST): название в реквизите-ссылке или не точное совпадение.
     if (byKey || !found.exact)
@@ -536,7 +586,10 @@ export async function fromReadable(
   // контрагент и организация — первыми (и реквизитами 1С): договор ищется среди договоров этого контрагента
   const first = (n: string) =>
     Number(["Контрагент", "Организация"].includes(HEADER_FROM[n] ?? n.replace(/_Key$/, "")));
-  const order = Object.entries(fields).sort(([a], [b]) => first(b) - first(a));
+  // Аналитика — после счетов: по счёту строки узнаётся её справочник.
+  const dimensionsLast = ([a]: [string, unknown], [b]: [string, unknown]) =>
+    Number(isDimension(a)) - Number(isDimension(b));
+  const order = Object.entries(fields).sort((a, b) => first(b[0]) - first(a[0]) || dimensionsLast(a, b));
   for (const [name, value] of order)
     await field(
       conn,
@@ -566,7 +619,7 @@ export async function fromReadable(
     for (const [i, row] of rows.entries()) {
       const r: Record<string, Scalar> = {};
       const where = `${ru}, строка ${i + 1}`;
-      for (const [name, value] of Object.entries(row)) {
+      for (const [name, value] of Object.entries(row).sort(dimensionsLast)) {
         if (name === "line_number" && !editing) continue;
         if (editing && (name === "line_number" || name === "LineNumber")) {
           if (

@@ -54,6 +54,9 @@ export function or(...parts: Array<string | undefined>): string {
 /** Адрес (набор и параметры) длиннее ~8 КБ веб-сервер 1cfresh отклоняет с 414; место оставлено под адрес базы. */
 const MAX_PATH = 7_500;
 
+/** Длина адреса после кодирования: имя набора приходит кириллицей, в адресе каждая её буква — 6 знаков. */
+export const addressLength = (path: string): number => path.replace(/[^\x20-\x7e]/g, "%00%00").length;
+
 /** « or » и пара скобок дерева после кодирования адреса. */
 const OR_COST = 10;
 
@@ -78,8 +81,7 @@ export function orTree(terms: readonly string[]): string {
  */
 export function packTerms(terms: readonly string[], rest: string): string[][] {
   const packs: string[][] = [];
-  // Имя набора ещё не закодировано: буква кириллицы в адресе — 6 знаков.
-  const free = MAX_PATH - rest.replace(/[^\x20-\x7e]/g, "%00%00").length;
+  const free = MAX_PATH - addressLength(rest);
   let room = 0;
   for (const term of terms) {
     const cost = encodeURIComponent(term).length + OR_COST;

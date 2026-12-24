@@ -218,6 +218,7 @@ export function subresourcesOf(r: ResourceDef): string[] {
       ...own,
     ];
   if (r.kind === "catalog") return ["lines", "attachments", ...own];
+  if (r.kind === "chart-of-accounts") return ["lines", ...own]; // виды аналитики счёта — ExtDimensionTypes
   return own;
 }
 

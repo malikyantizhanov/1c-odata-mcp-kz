@@ -501,6 +501,11 @@ describe("реестр ресурсов /v1", () => {
       Catalog_ВидыПлатежейВБюджетИФонды: ["ChartOfCharacteristicTypes_ВидыПлатежейВБюджетИФонды"],
       Document_СчетНаОплатуПокупателю: ["Document_СчетНаОплатуПокупателя", "Document_СчетПокупателю"],
       Document_РеализацияТоваровУслуг: ["Document_РеализацияТоваровИУслуг"],
+      Document_ЗаявлениеОВвозеТоваровИУплатеКосвенныхНалогов: [
+        "Document_ЗаявлениеОВвозе",
+        "Document_ЗаявлениеОВвозеТоваров",
+        "Document_ЗаявлениеОВвозеТоваровИУплатеНДС",
+      ],
       Document_ПоступлениеТоваровУслуг: ["Document_ПоступлениеТоваровИУслуг"],
       Document_ЭлектронныйАктВыполненныхРабот: ["Document_ЭАВР"],
       InformationRegister_ОтветственныеЛицаОрганизаций: ["InformationRegister_ОтветственныеЛицаОрганизации"],
@@ -521,6 +526,11 @@ describe("/v1/resolve и /v1/schema из реестра", () => {
     ["documents/sales", "sales", "path"],
     ["/v1/e-docs/snt", "snt", "path"],
     ["counterparties", "counterparties", "name"],
+    ["advance-reports", "expense-reports", "alias"],
+    ["avansovye-otchety", "expense-reports", "alias"],
+    ["import-statements", "import-declarations", "alias"],
+    ["goods-import-applications", "import-declarations", "alias"],
+    ["Document_ЗаявлениеОВвозе", "import-declarations", "alias"],
     ["Catalog_Контрагентыы", "counterparties", "fuzzy"],
   ])("%s → %s (%s)", (name, resource, match) => {
     expect(resolveName(name)).toMatchObject({ resource, match });

@@ -50,6 +50,7 @@ import {
   type OperationCheck,
 } from "./write-journal.js";
 import { fetchByKeys } from "./pagination.js";
+import { readEntityAt, readListAt, type AddressLimit } from "./long-address.js";
 import { sntNumberConflict } from "./snt-series.js";
 import {
   basisFingerprint,
@@ -110,6 +111,7 @@ class UnconfirmedCreate extends ODataError {
 
 export class ODataClient {
   private readonly authHeader: string;
+  private readonly address: AddressLimit = { rejected: Infinity };
   private journal: WriteOperationJournal | undefined;
 
   constructor(
@@ -342,7 +344,10 @@ export class ODataClient {
         scopedRead(
           this,
           path,
-          () => this.request<ODataCollection<T>>(path, "GET", undefined, undefined, limits),
+          () =>
+            readListAt<T>(path, this.address, (at) =>
+              this.request<ODataCollection<T>>(at, "GET", undefined, undefined, limits),
+            ),
           this.readList,
         ),
       (rest) => this.getCollection(rest, limits),
@@ -355,7 +360,13 @@ export class ODataClient {
   async getEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T> {
     const row = await plannedRead(
       path,
-      () => scopedRead(this, path, () => this.request<T>(path), this.readList),
+      () =>
+        scopedRead(
+          this,
+          path,
+          () => readEntityAt<T>(path, this.address, (at) => this.request<T>(at)),
+          this.readList,
+        ),
       this.readList,
     );
     notePreviewRead(this, path, [row]);

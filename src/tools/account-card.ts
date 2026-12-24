@@ -3,10 +3,12 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { InputError } from "../errors.js";
 import { REGISTERS } from "../config/mapping.js";
+import { ODataError } from "../odata/errors.js";
 import { guidValue } from "../odata/guid.js";
 import { balanceByAccounts, dimensionFields, resolveAccounts } from "../odata/accounting.js";
 import { requireEntity } from "../odata/publication.js";
 import { fetchAll } from "../odata/pagination.js";
+import { and, buildQuery, cmp, odataGuid, orTree, packTerms } from "../odata/query.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import type { ODataEntity } from "../types/odata.js";
 import { databaseField, dateField, guard, ok, organizationField } from "./_shared.js";
@@ -20,6 +22,8 @@ export const ACCOUNT_CARD_TOOL = "read.accounting.get_account_card";
 
 const GUID_RE = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
 const MAX_RECORDS = 20000;
+/** Строк за один запрос: 5 тысяч проводок — 0,9 с, пачками по 500 — в несколько раз дольше. */
+const PAGE = 5000;
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const round2 = (n: number): number => Math.round(n * 100) / 100;
@@ -88,6 +92,31 @@ const balance = (net: number): CardBalance => ({
   amount: Math.abs(round2(net)),
 });
 
+/** Базы, где 1С отказалась отбирать движения: там период читается целиком. */
+const unfiltered = new WeakSet<Connection>();
+
+/**
+ * Движения за период — только по своим счетам. Весь период средней базы — 20 тысяч проводок и 10–14 секунд, по одному
+ * счёту — до секунды (замер на 7 базах 24.12.2026). Отбор по значению субконто остаётся у нас: в $filter нужен вид
+ * ссылки, а его в запросе нет. Условия по всем счетам — одним запросом: из двух одна проводка пришла бы дважды.
+ */
+async function periodRecords(conn: Connection, path: string, accounts: readonly string[], org: string) {
+  const terms = accounts.flatMap((key) =>
+    ["Dr", "Cr"].map((side) => cmp(`Account${side}_Key`, "eq", odataGuid(key))),
+  );
+  const own = org ? cmp("Организация_Key", "eq", odataGuid(org)) : undefined;
+  const rest = path + buildQuery({ ...(own ? { filter: own } : {}), top: PAGE, skip: MAX_RECORDS });
+  if (!unfiltered.has(conn) && packTerms(terms, rest).length === 1)
+    try {
+      return await fetchAll(conn.client, path, { filter: and(orTree(terms), own) }, PAGE, MAX_RECORDS);
+    } catch (error) {
+      // Часть баз на $filter по этой таблице отвечает 500 «Операция не разрешена в предложении ГДЕ» (13.11.2026).
+      if (!(error instanceof ODataError) || !["bad_request", "server"].includes(error.kind)) throw error;
+      unfiltered.add(conn);
+    }
+  return fetchAll(conn.client, path, {}, PAGE, MAX_RECORDS);
+}
+
 /** Движения по счёту за период, свёрнутые по документам; новые первыми, не больше limit. */
 export async function accountCard(conn: Connection, p: AccountCardParams): Promise<AccountCard> {
   if (p.from > p.to) throw new InputError(`Период задан наоборот: from (${p.from}) позже to (${p.to}).`);
@@ -99,15 +128,11 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
   const keys = new Set(accounts.map((a) => a.key));
   const sub = p.subconto ? p.subconto.replace(/[{}]/g, "").toLowerCase() : "";
 
-  // Отбор — у нас, не в $filter: 1С (БК для Казахстана, прод 13.11.2026) на $filter по полям
-  // RecordsWithExtDimensions — и по организации, и по субконто — отвечает 500 «Операция не разрешена в
-  // предложении ГДЕ»; ссылку в Condition не передать, $orderby игнорируется. Проводок немного (≈3,3 тыс. за год
-  // в средней базе) — берём период целиком; сузить нагрузку — коротким периодом.
   const path =
     `${reg}/RecordsWithExtDimensions(StartPeriod=datetime'${p.from}T00:00:00',` +
     `EndPeriod=datetime'${p.to}T23:59:59')`;
   const [{ rows: records, truncated }, balances] = await Promise.all([
-    fetchAll(conn.client, path, {}, 500, MAX_RECORDS),
+    periodRecords(conn, path, [...keys], p.org?.replace(/[{}]/g, "") ?? ""),
     // Остаток — вторым чтением: по одним оборотам не видно, закрыт ли долг. Не прочитался — карточка без остатка.
     balanceByAccounts(conn, [...keys], p.org?.replace(/[{}]/g, ""), p.to).catch(() => undefined),
   ]);
@@ -273,8 +298,7 @@ export function registerAccountCardTools(server: McpServer, ctx: ServerContext):
         "Отбор по значению субконто: subconto — Ref_Key (банковский счёт организации из Catalog_БанковскиеСчета с " +
         "владельцем-организацией, контрагент, сотрудник…). lastDate — дата последней операции; lastBySubconto — последняя " +
         "операция по каждому значению субконто (по всем банковским счетам сразу). Отвечает на «когда была " +
-        "последняя операция по счёту Kaspi / по долларовому счёту». Проводки за период читаются целиком — для «последней " +
-        "операции» начинайте с короткого периода. opening и closing — остаток отбора на начало и конец периода; остатки по " +
+        "последняя операция по счёту Kaspi / по долларовому счёту». opening и closing — остаток отбора на начало и конец периода; остатки по " +
         "всем значениям аналитики — read.accounting.get_account_turnover.",
       inputSchema: {
         database: databaseField,

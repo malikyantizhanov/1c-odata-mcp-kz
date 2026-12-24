@@ -195,6 +195,16 @@ const wrapped = (
     { tools, ...opts },
   );
 
+/** Подотчётное лицо авансового отчёта и доверенности. Реквизит 1С остаётся и в attributes. */
+const ACCOUNTABLE: FieldSpec = {
+  name: "individual",
+  onec: ["ФизЛицо_Key", "Физлицо_Key"],
+  aliases: ["физлицо", "ФизическоеЛицо", "ПодотчетноеЛицо", "подотчетноелицо", "person", "accountable"],
+  type: "ref",
+  ref: "individuals",
+  preserveAttribute: true,
+};
+
 /** Фильтры документов с прода (план §2.2). */
 const DF = {
   purpose: textFilter("purpose", ["НазначениеПлатежа"], "Подстрока назначения платежа", [
@@ -509,6 +519,7 @@ const CATALOGS: ResourceDef[] = [
   }),
   catalog("users", "Catalog_Пользователи", "Пользователи", { methods: RO, prod: { read: 6, write: 0 } }),
   catalog("individuals", "Catalog_ФизическиеЛица", "Физические лица", {
+    aliases: ["physical-persons", "natural-persons", "persons"],
     prod: { read: 4, write: 23 },
     extraFields: [
       { name: "iin", onec: ["ИдентификационныйКодЛичности"], type: "string", aliases: ["иин", "бин"] },
@@ -615,6 +626,7 @@ const DOCUMENTS: ResourceDef[] = [
     ],
   }),
   document("customer-returns", "Document_ВозвратТоваровОтПокупателя", "Возврат товаров от покупателя", {
+    aliases: ["sales-returns"],
     prod: { read: 1, write: 0 },
     tables: ["Товары"],
     extraFilters: [RF.item],
@@ -706,10 +718,13 @@ const DOCUMENTS: ResourceDef[] = [
   }),
   document("expense-reports", "Document_АвансовыйОтчет", "Авансовый отчёт", {
     prod: { read: 7, write: 4 },
+    aliases: ["advance-reports", "advance-report", "avansovye-otchety", "АвансовыеОтчеты"],
+    extraFields: [ACCOUNTABLE],
     extraFilters: [DF.individual],
   }),
   document("powers-of-attorney", "Document_Доверенность", "Доверенность", {
     prod: { read: 4, write: 4 },
+    extraFields: [ACCOUNTABLE],
     extraFilters: [DF.individual],
     ...print("power-of-attorney"),
     tools: ["write.document.create_power_of_attorney", "write.document.update_power_of_attorney"],
@@ -742,7 +757,18 @@ const DOCUMENTS: ResourceDef[] = [
     "import-declarations",
     "Document_ЗаявлениеОВвозеТоваровИУплатеКосвенныхНалогов",
     "Заявление о ввозе товаров и уплате косвенных налогов",
-    { prod: { read: 13, write: 9 }, tables: ["Товары"] },
+    {
+      prod: { read: 13, write: 9 },
+      tables: ["Товары"],
+      aliases: [
+        "import-statements",
+        "import-applications",
+        "goods-import-applications",
+        "Document_ЗаявлениеОВвозе",
+        "Document_ЗаявлениеОВвозеТоваров",
+        "Document_ЗаявлениеОВвозеТоваровИУплатеНДС",
+      ],
+    },
   ),
   document("customs-declarations", "Document_ГТДИмпорт", "ГТД по импорту", { prod: { read: 1, write: 1 } }),
   document("retail-sales-reports", "Document_ОтчетОРозничныхПродажах", "Отчёт о розничных продажах", {
@@ -803,6 +829,7 @@ const DOCUMENTS: ResourceDef[] = [
   // Вторая волна, уровень A (DECISIONS2 #7): чтение (PLAN2 PR 6) и запись (PR 7) как у первой волны — черновик,
   // проведение отдельным согласием. Что API не считает — writeNotes (в карточке предпросмотра и /v1/schema).
   document("supplier-returns", "Document_ВозвратТоваровПоставщику", "Возврат товаров поставщику", {
+    aliases: ["purchase-returns"],
     tables: ["Товары"],
     extraFilters: [DF.warehouse, DF.operationKind, RF.item],
     writeNotes: [
@@ -1698,6 +1725,7 @@ const PAYROLL: ResourceDef[] = [
     ],
   }),
   monthDoc("deductions", "Document_РасчетУдержанийРаботниковОрганизаций", "Расчёт удержаний (ИПН, ОПВ…)", {
+    aliases: ["withholdings"],
     ...CALC,
     prod: { read: 11, write: 5 },
     tables: ["ИсчисленныйИПН"],

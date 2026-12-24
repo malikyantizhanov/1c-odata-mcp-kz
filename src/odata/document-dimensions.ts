@@ -14,6 +14,54 @@ const canonical = (v: unknown) =>
     .trim()
     .replace(/^StandardODATA\./, "");
 
+/** Поле аналитики строки: СубконтоЗатратБУ1, СубконтоДоходовНУ2. */
+export const isDimension = (key: string): boolean => SLOT.test(key);
+
+/** Счёт той же строки, который задаёт вид аналитики поля. */
+export function dimensionAccount(
+  key: string,
+  navigations: EntityMeta["navigations"] | undefined,
+): { field: string; book: string; chart: string; number: number } | undefined {
+  const match = SLOT.exec(key);
+  if (!match) return undefined;
+  const [, family, book, num] = match;
+  const name = "Счет" + family + book;
+  return {
+    field: name + "_Key",
+    book: book!,
+    chart:
+      canonical(navigations?.find((n) => n.name === name)?.toType) ||
+      (book === "БУ" ? "ChartOfAccounts_Типовой" : "ChartOfAccounts_Налоговый"),
+    number: Number(num),
+  };
+}
+
+/** Справочники аналитики поля по её счёту. undefined — счёт или его аналитика не читаются. */
+export async function dimensionCatalogs(
+  conn: Connection,
+  account: { chart: string; number: number },
+  accountRef: string,
+): Promise<{ code: string; kind: string; catalogs: string[] } | undefined> {
+  const published = await conn.available();
+  if (!published.has(account.chart)) return undefined;
+  const row = await conn.client.getEntity(
+    account.chart +
+      "(" +
+      odataGuid(accountRef) +
+      ")" +
+      buildQuery({ select: ["Ref_Key", "Code", "ExtDimensionTypes"] }),
+  );
+  const slots = Array.isArray(row.ExtDimensionTypes) ? (row.ExtDimensionTypes as ODataEntity[]) : [];
+  const slot = slots.find((d, i) => Number(d.LineNumber ?? i + 1) === account.number);
+  const kind = (await subcontoKinds(conn)).get(String(slot?.ExtDimensionType_Key ?? "").toLowerCase());
+  if (!kind) return undefined;
+  return {
+    code: String(row.Code ?? ""),
+    kind: kind.name,
+    catalogs: kind.types.map(canonical).filter((t) => catalog.test(t) && published.has(t)),
+  };
+}
+
 export const touchesDimensions = (row: ODataEntity) =>
   Object.keys(row).some(
     (key) =>
@@ -48,15 +96,11 @@ export async function assertDocumentDimensions(
   };
   async function validate(row: ODataEntity, schema: EntityMeta | undefined, prefix: string) {
     for (const [key, value] of Object.entries(row)) {
-      const match = SLOT.exec(key);
-      if (!match || isEmptyReferenceValue(value) || value === undefined) continue;
-      const [, family, book, num] = match;
-      const ac = "Счет" + family + book;
-      const ref = guidValue(row[ac + "_Key"]);
+      const own = dimensionAccount(key, schema?.navigations);
+      if (!own || isEmptyReferenceValue(value) || value === undefined) continue;
+      const { chart, book, number: num } = own;
+      const ref = guidValue(row[own.field]);
       if (!ref || isEmptyReferenceValue(ref)) continue;
-      const nav = schema?.navigations?.find((n) => n.name === ac);
-      const chart =
-        canonical(nav?.toType) || (book === "БУ" ? "ChartOfAccounts_Типовой" : "ChartOfAccounts_Налоговый");
       if (
         !/^ChartOfAccounts_[\p{L}\p{N}_]+$/u.test(chart) ||
         !entities.get(chart)?.properties.some((p) => p.name === "ExtDimensionTypes")
@@ -87,7 +131,7 @@ export async function assertDocumentDimensions(
         reject(param + ": выбран недоступный счёт.", "Укажите действующий счёт или субсчёт.");
       const dims = account.ExtDimensionTypes;
       if (!Array.isArray(dims)) continue;
-      const slot = dims.find((d: ODataEntity, i: number) => Number(d.LineNumber ?? i + 1) === Number(num));
+      const slot = dims.find((d: ODataEntity, i: number) => Number(d.LineNumber ?? i + 1) === num);
       const title = param + ", счёт " + String(account.Code ?? book);
       if (!slot) reject(title + ": такого номера субконто нет.", "Уточните состав аналитики счёта.");
       const kind = (await subcontoKinds(conn)).get(String(slot.ExtDimensionType_Key ?? "").toLowerCase());

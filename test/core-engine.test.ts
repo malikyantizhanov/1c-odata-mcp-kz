@@ -223,6 +223,16 @@ describe("list", () => {
     });
   });
 
+  it("БИН не из базы — пустой список с пояснением, а не отказ", async () => {
+    const { ctx } = setup();
+    const res = await listResource(ctx, "sales", { counterparty: "010140000018" });
+    expect(res.data).toEqual([]);
+    expect(res.page).toMatchObject({ hasMore: false, complete: true });
+    expect(res.totals).toMatchObject({ count: 0 });
+    expect(res.appliedFilters.counterparty).toEqual({ bin: "010140000018", found: false });
+    expect(res.warnings).toContainEqual(expect.objectContaining({ code: "counterparty_not_found" }));
+  });
+
   it("контрагент по названию: одно совпадение — id; несколько — 422 со списком", async () => {
     const { ctx, f } = setup();
     const byName = await listResource(ctx, "sales", { counterparty: "TRADESPACE" });
@@ -381,17 +391,35 @@ it("поля REST в списке документов разрешаются ч
 });
 
 describe("get", () => {
-  it("414 на длинном $select: тот же объект, скрытые поля и строки не выходят за проекцию", async () => {
-    const { ctx } = setup();
-    const get = vi
-      .spyOn(ctx.conn.client, "getEntity")
-      .mockRejectedValueOnce(new ODataError({ kind: "unknown", status: 414, message: "URI too long" }));
-    const result = await getResourceItem(ctx, "sales", DOC.draft, { fields: ["Number"] });
-    expect(get.mock.calls[0]![0]).toContain("$select=");
-    expect(get.mock.calls[1]![0]).toBe(`${SALES}(guid'${DOC.draft}')?$format=json`);
-    expect(result.data).toMatchObject({ id: DOC.draft, number: "2" });
-    expect(result.data).not.toHaveProperty("amount");
-    expect(result.data).not.toHaveProperty("tables");
+  it("чья ссылка лежит в attributes: справочник и имя названы, сам реквизит прежний", async () => {
+    const person = id(801);
+    const store = baseStore();
+    store.Catalog_ФизическиеЛица = [{ Ref_Key: person, Description: "Петров П. П.", DeletionMark: false }];
+    store.Document_АвансовыйОтчет = [
+      {
+        Ref_Key: id(802),
+        Number: "44",
+        Date: "2026-12-01T00:00:00",
+        Posted: true,
+        DeletionMark: false,
+        Организация_Key: ORG,
+        ФизЛицо_Key: person,
+      },
+    ];
+    const ctx = { conn: fake1C({ store }).conn };
+    const meta = await ctx.conn.getMetadata();
+    meta.entities.get("Document_АвансовыйОтчет")!.navigations = [
+      { name: "ФизЛицо", toType: "Catalog_ФизическиеЛица", collection: false },
+    ];
+    vi.spyOn(ctx.conn, "getMetadata").mockResolvedValue(meta);
+    const linked = { id: person, name: "Петров П. П.", type: "catalogs/individuals" };
+    const card = await getResourceItem(ctx, "advance-reports", id(802), { names: true });
+    expect(card.path).toBe("/v1/documents/expense-reports");
+    expect(card.data.individual).toMatchObject(linked);
+    expect(card.data.attributes).toMatchObject({ ФизЛицо_Key: person });
+    expect(card.data.attributeRefs).toMatchObject({ ФизЛицо_Key: linked });
+    const list = await listResource(ctx, "expense-reports", { fields: "number,ПодотчетноеЛицо" });
+    expect(list.data[0]).toMatchObject({ number: "44", individual: linked });
   });
 
   it("не расширяет запрос при отказе в доступе", async () => {

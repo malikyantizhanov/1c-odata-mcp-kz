@@ -1,3 +1,5 @@
+import { completeFromHistory } from "./complete-from-history.js";
+import { isDocumentHistorySet } from "./document-history.js";
 import { z } from "zod";
 import { tengeRef } from "../../tools/write-kz.js";
 import { prepareRates, lineRatePicks } from "./vat-options.js";
@@ -1107,10 +1109,10 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
               !!(input.date || declaredDate),
             );
           }
-          // Settlement (БУ) accounts are never guessed from codes or history:
-          // only the counterparty-settlements register of this base may suggest
-          // them, after an explicit basis fixed the allocation. A refusal is a
-          // typed question, never a silent ready.
+          // Settlement (БУ) accounts are never guessed from account codes: they come
+          // from the counterparty-settlements register of this base or from this
+          // counterparty's own unanimous posted payments, after an explicit basis
+          // fixed the allocation. A refusal is a typed question, never a silent ready.
           if (writeWith && extra) {
             const settled = await applySettlementAccounts({
               conn,
@@ -1916,6 +1918,32 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     ].indexOf(genericKey(s));
     return index < 0 ? 5 : index;
   };
+  /** Договор и валюта из последнего проведённого документа этому же контрагенту — чтобы не спрашивать известное. */
+  let practiced: ReturnType<typeof readPractice> | undefined;
+  const practice = () => (practiced ??= readPractice().catch(() => undefined));
+  const readPractice = async () => {
+    if (!meta || !lookup.party || !lookup.org || !isDocumentHistorySet(set)) return undefined;
+    const operation = inputFields.ВидОперации ?? row(inputFields.attributes).ВидОперации;
+    const [past] = await completeFromHistory(conn, set, meta, lookup.org, [
+      {
+        fields: {
+          Контрагент_Key: lookup.party,
+          Date: date,
+          ...(typeof operation === "string" ? { ВидОперации: operation } : {}),
+        },
+        tables: {},
+      },
+    ]);
+    if (!past?.sample) return undefined;
+    const currency = guidValue(past.fields.ВалютаДокумента_Key);
+    return {
+      number: past.sample.number.replace(/^0+(?=\d)/, ""),
+      date: past.sample.date.split("-").reverse().join("."),
+      contract: past.contract,
+      currency: currency ? { id: currency, name: "" } : undefined,
+      changed: past.previousContract ? ` До этого был «${past.previousContract.name}».` : "",
+    };
+  };
   let batch = new Map<string, FieldPick>();
   const resolve = async (
     s: Spec,
@@ -2059,6 +2087,25 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
         field === "nomenclature" ? batch.get(textOf(value)) : undefined,
         invoicePayee,
       );
+      if (
+        !at &&
+        !given &&
+        !def &&
+        action === "create" &&
+        !pick.guid &&
+        ["contract", "currency"].includes(field)
+      ) {
+        const past = await practice();
+        const found = field === "contract" ? past?.contract : past?.currency;
+        if (found)
+          pick = {
+            ...pick,
+            status: "found",
+            guid: found.id,
+            name: found.name || pick.candidates.find((h) => h.guid === found.id)?.name || found.id,
+            note: `Как в проведённом № ${past!.number} от ${past!.date}.${field === "contract" ? past!.changed : ""}`,
+          };
+      }
       if (
         field === "contract" &&
         ["will_create", "not_found"].includes(pick.status) &&

@@ -21,6 +21,8 @@ type Row = Record<string, unknown>;
 export interface CompletionDraft {
   fields: Row;
   tables: Record<string, Row[]>;
+  /** Названный образец этого же вида: его настройки учёта важнее прошлых документов контрагента. */
+  named?: Row;
 }
 
 export interface ContractCard {
@@ -29,13 +31,26 @@ export interface ContractCard {
   kind?: string;
 }
 
+export interface SampleCard {
+  id: string;
+  number: string;
+  date: string;
+  amount?: unknown;
+}
+
+export interface ExistingCard extends SampleCard {
+  posted: boolean;
+}
+
 export interface Completion {
   /** Заполненные поля шапки (имена 1С). */
   fields: Row;
   /** Заполненные колонки строк, по порядку строк черновика. */
   tables: Record<string, Row[]>;
   /** Проведённый документ, по которому заполнено. */
-  sample?: { id: string; number: string; date: string; amount?: unknown };
+  sample?: SampleCard;
+  /** Названный образец, настройки которого уже перенесены в fields и tables. */
+  namedSample?: SampleCard;
   /** Выбранный договор. */
   contract?: ContractCard;
   /** До последних документов контрагент шёл по другому договору. */
@@ -44,6 +59,8 @@ export interface Completion {
   newContract?: { name: string; kind: string };
   /** Своей истории у контрагента нет: строки заполнены как в остальных черновиках запроса. */
   likeOthers?: true;
+  /** Такой же документ в 1С уже есть: тот же контрагент, день, операция и сумма, не помечен на удаление. */
+  existing?: ExistingCard[];
   /** Чего не хватает для проведения: реквизит 1С, у строки — «Услуги[1].СчетЗатратБУ_Key». */
   missing: string[];
   notes: string[];
@@ -61,6 +78,8 @@ const LOOK_BACK_MS = 400 * 86_400_000;
 const DAY_MS = 86_400_000;
 /** Сколько последних документов контрагента сверяем между собой. */
 const TOP = 10;
+/** Документов одного контрагента за день больше не сверяем. */
+const SAME_DAY = 50;
 
 /** Настройки учёта шапки. Номера, основания, суммы, комментарий и подписи — свои у каждого документа. */
 const HEADER =
@@ -75,6 +94,49 @@ const REQUIRED: Record<string, readonly string[]> = {
   Услуги: ["СчетЗатратБУ_Key", "СчетДоходовБУ_Key"],
   Товары: ["СчетУчетаБУ_Key", "СчетДоходовБУ_Key"],
 };
+const SETTLEMENT = "СчетУчетаРасчетовСКонтрагентом_Key";
+/**
+ * Виды, у которых 1С без этих реквизитов не записывает проводки: «Не удалось записать: Журнал проводок». 24.12.2026
+ * проверены четыре базы: из 561 проведённого поступления и реализации договор, счёт расчётов и счёт строки не пусты ни
+ * у одного.
+ */
+export const POSTED_WITH_ACCOUNTS: ReadonlySet<string> = new Set([
+  "Document_ПоступлениеТоваровУслуг",
+  "Document_РеализацияТоваровУслуг",
+]);
+/** Комиссионная торговля ведёт расчёты иначе: счёт расчётов там не обязателен. */
+const headerRequired = (entitySet: string, operation: unknown): string[] => [
+  CONTRACT,
+  ...(POSTED_WITH_ACCOUNTS.has(entitySet) && !/комисси/i.test(String(operation ?? "")) ? [SETTLEMENT] : []),
+];
+
+const GAP_NAMES: Record<string, string> = {
+  [CONTRACT]: "договор",
+  [SETTLEMENT]: "счёт расчётов с контрагентом",
+  СчетЗатратБУ_Key: "счёт затрат",
+  СчетДоходовБУ_Key: "счёт доходов",
+  СчетУчетаБУ_Key: "счёт учёта",
+};
+
+/** Чего не хватает записанному документу, чтобы 1С его провела: имена реквизитов и та же фраза для бухгалтера. */
+export function postingGaps(entitySet: string, doc: Row): { fields: string[]; text: string } | undefined {
+  if (!POSTED_WITH_ACCOUNTS.has(entitySet)) return undefined;
+  const blank = (row: Row, name: string): boolean => Object.hasOwn(row, name) && empty(row[name]);
+  const header = headerRequired(entitySet, doc[OPERATION]).filter((name) => blank(doc, name));
+  const fields = [...header];
+  const words = header.map((name) => GAP_NAMES[name]!);
+  for (const [table, columns] of Object.entries(REQUIRED))
+    for (const column of columns) {
+      const lines = rowsOf(doc, table).flatMap((row, n) =>
+        blank(row, column) && Number(row.Сумма ?? 0) !== 0 ? [n + 1] : [],
+      );
+      if (!lines.length) continue;
+      fields.push(...lines.map((n) => `${table}[${n}].${column}`));
+      const shown = lines.slice(0, 5).join(", ") + (lines.length > 5 ? ` и ещё ${lines.length - 5}` : "");
+      words.push(`${GAP_NAMES[column]} (${table}, ${lines.length > 1 ? "строки" : "строка"} ${shown})`);
+    }
+  return fields.length ? { fields, text: words.join(", ") } : undefined;
+}
 
 /** Служебные пояснения OData (…@navigationLinkUrl) — не реквизиты. */
 const annotation = (key: string): boolean => key.includes("@");
@@ -142,6 +204,45 @@ function sampleRow(samples: Row[], line: Row): Row | undefined {
   return byText ?? (new Set(samples.map(pattern)).size === 1 ? samples[0] : undefined);
 }
 
+const sampleCard = (doc: Row): SampleCard => ({
+  id: guidValue(doc.Ref_Key) ?? "",
+  number: String(doc.Number ?? ""),
+  date: String(doc.Date ?? "").slice(0, 10),
+  ...(doc.СуммаДокумента === undefined ? {} : { amount: doc.СуммаДокумента }),
+});
+
+/** Настройки учёта документа, которых нет в черновике. */
+function settings(sample: Row, draft: CompletionDraft): Pick<Completion, "fields" | "tables"> {
+  const vat = yearOf(sample.Date) === yearOf(draft.fields.Date);
+  const fields: Row = {};
+  for (const [key, value] of Object.entries(sample))
+    if ((HEADER.test(key) || (vat && HEADER_VAT.test(key))) && !empty(value) && empty(draft.fields[key]))
+      fields[key] = value;
+  const tables: Record<string, Row[]> = {};
+  for (const [table, lines] of Object.entries(draft.tables)) {
+    const samples = rowsOf(sample, table);
+    tables[table] = lines.map((line) => {
+      const row = sampleRow(samples, line);
+      return row ? rowValues(row, line, vat) : {};
+    });
+  }
+  return { fields, tables };
+}
+
+const mergeRows = (own: Record<string, Row[]>, more: Record<string, Row[]>): Record<string, Row[]> =>
+  Object.fromEntries(
+    [...new Set([...Object.keys(own), ...Object.keys(more)])].map((table) => {
+      const [a, b] = [own[table] ?? [], more[table] ?? []];
+      return [table, (a.length ? a : b).map((_, n) => ({ ...a[n], ...b[n] }))];
+    }),
+  );
+
+/** Образец той же организации и операции, не помеченный на удаление; иначе решает предпросмотр. */
+const usable = (sample: Row, draft: CompletionDraft, org: string): boolean =>
+  sample.DeletionMark === false &&
+  sameRef(sample[ORG], org) &&
+  (empty(draft.fields[OPERATION]) || sample[OPERATION] === draft.fields[OPERATION]);
+
 interface Found {
   /** Проведённые документы того же контрагента и вида операции, новые первыми. */
   docs: Row[];
@@ -184,6 +285,64 @@ async function* history(
     const { value } = yield request;
     const operation = draft.fields[OPERATION];
     return { docs: value.filter((d) => empty(operation) || d[OPERATION] === operation) };
+  } catch {
+    return { docs: [], failed: true };
+  }
+}
+
+/** Сумма черновика: названная в шапке или по строкам — без налога и с налогом сверху. */
+function draftAmounts(draft: CompletionDraft): number[] {
+  const own = draft.fields.СуммаДокумента;
+  if (own !== undefined && own !== null && own !== "") return [Number(own)];
+  const rows = Object.values(draft.tables).flat();
+  const total = (name: string): number => rows.reduce((sum, row) => sum + Number(row[name] ?? 0), 0);
+  const lines = total("Сумма");
+  return lines ? [lines, lines + total(VAT_SUM)] : [];
+}
+
+/**
+ * Такие же документы этого дня, проведённые и черновики. 24.12.2026 план на 118 поступлений предлагал создать заново
+ * семь уже внесённых. Сумма не названа — сравнивать не с чем.
+ */
+async function* recorded(
+  draft: CompletionDraft,
+  entitySet: string,
+  em: EntityMeta,
+  org: string,
+): HistorySteps<{ docs: ExistingCard[]; failed?: true }> {
+  const party = ref(draft.fields[PARTY]);
+  const day = moment(String(draft.fields.Date ?? "").slice(0, 10));
+  const amounts = draftAmounts(draft).filter(Number.isFinite);
+  const known = new Set(em.properties.map((p) => p.name));
+  const needed = ["Ref_Key", "Number", "Date", "Posted", "СуммаДокумента", PARTY];
+  if (!party || day === undefined || !amounts.length || !needed.every((n) => known.has(n)))
+    return { docs: [] };
+  const request: SampleRequest = {
+    entitySet,
+    select: [...needed, CONTRACT, OPERATION].filter((n) => known.has(n)),
+    scope: [
+      cmp(ORG, "eq", odataGuid(org)),
+      ...(known.has("DeletionMark") ? [cmp("DeletionMark", "eq", "false")] : []),
+    ],
+    own: [[PARTY, party]],
+    dateType: em.properties.find((p) => p.name === "Date")?.type ?? "Edm.DateTime",
+    since: day,
+    before: day + DAY_MS,
+    top: SAME_DAY,
+  };
+  try {
+    const { value } = yield request;
+    const { [OPERATION]: operation, [CONTRACT]: contract } = draft.fields;
+    return {
+      docs: value
+        .filter(
+          (d) =>
+            amounts.some((a) => Math.abs(a - Number(d.СуммаДокумента)) < 0.005) &&
+            (empty(operation) || empty(d[OPERATION]) || d[OPERATION] === operation) &&
+            (empty(contract) || empty(d[CONTRACT]) || same(contract, d[CONTRACT])),
+        )
+        .map((d) => ({ ...sampleCard(d), posted: d.Posted === true })),
+    };
   } catch {
     return { docs: [], failed: true };
   }
@@ -242,13 +401,27 @@ export async function completeFromHistory(
   entitySet: string,
   em: EntityMeta,
   org: string,
-  drafts: readonly CompletionDraft[],
+  given: readonly CompletionDraft[],
 ): Promise<Completion[]> {
+  // Названный образец — первым: он отвечает на вопрос «как учитывать», а договор у каждого контрагента свой.
+  const named = given.map((d) => (d.named && usable(d.named, d, org) ? settings(d.named, d) : undefined));
+  const drafts = given.map((d, i): CompletionDraft => {
+    const from = named[i];
+    return from
+      ? { fields: { ...d.fields, ...from.fields }, tables: mergeRows(d.tables, from.tables) }
+      : { fields: d.fields, tables: d.tables };
+  });
   const props = new Set(em.properties.map((p) => p.name));
-  const found = await runHistories(
-    conn,
-    drafts.map((d) => history(d, entitySet, em, org)),
-  );
+  const [found, twins] = await Promise.all([
+    runHistories(
+      conn,
+      drafts.map((d) => history(d, entitySet, em, org)),
+    ),
+    runHistories(
+      conn,
+      given.map((d) => recorded(d, entitySet, em, org)),
+    ),
+  ]);
   const newcomers = new Set(
     drafts.flatMap((d, i) => {
       const party = ref(d.fields[PARTY]);
@@ -310,23 +483,10 @@ export async function completeFromHistory(
     }
     const sample = contract ? docs.find((d) => ref(d[CONTRACT]) === contract) : docs[0];
     if (!sample) return out;
-    out.sample = {
-      id: guidValue(sample.Ref_Key) ?? "",
-      number: String(sample.Number ?? ""),
-      date: String(sample.Date ?? "").slice(0, 10),
-      ...(sample.СуммаДокумента === undefined ? {} : { amount: sample.СуммаДокумента }),
-    };
-    const vat = yearOf(sample.Date) === yearOf(date);
-    for (const [key, value] of Object.entries(sample))
-      if ((HEADER.test(key) || (vat && HEADER_VAT.test(key))) && !empty(value) && empty(draft.fields[key]))
-        out.fields[key] = value;
-    for (const [table, lines] of Object.entries(draft.tables)) {
-      const samples = rowsOf(sample, table);
-      out.tables[table] = lines.map((line) => {
-        const row = sampleRow(samples, line);
-        return row ? rowValues(row, line, vat) : {};
-      });
-    }
+    out.sample = sampleCard(sample);
+    const { fields, tables } = settings(sample, draft);
+    Object.assign(out.fields, fields);
+    out.tables = tables;
     return out;
   });
 
@@ -346,8 +506,11 @@ export async function completeFromHistory(
   const rowProps = await rowColumns(conn, entitySet, drafts);
   drafts.forEach((draft, i) => {
     const out = results[i]!;
-    if (props.has(CONTRACT) && empty(draft.fields[CONTRACT]) && empty(out.fields[CONTRACT]))
-      out.missing.push(CONTRACT);
+    const { docs, failed } = twins[i]!;
+    if (docs.length) out.existing = docs;
+    if (failed) out.notes.push("Проверить, нет ли уже такого документа, не удалось.");
+    for (const name of headerRequired(entitySet, draft.fields[OPERATION]))
+      if (props.has(name) && empty(draft.fields[name]) && empty(out.fields[name])) out.missing.push(name);
     for (const [table, lines] of Object.entries(draft.tables)) {
       const needed = (REQUIRED[table] ?? []).filter((c) => rowProps.get(table)?.has(c));
       lines.forEach((line, n) => {
@@ -357,7 +520,17 @@ export async function completeFromHistory(
       });
     }
   });
-  return results;
+  return results.map((out, i) => {
+    const from = named[i];
+    return from
+      ? {
+          ...out,
+          fields: { ...from.fields, ...out.fields },
+          tables: mergeRows(from.tables, out.tables),
+          namedSample: sampleCard(given[i]!.named!),
+        }
+      : out;
+  });
 }
 
 /**
@@ -407,7 +580,7 @@ function likeOthers(drafts: readonly CompletionDraft[], results: Completion[], f
       // Способ учёта общий целиком или никак: счёт без его аналитики хуже пустого поля.
       if (!(REQUIRED[table] ?? []).some((c) => !empty(common[c]))) continue;
       out.tables[table] = lines.map((line) => rowValues(common, line, true));
-      out.likeOthers = true;
+      if (out.tables[table].some((row) => Object.keys(row).length)) out.likeOthers = true;
     }
     if (out.likeOthers)
       for (const [key, value] of Object.entries(header))

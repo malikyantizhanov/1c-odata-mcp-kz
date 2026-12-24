@@ -337,7 +337,7 @@ export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
 /** Справочники (план §2.1): общие фильтры. */
 export const CATALOG_FILTERS: readonly FilterSpec[] = [
   ...PAGE_FILTERS,
-  filter("q", "text", "special", "Поиск по наименованию (цифры — ещё и по коду)", [
+  filter("q", "text", "special", "Поиск по наименованию (цифры — ещё и по коду, 12 цифр — по БИН/ИИН)", [
     "query",
     "search",
     "text",

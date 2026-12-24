@@ -137,6 +137,15 @@ describe("list", () => {
     expect(sent).toContain(" or ИдентификационныйКодЛичности eq '000101400005'");
   });
 
+  it("поиск q из 12 цифр находит и по БИН/ИИН, обычный текст — только по названию", async () => {
+    const { ctx, f } = setup();
+    await listResource(ctx, "counterparties", { q: "000101300009" });
+    await listResource(ctx, "counterparties", { q: "00010130000" });
+    const sent = f.gets.map((g) => decodeURIComponent(g)).filter((g) => g.includes("00010130000"));
+    expect(sent[0]).toContain("ИдентификационныйКодЛичности eq '000101300009'");
+    expect(sent[1]).not.toContain("ИдентификационныйКодЛичности eq");
+  });
+
   it("пусто — 200 и [] с complete=true, не 404", async () => {
     const { ctx } = setup();
     const res = await listResource(ctx, "counterparties", { q: "нет такого контрагента" });

@@ -11,7 +11,12 @@ import {
   isDocumentHistorySet,
   type DocumentHistoryResult,
 } from "./prepare/document-history.js";
-import { completeFromHistory, type Completion } from "./prepare/complete-from-history.js";
+import {
+  completeFromHistory,
+  POSTED_WITH_ACCOUNTS,
+  postingGaps,
+  type Completion,
+} from "./prepare/complete-from-history.js";
 import { linkedDocuments } from "./prepare/linked-documents.js";
 import { sourcePayment } from "./source-payment.js";
 import { applyStatementDate, docDate } from "../odata/kz-time.js";
@@ -450,9 +455,14 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
     const name = firstPresent(["Description"], props);
     const code = firstPresent(["Code"], props);
     const digits = /^\d+$/.test(f.q);
+    // 12 цифр — БИН/ИИН: в названии и коде его нет, и 111 поисков людей по ИИН ответили «не найдено» (24.12.2026).
+    const taxId = /^\d{12}$/.test(f.q)
+      ? firstPresent(["ИдентификационныйКодЛичности", "ИдентификационныйНомер"], props)
+      : undefined;
     parts.push(
       or(
         name ? contains(name, f.q) : undefined,
+        taxId ? cmp(taxId, "eq", odataString(f.q)) : undefined,
         digits && code
           ? r.kind === "chart-of-accounts"
             ? `startswith(${code}, ${odataString(f.q)})`
@@ -1639,13 +1649,24 @@ export async function completeDrafts(
       });
     const chosen = await requestOrganization(ctx.conn, { header: ctx.organizationHeader, required: true });
     const org = chosen.organization!.ref;
+    // Один образец на весь список читается один раз. Не прочитан или другого вида — его проверит предпросмотр.
+    const samples = new Map<string, Promise<Row | undefined>>();
+    const namedSample = (source: { ref: string; set: string } | undefined): Promise<Row | undefined> => {
+      if (!source || source.set !== t.entitySet) return Promise.resolve(undefined);
+      const reading =
+        samples.get(source.ref) ?? documentAhead(ctx.conn, source.set, source.ref)().catch(() => undefined);
+      samples.set(source.ref, reading);
+      return reading;
+    };
     const parsed = await Promise.all(
       items.map(async ({ key, draft }) => {
         try {
-          const { organization: _own, ...input } = plainBody(draft);
+          const { organization: _own, sampleRef, sampleEntitySet, ...input } = plainBody(draft);
+          const reading = namedSample(sampleSource(t, sampleRef, sampleEntitySet));
           const mapped = await toOnec(ctx.conn, t.r, t.entitySet, input, { editing: false });
           mapped.fields.Date ??= kzNow().date;
-          return { key, draft: mapped };
+          const named = await reading;
+          return { key, draft: { ...mapped, ...(named ? { named } : {}) } };
         } catch (e) {
           if (!(e instanceof ProblemError)) throw e;
           const { code, what, param } = e.problem;
@@ -3146,6 +3167,19 @@ function assertSalePosting(fields: string[], current: ODataEntity): void {
     });
 }
 
+/** Проведение без договора или счетов 1С отклоняет общей фразой про журнал проводок: называем пустые реквизиты до неё. */
+function assertPostable(path: string, entitySet: string, current: ODataEntity): void {
+  const gaps = postingGaps(entitySet, current);
+  if (gaps)
+    throw new ProblemError({
+      code: "missing_posting_fields",
+      what: `В документе не заполнены: ${gaps.text}. Без них 1С не запишет проводки.`,
+      hint: `Значения из прошлого документа контрагента даёт POST ${path}/complete. Заполните документ и получите новый предпросмотр.`,
+      details: { missing: gaps.fields },
+      status: 409,
+    });
+}
+
 /** POST /{id}/actions/{name}: post, unpost, restore — ядро; прочие — профильные инструменты или onec-calc. */
 export async function prepareAction(
   ctx: CoreContext,
@@ -3186,7 +3220,7 @@ export async function prepareAction(
       : [];
   // Для расчётного документа версия и суммы должны относиться к одной записи, включая все строки.
   const current =
-    action.name === "post" && PAYROLL_SUM_SETS.has(t.entitySet)
+    action.name === "post" && (PAYROLL_SUM_SETS.has(t.entitySet) || POSTED_WITH_ACCOUNTS.has(t.entitySet))
       ? await readEntity(ctx, t, id)
       : await currentState(ctx, t, id, saleFields);
   const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
@@ -3233,6 +3267,7 @@ export async function prepareAction(
       if (current.Posted === true) return done("Документ уже проведён.");
       assertPayrollPosting(t.entitySet, current);
       assertSalePosting(saleFields, current);
+      assertPostable(t.path, t.entitySet, current);
       return step("post", "Провести");
     case "unpost":
       return current.Posted === true ? step("unpost", "Отменить проведение") : done("Документ не проведён.");
@@ -3333,6 +3368,9 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
     // Включая старые предпросмотры и публикации без DataVersion.
     if (payrollPost) assertPayrollPosting(plan.entitySet, now, plan.payload);
     assertSalePosting(saleFields, now);
+    // Версия у части баз не меняется: пустые реквизиты сверяем по прочитанному сейчас.
+    if (single && plan.kind === "action" && plan.action === "post")
+      assertPostable(plan.path, plan.entitySet, now);
     if (single) checked = now;
   }
   const steps: WriteResult["steps"] = plan.steps.map((s) => ({ op: s.op, status: "skipped" }));

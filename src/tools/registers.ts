@@ -38,7 +38,8 @@ import {
 } from "../schemas/output.js";
 import { InputError } from "../errors.js";
 import { fetchAll } from "../odata/pagination.js";
-import { getDocumentMovements } from "../odata/movements.js";
+import { getDocumentMovements, type DocumentMovements } from "../odata/movements.js";
+import { registersAfterWrite } from "../odata/written.js";
 import type { ODataEntity } from "../types/odata.js";
 
 // Деньги копим в целых тиынах (float-сложение тысяч сумм даёт дрейф).
@@ -434,6 +435,23 @@ export function aggregateDocumentPostings(
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
+
+export interface RegisterReads {
+  postings: Awaited<ReturnType<typeof getDocumentPostings>> | { error: string };
+  movements: DocumentMovements | { error: string };
+}
+
+/** Проводки и движения документа после проведения или его отмены, вместе. Сбой чтения назван в своей части. */
+export function readRegisters(conn: Connection, documentEntity: string, ref: string): Promise<RegisterReads> {
+  const failed = (e: unknown) => ({ error: (e instanceof Error ? e.message : String(e)).slice(0, 300) });
+  return registersAfterWrite(documentEntity, ref, async () => {
+    const [postings, movements] = await Promise.all([
+      getDocumentPostings(conn, documentEntity, ref).catch(failed),
+      getDocumentMovements(conn, documentEntity, ref, { limit: 200, ofKind: true }).catch(failed),
+    ]);
+    return { postings, movements };
+  });
+}
 
 /**
  * Проводки одного документа целиком: проверка вида документа по $metadata → шапка

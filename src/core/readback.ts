@@ -2,11 +2,10 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { Connection } from "../context.js";
 import type { MetadataMap, ODataEntity } from "../types/odata.js";
 import { logger } from "../logger.js";
-import { getDocumentMovements } from "../odata/movements.js";
 import { commandDifferences, type StoredValue } from "../odata/write-verification.js";
 import { writtenObjects, type WrittenObject } from "../odata/written.js";
 import { omitLargeBinary } from "../tools/documents.js";
-import { getDocumentPostings } from "../tools/registers.js";
+import { readRegisters } from "../tools/registers.js";
 
 /**
  * Проверка записи внутри самой операции. Коннектор знает GUID каждого записанного объекта, поэтому сам перечитывает
@@ -98,16 +97,12 @@ export async function checkObject(
   const base: ObjectCheck = { entitySet, ref, ops, status: "unread", compared: [], differences: [] };
   const posting = entitySet.startsWith("Document_") && ops.some((op) => op === "post" || op === "unpost");
   // Проводки и движения читаем раньше документа: его версия тогда подтверждает, что за время чтения он не изменился.
-  const [postings, movements] = posting
-    ? await Promise.all([
-        within(getDocumentPostings(conn, entitySet, ref), deadline).catch((e: unknown) => ({
-          error: message(e),
-        })),
-        within(getDocumentMovements(conn, entitySet, ref, { limit: 200 }), deadline).catch((e: unknown) => ({
-          error: message(e),
-        })),
-      ])
-    : [undefined, undefined];
+  const { postings, movements } = posting
+    ? await within(readRegisters(conn, entitySet, ref), deadline).catch((e: unknown) => ({
+        postings: { error: message(e) },
+        movements: { error: message(e) },
+      }))
+    : { postings: undefined, movements: undefined };
   let row: ODataEntity | undefined;
   try {
     row =

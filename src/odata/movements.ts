@@ -2,6 +2,7 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { buildQuery } from "./query.js";
 import { recorderFilter } from "./accounting.js";
+import { writesTo } from "./register-kinds.js";
 
 /** Наборы записей регистров, подчинённых регистратору: <Класс>Register_<Имя>_RecordType с полем Recorder. */
 const RECORD_SET_RE = /^(Accumulation|Information|Accounting)Register_(.+)_RecordType$/;
@@ -45,12 +46,15 @@ export function matchRegister(entitySet: string, wanted: readonly string[]): boo
  * Движения документа по всем регистрам (накопления, сведений, бухгалтерии), опубликованным в OData:
  * отбор по регистратору на стороне 1С (тот же синтаксис, что у проводок). Нужен для документов,
  * которые не делают проводок (счёт-фактура, кадровые документы): проведён ли он «по-настоящему».
+ *
+ * ofKind — сверка сразу после записи: только регистры, в которые этот вид документа пишет, и те, о которых здесь
+ * ничего не известно (дополнения базы). В базе около 90 регистров, платёж пишет самое большее в 15.
  */
 export async function getDocumentMovements(
   conn: Connection,
   documentEntity: string,
   ref: string,
-  opts: { registers?: string[]; limit?: number; concurrency?: number } = {},
+  opts: { registers?: string[]; limit?: number; concurrency?: number; ofKind?: boolean } = {},
 ): Promise<DocumentMovements> {
   const meta = await conn.getMetadata();
   const limit = opts.limit ?? 20;
@@ -59,6 +63,7 @@ export async function getDocumentMovements(
     .map((e) => e.entitySet)
     .sort();
   if (opts.registers?.length) sets = sets.filter((s) => matchRegister(s, opts.registers!));
+  else if (opts.ofKind) sets = sets.filter((s) => writesTo(documentEntity, s.replace(/_RecordType$/, "")));
   const filter = recorderFilter(documentEntity, ref);
   const withRecords: RegisterMovements[] = [];
   const errors: Array<{ register: string; error: string }> = [];

@@ -97,8 +97,7 @@ import {
 } from "./write-kz.js";
 import { ODataError, htmlText } from "../odata/errors.js";
 import { resolveCurrency } from "./currency-kz.js";
-import { getDocumentMovements } from "../odata/movements.js";
-import { getDocumentPostings } from "./registers.js";
+import { readRegisters, type RegisterReads } from "./registers.js";
 import { PAYROLL_SUM_SETS, payrollPostRefusal, payrollReflectionHint } from "./payroll-sums.js";
 import { buildPreviewView, documentCard, readDocumentCard } from "./preview-view.js";
 import { findDocumentByNumber } from "./print.js";
@@ -2208,9 +2207,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         // Что провёл документ — сразу в ответе: проводки по регистру Типовой.
         // Сбой чтения проводок не отменяет проведения, только поясняется.
         let postings: Record<string, unknown> = {};
+        let registers: RegisterReads | undefined;
         if (post) {
           try {
-            const p = await getDocumentPostings(conn, entitySet, guid);
+            registers = await readRegisters(conn, entitySet, guid);
+            const p = registers.postings;
+            if ("error" in p) throw new Error(p.error);
             // Зарплата без проводок: причина — пустой способ отражения в шапке, а не договор или расшифровка платежа.
             const reflection = p.postingsCount === 0 ? payrollReflectionHint(entitySet, after) : undefined;
             postings = {
@@ -2247,14 +2249,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (!post && KZ_FLOW_BY_SET.get(entitySet)?.noPostings === true);
         if (noPostingsDoc) {
           try {
-            const m = await getDocumentMovements(conn, entitySet, guid, { limit: 5 });
+            const { movements: m } = (registers ??= await readRegisters(conn, entitySet, guid));
+            if ("error" in m) throw new Error(m.error);
             postings["movements"] = {
               registersChecked: m.registersChecked,
               withRecords: m.withRecords.map((r) => ({
                 register: r.register,
                 count: r.count,
                 ...(r.truncated ? { truncated: true } : {}),
-                rows: r.rows,
+                rows: r.rows.slice(0, 5),
               })),
               ...(m.errors.length ? { errors: m.errors.slice(0, 5) } : {}),
               note: m.note,

@@ -17,6 +17,8 @@ export interface WrittenObject {
   lost?: boolean;
   /** Объект целиком, прочитанный уже после последней записи: повторный GET не нужен. */
   seen?: Record<string, unknown>;
+  /** Проводки и движения, прочитанные после последнего проведения или его отмены. */
+  registers?: Promise<unknown>;
 }
 
 const scope = new AsyncLocalStorage<Map<string, WrittenObject>>();
@@ -39,6 +41,16 @@ export function writtenObjects(): WrittenObject[] {
 /** Объект, уже прочитанный целиком после последней записи в него: второе чтение подряд вернёт то же самое. */
 export function seenAfterWrite(entitySet: string, ref: string): Record<string, unknown> | undefined {
   return scope.getStore()?.get(`${entitySet}:${guidOf(ref)}`)?.seen;
+}
+
+/**
+ * Проводки и движения документа после проведения нужны и ответу инструмента, и проверке операции: читаются один раз.
+ * Следующая запись в документ прочитанное сбрасывает.
+ */
+export function registersAfterWrite<T>(entitySet: string, ref: string, read: () => Promise<T>): Promise<T> {
+  const written = scope.getStore()?.get(`${entitySet}:${guidOf(ref)}`);
+  if (!written) return read();
+  return (written.registers ??= read()) as Promise<T>;
 }
 
 /** Полное чтение объекта после записи (без $select) засчитывается проверке операции. */
@@ -81,6 +93,7 @@ export function noteSent(path: string, method: string, body: unknown): (done: bo
       op === "post" ? { Posted: true } : op === "unpost" ? { Posted: false } : {},
     );
     delete row.seen;
+    delete row.registers;
     if (done === undefined) row.lost = true;
     else delete row.lost;
     store.delete(key);

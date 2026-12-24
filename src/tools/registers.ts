@@ -38,7 +38,9 @@ import {
 } from "../schemas/output.js";
 import { InputError } from "../errors.js";
 import { fetchAll } from "../odata/pagination.js";
-import { getDocumentMovements } from "../odata/movements.js";
+import { getDocumentMovements, type DocumentMovements } from "../odata/movements.js";
+import { withSharedReads } from "../odata/read-scope.js";
+import { registersAfterWrite, seenAfterWrite } from "../odata/written.js";
 import type { ODataEntity } from "../types/odata.js";
 
 // Деньги копим в целых тиынах (float-сложение тысяч сумм даёт дрейф).
@@ -435,20 +437,60 @@ export function aggregateDocumentPostings(
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
 
+export interface RegisterReads {
+  postings: Awaited<ReturnType<typeof getDocumentPostings>> | { error: string };
+  movements: DocumentMovements | { error: string };
+}
+
+/**
+ * Проводки и движения документа после проведения или его отмены, вместе. Сбой чтения назван в своей части. Документ
+ * коннектор уже перечитал после записи, а записи бухгалтерского регистра нужны обеим частям — второй раз не читаются.
+ */
+export function readRegisters(conn: Connection, documentEntity: string, ref: string): Promise<RegisterReads> {
+  const failed = (e: unknown) => ({ error: (e instanceof Error ? e.message : String(e)).slice(0, 300) });
+  return registersAfterWrite(documentEntity, ref, async () => {
+    const doc = seenAfterWrite(documentEntity, ref);
+    const entries = fetchRegistrarPostings(conn, documentEntity, ref);
+    const ledger = entries.then(({ source, rows }) => ({ entitySet: source.entitySet, rows }));
+    // Отказ назовёт тот, кто ждёт эти записи; если регистр не понадобился никому, процесс он не роняет.
+    ledger.catch(() => undefined);
+    const operation = doc?.["ВидОперации"];
+    const [postings, movements] = await Promise.all([
+      getDocumentPostings(conn, documentEntity, ref, { doc, entries }).catch(failed),
+      getDocumentMovements(conn, documentEntity, ref, {
+        limit: 200,
+        ofKind: true,
+        ...(typeof operation === "string" ? { operation } : {}),
+        ledger,
+      }).catch(failed),
+    ]);
+    return { postings, movements };
+  });
+}
+
 /**
  * Проводки одного документа целиком: проверка вида документа по $metadata → шапка
  * (not_found, если нет) → записи регистра по регистратору (отбор в 1С) → счета
  * пачкой → итоги. Только GET-запросы.
  */
-export async function getDocumentPostings(conn: Connection, documentEntity: string, documentRef: string) {
+export async function getDocumentPostings(
+  conn: Connection,
+  documentEntity: string,
+  documentRef: string,
+  /** Прочитано сразу после записи (readRegisters): документ и записи регистра этого же документа. */
+  after?: { doc?: ODataEntity | undefined; entries: ReturnType<typeof fetchRegistrarPostings> },
+) {
   const t0 = Date.now();
   const ref = documentRef.trim().replace(/^\{|\}$/g, "");
   // До любого запроса к 1С.
   if (!GUID_RE.test(ref))
     throw new InputError(`documentRef должен быть GUID (Ref_Key документа): ${documentRef}`);
   const em = await requireDocumentEntity(conn, documentEntity);
-  const doc = await readDocumentHeader(conn, em, ref);
-  const { rows, meta, source, filter } = await fetchRegistrarPostings(conn, documentEntity, ref);
+  // Счета и организация у соседних документов одни и те же: подтверждения одной пачки читают их один раз.
+  const names = <T>(read: () => Promise<T>) => (after ? withSharedReads(conn.client, read) : read());
+  const doc = after?.doc ?? (await readDocumentHeader(conn, em, ref));
+  const { rows, meta, source, filter } = await (after?.entries ??
+    fetchRegistrarPostings(conn, documentEntity, ref));
 
   const accountKeys: string[] = [];
   for (const r of rows) {
@@ -457,7 +499,7 @@ export async function getDocumentPostings(conn: Connection, documentEntity: stri
       if (k) accountKeys.push(k);
     }
   }
-  const accounts = await accountsByRef(conn, accountKeys);
+  const accounts = await names(() => accountsByRef(conn, accountKeys));
   const agg = aggregateDocumentPostings(rows, accounts, source);
 
   // Организация: из шапки; если в шапке нет — единственная организация проводок.
@@ -469,7 +511,7 @@ export async function getDocumentPostings(conn: Connection, documentEntity: stri
   let orgName: string | undefined;
   if (orgRef) {
     const orgSet = resolveEntity(CATALOGS.organizations, await conn.available());
-    if (orgSet) orgName = (await resolveNames(conn, orgSet, [orgRef])).get(orgRef) || undefined;
+    if (orgSet) orgName = (await names(() => resolveNames(conn, orgSet, [orgRef!]))).get(orgRef) || undefined;
   }
 
   const posted = bool(doc["Posted"]);

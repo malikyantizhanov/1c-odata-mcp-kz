@@ -1,10 +1,12 @@
 import type { Connection } from "../context.js";
-import type { ODataEntity } from "../types/odata.js";
+import type { ODataCollection, ODataEntity } from "../types/odata.js";
 import { buildQuery } from "./query.js";
 import { recorderFilter } from "./accounting.js";
+import { writesTo } from "./register-kinds.js";
 
 /** Наборы записей регистров, подчинённых регистратору: <Класс>Register_<Имя>_RecordType с полем Recorder. */
 const RECORD_SET_RE = /^(Accumulation|Information|Accounting)Register_(.+)_RecordType$/;
+const LEDGER = "AccountingRegister_Типовой_RecordType";
 
 export interface RegisterMovements {
   register: string;
@@ -45,12 +47,24 @@ export function matchRegister(entitySet: string, wanted: readonly string[]): boo
  * Движения документа по всем регистрам (накопления, сведений, бухгалтерии), опубликованным в OData:
  * отбор по регистратору на стороне 1С (тот же синтаксис, что у проводок). Нужен для документов,
  * которые не делают проводок (счёт-фактура, кадровые документы): проведён ли он «по-настоящему».
+ *
+ * ofKind — сверка сразу после записи: только регистры, в которые этот вид документа пишет, и те, о которых здесь
+ * ничего не известно (дополнения базы). В базе около 90 регистров, платёж пишет самое большее в 15.
  */
 export async function getDocumentMovements(
   conn: Connection,
   documentEntity: string,
   ref: string,
-  opts: { registers?: string[]; limit?: number; concurrency?: number } = {},
+  opts: {
+    registers?: string[];
+    limit?: number;
+    concurrency?: number;
+    ofKind?: boolean;
+    /** ВидОперации документа: зарплатные регистры платежа нужны только зарплатным операциям. */
+    operation?: string;
+    /** Записи бухгалтерского регистра, которые уже читает вызывающий. */
+    ledger?: Promise<{ entitySet: string; rows: ODataEntity[] }>;
+  } = {},
 ): Promise<DocumentMovements> {
   const meta = await conn.getMetadata();
   const limit = opts.limit ?? 20;
@@ -59,6 +73,8 @@ export async function getDocumentMovements(
     .map((e) => e.entitySet)
     .sort();
   if (opts.registers?.length) sets = sets.filter((s) => matchRegister(s, opts.registers!));
+  else if (opts.ofKind)
+    sets = sets.filter((s) => writesTo(documentEntity, s.replace(/_RecordType$/, ""), opts.operation));
   const filter = recorderFilter(documentEntity, ref);
   const withRecords: RegisterMovements[] = [];
   const errors: Array<{ register: string; error: string }> = [];
@@ -66,7 +82,11 @@ export async function getDocumentMovements(
   const worker = async () => {
     for (let set = queue.shift(); set; set = queue.shift()) {
       try {
-        const page = await conn.client.getCollection(`${set}${buildQuery({ filter, top: limit + 1 })}`);
+        const read = set === LEDGER ? await opts.ledger : undefined;
+        const page: ODataCollection<ODataEntity> =
+          read?.entitySet === set
+            ? { value: read.rows }
+            : await conn.client.getCollection(`${set}${buildQuery({ filter, top: limit + 1 })}`);
         const rows = page.value ?? [];
         const continued = Boolean(page["odata.nextLink"] || page["@odata.nextLink"]);
         if (rows.length || continued)

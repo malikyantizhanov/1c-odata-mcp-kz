@@ -92,6 +92,21 @@ export function isUniqueViolation(error: unknown): boolean {
   );
 }
 
+const LOCK_CONFLICT =
+  /конфликт\s+блокировок|время\s+ожидания\s+(?:предоставления\s+)?блокировки|взаимоблокировк|взаимн\p{L}*\s+блокировк|deadlock/iu;
+
+/**
+ * 1С сама ответила, что запись помешала соседней: транзакция откатана целиком, объект прежний. Такую запись можно
+ * отправить ещё раз. Документ, открытый кем-то на экране («не удалось заблокировать»), сюда не входит: ждать бесполезно.
+ */
+export function isLockConflict(error: unknown): boolean {
+  return (
+    error instanceof ODataError &&
+    (error.kind === "server" || error.kind === "bad_request") &&
+    LOCK_CONFLICT.test(error.message)
+  );
+}
+
 /** После отправки не получен достоверный ответ. Явный отказ шлюза и блокировка 412 сюда не входят. */
 export function isLostWriteResponse(error: unknown): error is ODataError {
   return (

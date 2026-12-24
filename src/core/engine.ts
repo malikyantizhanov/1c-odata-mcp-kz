@@ -3194,11 +3194,14 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
   const payrollPost = PAYROLL_SUM_SETS.has(plan.entitySet) && plan.steps.some((s) => s.op === "post");
   const explicitSalePost = plan.kind === "action" && plan.action === "post" && plan.entitySet === SALE;
   const saleFields = explicitSalePost ? salePostingFields(await conn.getMetadata(), plan.entitySet) : [];
+  // Единственный шаг без If-Match клиента: объект, чью версию проверили здесь, и есть снимок до записи.
+  const single = plan.steps.length === 1 && !plan.ifMatch;
+  let checked: ODataEntity | undefined;
   if (plan.basisVersion || payrollPost || saleFields.length) {
     const now = await conn.client.getEntity(
       entityPath +
         buildQuery(
-          payrollPost
+          payrollPost || single
             ? {}
             : {
                 select: saleFields.length
@@ -3221,6 +3224,7 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
     // Включая старые предпросмотры и публикации без DataVersion.
     if (payrollPost) assertPayrollPosting(plan.entitySet, now, plan.payload);
     assertSalePosting(saleFields, now);
+    if (single) checked = now;
   }
   const steps: WriteResult["steps"] = plan.steps.map((s) => ({ op: s.op, status: "skipped" }));
   let posted = plan.posted;
@@ -3234,18 +3238,18 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
         // If-Match клиента — только у одиночного действия (в repost версия меняется между шагами).
         await conn.client.action(
           `${entityPath}/${step.op === "post" ? "Post" : "Unpost"}`,
-          plan.steps.length === 1 ? plan.ifMatch : undefined,
+          plan.steps.length === 1 ? (plan.ifMatch ?? checked) : undefined,
         );
         posted = step.op === "post";
       } else if (step.op === "patch") {
         // В repost версия после отмены проведения уже другая: If-Match клиента — только для одиночной правки.
-        const tag = plan.steps.length === 1 ? (plan.ifMatch ?? undefined) : undefined;
+        const tag = plan.steps.length === 1 ? (plan.ifMatch ?? checked) : undefined;
         await conn.client.patch(`${entityPath}?$format=json`, plan.payload ?? {}, tag);
       } else if (step.op === "mark-deleted" || step.op === "restore") {
         await conn.client.patch(
           `${entityPath}?$format=json`,
           { DeletionMark: step.op === "mark-deleted" },
-          plan.ifMatch,
+          plan.ifMatch ?? checked,
         );
         deleted = step.op === "mark-deleted";
       }

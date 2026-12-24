@@ -11,6 +11,7 @@ import {
   ODataError,
   UncertainWrite,
   fromHttpStatus,
+  isLockConflict,
   htmlText,
   isLostWriteResponse,
   isUniqueViolation,
@@ -195,6 +196,30 @@ export class ODataClient {
     body?: unknown,
     ifMatch?: string,
     opts: { missingOk?: boolean; attempts?: number; timeoutMs?: number } = {},
+  ): Promise<T> {
+    const exchange = () => this.exchange<T>(path, method, body, ifMatch, opts);
+    return READ_METHODS.has(method) ? exchange() : this.pastLocks(path, exchange);
+  }
+
+  /** Записи, идущие вместе, 1С иногда разводит откатом одной из них: её отправляем снова, но не больше двух раз. */
+  private async pastLocks<T>(path: string, write: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await write();
+      } catch (e) {
+        if (attempt > LOCK_RETRIES || !isLockConflict(e)) throw e;
+        logger.warn({ path, attempt }, "odata lock conflict, retrying");
+        await backoff(attempt);
+      }
+    }
+  }
+
+  private async exchange<T>(
+    path: string,
+    method: string,
+    body: unknown,
+    ifMatch: string | undefined,
+    opts: { missingOk?: boolean; attempts?: number; timeoutMs?: number },
   ): Promise<T> {
     this.assertWritable(method);
     const url = this.url(path);
@@ -1308,6 +1333,10 @@ export class ODataClient {
    * мог показать, что именно ответила 1С, когда действие «прошло», а документ не провёлся.
    */
   async actionRaw(path: string, ifMatch?: string): Promise<{ status: number; body: string }> {
+    return this.pastLocks(path, () => this.actionOnce(path, ifMatch));
+  }
+
+  private async actionOnce(path: string, ifMatch?: string): Promise<{ status: number; body: string }> {
     this.assertWritable("POST");
     const sent = noteSent(path, "POST", undefined);
     const url = this.url(path);
@@ -1399,6 +1428,9 @@ function normalize(e: unknown, url: string): ODataError {
 }
 
 /** Экспоненциальная пауза с учётом заголовка Retry-After (если есть). */
+/** 1С ждёт чужую блокировку до 20 с на попытку, поэтому повторов немного. */
+const LOCK_RETRIES = 2;
+
 async function backoff(attempt: number, retryAfter?: string | null): Promise<void> {
   let ms = Math.min(1_000 * 2 ** (attempt - 1), 10_000);
   if (retryAfter) {

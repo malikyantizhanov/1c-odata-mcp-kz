@@ -146,6 +146,9 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+/** Дольше недели карточка не ждёт: за это время меняются курс, остатки и сам документ. */
+const MAX_PREVIEW_TTL_MINUTES = (7 * DAY) / MINUTE;
+
 export const DEFAULT_STORE_OPTIONS: Readonly<Omit<StoreOptions, "now">> = {
   previewTtlMs: 30 * MINUTE,
   retainMs: 168 * HOUR,
@@ -1047,12 +1050,12 @@ export interface RestOperationsConfig {
   options: Partial<StoreOptions>;
 }
 
-/** Срок предпросмотра (ODATA_REST_PREVIEW_TTL_MINUTES, 1–1440, иначе 30) и хранения (без ошибок — для stdio). */
+/** Срок предпросмотра (ODATA_REST_PREVIEW_TTL_MINUTES, до 7 суток, иначе 30) и хранения (без ошибок — для stdio). */
 export function storeOptionsFrom(env: Record<string, string | undefined>): Partial<StoreOptions> {
   const ttl = Number(env.ODATA_REST_PREVIEW_TTL_MINUTES ?? "");
   const retain = Number(env.ODATA_REST_OPERATIONS_RETAIN_HOURS ?? "");
   return {
-    ...(Number.isInteger(ttl) && ttl >= 1 && ttl <= 1440 ? { previewTtlMs: ttl * MINUTE } : {}),
+    ...(Number.isInteger(ttl) && ttl >= 1 && ttl <= MAX_PREVIEW_TTL_MINUTES ? { previewTtlMs: ttl * MINUTE } : {}),
     ...(Number.isInteger(retain) && retain >= 1 && retain <= 8760 ? { retainMs: retain * HOUR } : {}),
   };
 }

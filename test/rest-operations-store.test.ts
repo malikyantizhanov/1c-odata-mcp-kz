@@ -487,6 +487,12 @@ describe("журнал операций REST: настройки и старт (
       dir: "/vol/ops",
       options: { retainMs: 48 * 60 * MINUTE, previewTtlMs: 15 * MINUTE },
     });
+    const ttl = (minutes: string) =>
+      restOperationsConfigFrom({ ODATA_REST_PREVIEW_TTL_MINUTES: minutes }, "/d/j").options.previewTtlMs;
+    expect(ttl("4320")).toBe(3 * DAY);
+    expect(ttl("10080")).toBe(7 * DAY);
+    // Вне пределов — срок по умолчанию.
+    expect([ttl("10081"), ttl("0"), ttl("1.5")]).toEqual([undefined, undefined, undefined]);
     expect(() => restOperationsConfigFrom({ ODATA_REST_OPERATIONS_STORE: "redis" }, "/d/j")).toThrow(
       /file или memory/,
     );

@@ -1,6 +1,7 @@
 import { XMLParser } from "fast-xml-parser";
 import type { ODataClient } from "./client.js";
 import { logger } from "../logger.js";
+import { ownStrings } from "../own-text.js";
 import type { EntityClass, EntityMeta, MetadataMap, MetaNavigation, MetaProperty } from "../types/odata.js";
 
 /** Сопоставление префикса EntitySet → класс объекта 1С. */
@@ -75,7 +76,7 @@ export async function loadMetadata(client: ODataClient): Promise<MetadataMap> {
     attributeNamePrefix: "@_",
     removeNSPrefix: true,
   });
-  const doc = parser.parse(xml) as Record<string, unknown>;
+  const doc = ownStrings(parser.parse(xml) as Record<string, unknown>); // карта живёт долго, текст — нет
 
   const schema = findSchema(doc);
   const odataVersion = detectVersion(doc);

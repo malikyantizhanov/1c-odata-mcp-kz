@@ -1,3 +1,4 @@
+import { setImmediate as breathe } from "node:timers/promises";
 import { inflateRawSync } from "node:zlib";
 import { XMLParser } from "fast-xml-parser";
 
@@ -181,6 +182,43 @@ const PAGE_RE = /^Форма(\d{3})(?:_(\d{2}))?ПолеТабличногоДо
 const CELL_RE = /^s_(\d{3})_(\d{2})_(\d{3})(?:_([0-9A-Za-zА-Яа-я]+))?$/;
 const TABLE_RE = /^ТаблицаСтрокГруппыФорма(\d{3})(?:_(\d{2}))?Страница(\d+)$/;
 
+const FORM_DATA = "СтруктураДополнительныхРеквизитовФормы";
+
+/**
+ * Свойства верхней структуры отчёта: имя → место в тексте. Дерево всего XML не строится: сданная форма занимает 7–8 МБ,
+ * её дерево — до 170 МБ памяти, и два таких чтения рядом остановили коннектор для всех баз (24.12.2026, ФНО 200.00).
+ * Больше трети текста — макет формы (мМакет), показателей в нём нет.
+ */
+function propertyRanges(xml: string): Map<string, [number, number]> {
+  const own = new Map<string, [number, number]>();
+  const inner = new Map<string, [number, number]>();
+  const open: Array<{ name: string; start: number }> = [];
+  let found = false;
+  const keep = (name: string, start: number, end: number) => {
+    if (open.length === 0) own.set(name, [start, end]);
+    else if (open.length === 1 && open[0]!.name === FORM_DATA) inner.set(name, [start, end]);
+  };
+  for (const m of xml.matchAll(/<(\/?)(?:[\w.-]+:)?Property(?=[\s/>])([^>]*)>/g)) {
+    if (m[1]) {
+      const p = open.pop();
+      if (p) keep(p.name, p.start, m.index + m[0].length);
+      continue;
+    }
+    const name = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(m[2]!);
+    const title = name?.[1] ?? name?.[2] ?? "";
+    if (open.length === 0 && title === FORM_DATA) found = true;
+    if (m[2]!.endsWith("/")) keep(title, m.index, m.index + m[0].length);
+    else open.push({ name: title, start: m.index });
+  }
+  return found ? inner : own;
+}
+
+/** Значение одного свойства: разбирается только его кусок текста. */
+function propertyValue(xml: string, [start, end]: [number, number]): Node | undefined {
+  const p = arr((parser.parse(xml.slice(start, end)) as Node)["Property"])[0];
+  return p && arr(p["Value"])[0];
+}
+
 function properties(structure: Node): Map<string, Node> {
   const m = new Map<string, Node>();
   for (const p of arr(structure["Property"])) {
@@ -190,20 +228,23 @@ function properties(structure: Node): Map<string, Node> {
   return m;
 }
 
-/** Разбор XML XDTO данных регламентированного отчёта. */
-export function parseRegulatedReportXml(xml: string): ParsedRegulatedReport {
-  const doc = parser.parse(xml) as Node;
-  const root = arr(doc["Structure"])[0] ?? (doc["Structure"] as Node | undefined);
-  if (!root) throw new Error("В данных отчёта нет корневой Structure (XDTO).");
-  let props = properties(root);
-  const inner = props.get("СтруктураДополнительныхРеквизитовФормы");
-  if (inner) props = properties(inner);
+/**
+ * Разбор XML XDTO данных регламентированного отчёта: страница за страницей. Между страницами очередь отдаётся другим
+ * запросам — коннектор один на все базы.
+ */
+export async function parseRegulatedReportXml(xml: string): Promise<ParsedRegulatedReport> {
+  if (!/<(?:[\w.-]+:)?Structure[\s/>]/.test(xml))
+    throw new Error("В данных отчёта нет корневой Structure (XDTO).");
+  const props = propertyRanges(xml);
 
   const sections = new Map<string, ReportSection>();
   const seen = new Set<string>();
-  for (const [name, value] of props) {
+  for (const [name, range] of props) {
     const m = PAGE_RE.exec(name);
-    if (!m || typeOf(value) !== "mxl:SpreadsheetDocument") continue;
+    if (!m) continue;
+    await breathe();
+    const value = propertyValue(xml, range);
+    if (!value || typeOf(value) !== "mxl:SpreadsheetDocument") continue;
     const code = `${m[1]}.${m[2] ?? "00"}`;
     seen.add(code);
     const { named, texts } = spreadsheetCells(value);
@@ -250,9 +291,12 @@ export function parseRegulatedReportXml(xml: string): ParsedRegulatedReport {
     .sort((a, b) => a.section.localeCompare(b.section));
 
   const tables: ReportTable[] = [];
-  for (const [name, value] of props) {
+  for (const [name, range] of props) {
     const m = TABLE_RE.exec(name);
-    if (!m || typeOf(value) !== "ValueTable") continue;
+    if (!m) continue;
+    await breathe();
+    const value = propertyValue(xml, range);
+    if (!value || typeOf(value) !== "ValueTable") continue;
     const cols = arr(value["column"]).map((c) => text(c["Name"]));
     const rows = arr(value["row"]).map((r) => {
       const out: Record<string, number | string> = {};
@@ -268,14 +312,16 @@ export function parseRegulatedReportXml(xml: string): ParsedRegulatedReport {
   }
 
   const values: Record<string, number | string> = {};
-  const vs = props.get("мСтруктураЗначений");
+  const valuesAt = props.get("мСтруктураЗначений");
+  const vs = valuesAt && propertyValue(xml, valuesAt);
   if (vs) {
     for (const [k, v] of properties(vs)) {
       const t = text([v]);
       if (t !== "" && v["@_nil"] !== "true") values[k] = scalar(typeOf(v), t);
     }
   }
-  const commentNode = props.get("Комментарий");
+  const commentAt = props.get("Комментарий");
+  const commentNode = commentAt && propertyValue(xml, commentAt);
   const comment = commentNode ? text([commentNode]) : "";
 
   return {

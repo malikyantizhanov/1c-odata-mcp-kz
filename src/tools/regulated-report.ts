@@ -114,24 +114,33 @@ export function registerRegulatedReportTools(server: McpServer, ctx: ServerConte
         const key = odataGuid(info.ref);
 
         // Поток целиком: …/ДанныеОтчета/$value — те же байты, что в ДанныеОтчета_Base64Data, но без base64 в JSON.
-        let bytes: Buffer;
+        let xml: string;
+        let dataBytes: number;
         let via = "stream";
         try {
           const body = await conn.client.getText(`${REPORT_SET}(${key})/ДанныеОтчета/$value`);
           // Не XML (сжатое/двоичное хранилище) — текстом байты не передать: берём base64.
-          if (looksLikeHtml(body) || !/^\s*</.test(body.replace(/^\uFEFF/, ""))) throw new Error("not xml");
-          bytes = Buffer.from(body, "utf8");
+          if (looksLikeHtml(body) || !/^\uFEFF?\s*</.test(body)) throw new Error("not xml");
+          xml = body;
+          dataBytes = Buffer.byteLength(body, "utf8");
         } catch {
           via = "base64";
           const e = await conn.client.getEntity(
             `${REPORT_SET}(${key})${buildQuery({ select: ["ДанныеОтчета_Base64Data"] })}`,
           );
-          bytes = Buffer.from(String(e["ДанныеОтчета_Base64Data"] ?? ""), "base64");
+          const bytes = Buffer.from(String(e["ДанныеОтчета_Base64Data"] ?? ""), "base64");
+          if (bytes.length === 0) {
+            return ok({
+              database: conn.cfg.name,
+              ...info,
+              dataType,
+              note: "У отчёта нет сохранённых данных.",
+            });
+          }
+          xml = reportXml(bytes);
+          dataBytes = bytes.length;
         }
-        if (bytes.length === 0) {
-          return ok({ database: conn.cfg.name, ...info, dataType, note: "У отчёта нет сохранённых данных." });
-        }
-        const parsed = parseRegulatedReportXml(reportXml(bytes));
+        const parsed = await parseRegulatedReportXml(xml);
         const sections = parsed.sections
           .filter((s) => !section || s.section === section)
           .map((s) => ({
@@ -160,7 +169,7 @@ export function registerRegulatedReportTools(server: McpServer, ctx: ServerConte
           database: conn.cfg.name,
           ...info,
           dataType,
-          dataBytes: bytes.length,
+          dataBytes,
           readVia: via,
           ...(parsed.comment ? { comment: parsed.comment } : {}),
           values: parsed.values,

@@ -51,8 +51,8 @@ function fake(opts: { text?: () => string; base64?: string } = {}) {
   return { paths, call };
 }
 
-describe("разбор данных регламентированного отчёта", () => {
-  const parsed = parseRegulatedReportXml(XML);
+describe("разбор данных регламентированного отчёта", async () => {
+  const parsed = await parseRegulatedReportXml(XML);
 
   it("показатели по кодам строк, номер колонки учитывает <i> и пропуски", () => {
     const sec = parsed.sections.find((s) => s.section === "200.01")!;
@@ -66,7 +66,7 @@ describe("разбор данных регламентированного от�
     expect(sec.fields).toEqual({ ИИН_БИН: "000123456789" });
   });
 
-  it("пустой раздел-страница не выдаётся за нули; многострочная таблица, служебные _Расшифровка отброшены", () => {
+  it("пустой раздел-страница не выдаётся за нули; многострочная таблица, служебные _Расшифровка отброшены", async () => {
     expect(parsed.emptySections).toEqual([]);
     expect(parsed.tables).toEqual([
       {
@@ -78,7 +78,29 @@ describe("разбор данных регламентированного от�
     expect(parsed.values).toEqual({ ЧисленностьРаботников1: 3 });
     expect(parsed.comment).toBe("Синтетический пример");
     const noTable = XML.replace(/<row>.*<\/row>/s, "");
-    expect(parseRegulatedReportXml(noTable).emptySections).toEqual(["200.05"]);
+    expect((await parseRegulatedReportXml(noTable)).emptySections).toEqual(["200.05"]);
+  });
+
+  it("разбираются только страницы и таблицы формы: макет пропускается, вложенные свойства не путаются с верхними", async () => {
+    const page = /<Property name="Форма200_01[^]*?<\/Property>/.exec(XML)![0];
+    const extra =
+      `<Property name="мМакет"><Value xsi:type="Structure"><Property name="Пусто"/>${page.replace(/100/g, "999")}` +
+      `<Property name="Комментарий"><Value xsi:type="xs:string">из макета</Value></Property><незакрытый></Value></Property>`;
+    const at = XML.indexOf(page);
+    expect(await parseRegulatedReportXml(XML.slice(0, at) + extra + XML.slice(at))).toEqual(parsed);
+    await expect(parseRegulatedReportXml("<Array/>")).rejects.toThrow(/нет корневой Structure/);
+  });
+
+  it("между страницами очередь отдаётся другим запросам", async () => {
+    let turns = 0;
+    const timer = setInterval(() => turns++, 0);
+    await parseRegulatedReportXml(
+      XML.replace(/(<Property name="Форма200_01)([^]*?<\/Property>)/, (_, a, b) =>
+        Array.from({ length: 200 }, (_x, i) => `${a}${b}`.replace("Страница1", `Страница${i + 1}`)).join(""),
+      ),
+    );
+    clearInterval(timer);
+    expect(turns).toBeGreaterThan(0);
   });
 
   it("месяцы квартала и итог с проверкой суммы", () => {

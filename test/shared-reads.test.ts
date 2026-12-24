@@ -3,7 +3,7 @@ import { checkDocumentReferences } from "../src/core/preview-summary.js";
 import type { WritePlan } from "../src/core/engine.js";
 import type { Connection } from "../src/context.js";
 import { ODataClient } from "../src/odata/client.js";
-import { forgetSharedReads, withReadScope, withSharedReads } from "../src/odata/read-scope.js";
+import { forgetReads, withReadScope, withSharedReads } from "../src/odata/read-scope.js";
 import { pointOf } from "../src/odata/ref-reads.js";
 import { fake1C } from "./support/fake-1c.js";
 
@@ -101,7 +101,7 @@ describe("проверка ссылок перед записью", () => {
     const check = () => withSharedReads(conn.client, () => checkDocumentReferences(conn, plan(2)));
     await check();
     marked.add(id(2));
-    forgetSharedReads(conn.client);
+    forgetReads(conn.client, "Catalog_Контрагенты");
     expect(await check()).toMatchObject({ kind: "deleted", target: SETS[1] });
   });
 });

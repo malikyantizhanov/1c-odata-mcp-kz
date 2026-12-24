@@ -11,6 +11,8 @@ import { pointOf, RefReads } from "./ref-reads.js";
 
 interface ReadScope {
   client: object;
+  /** Запоминаются только справочники и планы; документы и регистры каждый раз читаются из 1С (withWriteReads). */
+  catalogs: boolean;
   limit: number;
   active: number;
   queue: Array<() => void>;
@@ -35,15 +37,46 @@ export async function withReadScope<T>(
 ): Promise<{ value: T; requests: number; peak: number }> {
   // Вложенный вызов пользуется областью внешнего: общие чтения и общая очередь.
   const outer = scope.getStore();
-  if (outer?.client === client) return { value: await fn(), requests: outer.requests, peak: outer.peak };
+  if (outer?.client === client && !outer.catalogs)
+    return { value: await fn(), requests: outer.requests, peak: outer.peak };
   const s = newScope(client, limit);
-  const value = await scope.run(s, fn);
+  if (outer?.client === client) s.refs = outer.refs; // прочитанные карточки функции записи годятся и здесь
+  const value = await inside(s, fn);
   return { value, requests: s.requests, peak: s.peak };
 }
 
-function newScope(client: object, limit: number): ReadScope {
+/** Идущие области клиента: запись справочника отменяет прочитанное в каждой, а не только в самой внутренней. */
+const running = new WeakMap<object, Set<ReadScope>>();
+
+async function inside<T>(s: ReadScope, fn: () => Promise<T>): Promise<T> {
+  const all = running.get(s.client) ?? new Set<ReadScope>();
+  running.set(s.client, all.add(s));
+  try {
+    return await scope.run(s, fn);
+  } finally {
+    all.delete(s);
+  }
+}
+
+/**
+ * Чтения одной функции записи: предпросмотр и повторная проверка перед отправкой обращаются к одним и тем же договору,
+ * счетам и валюте по несколько раз и по очереди (поступление по ЭСФ — 26 чтений, 19 с, 24.12.2026). Здесь
+ * карточка читается один раз. Документы и регистры не запоминаются: по ним решается, можно ли писать.
+ */
+export async function withWriteReads<T>(client: object, fn: () => Promise<T>): Promise<T> {
+  if (scope.getStore()?.client === client) return fn();
+  return inside(newScope(client, WRITE_READS, true), fn);
+}
+
+/** Идёт ли вызов внутри общей области чтений этого клиента: только там есть смысл читать заранее. */
+export function sharesReads(client: object): boolean {
+  return scope.getStore()?.client === client;
+}
+
+function newScope(client: object, limit: number, catalogs = false): ReadScope {
   const s: ReadScope = {
     client,
+    catalogs,
     limit,
     active: 0,
     queue: [],
@@ -74,10 +107,20 @@ export async function withSharedReads<T>(client: object, fn: () => Promise<T>): 
   return scope.run(held.scope, fn);
 }
 
-/** Справочник изменён через это подключение: прежние чтения больше не годятся. */
-export function forgetSharedReads(client: object): void {
-  shared.delete(client);
+/**
+ * После записи прочитанное раньше не годится, даже если ответ потерян. Вместе с документом 1С может изменить и
+ * справочник (источник происхождения), поэтому идущие вызовы читают всё заново. Общие чтения пачки платежей
+ * отменяет только запись не документа.
+ */
+export function forgetReads(client: object, path: string): void {
+  if (!path.startsWith("Document_")) shared.delete(client);
+  for (const s of running.get(client) ?? []) {
+    s.cache.clear();
+    s.refs = new RefReads((run) => gated(s, run));
+  }
 }
+
+const CATALOG = /^(?:Catalog|ChartOfAccounts|ChartOfCharacteristicTypes|ChartOfCalculationTypes)_/;
 
 async function gated<T>(s: ReadScope, run: () => Promise<T>): Promise<T> {
   // Место освобождает завершившийся запрос и передаёт его ждущему: active не превышает limit.
@@ -106,6 +149,7 @@ export function scopedRead<T>(
 ): Promise<T> {
   const s = scope.getStore();
   if (!s || s.client !== client) return run();
+  if (s.catalogs && !CATALOG.test(decodeURIComponent(path.split(/[?(]/, 1)[0]!))) return gated(s, run);
   let p = s.cache.get(path) as Promise<T> | undefined;
   if (!p) {
     const point = pointOf(path);

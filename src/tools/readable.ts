@@ -33,14 +33,18 @@ export interface RefValue {
   type?: string;
 }
 
-/** Названия ссылок на подключение: (набор, guid) → название; живут 10 минут. */
+/** Названия ссылок на подключение: (набор, guid) → название; живут 10 минут. Идущее чтение — тоже здесь. */
 const NAME_TTL_MS = 10 * 60_000;
 const NAME_READS = 4;
-const nameCache = new WeakMap<Connection, Map<string, { name: string; at: number }>>();
+interface KnownNames {
+  names: Map<string, { name: string; at: number }>;
+  reading: Map<string, Promise<string | undefined>>;
+}
+const nameCache = new WeakMap<Connection, KnownNames>();
 
-function cacheOf(conn: Connection): Map<string, { name: string; at: number }> {
+function cacheOf(conn: Connection): KnownNames {
   let m = nameCache.get(conn);
-  if (!m) nameCache.set(conn, (m = new Map()));
+  if (!m) nameCache.set(conn, (m = { names: new Map(), reading: new Map() }));
   return m;
 }
 
@@ -49,47 +53,73 @@ export async function resolveNames(
   conn: Connection,
   wanted: Map<string, Set<string>>,
 ): Promise<Map<string, string>> {
-  const cache = cacheOf(conn);
+  const { names, reading } = cacheOf(conn);
   const out = new Map<string, string>();
   const now = Date.now();
   const meta = await conn.getMetadata().catch(() => undefined);
+  const read = async (set: string, part: string[]): Promise<Map<string, string>> => {
+    const found = new Map<string, string>();
+    try {
+      const props = new Set((meta?.entities.get(set)?.properties ?? []).map((p) => p.name));
+      const doc = set.startsWith("Document_");
+      const has = (f: string) =>
+        props.size ? props.has(f) : (doc ? ["Number", "Date"] : ["Description", "Code"]).includes(f);
+      const select = [
+        "Ref_Key",
+        ...["НаименованиеПолное", "Description", "Number", "Date", "Code"].filter(has),
+      ];
+      const { rows } = await fetchAll(
+        conn.client,
+        set,
+        { filter: or(...part.map((g) => cmp("Ref_Key", "eq", odataGuid(g)))), select },
+        part.length,
+        part.length,
+      );
+      for (const r of rows as ODataEntity[]) {
+        const name = referenceName(r, set);
+        if (!name) continue;
+        found.set(norm(r["Ref_Key"]), name);
+        names.set(`${set}|${norm(r["Ref_Key"])}`, { name, at: now });
+      }
+    } catch {
+      // название не прочиталось — у ссылки останется guid
+    }
+    return found;
+  };
   // Справочники — одновременно, но не больше четырёх запросов: неограниченная пачка упиралась в тайм-аут 1cfresh
-  // (09.11.2026: 26 с вместо 0,4 с), а строгая очередь стоит 5–6 с на один платёж (24.12.2026).
+  // (09.11.2026: 26 с вместо 0,4 с), а строгая очередь стоит 5–6 с на один платёж (24.12.2026). Соседние документы
+  // ссылаются на одно и то же: название, которое уже читает другой вызов, второй раз не запрашивается (24.12.2026,
+  // три прошлых поступления: 33 запроса и 3,3 с вместо 11 запросов).
   const load = async ([set, guids]: [string, Set<string>]) => {
     const missing: string[] = [];
+    const elsewhere: Array<[string, Promise<string | undefined>]> = [];
     for (const g of guids) {
-      const hit = cache.get(`${set}|${g}`);
+      const hit = names.get(`${set}|${g}`);
+      const running = reading.get(`${set}|${g}`);
       if (hit && now - hit.at < NAME_TTL_MS) out.set(g, hit.name);
+      else if (running) elsewhere.push([g, running]);
       else missing.push(g);
     }
+    const own: Array<Promise<void>> = [];
     for (let i = 0; i < missing.length; i += 40) {
       const part = missing.slice(i, i + 40);
-      try {
-        const props = new Set((meta?.entities.get(set)?.properties ?? []).map((p) => p.name));
-        const doc = set.startsWith("Document_");
-        const has = (f: string) =>
-          props.size ? props.has(f) : (doc ? ["Number", "Date"] : ["Description", "Code"]).includes(f);
-        const select = [
-          "Ref_Key",
-          ...["НаименованиеПолное", "Description", "Number", "Date", "Code"].filter(has),
-        ];
-        const { rows } = await fetchAll(
-          conn.client,
-          set,
-          { filter: or(...part.map((g) => cmp("Ref_Key", "eq", odataGuid(g)))), select },
-          part.length,
-          part.length,
+      const answer = read(set, part);
+      for (const g of part)
+        reading.set(
+          `${set}|${g}`,
+          answer.then((found) => found.get(g)),
         );
-        for (const r of rows as ODataEntity[]) {
-          const name = referenceName(r, set);
-          if (!name) continue;
-          const g = norm(r["Ref_Key"]);
-          out.set(g, name);
-          cache.set(`${set}|${g}`, { name, at: now });
-        }
-      } catch {
-        // название не прочиталось — у ссылки останется guid
-      }
+      own.push(
+        answer.then((found) => {
+          for (const [g, name] of found) out.set(g, name);
+          for (const g of part) reading.delete(`${set}|${g}`);
+        }),
+      );
+    }
+    await Promise.all(own);
+    for (const [g, running] of elsewhere) {
+      const name = await running;
+      if (name) out.set(g, name);
     }
   };
   await withReadScope(conn.client, () => Promise.all([...wanted].map(load)), NAME_READS);

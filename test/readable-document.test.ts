@@ -120,4 +120,20 @@ describe("read.document.get_document: читаемый вид в TOON", () => {
     });
     expect(JSON.parse((r.content[0] as { text: string }).text)["Контрагент_Key"]).toBe(R(901));
   });
+
+  it("документы открываются вместе: общие названия читаются один раз, следующий вызов берёт готовые", async () => {
+    const store = invoiceStore();
+    const [first] = store["Document_СчетНаОплатуПокупателю"]!;
+    store["Document_СчетНаОплатуПокупателю"]!.push({ ...first!, Ref_Key: R(951), Number: "00000000096" });
+    const { call, gets } = fake1C({ store });
+    const open = (ref: string) =>
+      call("read.document.get_document", { entitySet: "Document_СчетНаОплатуПокупателю", ref });
+    const names = () => gets.filter((path) => path.startsWith("Catalog_")).length;
+    const both = await Promise.all([open(R(950)), open(R(951))]);
+    for (const r of both) expect((r.content[0] as { text: string }).text).toContain("ИП Алексеев");
+    const read = names();
+    expect(read).toBe(6); // контрагент, договор, номенклатура, валюта, счёт, пользователь — по одному разу
+    await open(R(950));
+    expect(names()).toBe(read);
+  });
 });

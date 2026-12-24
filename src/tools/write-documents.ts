@@ -17,6 +17,9 @@ import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { confirmField, createOrPreview, patchLinesOrPreview, resolveOrg } from "./write.js";
 import { isKazakhstan } from "./write-kz.js";
+import { ahead, readReferences } from "./read-ahead.js";
+import { sharesReads } from "../odata/read-scope.js";
+import { currencyRows } from "./currency-kz.js";
 import { changedSlotAccount, fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
 import { fillPoaSupplier } from "./poa-supplier.js";
 import { ensureHeaderCurrency } from "./header-currency.js";
@@ -284,6 +287,29 @@ export interface PrepareDocumentArgs {
   serviceSamples?: Array<{ ref: string; lineNumber: number } | undefined>;
   serviceAccounting?: Array<Record<string, Scalar> | undefined>;
   requireServiceArticles?: boolean;
+  /** Образец, чтение которого вызывающий уже начал. */
+  sampleRead?: (() => Promise<ODataEntity>) | undefined;
+}
+
+export const documentAhead = (conn: Connection, entitySet: string, ref: string) =>
+  ahead(() => conn.client.getEntity(`${entitySet}(guid'${guidOf(ref)}')${buildQuery({})}`));
+
+/** Всё, что проверки документа прочитают из справочников: одной волной, а не шаг за шагом. */
+export async function readDocumentAhead(
+  conn: Connection,
+  em: EntityMeta,
+  payload: Record<string, unknown>,
+  needsOrganization: boolean,
+  organization: string | undefined,
+): Promise<void> {
+  if (!sharesReads(conn.client)) return;
+  const has = (name: string) => em.properties.some((p) => p.name === name);
+  await Promise.all([
+    readReferences(conn, em.entitySet, payload),
+    needsOrganization ? resolveOrg(conn, organization).catch(() => undefined) : undefined,
+    has("ВалютаДокумента_Key") ? currencyRows(conn).catch(() => undefined) : undefined,
+    vatRateNames(conn),
+  ]);
 }
 
 /**
@@ -303,6 +329,7 @@ export async function prepareDocument(
     serviceSamples,
     serviceAccounting,
     requireServiceArticles,
+    sampleRead,
   }: PrepareDocumentArgs,
 ): Promise<{
   payload: Record<string, unknown>;
@@ -314,6 +341,18 @@ export async function prepareDocument(
   const em = await documentMeta(conn, entitySet);
   const header = normalizeFields(em, fields, entitySet);
   const hasOrg = em.properties.some((p) => p.name === "Организация_Key");
+  const rows = await normalizeTables(conn, em, tables);
+  const sampleSet = sampleEntitySet ?? entitySet;
+  if (sampleRef && !/^Document_[\p{L}\p{N}_]+$/u.test(sampleSet))
+    throw new InputError(`sampleEntitySet должен быть документом (Document_…), получено: ${sampleSet}.`);
+  const readSample = sampleRead ?? (sampleRef ? documentAhead(conn, sampleSet, sampleRef) : undefined);
+  await readDocumentAhead(
+    conn,
+    em,
+    { ...header, ...rows },
+    hasOrg && !header["Организация_Key"],
+    organization,
+  );
   const org = hasOrg && !header["Организация_Key"] ? await resolveOrg(conn, organization) : undefined;
   const when = docDate(date);
   let payload: Record<string, unknown> = {
@@ -321,7 +360,7 @@ export async function prepareDocument(
     Date: when,
     Posted: false,
     ...(org ? { Организация_Key: org.key } : {}),
-    ...(await normalizeTables(conn, em, tables)),
+    ...rows,
   };
   const notes =
     entitySet === ACCRUAL_DOC
@@ -335,10 +374,7 @@ export async function prepareDocument(
     notes.push(`Счета по кодам Типового плана заменены на ссылки: ${codes.resolved.join(", ")}.`);
   if (sampleRef) {
     const sguid = guidOf(sampleRef);
-    const sampleSet = sampleEntitySet ?? entitySet;
-    if (!/^Document_[\p{L}\p{N}_]+$/u.test(sampleSet))
-      throw new InputError(`sampleEntitySet должен быть документом (Document_…), получено: ${sampleSet}.`);
-    const sample = await conn.client.getEntity(`${sampleSet}(guid'${sguid}')${buildQuery({})}`);
+    const sample = await readSample!();
     if (!activeDocument(sample)) {
       throw new InputError(
         sample.DeletionMark === true
@@ -393,6 +429,8 @@ export async function prepareDocument(
     if (sample["Posted"] !== true)
       notes.push("Образец не проведён — его счета 1С не проверяла; надёжнее взять проведённый документ.");
   }
+  // Настройки образца добавили счета и аналитику — их карточки понадобятся проверкам ниже.
+  if (sampleRef) await readReferences(conn, entitySet, payload);
   notes.push(...(await fillPoaSupplier(conn, entitySet, payload)));
   const headerCurrency = await ensureHeaderCurrency(conn, entitySet, payload);
   payload = headerCurrency.payload;

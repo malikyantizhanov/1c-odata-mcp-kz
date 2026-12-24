@@ -11,6 +11,7 @@ import { linkedRows } from "./esf-links.js";
 import { fetchAll, IncompleteDuplicateCheck } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, cmp, odataGuid } from "../odata/query.js";
+import { ahead, readReferences } from "./read-ahead.js";
 import { databaseField, fail, guard, ok } from "./_shared.js";
 import { counterpartyByBin } from "./esf-avr.js";
 import { confirmField } from "./write.js";
@@ -809,6 +810,30 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         const invSet = INVOICE_BY_DIRECTION[direction];
         if (!invSet || !(await conn.available()).has(invSet))
           throw new InputError(`Счета-фактуры для направления «${direction}» в базе не опубликованы.`);
+        // Счёт-фактура, регистры обмена и поиск повторной привязки друг от друга не зависят — читаются вместе.
+        const byEsf = cmp("ЭСФ_Key", "eq", odataGuid(guidOf(esfRef)));
+        const register = (reg: string, select: string[]) =>
+          ahead(() => registerRows(conn, reg, byEsf, select));
+        const sameInvoice = (source: string, select: string[]) =>
+          ahead(() => linkedRows(conn, source, "СчетФактура", invSet, [invoiceRef], select));
+        const actual = register(REG_ESF_ACTUAL, ["СчетФактура", "СчетФактура_Type", "ЭСФ_Key", "Состояние"]);
+        const history = register(REG_ESF_HISTORY, ["ЭСФ_Key", "НомерЗаписи"]);
+        const queue = register(REG_ESF_QUEUE, ["ЭСФ_Key"]);
+        const otherEsf = sameInvoice(set, ["Ref_Key", "Number", "Date"]);
+        const otherActual = sameInvoice(REG_ESF_ACTUAL, ["ЭСФ_Key"]);
+        const otherPrimary = sameInvoice(REG_ESF_BY_PRIMARY, ["ЭСФ_Key"]);
+        const cards = ahead(() =>
+          readReferences(conn, set, {
+            ...(contractRef ? { ДоговорПоставки_Key: contractRef } : {}),
+            Товары: [
+              ...((goods?.length && (esf["Товары"] as Row[] | undefined)) || []),
+              ...(goods ?? []).map((g) => ({
+                Товар: g.nomenclatureRef,
+                Товар_Type: `StandardODATA.${NOMENCLATURE}`,
+              })),
+            ],
+          }),
+        );
         const inv = await getDoc(
           conn,
           invSet,
@@ -873,12 +898,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         await readOptional(
           "АктуальныеЭСФ",
           async () => {
-            const rows = await registerRows(
-              conn,
-              REG_ESF_ACTUAL,
-              cmp("ЭСФ_Key", "eq", odataGuid(guidOf(esfRef))),
-              ["СчетФактура", "СчетФактура_Type", "ЭСФ_Key", "Состояние"],
-            );
+            const rows = await actual();
             facts.actual = rows[0] ? String(rows[0]["Состояние"] ?? "") : "";
             for (const r of rows)
               if (!sameValue(r["СчетФактура"], invoiceRef))
@@ -890,12 +910,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         await readOptional(
           "ИсторияЭСФ",
           async () => {
-            facts.history = (
-              await registerRows(conn, REG_ESF_HISTORY, cmp("ЭСФ_Key", "eq", odataGuid(guidOf(esfRef))), [
-                "ЭСФ_Key",
-                "НомерЗаписи",
-              ])
-            ).length;
+            facts.history = (await history()).length;
             return facts.history;
           },
           warnings,
@@ -903,11 +918,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         await readOptional(
           "ОчередьОтправкиЭСФ",
           async () => {
-            facts.queue = (
-              await registerRows(conn, REG_ESF_QUEUE, cmp("ЭСФ_Key", "eq", odataGuid(guidOf(esfRef))), [
-                "ЭСФ_Key",
-              ])
-            ).length;
+            facts.queue = (await queue()).length;
             return facts.queue;
           },
           warnings,
@@ -937,26 +948,12 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
 
         // Дубль: СФ уже привязана к другому ЭСФ.
         const takenBy = new Set<string>();
-        const dup = await linkedRows(
-          conn,
-          set,
-          "СчетФактура",
-          invSet,
-          [invoiceRef],
-          ["Ref_Key", "Number", "Date"],
-        );
+        const dup = await otherEsf();
         for (const d of dup) if (!sameValue(d["Ref_Key"], esfRef)) takenBy.add(`ЭСФ ${docLabel(d, false)}`);
         await readOptional(
           "АктуальныеЭСФ",
           async () => {
-            const rows = await linkedRows(
-              conn,
-              REG_ESF_ACTUAL,
-              "СчетФактура",
-              invSet,
-              [invoiceRef],
-              ["ЭСФ_Key"],
-            );
+            const rows = await otherActual();
             for (const r of rows)
               if (!sameValue(r["ЭСФ_Key"], esfRef))
                 takenBy.add(`ЭСФ ${String(r["ЭСФ_Key"])} (регистр АктуальныеЭСФ)`);
@@ -967,14 +964,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
         await readOptional(
           "АктуальныеЭСФПоПервичнымДокументам",
           async () => {
-            const rows = await linkedRows(
-              conn,
-              REG_ESF_BY_PRIMARY,
-              "СчетФактура",
-              invSet,
-              [invoiceRef],
-              ["ЭСФ_Key"],
-            );
+            const rows = await otherPrimary();
             for (const r of rows)
               if (!sameValue(r["ЭСФ_Key"], esfRef))
                 takenBy.add(`ЭСФ ${String(r["ЭСФ_Key"])} (регистр по первичным документам)`);
@@ -1006,6 +996,7 @@ export function registerEsfWriteTools(server: McpServer, ctx: ServerContext): vo
           );
 
         // Договор.
+        await cards();
         const fields: Record<string, unknown> = {
           СчетФактура: guidOf(invoiceRef),
           СчетФактура_Type: invType,

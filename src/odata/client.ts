@@ -23,7 +23,7 @@ import {
 import { notWritableMessage, readOnlyMessage } from "../write-status.js";
 import type { MetadataMap, ODataCollection, ODataEntity } from "../types/odata.js";
 import { assertNotReadOnlyCall } from "./read-only-scope.js";
-import { forgetSharedReads, scopedRead, withSharedReads } from "./read-scope.js";
+import { forgetReads, scopedRead, withSharedReads } from "./read-scope.js";
 import {
   currentCreateGuard,
   checkingPreview,
@@ -252,7 +252,6 @@ export class ODataClient {
         });
 
         const ms = Math.round(performance.now() - started);
-        if (isWrite && !path.startsWith("Document_")) forgetSharedReads(this);
         if (!res.ok) {
           const text = await res.text().catch(() => undefined);
           const err = fromHttpStatus(res.status, url, text);
@@ -374,6 +373,15 @@ export class ODataClient {
     }
   }
 
+  /** Запись: прочитанное до неё в этом вызове больше не используется. */
+  async write<T>(path: string, method: string, body?: object, ifMatch?: string): Promise<T> {
+    try {
+      return await this.request<T>(path, method, body, ifMatch);
+    } finally {
+      forgetReads(this, path);
+    }
+  }
+
   /** Создаёт объект (POST). Возвращает созданную сущность с Ref_Key. */
   async create<T extends ODataEntity = ODataEntity>(
     entitySet: string,
@@ -408,7 +416,7 @@ export class ODataClient {
       }
       try {
         // Назначенная ссылка важнее служебных полей скопированной карточки.
-        const created = await this.request<T>(`${entitySet}?$format=json`, "POST", {
+        const created = await this.write<T>(`${entitySet}?$format=json`, "POST", {
           ...command,
           Ref_Key: refKey,
         });
@@ -1276,13 +1284,13 @@ export class ODataClient {
    */
   async createRecord<T extends ODataEntity = ODataEntity>(entitySet: string, payload: object): Promise<T> {
     this.assertWritable("POST");
-    return this.request<T>(`${entitySet}?$format=json`, "POST", payload);
+    return this.write<T>(`${entitySet}?$format=json`, "POST", payload);
   }
 
   /** Изменение записи регистра сведений по ключу записи (PATCH). */
   async patchRecord<T extends ODataEntity = ODataEntity>(path: string, payload: object): Promise<T> {
     this.assertWritable("PATCH");
-    return this.request<T>(path, "PATCH", payload);
+    return this.write<T>(path, "PATCH", payload);
   }
 
   /** Передаём снимок, из которого собран PATCH. Для простой правки читаем его здесь. */
@@ -1302,7 +1310,7 @@ export class ODataClient {
       verification,
       metadata: this.metadata,
       read,
-      send: (tag) => this.request<T>(path, "PATCH", fields, typeof before === "string" ? before : tag),
+      send: (tag) => this.write<T>(path, "PATCH", fields, typeof before === "string" ? before : tag),
     });
     return actual as T;
   }
@@ -1311,7 +1319,7 @@ export class ODataClient {
   async action<T = unknown>(path: string, before?: ODataEntity | string): Promise<T> {
     this.assertWritable("POST");
     const match = /\/(Post|Unpost)(?:\(\))?(?:\?|$)/.exec(path);
-    if (!match) return this.request<T>(path, "POST");
+    if (!match) return this.write<T>(path, "POST");
     const action = match[1] === "Post" ? "Post" : "Unpost";
     const read = () => this.getEntity(path.slice(0, match.index) + "?$format=json");
     const { actual } = await verifiedWrite({
@@ -1322,7 +1330,7 @@ export class ODataClient {
       before: typeof before === "object" ? before : await read(),
       fields: { Posted: action === "Post" },
       read,
-      send: (tag) => this.request(path, "POST", undefined, typeof before === "string" ? before : tag),
+      send: (tag) => this.write(path, "POST", undefined, typeof before === "string" ? before : tag),
     });
     return actual as T;
   }
@@ -1333,7 +1341,11 @@ export class ODataClient {
    * мог показать, что именно ответила 1С, когда действие «прошло», а документ не провёлся.
    */
   async actionRaw(path: string, ifMatch?: string): Promise<{ status: number; body: string }> {
-    return this.pastLocks(path, () => this.actionOnce(path, ifMatch));
+    try {
+      return await this.pastLocks(path, () => this.actionOnce(path, ifMatch));
+    } finally {
+      forgetReads(this, path);
+    }
   }
 
   private async actionOnce(path: string, ifMatch?: string): Promise<{ status: number; body: string }> {

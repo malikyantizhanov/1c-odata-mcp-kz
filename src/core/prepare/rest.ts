@@ -46,6 +46,7 @@ import { odataGuid } from "../../odata/query.js";
 import { TRANSFER_BASIS, TRANSFERS } from "../../tools/payroll-write.js";
 import { CATALOG_FIELDS, DOCUMENT_FIELDS } from "../registry/common.js";
 import { isPoaText, POA_DOCUMENT, suggestPoaSupplier } from "../../tools/poa-supplier.js";
+import { suggestPoaTerm } from "../../tools/poa-term.js";
 import { CATALOGS, isBankVoucher } from "../../config/mapping.js";
 import { requiresBankSettlement } from "../../odata/bank-document-amounts.js";
 import { nomenclatureBatch } from "./candidates.js";
@@ -601,6 +602,13 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     }
     if (set === POA_DOCUMENT && writeWith)
       await suggestPoaSupplier(conn, action, writeWith, fields, notes, verifiedSource);
+    if (set === POA_DOCUMENT && action === "create" && writeWith) {
+      const term = await suggestPoaTerm(conn, row(writeWith.args), lookup.org, date, fields, notes);
+      if (term) {
+        writeWith = undefined;
+        ask("validUntil", "Действует до", term);
+      }
+    }
     const payments = await paymentFacts();
     const validInput =
       !validationIssues.length || validationIssues.every((issue) => issue.code === "required");
@@ -2517,7 +2525,7 @@ async function prepare(conn: Connection, input: z.infer<typeof prepareRequest>, 
     ask("target", r.title, "В этой базе выбранное действие недоступно.");
   if (!def && r.kind === "catalog" && action === "create") {
     notes.push(
-      "Создание элементов этого справочника через чат не поддерживается — выберите существующий вариант из списка или создайте его в 1С.",
+      "REST не создаёт элементы этого справочника: выберите существующий вариант из списка или создайте его в 1С.",
     );
     return finish();
   }

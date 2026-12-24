@@ -75383,7 +75383,7 @@
                   "validUntil": {
                     "type": "string",
                     "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}:\\d{2})?$",
-                    "description": "Срок действия — по какую дату включительно (ДатаДействия)"
+                    "description": "Срок действия — по какую дату включительно (ДатаДействия). Срок не назван — не передавайте: возьмётся принятый в организации по её последним доверенностям"
                   },
                   "counterpartyRef": {
                     "type": "string",
@@ -75462,7 +75462,6 @@
                 },
                 "required": [
                   "personRef",
-                  "validUntil",
                   "lines"
                 ],
                 "description": "Аргументы write.document.create_power_of_attorney (имена — как у инструмента). Синонимы полей (английские, имена реквизитов 1С, fields/tables) принимаются, лишние поля пропускаются с предупреждением. Не принимаются: confirm, operationId, database, outputDir, batchKey."

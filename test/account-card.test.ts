@@ -223,6 +223,28 @@ describe("accountCard", () => {
     ]);
   });
 
+  it("порядок ответа 1С не меняет карточку: при равном времени последним остаётся тот же документ", async () => {
+    const at = "2026-09-30T23:59:59";
+    const records = [
+      rec("b", at, 0.1, { dr: [A1030, KASPI] }, { LineNumber: "2", Содержание: "Вторая строка" }),
+      rec("b", at, 0.2, { dr: [A1030, KASPI] }, { LineNumber: "1", Содержание: "Первая строка" }),
+      rec("a", at, 0.3, { cr: [A1030, KASPI] }, { LineNumber: "1", Содержание: "Списание" }),
+      rec("c", "2026-09-01T00:00:00", 5, { dr: [A1030, KASPI] }, { LineNumber: "1" }),
+    ];
+    const p = { account: "1030", from: "2026-09-01", to: "2026-09-30", limit: 20 };
+    const closing = [{ Account_Key: A1030, ExtDimension1: KASPI, СуммаBalanceDr: 5, СуммаBalanceCr: 0 }];
+    const straight = await accountCard(fakeConn(records, closing).conn, p);
+    const reversed = await accountCard(fakeConn([...records].reverse(), closing).conn, p);
+    expect(reversed).toEqual(straight);
+    expect(straight.rows.map((r) => [r.documentRef, r.content])).toEqual([
+      ["a", "Списание"],
+      ["b", "Первая строка"],
+      ["c", undefined],
+    ]);
+    expect(straight.lastBySubconto[0]!.documentRef).toBe("a");
+    expect(straight.opening).toEqual({ side: "debit", amount: 0 });
+  });
+
   it("неверный субконто и период наоборот — понятные ошибки", async () => {
     const { conn } = fakeConn([]);
     await expect(

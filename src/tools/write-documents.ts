@@ -22,6 +22,7 @@ import { sharesReads } from "../odata/read-scope.js";
 import { currencyRows } from "./currency-kz.js";
 import { changedSlotAccount, fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
 import { fillPoaSupplier } from "./poa-supplier.js";
+import { fillPoaTerm } from "./poa-term.js";
 import { ensureHeaderCurrency } from "./header-currency.js";
 import { fillSettlementRates } from "./settlement-rate.js";
 import { fillLineUnits } from "./line-units.js";
@@ -443,6 +444,7 @@ export async function prepareDocument(
   // Настройки образца добавили счета и аналитику — их карточки понадобятся проверкам ниже.
   if (sampleRef) await readReferences(conn, entitySet, payload);
   notes.push(...(await fillPoaSupplier(conn, entitySet, payload)));
+  notes.push(...(await fillPoaTerm(conn, entitySet, payload)));
   const headerCurrency = await ensureHeaderCurrency(conn, entitySet, payload);
   payload = headerCurrency.payload;
   notes.push(...headerCurrency.notes);

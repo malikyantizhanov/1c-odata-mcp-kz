@@ -56,6 +56,7 @@ import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { collectWarnings, noteCallWarning, type CallWarning } from "../tools/call-log.js";
 import { assertBankDocumentAmounts, isOwnCurrencyExchange } from "../odata/bank-document-amounts.js";
 import { fillPoaSupplier, POA_DOCUMENT, POA_SUPPLIER_FIELDS } from "../tools/poa-supplier.js";
+import { fillPoaTerm } from "../tools/poa-term.js";
 import { kzNow } from "../odata/kz-time.js";
 import { ensureHeaderCurrency } from "../tools/header-currency.js";
 import { fillFromSample } from "../tools/kz-flow.js";
@@ -2314,6 +2315,7 @@ export async function prepareCreate(ctx: CoreContext, name: string, body: unknow
     // Шапка с курсом взаиморасчётов: валюта из проверенного договора (не дефолт базы) — до плана и подписи.
     const unitNotes = await fillDocumentUnits(ctx.conn, t.entitySet, mapped);
     const supplierNotes = await fillPoaSupplier(ctx.conn, t.entitySet, mapped.fields);
+    supplierNotes.push(...(await fillPoaTerm(ctx.conn, t.entitySet, mapped.fields)));
     const purchaseCurrency = await ensureHeaderCurrency(ctx.conn, t.entitySet, mapped.fields);
     mapped.fields = purchaseCurrency.payload;
     checkCalculated(t, mapped.tables);

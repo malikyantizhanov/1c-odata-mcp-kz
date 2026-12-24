@@ -67,7 +67,9 @@ const poaHeaderArgs = {
   personRef: z
     .string()
     .describe("Ref_Key физлица, которому выдана доверенность (Catalog_ФизическиеЛица, ФизЛицо_Key)"),
-  validUntil: dateField("Срок действия — по какую дату включительно (ДатаДействия)"),
+  validUntil: dateField(
+    "Срок действия — по какую дату включительно (ДатаДействия). Срок не назван — не передавайте: возьмётся принятый в организации по её последним доверенностям",
+  ),
   counterpartyRef: z
     .string()
     .describe("Ref_Key контрагента-поставщика, у которого получают ТМЦ (Контрагент_Key)"),
@@ -556,7 +558,7 @@ export function registerPoaKittingTools(server: McpServer, ctx: ServerContext): 
       title: "Создать доверенность на получение ТМЦ",
       description:
         "Создаёт документ «Доверенность» (Document_Доверенность): кому выдана (personRef — физлицо), срок действия " +
-        "(validUntil), у кого получать (counterpartyRef, contractRef, receiveFrom), по какому документу (byDocument) и " +
+        "(validUntil; не назван — подставится как в последних доверенностях организации), у кого получать (counterpartyRef, contractRef, receiveFrom), по какому документу (byDocument) и " +
         "список ТМЦ (lines: nomenclatureRef или name строкой, единица по классификатору, количество; для ТМЦ строкой " +
         "единица — unit, по умолчанию «шт»). Доверенность не " +
         "проводится. Предпросмотр (confirm=false) показывает тело запроса и предупреждения; создание — confirm=true после " +
@@ -745,7 +747,7 @@ export const documentCreatePowerOfAttorneyInput = {
   organization: organizationField,
   date: dateField("Дата доверенности (по умолчанию — сейчас)").optional(),
   personRef: poaHeaderArgs.personRef,
-  validUntil: poaHeaderArgs.validUntil,
+  validUntil: poaHeaderArgs.validUntil.optional(),
   counterpartyRef: poaHeaderArgs.counterpartyRef.optional(),
   contractRef: poaHeaderArgs.contractRef.optional(),
   receiveFrom: poaHeaderArgs.receiveFrom.optional(),

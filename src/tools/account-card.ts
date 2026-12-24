@@ -87,10 +87,19 @@ export interface AccountCard {
 }
 
 const LAST_BY_SUBCONTO_MAX = 300;
-const balance = (net: number): CardBalance => ({
-  side: net < 0 ? "credit" : "debit",
-  amount: Math.abs(round2(net)),
-});
+const balance = (net: number): CardBalance => {
+  const amount = round2(net); // хвост вычитания дробных сумм не превращает ноль в «кредит 0»
+  return { side: amount < 0 ? "credit" : "debit", amount: Math.abs(amount) };
+};
+
+/** 1С отдаёт движения без порядка: при равном времени «последним» оказывался то один документ, то другой. */
+const inOrder = (rows: readonly ODataEntity[]): ODataEntity[] =>
+  [...rows].sort(
+    (a, b) =>
+      str(a["Period"]).localeCompare(str(b["Period"])) ||
+      str(a["Recorder"]).localeCompare(str(b["Recorder"])) ||
+      Number(a["LineNumber"] ?? 0) - Number(b["LineNumber"] ?? 0),
+  );
 
 /** Базы, где 1С отказалась отбирать движения: там период читается целиком. */
 const unfiltered = new WeakSet<Connection>();
@@ -231,7 +240,7 @@ export async function accountCard(conn: Connection, p: AccountCardParams): Promi
     closing += net;
     for (const v of values) closingBySub.set(v, (closingBySub.get(v) ?? 0) + net);
   }
-  for (const r of records) {
+  for (const r of inOrder(records)) {
     if (r["Active"] === false) continue;
     if (org && str(r["Организация_Key"]).toLowerCase() !== org) continue;
     const dr = keys.has(str(r["AccountDr_Key"])) && hasSub(r, "Dr");

@@ -45,6 +45,18 @@ describe("регистры вида документа", () => {
     expect(found.registersChecked).toBe(found.checkedRegisters!.length);
   });
 
+  it("вид операции отсекает зарплатные регистры, незнакомая операция — нет", async () => {
+    const read = async (operation: string) => {
+      const { conn, reads } = base();
+      await getDocumentMovements(conn, PAYMENT, REF, { ofKind: true, operation });
+      return reads.filter((r) => r !== OWN).sort();
+    };
+    const ledgers = ["AccountingRegister_Налоговый", LEDGER];
+    expect(await read("ОплатаПоставщику")).toEqual([...ledgers, "AccumulationRegister_ОплатаСчетов"]);
+    expect(await read("ПеречислениеПенсионныхВзносов")).toContain("AccumulationRegister_ОПВРасчетыСФондами");
+    expect(await read("НоваяОперация")).toEqual([...REGISTERS_BY_DOCUMENT[PAYMENT]!].sort());
+  });
+
   it("обычное чтение движений, ручная операция и незнакомый вид проверяют всю базу", async () => {
     for (const [kind, ofKind] of [
       [PAYMENT, false],
@@ -66,6 +78,21 @@ describe("регистры вида документа", () => {
     ])
       expect(writesTo("Document_СчетФактураПолученный", vat)).toBe(true);
     expect(writesTo("Document_СчетФактураВыданный", "AccumulationRegister_НДС")).toBe(true);
+  });
+
+  it("бухгалтерский регистр не опубликован: отказ назван в ответе и не остаётся необработанным", async () => {
+    const unhandled: unknown[] = [];
+    const note = (e: unknown) => unhandled.push(e);
+    process.on("unhandledRejection", note);
+    const { conn } = base();
+    conn.getMetadata = async () => ({ entities: new Map() }) as never;
+    conn.available = async () => new Set();
+    const got = await readRegisters(conn, PAYMENT, REF);
+    await new Promise((r) => setTimeout(r, 20));
+    process.off("unhandledRejection", note);
+    expect(got.postings).toHaveProperty("error");
+    expect(got.movements).toMatchObject({ registersChecked: 0 });
+    expect(unhandled).toEqual([]);
   });
 
   it("внутри операции движения читаются один раз, после следующей записи — заново", async () => {

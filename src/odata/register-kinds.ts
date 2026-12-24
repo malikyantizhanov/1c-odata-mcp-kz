@@ -424,10 +424,89 @@ export const REGISTERS_BY_DOCUMENT: Readonly<Record<string, readonly string[]>> 
   ],
 };
 
+/**
+ * Платёж и кассовый ордер: регистры помимо бухгалтерского и налогового по виду операции (почти 85 тысяч документов тех
+ * же баз). Операции, которой здесь нет, достаётся весь список вида документа.
+ */
+const REGISTERS_BY_OPERATION: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  Document_ПлатежноеПоручениеВходящее: {
+    ВозвратДенежныхСредствПоставщиком: [],
+    ВозвратПенсионныхВзносов: [
+      "AccumulationRegister_ОПВПодлежитПеречислениюВФонды",
+      "AccumulationRegister_ОПВРРасчетыСФондами",
+      "AccumulationRegister_ОПВРасчетыСФондами",
+    ],
+    ВозвратСоциальныхОтчислений: [
+      "AccumulationRegister_ВОСМСПодлежитПеречислениюВФонды",
+      "AccumulationRegister_ВОСМСРасчетыСФондами",
+      "AccumulationRegister_ООСМСРасчетыСФондами",
+      "AccumulationRegister_СОРасчетыСФондами",
+    ],
+    ОплатаПокупателя: ["AccumulationRegister_ОплатаСчетов"],
+    ПоступленияОтПродажиИностраннойВалюты: [],
+    ПриобретениеИностраннойВалюты: [],
+    ПрочееПоступлениеБезналичныхДенежныхСредств: [],
+    ПрочиеРасчетыСКонтрагентами: [],
+    РасчетыПоКредитамИЗаймам: [],
+  },
+  Document_ПлатежноеПоручениеИсходящее: {
+    ВозвратДенежныхСредствПокупателю: [],
+    ОплатаПоставщику: ["AccumulationRegister_ОплатаСчетов"],
+    ПереводНаДругойСчет: [],
+    ПеречислениеДенежныхСредствПодотчетнику: [],
+    ПеречислениеЗаработнойПлаты: [
+      "AccumulationRegister_ВзаиморасчетыСДепонентамиОрганизаций",
+      "AccumulationRegister_ВзаиморасчетыСРаботникамиОрганизаций",
+      "AccumulationRegister_ВыплаченныеДоходыРаботникамОрганизацийНУ",
+      "InformationRegister_СведенияОВыплатахРаботникамОрганизацийПоПлатежнымВедомостям",
+    ],
+    ПеречислениеНалога: [],
+    ПеречислениеПенсионныхВзносов: [
+      "AccumulationRegister_ОПВПодлежитПеречислениюВФонды",
+      "AccumulationRegister_ОПВРРасчетыСФондами",
+      "AccumulationRegister_ОПВРасчетыСФондами",
+    ],
+    ПеречислениеСоциальныхОтчислений: [
+      "AccumulationRegister_ВОСМСПодлежитПеречислениюВФонды",
+      "AccumulationRegister_ВОСМСРасчетыСФондами",
+      "AccumulationRegister_ООСМСРасчетыСФондами",
+      "AccumulationRegister_СОРасчетыСФондами",
+    ],
+    ПрочееСписаниеБезналичныхДенежныхСредств: [],
+    РасчетыПоДоходуОтРазовыхВыплатСКонтрагентами: [
+      "AccumulationRegister_ВзаиморасчетыОрганизацийСКонтрагентамиФизЛицами",
+      "AccumulationRegister_ВыплаченныеДоходыРаботникамОрганизацийНУ",
+    ],
+    РасчетыПоКредитамИЗаймамСКонтрагентами: [],
+  },
+  Document_ПриходныйКассовыйОрдер: {
+    ВозвратДенежныхСредствПодотчетником: [],
+    ОплатаПокупателя: ["AccumulationRegister_ОплатаСчетов"],
+    ПолучениеНаличныхДенежныхСредствВБанке: [],
+    ПриходДенежныхСредствПрочее: [],
+  },
+  Document_РасходныйКассовыйОрдер: {
+    ВыдачаДенежныхСредствПодотчетнику: [],
+    ВыплатаЗаработнойПлатыПоВедомостям: [
+      "AccumulationRegister_ВзаиморасчетыСРаботникамиОрганизаций",
+      "AccumulationRegister_ВыплаченныеДоходыРаботникамОрганизацийНУ",
+      "InformationRegister_СведенияОВыплатахРаботникамОрганизацийПоПлатежнымВедомостям",
+    ],
+    ВыплатаЗаработнойПлатыРаботнику: [
+      "AccumulationRegister_ВзаиморасчетыСРаботникамиОрганизаций",
+      "AccumulationRegister_ВыплаченныеДоходыРаботникамОрганизацийНУ",
+      "InformationRegister_СведенияОВыплатахРаботникамОрганизацийПоПлатежнымВедомостям",
+    ],
+    РасходДенежныхСредствПрочее: [],
+  },
+};
+
+const ALWAYS = ["AccountingRegister_Налоговый", "AccountingRegister_Типовой"];
 const KNOWN = new Set(KNOWN_REGISTERS);
 
-/** Нужно ли читать регистр, сверяя документ этого вида. */
-export function writesTo(documentEntity: string, register: string): boolean {
-  const own = REGISTERS_BY_DOCUMENT[documentEntity];
-  return !own || !KNOWN.has(register) || own.includes(register);
+/** Нужно ли читать регистр, сверяя документ этого вида и вида операции. */
+export function writesTo(documentEntity: string, register: string, operation = ""): boolean {
+  const kind = REGISTERS_BY_DOCUMENT[documentEntity];
+  if (!kind || !KNOWN.has(register) || ALWAYS.includes(register)) return true;
+  return (REGISTERS_BY_OPERATION[documentEntity]?.[operation] ?? kind).includes(register);
 }

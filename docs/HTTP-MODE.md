@@ -43,6 +43,11 @@ docker run -d --name onec-connector -e MCP_HTTP_TOKEN=<случайная стр
 
 ## Запрос
 
+`POST /v1/tools/{имя}` — вызов одного инструмента без протокола MCP: тело — аргументы, ответ — `{content,
+structuredContent, isError}`, как у `/mcp`; отказ инструмента — тоже `200`, статус говорит только о доставке. Список —
+`GET /v1/tools`. Пишущий инструмент принимается только с `X-Confirm-Token` (если `ODATA_REST_CONFIRM_TOKEN` задан).
+Ответ несёт `X-Connector-Version`. Агенту (шлюз `onec.request`, OpenAPI) этот вызов не показывается.
+
 `POST /mcp` — Streamable HTTP без сессий (каждый запрос самостоятелен; `GET`/`DELETE` — 405). Заголовки:
 
 - `Authorization: Bearer <MCP_HTTP_TOKEN>`;

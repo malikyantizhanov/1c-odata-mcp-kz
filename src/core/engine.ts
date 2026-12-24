@@ -63,6 +63,7 @@ import { isPaymentHistorySet, paymentContexts, type PaymentHistory } from "./pay
 import { paymentFields } from "./payment-history.js";
 import { bankCreationResult, needsBankReadback } from "./bank-paid.js";
 import { seenAfterWrite } from "../odata/written.js";
+import { restorePosting } from "../odata/restore-posting.js";
 import { postedTogether, postedTogetherNote, type PostedTogether } from "../odata/linked-tax-invoices.js";
 import type { WriteCheck } from "./readback.js";
 import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
@@ -3251,6 +3252,10 @@ export async function executePlan(ctx: CoreContext, plan: WritePlan): Promise<Wr
       steps[i] = { op: step.op, status: "done" };
     } catch (e) {
       if (i === 0) throw e;
+      if (step.op === "patch" && plan.steps[i - 1]!.op === "unpost") {
+        const restored = await restorePosting(conn.client, entityPath, e);
+        if (restored) throw restored;
+      }
       steps[i] = { op: step.op, status: "failed", error: e instanceof Error ? e.message : String(e) };
       return {
         outcome: "incomplete",

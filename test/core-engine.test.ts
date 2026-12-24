@@ -529,6 +529,25 @@ describe("запись: предпросмотр (prepare) и выполнени
     expect(f.actions).toEqual([`${SALES}/Unpost`]);
   });
 
+  it("repost: 1С отклонила правку — документ проведён обратно, отказ с причиной", async () => {
+    const { ctx, f, store } = setup();
+    const plan = await prepareUpdate(
+      ctx,
+      "sales",
+      DOC.posted,
+      { comment: "y" },
+      { mode: "patch", postedPolicy: "repost" },
+    );
+    ctx.conn.client.patch = (async () => {
+      throw new ODataError({ kind: "bad_request", status: 400, message: "Поле не найдено." });
+    }) as typeof ctx.conn.client.patch;
+    await expect(executePlan(ctx, plan)).rejects.toThrow(
+      "Поле не найдено. Изменение не записано, проведение документа восстановлено.",
+    );
+    expect(f.actions).toEqual([`${SALES}/Unpost`, `${SALES}/Post`]);
+    expect(store[SALES]!.find((r) => r.Ref_Key === DOC.posted)!.Posted).toBe(true);
+  });
+
   it("PUT: без If-Match — 428; неполное тело — 422 missing_fields; устаревший If-Match — 412", async () => {
     const { ctx } = setup();
     await expect(

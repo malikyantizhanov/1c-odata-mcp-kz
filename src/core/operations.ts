@@ -256,6 +256,20 @@ function writeBlock(
   return undefined;
 }
 
+/** Отказы доступа из writeBlock: зависят от подключения запроса, а не от документа. */
+const ACCESS_BLOCKS = new Set(["database_read_only", "write_not_allowed"]);
+
+/**
+ * Предпросмотр переиспользуется только при том же праве записи. Агент проверяет проведение подключением «только
+ * чтение»; отдай мы его предпросмотр карточке бухгалтера, она 10 минут считала бы запись в базу выключенной.
+ */
+function sameAccess(ctx: OperationsContext): (op: Operation) => boolean {
+  return (op) => {
+    const code = (op.preview.writeBlocked as { code?: string } | undefined)?.code;
+    return (code && ACCESS_BLOCKS.has(code) ? code : undefined) === writeBlock(ctx, op.tools)?.code;
+  };
+}
+
 const VERB: Record<WriteKind, string> = {
   create: "Создать",
   replace: "Заменить целиком",
@@ -408,7 +422,7 @@ async function buildPreview(ctx: OperationsContext, req: WriteRequest): Promise<
   const idemKeyHash = req.idempotencyKey ? idempotencyKeyHash(connKey, req.idempotencyKey) : undefined;
   const previous = idemKeyHash
     ? await store.byKey(connKey, idemKeyHash)
-    : await store.recentPreview(connKey, fingerprint);
+    : await store.recentPreview(connKey, fingerprint, sameAccess(ctx));
   // Stateless-хит после изменения объекта — не отдавать старый basisVersion: ниже строится свежий предпросмотр
   // (старая операция не мутируется, её confirm по-прежнему отклоняется сверкой версии). Повтор с тем же явным
   // Idempotency-Key — настоящая идемпотентность, возвращается как есть.
@@ -705,7 +719,7 @@ export async function previewTool(ctx: OperationsContext, req: ToolRequest): Pro
   const idemKeyHash = req.idempotencyKey ? idempotencyKeyHash(connKey, req.idempotencyKey) : undefined;
   const previous = idemKeyHash
     ? await store.byKey(connKey, idemKeyHash)
-    : await store.recentPreview(connKey, fingerprint);
+    : await store.recentPreview(connKey, fingerprint, sameAccess(ctx));
   // Stateless-хит после изменения объекта — свежий предпросмотр вместо старого basisVersion (как в previewWrite).
   if (previous && (idemKeyHash || !(await staleVersionedPreview(ctx, previous))))
     return replayPreview(previous, fingerprint, store);
@@ -884,7 +898,7 @@ export async function previewAttachment(ctx: OperationsContext, req: AttachmentR
   const idemKeyHash = req.idempotencyKey ? idempotencyKeyHash(connKey, req.idempotencyKey) : undefined;
   const previous = idemKeyHash
     ? await store.byKey(connKey, idemKeyHash)
-    : await store.recentPreview(connKey, fingerprint);
+    : await store.recentPreview(connKey, fingerprint, sameAccess(ctx));
   // Stateless-хит после изменения объекта — свежий предпросмотр вместо старого basisVersion (как в previewWrite).
   if (previous && (idemKeyHash || !(await staleVersionedPreview(ctx, previous))))
     return replayPreview(previous, fingerprint, store);

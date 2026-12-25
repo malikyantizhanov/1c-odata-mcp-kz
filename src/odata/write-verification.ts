@@ -512,6 +512,21 @@ export async function writeRegister<T extends Row>(
   }
 }
 
+/**
+ * Итог расчёта, который 1С сама записывает в документ при проведении и его отмене. Это второе сохранение того же
+ * действия: версия растёт больше чем на 1, но документ никто не правил.
+ */
+const POSTING_RESULTS: Record<string, readonly string[]> = {
+  Document_ЗакрытиеМесяца: ["Состояние", "Ошибки"],
+};
+
+/** Снимок до проведения без итогов расчёта. undefined — у вида их нет или снимок их не содержит (прочитан частично). */
+function withoutPostingResults(target: WriteReport, before: Row): Row | undefined {
+  const results = target.action && target.entitySet ? POSTING_RESULTS[target.entitySet] : undefined;
+  if (!results || !results.every((name) => Object.hasOwn(before, name))) return undefined;
+  return Object.fromEntries(Object.entries(before).filter(([name]) => !results.includes(name)));
+}
+
 export function verifyObservation(
   before: Row,
   expected: ExpectedFields,
@@ -535,6 +550,9 @@ export function verifyObservation(
     return { ...versions, outcome: "applied", ...(lost ? { reconciled: true } : {}) };
 
   const conflict = confirmed && v !== undefined && next !== undefined && next > v + 1n;
+  const own = conflict && actual ? withoutPostingResults(target, before) : undefined;
+  if (own && !compare({ ...expectedFields(own), ...expected }, actual!).length)
+    return { ...versions, outcome: "applied", ...(lost ? { reconciled: true } : {}) };
   let fields = changed;
   let comparisonIncomplete = false;
   if (conflict && actual) {
@@ -597,12 +615,14 @@ export async function verifiedWrite<T>({
   metadata?: () => Promise<MetadataMap>;
 }) {
   const snapshot = { ...before };
-  const agreed = verification ? stepFields(snapshot, fields) : (fields as Row);
   const target: WriteReport = {
     entitySet: path.split("(")[0],
     ref: /guid'([^']+)'/.exec(path)?.[1],
     ...(action ? { action } : {}),
   };
+  const agreed = verification
+    ? stepFields(withoutPostingResults(target, snapshot) ?? snapshot, fields)
+    : (fields as Row);
   let response: T | undefined;
   let lost = false;
   try {

@@ -119,7 +119,11 @@ export interface OperationStore {
   /** Актуальное состояние (файл перечитывается); чужое подключение — undefined. */
   get(id: string, connKey: string): Promise<Operation | undefined>;
   byKey(connKey: string, idemKeyHash: string): Promise<Operation | undefined>;
-  recentPreview(connKey: string, fingerprint: string): Promise<Operation | undefined>;
+  recentPreview(
+    connKey: string,
+    fingerprint: string,
+    accepts?: (op: Operation) => boolean,
+  ): Promise<Operation | undefined>;
   /** Операции подключения, новые первыми: страница и общее число по отбору статусов. */
   list(
     connKey: string,
@@ -278,7 +282,11 @@ export class MemoryOperationStore implements OperationStore {
     return id ? this.get(id, connKey) : undefined;
   }
 
-  async recentPreview(connKey: string, fingerprint: string): Promise<Operation | undefined> {
+  async recentPreview(
+    connKey: string,
+    fingerprint: string,
+    accepts: (op: Operation) => boolean = () => true,
+  ): Promise<Operation | undefined> {
     this.sweep();
     const now = this.now();
     return [...this.ops.values()].find(
@@ -287,7 +295,8 @@ export class MemoryOperationStore implements OperationStore {
         o.fingerprint === fingerprint &&
         o.status === "preview" &&
         !o.idemKeyHash &&
-        now - o.createdAt <= this.opts.dedupeMs,
+        now - o.createdAt <= this.opts.dedupeMs &&
+        accepts(o),
     );
   }
 
@@ -920,7 +929,11 @@ export class FileOperationStore implements OperationStore {
     return OPERATION_ID.test(prior) ? this.get(prior, connKey) : undefined;
   }
 
-  async recentPreview(connKey: string, fingerprint: string): Promise<Operation | undefined> {
+  async recentPreview(
+    connKey: string,
+    fingerprint: string,
+    accepts: (op: Operation) => boolean = () => true,
+  ): Promise<Operation | undefined> {
     await this.init();
     const now = this.now();
     for (const e of this.index.values()) {
@@ -935,7 +948,7 @@ export class FileOperationStore implements OperationStore {
       )
         continue;
       const op = await this.get(e.id, connKey);
-      if (op?.status === "preview" && !op.damaged) return op;
+      if (op?.status === "preview" && !op.damaged && accepts(op)) return op;
     }
     return undefined;
   }
@@ -1055,7 +1068,9 @@ export function storeOptionsFrom(env: Record<string, string | undefined>): Parti
   const ttl = Number(env.ODATA_REST_PREVIEW_TTL_MINUTES ?? "");
   const retain = Number(env.ODATA_REST_OPERATIONS_RETAIN_HOURS ?? "");
   return {
-    ...(Number.isInteger(ttl) && ttl >= 1 && ttl <= MAX_PREVIEW_TTL_MINUTES ? { previewTtlMs: ttl * MINUTE } : {}),
+    ...(Number.isInteger(ttl) && ttl >= 1 && ttl <= MAX_PREVIEW_TTL_MINUTES
+      ? { previewTtlMs: ttl * MINUTE }
+      : {}),
     ...(Number.isInteger(retain) && retain >= 1 && retain <= 8760 ? { retainMs: retain * HOUR } : {}),
   };
 }

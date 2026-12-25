@@ -33,7 +33,7 @@ import { checkNewCatalogName } from "../odata/catalog-names.js";
 import { ODataError } from "../odata/errors.js";
 import { documentAmounts } from "../odata/document-totals.js";
 import { EMPTY_GUID, guidValue, isEmptyReferenceValue, sameRef } from "../odata/guid.js";
-import { fetchAll, fetchByKeys } from "../odata/pagination.js";
+import { fetchAll, fetchByKeys, pageOrder } from "../odata/pagination.js";
 import { refsByRows, ROW_FILTER_SCAN_ROWS, rowFilterTargets } from "./row-filter.js";
 import { documentsByText, searchWords } from "./text-filter.js";
 import { locateRef } from "../odata/locate-ref.js";
@@ -1195,6 +1195,7 @@ export async function listResource(
     const scanLimit = built.client.length ? maxRows : q.limit;
     const rows: ODataEntity[] = [];
     // Отбор по ссылкам: сколько помещается в адрес — одним запросом, остальное пачками; порядок и страница — здесь.
+    const pageBy = order.orderby || pageOrder(t.entitySet);
     const orderFields = (order.orderby ?? "").split(",").map((x) => x.trim().split(" ")[0]!);
     const byRefs = built.refs
       ? sorted(
@@ -1229,7 +1230,7 @@ export async function listResource(
         const query = buildQuery({
           ...(built.filter ? { filter: built.filter } : {}),
           ...(columns ? { select: columns } : {}),
-          ...(order.orderby ? { orderby: order.orderby } : {}),
+          ...(pageBy ? { orderby: pageBy } : {}),
           skip: q.offset + consumed,
           top,
         });

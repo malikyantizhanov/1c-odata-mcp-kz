@@ -23,6 +23,20 @@ import type { ODataEntity } from "../types/odata.js";
  */
 export const KEY_FILTER_BATCH = 20;
 
+const OBJECT_SET =
+  /^(?:Catalog|Document|ChartOfAccounts|ChartOfCalculationTypes|ChartOfCharacteristicTypes|ExchangePlan|BusinessProcess|Task)_[^_/(?]+(_[^_/(?]+)?$/;
+
+/**
+ * Порядок, при котором страницы набора не пересекаются. Без $orderby 1С листает справочники, планы счетов и строки
+ * документов как придётся: на следующей странице повторяются строки предыдущей, а часть набора не приходит вовсе.
+ * Замер 25.12.2026 (1cfresh, по 500 строк): номенклатура — 847 разных из 3 141, договоры — 1 564 из 3 195, план счетов
+ * по 100 — 256 из 355. С порядком по ссылке пришли все, время то же. Регистры и остатки листаются без потерь.
+ */
+export function pageOrder(set: string): string | undefined {
+  const found = OBJECT_SET.exec(set);
+  return found ? (found[1] ? "Ref_Key,LineNumber" : "Ref_Key") : undefined;
+}
+
 /**
  * Строки набора по списку GUID-ключей (по умолчанию Ref_Key: сколько поместится в адрес; прочие поля — по
  * KEY_FILTER_BATCH), по очереди: 1cfresh
@@ -52,6 +66,7 @@ export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
   }
   const list = [...distinct];
   const maxRows = opts.maxRows ?? list.length;
+  const order = pageOrder(entitySet);
   const rows: T[] = [];
   const terms = list.map((k) => {
     const key = odataGuid(k);
@@ -66,6 +81,7 @@ export async function fetchByKeys<T extends ODataEntity = ODataEntity>(
     buildQuery({
       ...(opts.filter ? { filter: opts.filter } : {}),
       ...(opts.select ? { select: opts.select } : {}),
+      ...(order ? { orderby: order } : {}),
       top: maxRows,
       skip: maxRows,
     });
@@ -135,11 +151,14 @@ export async function fetchAll<T extends ODataEntity = ODataEntity>(
 async function scanPages<T extends ODataEntity>(
   client: ODataClient,
   set: string,
-  opts: QueryOptions,
+  asked: QueryOptions,
   pageSize: number,
   maxRows: number,
   collect: (batch: T[], last: boolean) => boolean | undefined,
 ): Promise<boolean> {
+  // Одной странице порядок не нужен: пересекаться не с чем.
+  const order = asked.orderby || (maxRows <= pageSize && !asked.skip) ? undefined : pageOrder(set);
+  const opts = order ? { ...asked, orderby: order } : asked;
   let count: number | undefined;
   let promised = false;
   for (let read = 0; read < maxRows;) {

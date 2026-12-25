@@ -118,6 +118,24 @@ describe.each(["memory", "file"] as const)("проведение после пр
     expect(reads.every((path) => !path.includes("$select"))).toBe(true);
   });
 
+  it("предпросмотр подключения «только чтение» не достаётся карточке с правом записи", async () => {
+    const { f, store, call } = setup();
+    const path = `/v1/documents/sales/${DOC.draft}/actions/post`;
+    f.conn.cfg.writable = false;
+    const looked = body(await call("POST", path));
+    expect(looked).toMatchObject({ status: "preview", writable: false });
+    f.conn.cfg.writable = true;
+    const card = body(await call("POST", path));
+    expect(card).toMatchObject({ status: "preview", writable: true });
+    expect(card.operationId).not.toBe(looked.operationId);
+    // Повтор того же пишущего запроса по-прежнему отдаёт ту же операцию.
+    expect(body(await call("POST", path))).toMatchObject({ operationId: card.operationId, replayed: true });
+    expect(body(await call("POST", `/v1/operations/${card.operationId}/confirm`))).toMatchObject({
+      posted: true,
+    });
+    expect(postedOf(store, DOC.draft)).toBe(true);
+  });
+
   it("post после правки — новый preview со свежей basisVersion; старый confirm — 412 без записи", async () => {
     const { f, store, call } = setup();
     const post = (req: Partial<RestRequest> = {}) =>

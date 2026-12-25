@@ -4,6 +4,7 @@ import { loadChart } from "../odata/chart-snapshot.js";
 import { fetchAll } from "../odata/pagination.js";
 import type { EntityMeta } from "../types/odata.js";
 import { accountLayout, chartOf, type AccountLayout, type Stage } from "./subconto.js";
+import { askedTax, rowsBefore } from "./tax-source.js";
 
 /**
  * Налоговый учёт строки: Счет…НУ_Key и Субконто…НУ1..3 по бухгалтерским. Форма 1С ставит их сама, как только выбран
@@ -173,29 +174,45 @@ export function taxAccounting(conn: Connection, docs: readonly Row[] = []): TaxA
   };
 }
 
-/** Налоговый учёт шапки и строк создаваемого документа — по его же бухгалтерскому. Заполненное не меняется. */
+/**
+ * Налоговый учёт шапки и строк документа — по его же бухгалтерскому. Заполненное не меняется. before — документ до
+ * правки: в строках, где бухгалтерский учёт прежний, пустое остаётся пустым. Читается, только если есть что добавить.
+ */
 export async function fillTaxAccounting(
   conn: Connection,
   em: EntityMeta,
   payload: Row,
   docs: readonly Row[] = [],
+  before?: () => Promise<Row>,
 ): Promise<{ payload: Row; notes: string[] }> {
   const { entities } = await conn.getMetadata();
   const tax = taxAccounting(conn, docs);
   const notes: string[] = [];
-  const fill = async (row: Row, meta: EntityMeta | undefined, where: string): Promise<Row> => {
+  type Before = (doc: Row) => readonly Row[];
+  const fill = async (row: Row, meta: EntityMeta | undefined, where: string, old: Before): Promise<Row> => {
+    const asked = async (added: Row): Promise<Row> =>
+      before && Object.keys(added).length ? askedTax(added, row, old(await before())) : added;
     const accounts = await tax.accounts(row, new Set(meta?.properties.map((p) => p.name)));
-    notes.push(...accounts.notes.map((n) => `${where}: ${n}.`));
-    const next = { ...row, ...accounts.fields };
-    return { ...next, ...(await tax.analytics(next, meta)) };
+    const fields = await asked(accounts.fields);
+    if (before && Object.keys(fields).length)
+      notes.push(`${where}: счёт НУ поставлен по счёту БУ, заданному в этой правке.`);
+    if (Object.keys(fields).length === Object.keys(accounts.fields).length)
+      notes.push(...accounts.notes.map((n) => `${where}: ${n}.`));
+    const next = { ...row, ...fields };
+    return { ...next, ...(await asked(await tax.analytics(next, meta))) };
   };
-  const out = await fill(payload, em, "Шапка");
+  const out = await fill(payload, em, "Шапка", (doc) => [doc]);
   for (const part of em.properties) {
     const set = /^Collection\(StandardODATA\.(.+)_RowType\)$/.exec(part.type)?.[1];
     if (!set || !Array.isArray(out[part.name])) continue;
     const rows: Row[] = [];
-    for (const [i, row] of (out[part.name] as Row[]).entries())
-      rows.push(await fill(row, entities.get(set), `${part.name}, строка ${i + 1}`));
+    const given = out[part.name] as Row[];
+    for (const [i, row] of given.entries())
+      rows.push(
+        await fill(row, entities.get(set), `${part.name}, строка ${i + 1}`, (doc) =>
+          rowsBefore(rowsOf(doc[part.name]), row, i, given.length),
+        ),
+      );
     out[part.name] = rows;
   }
   return { payload: out, notes };

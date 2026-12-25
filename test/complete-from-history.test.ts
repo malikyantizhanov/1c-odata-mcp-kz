@@ -1057,4 +1057,57 @@ describe("налоговый учёт строки — по бухгалтерс
       СубконтоЗатратНУ1: ARTICLE,
     });
   });
+
+  it("правка чужого поля не дописывает налоговый счёт, пустой и до неё", async () => {
+    // 25.12.2026: к статье ДДС добавлялся счёт НУ, и 19 согласованных правок из 36 не записались.
+    const bare = { СчетЗатратНУ_Key: EMPTY, СубконтоЗатратНУ1: "", СубконтоЗатратНУ2: "" };
+    const rows = [line(1, bare), line(2, { ...bare, Содержание: "Уборка" })];
+    const doc = receipt(1, 1, "2026-10-31", { Posted: false, Услуги: rows });
+    const f = setup([doc], rows, [card(1)], books());
+    let notes: string[] = [];
+    const send = async (method: string, sub: string, body: Row) => {
+      const res = await dispatch(
+        { conn: f.conn, channel: "http" },
+        { method, path: `/v1/documents/purchases/${id(1)}${sub}`, body },
+      );
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      const answer = res.body as { payload: { Услуги: Row[] }; card: { notes: string[] } };
+      notes = answer.card.notes.filter((n) => n.includes("счёт НУ"));
+      return answer.payload.Услуги;
+    };
+    const plain = rows.map((r) => {
+      const out: Row = { ...r };
+      delete out.LineNumber;
+      delete out.Ref_Key;
+      return out;
+    });
+    const text = "Аренда за ноябрь";
+    const lineOnly = { ...plain[0], Содержание: text };
+    for (const saved of [
+      await send("PATCH", "", { Услуги: [lineOnly, plain[1]] }),
+      await send("PUT", "/lines/Услуги", { rows: [lineOnly, plain[1]] }),
+      // Строк стало меньше: оставшаяся сравнивается с такой же по учёту.
+      await send("PATCH", "", { Услуги: [lineOnly] }),
+    ]) {
+      expect(saved[0]!.Содержание).toBe(text);
+      for (const r of saved) expect(r.СчетЗатратНУ_Key ?? EMPTY, JSON.stringify(r)).toBe(EMPTY);
+      expect(notes).toEqual([]);
+    }
+    // Счёт сменили — налоговый следует за ним, соседняя строка прежняя.
+    const other: Row = {
+      ...plain[0],
+      СчетЗатратБУ_Key: OTHER,
+      СубконтоЗатратБУ2: RENT,
+      СубконтоЗатратБУ2_Type: "StandardODATA.Catalog_СтатьиЗатрат",
+    };
+    for (const k of ["СубконтоЗатратБУ1", "СубконтоЗатратБУ1_Type"]) delete other[k];
+    const moved = await send("PATCH", "", { Услуги: [other, plain[1]] });
+    expect(moved[0]).toMatchObject({ СчетЗатратНУ_Key: TAX_OTHER, СубконтоЗатратНУ1: RENT });
+    expect(moved[1]!.СчетЗатратНУ_Key ?? EMPTY).toBe(EMPTY);
+    expect(notes).toEqual(["Услуги, строка 1: счёт НУ поставлен по счёту БУ, заданному в этой правке."]);
+    // Новая строка заполняется как при создании.
+    const added = await send("POST", "/lines/Услуги", { ...plain[0], Содержание: "Охрана" });
+    expect(added.at(-1)).toMatchObject({ СчетЗатратНУ_Key: TAX_COST });
+    expect(added[0]!.СчетЗатратНУ_Key ?? EMPTY).toBe(EMPTY);
+  });
 });

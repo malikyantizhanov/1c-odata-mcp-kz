@@ -2584,16 +2584,18 @@ function assignPayload(
 
 /**
  * Учёт, который форма 1С ставит сама, а запись через OData — нет: счёт и аналитика НУ по бухгалтерским, тип аналитики
- * по счёту. Заполненное не меняется. docs — документы, чья учётная политика важнее общего соответствия счетов.
+ * по счёту. Заполненное не меняется. docs — документы, чья учётная политика важнее общего соответствия счетов. before —
+ * документ до правки: правка чужого поля налоговый учёт не дополняет.
  */
 async function fillAccounting(
   conn: Connection,
   t: Target,
   mapped: { fields: Record<string, unknown>; tables: Record<string, Array<Record<string, unknown>>> },
   docs: readonly Row[] = [],
+  before?: () => Promise<Row>,
 ): Promise<string[]> {
   if (!t.em || t.r.kind !== "document") return [];
-  const tax = await fillTaxAccounting(conn, t.em, payloadOf(mapped), docs);
+  const tax = await fillTaxAccounting(conn, t.em, payloadOf(mapped), docs, before);
   const typed = await fillCompositeTypes(conn, t.em, tax.payload);
   assignPayload(mapped, typed.payload);
   return [...tax.notes, ...typed.unresolved];
@@ -2845,7 +2847,7 @@ export async function prepareUpdate(
       });
     checkCalculated(t, mapped.tables);
     const supplierNotes = await fillPoaSupplier(ctx.conn, t.entitySet, mapped.fields, current);
-    const accountingNotes = await fillAccounting(ctx.conn, t, mapped);
+    const accountingNotes = await fillAccounting(ctx.conn, t, mapped, [], () => readEntity(ctx, t, guid));
     // Доп. расходы (PLAN2 PR 7): сумма шапки и распределение строк — после правки, с текущим документом.
     let rules: string[] = [];
     const given = { ...mapped.fields, ...mapped.tables };
@@ -3277,9 +3279,10 @@ export async function prepareLines(
     const changes: Row[] = [];
     const notes: string[] = [];
     // Счёт и аналитика НУ и тип аналитики — до сравнения строк: в карточке видно и их.
-    const account = async (rows: Row[], line: (i: number) => number): Promise<void> => {
+    const account = async (rows: Row[], line: (i: number) => number, prior?: Row[]): Promise<void> => {
       const mine = { fields: {}, tables: { [table]: rows } };
-      const said = await fillAccounting(ctx.conn, t, mine);
+      const before = prior && (() => Promise.resolve<Row>({ [table]: prior }));
+      const said = await fillAccounting(ctx.conn, t, mine, [], before);
       for (const [i, row] of mine.tables[table]!.entries()) {
         for (const k of Object.keys(rows[i]!)) if (!Object.hasOwn(row, k)) delete rows[i]![k];
         Object.assign(rows[i]!, row);
@@ -3324,7 +3327,7 @@ export async function prepareLines(
             { [table]: [merged] },
             current,
           );
-        if (touchesDimensions(patch)) await account([merged], () => position!);
+        if (touchesDimensions(patch)) await account([merged], () => position!, [prev]);
         next[index] = merged;
         changes.push(...cellChanges(table, position!, cleanRow(prev), merged));
         const nom = Object.keys(patch).find((k) => baseColumn(k) === "Номенклатура");
@@ -3360,7 +3363,7 @@ export async function prepareLines(
             i < old.length ? cleanRow(old[i]!) : undefined,
             amountColumns,
           );
-        await account(patchRows, (i) => i + 1);
+        await account(patchRows, (i) => i + 1, old);
         next = patchRows;
         changes.push({
           table,

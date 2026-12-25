@@ -382,8 +382,11 @@ describe("e-docs: status / direction / totals", () => {
 });
 
 describe("строки документов в списке", () => {
-  /** Строки названы: у набора строк есть навигация на номенклатуру. */
-  async function named(ctx: CoreContext) {
+  /** Набор строк опубликован, строки названы: у него есть навигация на номенклатуру. */
+  async function named(ctx: CoreContext, store: ReturnType<typeof baseStore>) {
+    store[`${SALES}_Товары`] = store[SALES]!.flatMap((doc) =>
+      (doc.Товары as Array<Record<string, unknown>>).map((l) => ({ Ref_Key: doc.Ref_Key, ...l })),
+    ).reverse();
     const meta = await ctx.conn.getMetadata();
     meta.entities.set(`${SALES}_Товары`, {
       ...meta.entities.get(SALES)!,
@@ -393,19 +396,57 @@ describe("строки документов в списке", () => {
     vi.spyOn(ctx.conn, "getMetadata").mockResolvedValue(meta);
   }
 
-  it("expand=tables отдаёт строки и их названия всех документов одним запросом к документам", async () => {
-    const { ctx, f } = setup();
-    await named(ctx);
+  it.each([
+    ["вместе с шапками", undefined, 1, 0],
+    ["1С не успела — отдельным набором", new ODataError({ kind: "timeout", message: "таймаут" }), 2, 1],
+  ])("expand=tables: строки и названия как в карточках, %s", async (_way, slow, headers, sets) => {
+    const { ctx, store } = setup();
+    const line = (store[SALES]![0]!.Товары as Array<Record<string, unknown>>)[0]!;
+    store[SALES]![0]!.Товары = ["1", "2", "10"].map((n) => ({ ...line, LineNumber: n }));
+    await named(ctx, store);
+    const read = ctx.conn.client.getCollection.bind(ctx.conn.client);
+    const asked: string[] = [];
+    vi.spyOn(ctx.conn.client, "getCollection").mockImplementation((async (path: string, limits?: object) => {
+      asked.push(decodeURIComponent(path));
+      if (slow && path.startsWith(`${SALES}?`) && asked.at(-1)!.includes("Товары")) {
+        expect(limits).toEqual({ attempts: 1, timeoutMs: 8000 });
+        throw slow;
+      }
+      return read(path);
+    }) as never);
     const res = await listResource(ctx, "sales", { expand: "tables", totals: "false" });
+    expect(asked.filter((g) => g.startsWith(`${SALES}?`))).toHaveLength(headers);
+    expect(asked.filter((g) => g.startsWith(`${SALES}_Товары?`))).toHaveLength(sets);
     expect(res.data).toHaveLength(2);
     for (const row of res.data) {
       const card = await getResourceItem(ctx, "sales", String(row.id), { expand: "tables", names: true });
       expect(row.tables).toEqual(card.data.tables);
       expect(row.rowNames).toEqual(card.data.rowNames);
     }
-    const lists = f.gets.filter((g) => g.startsWith(`${SALES}?`));
-    expect(lists).toHaveLength(1);
-    expect(decodeURIComponent(lists[0]!)).toContain("Товары");
+  });
+
+  it("отказ 1С, который повтор не исправит, не подменяется вторым чтением", async () => {
+    const { ctx, store } = setup();
+    await named(ctx, store);
+    const denied = new ODataError({ kind: "auth", status: 403, message: "Нет доступа" });
+    const get = vi.spyOn(ctx.conn.client, "getCollection").mockRejectedValue(denied);
+    await expect(listResource(ctx, "sales", { expand: "tables", totals: "false" })).rejects.toBe(denied);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("ссылку на сам документ и адреса навигации, которые 1С добавляет в списке, не отдаёт", async () => {
+    const { ctx, store } = setup();
+    for (const doc of store[SALES]!)
+      doc.Товары = (doc.Товары as Array<Record<string, unknown>>).map((l) => ({
+        Ref_Key: doc.Ref_Key,
+        ...l,
+        "Номенклатура@navigationLinkUrl": "…",
+      }));
+    const res = await listResource(ctx, "sales", { expand: "tables" });
+    for (const row of res.data) {
+      const [line] = (row.tables as Record<string, object[]>).Товары!;
+      expect(Object.keys(line!)).toEqual(["LineNumber", "Номенклатура_Key", "Количество", "Цена", "Сумма"]);
+    }
   });
 
   it("часть по имени — как tables, незнакомая — 422 с перечнем частей", async () => {

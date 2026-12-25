@@ -1118,6 +1118,24 @@ function listSelect(
   );
 }
 
+/** Чтение шапок вместе со строками: одна попытка — дольше строки быстрее взять отдельными наборами. */
+const ROWS_TOGETHER = { attempts: 1, timeoutMs: 8_000 } as const;
+
+/** Строки списка — как в карточке: без ссылки на сам документ и адресов навигации, которые 1С добавляет в списках. */
+function cardRows(row: ODataEntity): ODataEntity {
+  const line = (raw: ODataEntity) =>
+    raw && typeof raw === "object"
+      ? Object.fromEntries(
+          Object.entries(raw).filter(
+            ([k, v]) => !k.endsWith("@navigationLinkUrl") && !(k === "Ref_Key" && v === row.Ref_Key),
+          ),
+        )
+      : raw;
+  return Object.fromEntries(
+    Object.entries(row).map(([key, value]) => [key, Array.isArray(value) ? value.map(line) : value]),
+  );
+}
+
 /** Табличные части из expand: tables (all, *) — все, иначе названные; незнакомое имя — 422 со списком. */
 function expandedTables(t: Target, asked: readonly string[]): string[] {
   const collections = collectionProps(t.em);
@@ -1150,7 +1168,12 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     const built = await buildFilter(ctx, t, q);
     const order = orderBy(t.r, q.sort, t.props);
     const tables = expandedTables(t, q.expand);
-    const select = listSelect(t, q, built.select, tables);
+    const asked = listSelect(t, q, built.select, tables);
+    const parts =
+      tables.length && asked ? splitSelect(await ctx.conn.getMetadata(), t.entitySet, asked) : undefined;
+    // Строки берём вместе с шапками; не успела 1С (она соединяет таблицы между собой) — отдельными наборами.
+    let separate = !!parts?.tables.size && !!built.refs;
+    const select = separate ? parts!.header : asked;
     const maxRows = ctx.conn.behavior.maxRows;
     const scanLimit = built.client.length ? maxRows : q.limit;
     const rows: ODataEntity[] = [];
@@ -1176,17 +1199,25 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     let hasMore = false;
     for (;;) {
       const top = Math.min(ctx.conn.behavior.pageSize, scanLimit - consumed + 1);
-      const query = buildQuery({
-        ...(built.filter ? { filter: built.filter } : {}),
-        ...(select ? { select } : {}),
-        ...(order.orderby ? { orderby: order.orderby } : {}),
-        skip: q.offset + consumed,
-        top,
-      });
-      const batch =
-        byRefs?.slice(q.offset + consumed, q.offset + consumed + top) ??
-        (await ctx.conn.client.getCollection<ODataEntity>(t.entitySet + query)).value ??
-        [];
+      const read = async (columns: string[] | undefined, limits?: typeof ROWS_TOGETHER) => {
+        const query = buildQuery({
+          ...(built.filter ? { filter: built.filter } : {}),
+          ...(columns ? { select: columns } : {}),
+          ...(order.orderby ? { orderby: order.orderby } : {}),
+          skip: q.offset + consumed,
+          top,
+        });
+        return (await ctx.conn.client.getCollection<ODataEntity>(t.entitySet + query, limits)).value ?? [];
+      };
+      let batch = byRefs?.slice(q.offset + consumed, q.offset + consumed + top);
+      if (!batch && parts?.tables.size && !separate)
+        try {
+          batch = await read(asked, ROWS_TOGETHER);
+        } catch (e) {
+          if (!(e instanceof ODataError && e.retryable)) throw e;
+          separate = true;
+        }
+      batch ??= await read(separate ? parts!.header : asked);
       if (onlyActive) {
         const blocked = inactiveRefs(batch);
         for (const id of blocked) if (id) blockedRefs.add(id);
@@ -1216,9 +1247,10 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
       }
       if (hasMore || batch.length < top) break;
     }
+    if (separate) await attachTables(ctx.conn, parts!.tables, rows);
     const hash = queryHash(t.r, q);
     const extraWarnings: CallWarning[] = [];
-    let data = rows.map((row) => toApi(t.r, row, t.props));
+    let data = rows.map((row) => toApi(t.r, tables.length ? cardRows(row) : row, t.props));
     // Размер ответа (ODATA_MAX_RESPONSE_CHARS): режем по символам JSON, остаток — продолжением, не молча.
     const maxChars = ctx.conn.behavior.maxResponseChars ?? DEFAULT_MAX_RESPONSE_CHARS;
     let next = q.offset + consumed;

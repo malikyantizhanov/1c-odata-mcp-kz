@@ -83,6 +83,17 @@ const READ_METHODS = new Set(["GET", "HEAD"]);
 
 type ImportBasisState = ReturnType<typeof import("../tools/import-state.js").importBasisState>;
 
+/** В списках 1С отдаёт строки табличной части в произвольном порядке, в карточке — по номеру. Всюду — по номеру. */
+function inLineOrder<T>(answer: T): T {
+  const page = (answer as { value?: unknown } | undefined)?.value;
+  const at = (row: { LineNumber?: unknown } | null) => Number(row?.LineNumber ?? 0);
+  for (const entity of Array.isArray(page) ? (page as unknown[]) : [answer])
+    for (const rows of entity && typeof entity === "object" ? Object.values(entity) : [])
+      if (Array.isArray(rows) && rows.length > 1 && rows[0]?.LineNumber !== undefined)
+        if (rows.some((row, i) => i > 0 && at(row) < at(rows[i - 1]))) rows.sort((a, b) => at(a) - at(b));
+  return answer;
+}
+
 class UnconfirmedCreate extends ODataError {
   constructor(
     private readonly set: string,
@@ -302,7 +313,7 @@ export class ODataClient {
               (page ? ` Текст страницы: «${page}»` : ""),
           });
         }
-        const value = text ? JSON.parse(text) : undefined;
+        const value = text ? inLineOrder(JSON.parse(text)) : undefined;
         sent?.(true);
         const tag = res.headers?.get?.("ETag");
         if (tag && (ifMatch || (method === "GET" && value?.Ref_Key))) {

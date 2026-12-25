@@ -9,7 +9,7 @@ import { labelFields, readPreviewReferences } from "../tools/preview-references.
 import { COMMON_TARGETS, accountChartTarget, humanize } from "../tools/preview-view.js";
 
 /**
- * Имена ссылок для утверждаемой карточки generic REST create.
+ * Имена ссылок для утверждаемой карточки generic REST: создание и правка.
  *
  * Задача: generic preview раньше отдавал только payload и тех. поля в card — интерфейс показывал
  * «Выбрано в 1С» вместо названий организации, счёта, договора, валюты, статей и аналитики. Отдельная
@@ -355,20 +355,20 @@ export function describeInvalidCreateReference(inv: InvalidCreateReference): {
 }
 
 /**
- * Карта guid → человекочитаемое имя для ссылок из payload создания, или undefined, когда показать нечего
+ * Карта guid → человекочитаемое имя для ссылок создаваемого документа или изменённых реквизитов, или undefined, когда показать нечего
  * (нет ссылок, нет прав чтения, всё помечено/папки, ошибка чтения — предпросмотр при этом целый).
  */
-export async function buildCreateSummaryKnown(
+export async function buildSummaryKnown(
   conn: Connection,
   entitySet: string,
-  payload: Record<string, unknown>,
+  ...payloads: Array<Record<string, unknown>>
 ): Promise<Record<string, string> | undefined> {
   const meta = await conn.getMetadata().catch(() => undefined);
 
   // Сбор ссылок ровно как читаемый view; потолок имён — как у читаемого view.
   const wanted = new Map<string, Set<string>>();
   let requested = 0;
-  for (const s of collectCreateReferenceSlots(entitySet, payload, meta)) {
+  for (const s of payloads.flatMap((p) => collectCreateReferenceSlots(entitySet, p, meta))) {
     let refs = wanted.get(s.target);
     if (!refs?.has(s.ref)) {
       if (requested >= MAX_REFS) continue;

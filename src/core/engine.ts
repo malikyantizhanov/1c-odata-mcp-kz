@@ -3136,6 +3136,32 @@ function cellChanges(table: string, line: number, from: Row | undefined, to: Row
     }));
 }
 
+/** Чем новый список строк отличается от прежнего: изменённые ячейки, новые и удаляемые строки. */
+export function rowChanges(table: string, old: Row[], rows: Row[]): Row[] {
+  const changes = rows.flatMap((row, i) =>
+    i < old.length
+      ? cellChanges(table, i + 1, cleanRow(old[i]!), cleanRow(row))
+      : [
+          {
+            table,
+            line: i + 1,
+            added: true,
+            row: cleanRow(row),
+            text: `${table}: строка ${i + 1} новая`,
+          },
+        ],
+  );
+  for (let i = rows.length; i < old.length; i++)
+    changes.push({
+      table,
+      line: i + 1,
+      deleted: true,
+      row: cleanRow(old[i]!),
+      text: `${table}: строки ${i + 1} больше не будет`,
+    });
+  return changes;
+}
+
 /**
  * Суммы строки (DECISIONS2 #4): меняются цена, количество, ставка, скидка, номенклатура или сама сумма — клиент
  * присылает Сумма и СуммаНДС (и СуммаСНДС, если она у части есть) в той же строке, иначе 422 missing_fields.
@@ -3381,26 +3407,7 @@ export async function prepareLines(
           rows: { from: old.length, to: next.length },
           text: `${table}: часть заменяется целиком — строк ${old.length} → ${next.length}`,
         });
-        for (const [i, row] of patchRows.entries()) {
-          const cells = cleanRow(row);
-          if (i < old.length) changes.push(...cellChanges(table, i + 1, cleanRow(old[i]!), cells));
-          else
-            changes.push({
-              table,
-              line: i + 1,
-              added: true,
-              row: cells,
-              text: `${table}: строка ${i + 1} новая`,
-            });
-        }
-        for (let i = patchRows.length; i < old.length; i++)
-          changes.push({
-            table,
-            line: i + 1,
-            deleted: true,
-            row: cleanRow(old[i]!),
-            text: `${table}: строки ${i + 1} больше не будет`,
-          });
+        changes.push(...rowChanges(table, old, patchRows));
         title = `Заменить часть «${table}» целиком`;
         break;
       }

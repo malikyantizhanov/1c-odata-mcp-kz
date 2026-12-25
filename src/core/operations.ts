@@ -24,6 +24,7 @@ import {
   prepareDelete,
   prepareLines,
   prepareUpdate,
+  rowChanges,
   sameValue,
   type CoreContext,
   type LinesSpec,
@@ -43,7 +44,7 @@ import { WRITE_READS, withReadScope, withSharedReads } from "../odata/read-scope
 import { cardPostingHints } from "./describe.js";
 import {
   checkDocumentReferences,
-  buildCreateSummaryKnown,
+  buildSummaryKnown,
   describeInvalidCreateReference,
 } from "./preview-summary.js";
 import {
@@ -267,6 +268,36 @@ const VERB: Record<WriteKind, string> = {
 
 const entityPath = (plan: WritePlan) => `${plan.entitySet}(guid'${plan.id}')?$format=json`;
 
+/** Больше изменённых ячеек в ответ не выписываем: у части остаётся только число строк, без `listed`. */
+const MAX_CELL_CHANGES = 300;
+const NAMED = new Set(["create", "patch", "replace"]);
+
+/**
+ * Прежние и новые ссылки правки — для их названий в карточке. Без названий бухгалтер видел «Статья движения денежных
+ * средств — ссылка fddd9a2e…» (25.12.2026, 126 строк карточек из 130).
+ */
+function changedReferences(plan: WritePlan, changes: Array<Record<string, unknown>>): ODataEntity[] {
+  const payload = plan.payload ?? {};
+  const before: ODataEntity = {};
+  const after: ODataEntity = {};
+  const put = (target: ODataEntity, c: Record<string, unknown>, row: ODataEntity): void => {
+    if (typeof c.table !== "string") Object.assign(target, row);
+    else ((target[c.table] ??= []) as ODataEntity[]).push(row);
+  };
+  for (const c of changes) {
+    if (c.row) put(c.deleted ? before : after, c, c.row as ODataEntity);
+    if (typeof c.field !== "string" || c.table === true) continue;
+    const rows = typeof c.table === "string" ? payload[c.table] : undefined;
+    const source = Array.isArray(rows) ? (rows as ODataEntity[])[Number(c.line) - 1] : payload;
+    const typeName = c.field + "_Type";
+    const type = source?.[typeName];
+    const was = changes.find((x) => x.field === typeName && x.table === c.table && x.line === c.line)?.from;
+    put(after, c, { [c.field]: c.to, ...(type ? { [typeName]: type } : {}) });
+    put(before, c, { [c.field]: c.from, ...((was ?? type) ? { [typeName]: was ?? type } : {}) });
+  }
+  return [after, before];
+}
+
 /** Что изменится: поле, было, станет (табличная часть — число строк; присланный список заменяет прежний). */
 async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Record<string, unknown>>> {
   // Строки: построчно («Услуги, строка 2: Количество 1 → 3») — посчитано в предпросмотре по тому же чтению.
@@ -311,16 +342,22 @@ async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Recor
       const current = await conn.client.getEntity(entityPath(plan));
       return payload.flatMap(([field, to]) => {
         const from = current[field];
-        if (Array.isArray(to))
+        if (Array.isArray(to)) {
+          const old = Array.isArray(from) ? (from as ODataEntity[]) : [];
+          const cells = rowChanges(field, old, to as ODataEntity[]);
+          const listed = cells.length <= MAX_CELL_CHANGES;
           return [
             {
               field,
               table: true,
-              from: Array.isArray(from) ? from.length : 0,
+              from: old.length,
               to: to.length,
+              ...(listed ? { listed: cells.length } : {}),
               note: "список строк заменяется присланным; колонки, не названные в строке документа, остаются прежними",
             },
+            ...(listed ? cells : []),
           ];
+        }
         return sameValue(from, to) ? [] : [{ field, from: from ?? null, to }];
       });
     }
@@ -456,15 +493,17 @@ async function buildPreview(ctx: OperationsContext, req: WriteRequest): Promise<
   // подсказка, а не расчёт. Пометка, снятие пометки и отмена проведения их не меняют.
   const shapes = plan.kind !== "delete" && (plan.kind !== "action" || plan.action === "post");
   const hints = shapes ? cardPostingHints(r, plan.entitySet) : undefined;
-  // Имена ссылок для утверждаемой карточки generic create — только чтение при формировании ответа
-  // (не команда записи, не пересчёт, не body 1С): card.summary.known = { guid: "имя" }. Остальные виды
-  // карточек (patch/replace/delete/action/tool/attachment) не трогаем; без доказательства имя не выводим.
+  // Имена ссылок для утверждаемой карточки — только чтение при формировании ответа (не команда записи, не пересчёт,
+  // не body 1С): card.summary.known = { guid: "имя" }. При создании — всех ссылок документа, при правке — прежних и
+  // новых значений изменённых реквизитов. Действия и файлы ссылок не меняют; без доказательства имя не выводим.
   const summaryKnown =
-    plan.kind === "create" && plan.payload && typeof plan.payload === "object"
-      ? await buildCreateSummaryKnown(
+    plan.payload && typeof plan.payload === "object" && NAMED.has(plan.kind)
+      ? await buildSummaryKnown(
           ctx.conn,
           plan.entitySet,
-          plan.payload as Record<string, unknown>,
+          ...(plan.kind === "create"
+            ? [plan.payload as Record<string, unknown>]
+            : changedReferences(plan, changes ?? [])),
         ).catch(() => undefined)
       : undefined;
   const op: Operation = {

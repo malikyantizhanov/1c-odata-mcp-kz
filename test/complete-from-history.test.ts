@@ -1158,8 +1158,17 @@ describe("правка строк документа: не названные к
         : { method, path: `/v1/documents/purchases/${id(1)}/lines/Услуги`, body: { rows } },
     );
     expect(res.status, JSON.stringify(res.body)).toBe(202);
-    const answer = res.body as { payload: { Услуги: Row[] }; card: { notes: string[] } };
-    return { rows: answer.payload.Услуги, notes: answer.card.notes.join(" ") };
+    const answer = res.body as {
+      payload: { Услуги: Row[] };
+      card: { notes: string[]; summary?: { known?: Record<string, string> } };
+      changes: Row[];
+    };
+    return {
+      rows: answer.payload.Услуги,
+      notes: answer.card.notes.join(" "),
+      changes: answer.changes,
+      known: answer.card.summary?.known ?? {},
+    };
   };
 
   it.each(["PATCH", "PUT"])(
@@ -1199,5 +1208,43 @@ describe("правка строк документа: не названные к
     expect(rows[0]).not.toHaveProperty("Содержание");
     expect(rows[1]).toMatchObject({ Содержание: "Уборка" });
     expect(notes).not.toContain("строка 1:");
+  });
+
+  it.each(["PATCH", "PUT"])("%s: карточка говорит, что было и что станет, с названиями", async (method) => {
+    // 25.12.2026: вместо изменений карточка повторяла всю строку, а статью показывала обрывком ссылки.
+    const { changes, known } = await edit(
+      [
+        { LineNumber: 1, Содержание: "Аренда" },
+        { ...old[1], Номенклатура_Key: OTHER_ITEM },
+      ],
+      method,
+    );
+    const cells = changes.filter((c) => typeof c.table === "string" && c.field);
+    expect(cells).toContainEqual(
+      expect.objectContaining({ table: "Услуги", line: 1, field: "Содержание", to: "Аренда" }),
+    );
+    expect(cells.filter((c) => c.line === 1)).toHaveLength(1);
+    expect(cells).toContainEqual(
+      expect.objectContaining({ table: "Услуги", line: 2, field: "Номенклатура_Key", to: OTHER_ITEM }),
+    );
+    expect(known).toMatchObject({ [ITEM]: "Услуги", [OTHER_ITEM]: "Охрана" });
+    if (method === "PATCH")
+      expect(changes).toContainEqual(
+        expect.objectContaining({ field: "Услуги", table: true, from: 2, to: 2, listed: cells.length }),
+      );
+  });
+
+  it("новая и лишняя строка названы отдельно, правка без отличий пуста", async () => {
+    const more = await edit([{ LineNumber: 1 }, { LineNumber: 2 }, { Номенклатура_Key: OTHER_ITEM }]);
+    expect(more.changes.filter((c) => typeof c.table === "string")).toEqual([
+      expect.objectContaining({ line: 3, added: true }),
+    ]);
+    expect(more.known).toMatchObject({ [OTHER_ITEM]: "Охрана" });
+    const less = await edit([{ LineNumber: 1 }]);
+    expect(less.changes.filter((c) => typeof c.table === "string")).toEqual([
+      expect.objectContaining({ line: 2, deleted: true }),
+    ]);
+    const same = await edit([{ LineNumber: 1 }, { LineNumber: 2 }]);
+    expect(same.changes).toEqual([expect.objectContaining({ field: "Услуги", listed: 0 })]);
   });
 });

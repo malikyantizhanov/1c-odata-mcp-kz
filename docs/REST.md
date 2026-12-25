@@ -2164,7 +2164,8 @@ Confirm (бэкенд, `X-Confirm-Token`): `POST /v1/operations/{operationId}/co
   rag-postgres для метрик §12. Поля — раздел 4; аргументы без секретов, но с бизнес-данными — хранить как логи.
 - Ошибки инструментов: читать `structuredContent.error.code` вместо разбора текста; `useTool`/`steps` — что
   предложить агенту; `retryable` — можно ли повторить. `warnings[]` с `autocorrected` — показывать агенту, чтобы он
-  запоминал правильные имена.
+  запоминал правильные имена. `level: "info"` — справка (синоним имени, лишний `limit`): ответ от неё не меняется,
+  полноту выборки она не отменяет; без `level` — предупреждение, которое нужно учесть.
 - Правка проведённого: на `document_posted` бэкенд может предложить пользователю карточку из трёх шагов (`steps`), до
   появления `postedPolicy=repost` в REST (этап 4, DECISIONS #6).
 - Этап 5: инструмент агента `onec.request(method, path, query, body)` / `onec.schema(path)` (DECISIONS #2); confirm

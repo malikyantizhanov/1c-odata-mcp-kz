@@ -201,6 +201,8 @@ export function requireResource(
       warnings: [
         {
           code: "autocorrected",
+          // Похожее имя — догадка: могли взять не тот раздел. Известный синоним — тот же самый.
+          ...(hit.match === "fuzzy" ? {} : { level: "info" as const }),
           param: "resource",
           from: name,
           to: hit.resource.name,
@@ -1120,6 +1122,8 @@ function listSelect(
 
 /** Чтение шапок вместе со строками: одна попытка — дольше строки быстрее взять отдельными наборами. */
 const ROWS_TOGETHER = { attempts: 1, timeoutMs: 8_000 } as const;
+/** Документов со строками за одно чтение: примерно столько и помещается в ответ (замер 25.12.2026 на пяти базах). */
+const ROWS_CHUNK = 100;
 
 /** Строки списка — как в карточке: без ссылки на сам документ и адресов навигации, которые 1С добавляет в списках. */
 function cardRows(row: ODataEntity): ODataEntity {
@@ -1172,7 +1176,8 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     const parts =
       tables.length && asked ? splitSelect(await ctx.conn.getMetadata(), t.entitySet, asked) : undefined;
     // Строки берём вместе с шапками; не успела 1С (она соединяет таблицы между собой) — отдельными наборами.
-    let separate = !!parts?.tables.size && !!built.refs;
+    // Отбор на стороне коннектора просматривает много шапок ради немногих документов — строки нужны только найденным.
+    let separate = !!parts?.tables.size && (!!built.refs || !!built.client.length);
     const select = separate ? parts!.header : asked;
     const maxRows = ctx.conn.behavior.maxRows;
     const scanLimit = built.client.length ? maxRows : q.limit;
@@ -1197,8 +1202,17 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     const positions: number[] = [];
     let consumed = 0;
     let hasMore = false;
+    // Ответ режется по размеру (ODATA_MAX_RESPONSE_CHARS): строки читаем порциями, пока он не наполнится, — иначе
+    // лишние документы выбрасывались и читались из 1С заново на каждой следующей странице.
+    const maxChars = ctx.conn.behavior.maxResponseChars ?? DEFAULT_MAX_RESPONSE_CHARS;
+    let filled = 0;
     for (;;) {
-      const top = Math.min(ctx.conn.behavior.pageSize, scanLimit - consumed + 1);
+      const inChunks = !!parts?.tables.size && !separate;
+      const top = Math.min(
+        ctx.conn.behavior.pageSize,
+        scanLimit - consumed + 1,
+        inChunks ? ROWS_CHUNK : Number.POSITIVE_INFINITY,
+      );
       const read = async (columns: string[] | undefined, limits?: typeof ROWS_TOGETHER) => {
         const query = buildQuery({
           ...(built.filter ? { filter: built.filter } : {}),
@@ -1242,17 +1256,21 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
         if (match) {
           rows.push(row);
           positions.push(consumed);
+          if (inChunks) filled += JSON.stringify(row).length;
         }
         consumed++;
       }
       if (hasMore || batch.length < top) break;
+      if (filled > maxChars) {
+        hasMore = true;
+        break;
+      }
     }
     if (separate) await attachTables(ctx.conn, parts!.tables, rows);
     const hash = queryHash(t.r, q);
     const extraWarnings: CallWarning[] = [];
     let data = rows.map((row) => toApi(t.r, tables.length ? cardRows(row) : row, t.props));
-    // Размер ответа (ODATA_MAX_RESPONSE_CHARS): режем по символам JSON, остаток — продолжением, не молча.
-    const maxChars = ctx.conn.behavior.maxResponseChars ?? DEFAULT_MAX_RESPONSE_CHARS;
+    // Размер ответа: режем по символам JSON, остаток — продолжением, не молча.
     let next = q.offset + consumed;
     let size = 2;
     const fit = data.findIndex((item) => (size += JSON.stringify(item).length + 1) > maxChars);
@@ -1270,16 +1288,29 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
     }
     // Страница целиком в памяти и без клиентских отборов — считаем итоги по ней; иначе отдельный проход
     // (клиентские фильтры вроде direction/status должны попасть в totals, иначе count врёт).
-    const totals =
+    const linkedCards = data.map((row) => attributeRefs(t, row));
+    const [totals, others, names] = await Promise.all([
       t.r.kind === "document" && q.totals
-        ? await documentTotals(
+        ? documentTotals(
             ctx,
             t,
             built,
             !hasMore && q.offset === 0 && !built.client.length ? rows : undefined,
             byRefs,
           )
-        : undefined;
+        : undefined,
+      sameMonths(ctx, t, q).then(async (found) => {
+        await attachRefNames(ctx.conn, [...data, ...(found?.data ?? []), ...linkedCards.filter((x) => !!x)]);
+        return found;
+      }),
+      tables.length
+        ? rowNames(
+            ctx.conn,
+            t.entitySet,
+            data.map((row) => row.tables),
+          ).catch(() => [])
+        : [],
+    ]);
     if (totals && !totals.complete)
       extraWarnings.push({
         code: "totals_incomplete",
@@ -1293,20 +1324,11 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
               }) применяются на коннекторе. Сузьте период или уточните фильтры.`
             : `Итоги не посчитаны: в отборе больше ${TOTALS_SCAN_ROWS} документов. Сузьте период или фильтры.`,
       });
-    const others = await sameMonths(ctx, t, q);
-    const linkedCards = data.map((row) => attributeRefs(t, row));
-    await attachRefNames(ctx.conn, [...data, ...(others?.data ?? []), ...linkedCards.filter((x) => !!x)]);
-    data = data.map((row, i) => (linkedCards[i] ? { ...row, attributeRefs: linkedCards[i] } : row));
-    if (tables.length) {
-      const names = await rowNames(
-        ctx.conn,
-        t.entitySet,
-        data.map((row) => row.tables),
-      ).catch(() => []);
-      data = data.map((row, i) =>
-        Object.keys(names[i] ?? {}).length ? { ...row, rowNames: names[i] } : row,
-      );
-    }
+    data = data.map((row, i) => ({
+      ...row,
+      ...(linkedCards[i] ? { attributeRefs: linkedCards[i] } : {}),
+      ...(Object.keys(names[i] ?? {}).length ? { rowNames: names[i] } : {}),
+    }));
     return {
       resource: t.r.name,
       path: t.path,
@@ -2995,6 +3017,7 @@ function tableOf(t: Target, given: string): { table: string; warnings: CallWarni
       warnings: [
         {
           code: "autocorrected",
+          level: "info",
           param: "table",
           from: given,
           to: fixed,

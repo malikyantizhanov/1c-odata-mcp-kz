@@ -425,6 +425,45 @@ describe("строки документов в списке", () => {
     }
   });
 
+  it("большая выборка: 1С отдаёт порции под размер ответа, документы не читаются заново и не теряются", async () => {
+    const { ctx, store } = setup();
+    const doc = store[SALES]![0]!;
+    const line = (doc.Товары as Array<Record<string, unknown>>)[0]!;
+    store[SALES] = Array.from({ length: 250 }, (_, i) => ({
+      ...doc,
+      Ref_Key: id(5000 + i),
+      Number: String(i).padStart(9, "0"),
+      Товары: Array.from({ length: 10 }, (_x, n) => ({ ...line, LineNumber: String(n + 1) })),
+    }));
+    await named(ctx, store);
+    const read = ctx.conn.client.getCollection.bind(ctx.conn.client);
+    const tops: number[] = [];
+    vi.spyOn(ctx.conn.client, "getCollection").mockImplementation((async (path: string) => {
+      const url = decodeURIComponent(path);
+      if (url.startsWith(`${SALES}?`) && url.includes("Товары")) tops.push(Number(/top=(\d+)/.exec(url)![1]));
+      return read(path);
+    }) as never);
+    const got: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const page = await listResource(ctx, "sales", {
+        expand: "tables",
+        limit: "500",
+        ...(cursor ? { cursor, totals: "false" } : {}),
+      });
+      if (!cursor) expect(page.totals).toMatchObject({ count: 250, complete: true });
+      got.push(...page.data.map((row) => String(row.id)));
+      cursor = page.page.nextCursor;
+      pages++;
+    } while (cursor);
+    expect(new Set(got).size).toBe(250);
+    expect(got).toHaveLength(250);
+    expect(pages).toBeGreaterThan(1);
+    expect(Math.max(...tops)).toBe(100);
+    expect(tops.length).toBeLessThanOrEqual(pages + 2);
+  });
+
   it("отказ 1С, который повтор не исправит, не подменяется вторым чтением", async () => {
     const { ctx, store } = setup();
     await named(ctx, store);

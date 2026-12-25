@@ -24,6 +24,8 @@ import { canonicalJson, sanitize } from "../redact.js";
 /** Предупреждение вызова: автоисправление имени, применённый синоним параметра и т.п. Попадает в ответ и лог. */
 export interface CallWarning {
   code: string;
+  /** Справка: исправлено только имя или пропущен лишний параметр — ответ тот же, выборка от этого не меняется. */
+  level?: "info";
   param?: string;
   from?: unknown;
   to?: unknown;

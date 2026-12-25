@@ -327,20 +327,23 @@ describe("REST /v1: списки и объекты", () => {
     expect(body(bad).traceId).toBe(bad.headers["X-Trace-Id"]);
     const ok = body(await get("/v1/documents/sales", { counterpartyRef: BUYER, postedOnly: "true" }));
     expect(ok.data.map((d: any) => d.id)).toEqual([DOC.posted]);
-    expect(ok.warnings.map((w: any) => w.code)).toEqual(["autocorrected", "autocorrected"]);
+    expect(ok.warnings.map((w: any) => [w.code, w.level])).toEqual([
+      ["autocorrected", "info"],
+      ["autocorrected", "info"],
+    ]);
   });
 
   it("алиас и узнанный раздел из другой группы читаются с предупреждением; запись по такому пути — 404", async () => {
     const { get, ctx } = setup();
     const res = await get("/v1/documents/Document_РеализацияТоваровИУслуг");
     expect(res.status).toBe(200);
-    expect(body(res).warnings[0]).toMatchObject({ code: "autocorrected", to: "sales" });
+    expect(body(res).warnings[0]).toMatchObject({ code: "autocorrected", level: "info", to: "sales" });
     // Бой 24.12.2026: каждый такой 404 с готовым ответом внутри стоил агенту лишнего круга.
     for (const path of ["/v1/catalogs/sales", "/v1/sales"]) {
       const moved = await get(path);
       expect(moved.status).toBe(200);
       expect(body(moved).data.map((d: any) => d.id)).toContain(DOC.posted);
-      expect(body(moved).warnings[0]).toMatchObject({ code: "autocorrected", to: "sales" });
+      expect(body(moved).warnings[0]).toMatchObject({ code: "autocorrected", level: "info", to: "sales" });
       expect(body(moved).warnings[0].detail).toContain("/v1/documents/sales");
     }
     const one = await get(`/v1/sales/${DOC.draft}`);
@@ -370,8 +373,11 @@ describe("REST /v1: списки и объекты", () => {
     const card = await get(`/v1/documents/sales/${DOC.draft}`, { limit: "1", organization: ORG });
     expect(card.status).toBe(200);
     expect(body(card).data).toMatchObject({ id: DOC.draft });
-    expect(body(card).warnings).toContainEqual(
-      expect.objectContaining({ code: "ignored_param", param: "limit" }),
+    const ignored = body(card).warnings.find((w: any) => w.code === "ignored_param");
+    expect(ignored.level).toBeUndefined(); // чужая организация в запросе — не справка
+    const one = await get(`/v1/documents/sales/${DOC.draft}`, { limit: "1" });
+    expect(body(one).warnings).toContainEqual(
+      expect.objectContaining({ code: "ignored_param", level: "info", param: "limit" }),
     );
     expect((await get("/v1/e-docs", { limit: "3" })).status).toBe(200);
     expect((await get("/v1/e-docs", { q: "ЭСФ" })).status).toBe(422);
@@ -667,7 +673,9 @@ describe("REST /v1: отчёты и подресурсы через MCP-инст
     calls.length = 0;
     const card = await get("/v1/reports/account-card", { account: "1030", ...period, limit: "500" });
     expect(calls[0]!.args).toMatchObject({ limit: 200 });
+    // У отчёта нет страниц: урезанный limit — предупреждение, а не справка.
     expect(body(card).warnings).toEqual([expect.objectContaining({ code: "limit_capped" })]);
+    expect(body(card).warnings[0].level).toBeUndefined();
     const stock = await get("/v1/reports/inventory", { date: "2026-11-30" });
     expect(stock.status).toBe(200);
     expect(calls.at(-1)!.args).toMatchObject({ asOf: "2026-11-30" });

@@ -1267,6 +1267,12 @@ const SCHEMAS: Json = {
     required: ["code"],
     properties: {
       code: { type: "string", description: "autocorrected, response_truncated, totals_incomplete, …" },
+      level: {
+        type: "string",
+        enum: ["info"],
+        description:
+          "info — справка: исправлено имя или пропущен лишний параметр, ответ от этого не меняется",
+      },
       param: { type: "string" },
       from: {},
       to: {},

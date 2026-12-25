@@ -431,6 +431,7 @@ const isRead = (method: string): boolean => method === "GET" || method === "HEAD
 
 const movedPath = (from: string, r: ResourceDef): CallWarning => ({
   code: "autocorrected",
+  level: "info",
   param: "resource",
   from,
   to: r.name,
@@ -660,6 +661,7 @@ async function entityRoute(
       if (ignored.length)
         warnings.push({
           code: "ignored_param",
+          ...(ignored.includes("organization") ? {} : { level: "info" as const }),
           param: ignored[0]!,
           detail: `Карточка по id одна: ${ignored.join(", ")} на неё не влияет.`,
         });
@@ -1069,6 +1071,7 @@ function bankLookupQuery(raw: RawQuery): { q: RawQuery; notes: CallWarning[] } {
     delete q[from];
     notes.push({
       code: "autocorrected",
+      level: "info",
       param: from,
       from,
       to,
@@ -1081,6 +1084,7 @@ function bankLookupQuery(raw: RawQuery): { q: RawQuery; notes: CallWarning[] } {
     delete q.limit;
     notes.push({
       code: "ignored_param",
+      level: "info",
       param: "limit",
       detail: "limit здесь не нужен: отданы все найденные счета.",
     });

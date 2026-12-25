@@ -280,6 +280,7 @@ export function parseListQuery(
     if (key !== spec.name)
       warnings.push({
         code: "autocorrected",
+        level: "info",
         param: key,
         from: key,
         to: spec.name,
@@ -321,7 +322,8 @@ export function parseListQuery(
   if (!Number.isInteger(asked) || asked < 1)
     throw invalid("limit", `limit — целое от 1 до ${MAX_LIMIT}, получено ${filters.limit}.`);
   const limit = Math.min(asked, MAX_LIMIT);
-  if (asked > limit) warnings.push(limitCapped(asked, limit));
+  // Полноту списка показывает page.complete; у отчёта страниц нет — там урезанный limit остаётся предупреждением.
+  if (asked > limit) warnings.push({ ...limitCapped(asked, limit), level: "info" });
   const numbers = listOf(filters.numbers);
   if (numbers.length > MAX_KEYS)
     throw invalid("numbers", `numbers: не больше ${MAX_KEYS} номеров за запрос.`);
@@ -330,6 +332,7 @@ export function parseListQuery(
   if (filters.offset !== undefined)
     warnings.push({
       code: "deprecated_param",
+      level: "info",
       param: "offset",
       detail: "offset — устаревший способ продолжения: используйте page.nextCursor (cursor=…).",
     });
@@ -420,6 +423,7 @@ export function parseParams(r: ResourceDef, input: RawQuery): ParsedParams {
     if (key !== spec.name)
       warnings.push({
         code: "autocorrected",
+        level: "info",
         param: key,
         from: key,
         to: spec.name,

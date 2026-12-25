@@ -1,5 +1,5 @@
 import { activeDocument } from "../odata/active-documents.js";
-import { guidOf, sameReferenceValue, sameRef } from "../odata/guid.js";
+import { guidOf, sameRef } from "../odata/guid.js";
 import { checkingPreview } from "../odata/write-operation-context.js";
 import { fromReadable, type Loose, type ReadableContext } from "./readable-write.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -20,8 +20,9 @@ import { isKazakhstan } from "./write-kz.js";
 import { ahead, readReferences } from "./read-ahead.js";
 import { sharesReads } from "../odata/read-scope.js";
 import { currencyRows } from "./currency-kz.js";
-import { changedSlotAccount, fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
+import { fillCompositeTypes, fillSubcontoTypes, retainEmptyTypes } from "./subconto.js";
 import { fillTaxAccounting } from "./tax-accounts.js";
+import { keepRowColumns, type Row } from "./keep-columns.js";
 import { fillPoaSupplier } from "./poa-supplier.js";
 import { fillPoaTerm } from "./poa-term.js";
 import { ensureHeaderCurrency } from "./header-currency.js";
@@ -494,71 +495,6 @@ export interface PrepareDocumentPatchArgs {
   tables?: Record<string, Array<Record<string, Scalar>>>;
 }
 
-const ROW_TOTALS = new Set(["Сумма", "СуммаНДС", "СуммаСНДС"]);
-const emptyValue = (v: unknown): boolean =>
-  v === null ||
-  v === undefined ||
-  v === "" ||
-  v === false ||
-  v === 0 ||
-  v === EMPTY_REF ||
-  /Undefined$/.test(String(v));
-
-/** PATCH заменяет таблицу целиком. Переносим недостающие поля из строки с тем же
- * LineNumber. Явные null и пустая строка очищают значение. */
-function keepRowColumns(
-  em: EntityMeta,
-  cur: ODataEntity,
-  patch: Record<string, unknown>,
-  input: PrepareDocumentPatchArgs["tables"],
-): string[] {
-  const tables = tableNames(em).filter((t) => Array.isArray(patch[t]));
-  const kept: string[] = [];
-  for (const t of tables) {
-    const old = (Array.isArray(cur[t]) ? cur[t] : []) as ODataEntity[];
-    const byNumber = new Map(old.map((r) => [Number(r.LineNumber), r]));
-    if (byNumber.size !== old.length || [...byNumber.keys()].some((n) => !Number.isSafeInteger(n) || n < 1))
-      throw new InputError(t + ": невозможно однозначно сопоставить прежние строки по LineNumber.");
-    const used = new Set<number>();
-    (patch[t] as Array<Record<string, unknown>>).forEach((row, i) => {
-      const number = Number(input?.[t]?.[i]?.LineNumber ?? row.LineNumber);
-      if (!Number.isSafeInteger(number) || number < 1 || used.has(number))
-        throw new InputError(t + ": неверный или повторяющийся LineNumber.");
-      used.add(number);
-      const prev = byNumber.get(number);
-      if (!prev) return;
-      const nom = row["Номенклатура_Key"];
-      const was = prev["Номенклатура_Key"];
-      if (nom !== undefined && was !== undefined && !sameReferenceValue(nom, was)) return;
-      const recalculate = Object.keys(row).some(
-        (k) =>
-          /Цена|Количество|СтавкаНДС|Скидк|Наценк|Коэффициент|^Сумма/.test(k) &&
-          String(row[k]) !== String(prev[k]),
-      );
-      const names: string[] = [];
-      // Значение и его тип переносим вместе, независимо от порядка ключей в ответе 1С.
-      retainEmptyTypes(prev, row);
-      const supplied = new Set(Object.keys(row));
-      for (const [k, v] of Object.entries(prev)) {
-        if (
-          k === "LineNumber" ||
-          k === "Ref_Key" ||
-          (recalculate && ROW_TOTALS.has(k)) ||
-          k.includes("@") ||
-          supplied.has(k) ||
-          changedSlotAccount(k, prev, row)
-        )
-          continue;
-        if (k.endsWith("_Type") && supplied.has(k.slice(0, -5))) continue;
-        row[k] = v;
-        if (!k.endsWith("_Type") && !emptyValue(v)) names.push(k);
-      }
-      if (names.length) kept.push(`${t}, строка ${i + 1}: ${names.join(", ")}`);
-    });
-  }
-  return kept.length ? [`Из прежних строк сохранено (в правке их не было): ${kept.join("; ")}.`] : [];
-}
-
 /**
  * Собирает patch документа казахстанской базы: проверка полей по $metadata, счета по кодам, типы субконто, предупреждения.
  * Проведённый и помеченный на удаление документ — InputError. Запись — patchOrPreview.
@@ -592,7 +528,10 @@ export async function prepareDocumentPatch(
   ).payload;
   const notes = await fillPoaSupplier(conn, entitySet, patch, doc);
   retainEmptyTypes(doc, patch);
-  notes.push(...keepRowColumns(em, doc, patch, tables));
+  const rows = Object.fromEntries(
+    tableNames(em).flatMap((t) => (Array.isArray(patch[t]) ? [[t, patch[t] as Row[]]] : [])),
+  );
+  notes.push(...keepRowColumns(rows, doc, (t, i) => tables[t]?.[i]?.LineNumber));
   // единица и «К» строк по номенклатуре — после переноса прежних колонок (там могли быть пустая единица и К = 0)
   const units = await fillLineUnits(conn, em, patch);
   Object.assign(patch, units.payload);
@@ -610,6 +549,10 @@ export async function prepareDocumentPatch(
     for (const t of Object.keys(patch)) if (Array.isArray(patch[t])) patch[t] = rates.payload[t];
     notes.push(...rates.notes);
   }
+  // Сменили счёт БУ — счёт и аналитика НУ следуют за ним; остальной налоговый учёт прежний.
+  const tax = await fillTaxAccounting(conn, em, patch, [], () => Promise.resolve(doc));
+  Object.assign(patch, tax.payload);
+  notes.push(...tax.notes);
   // Субконто затрат в строках: _Type по виду субконто счёта, проверка типов, пустые слоты — как в create_document.
   const subconto = await fillSubcontoTypes(conn, em, patch);
   Object.assign(patch, subconto.payload);

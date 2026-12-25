@@ -221,9 +221,10 @@ function writeOps(r: ResourceDef): { collection: Json; item: Json } {
     description:
       mode === "replace"
         ? "Все записываемые поля и табличные части (иначе 422 missing_fields), If-Match обязателен (428)."
-        : "JSON Merge Patch по шапке; указанная табличная часть заменяется целиком. If-Match необязателен — версия фиксируется в предпросмотре." +
+        : "JSON Merge Patch по шапке; указанная табличная часть — новый список строк. If-Match необязателен — версия фиксируется в предпросмотре." +
           (r.kind === "document"
-            ? " Проведённый документ — 409 document_posted или ?postedPolicy=repost (одна операция из трёх шагов)."
+            ? " Колонки, не названные в строке, остаются прежними (строка с тем же LineNumber, без него — по порядку); очистить — null." +
+              " Проведённый документ — 409 document_posted или ?postedPolicy=repost (одна операция из трёх шагов)."
             : ""),
     parameters: [
       ...WRITE_HEADERS,

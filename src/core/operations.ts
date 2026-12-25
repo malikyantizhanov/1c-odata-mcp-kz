@@ -267,7 +267,7 @@ const VERB: Record<WriteKind, string> = {
 
 const entityPath = (plan: WritePlan) => `${plan.entitySet}(guid'${plan.id}')?$format=json`;
 
-/** Что изменится: поле, было, станет (табличная часть — число строк; она заменяется целиком). */
+/** Что изменится: поле, было, станет (табличная часть — число строк; присланный список заменяет прежний). */
 async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Record<string, unknown>>> {
   // Строки: построчно («Услуги, строка 2: Количество 1 → 3») — посчитано в предпросмотре по тому же чтению.
   if (plan.lines) return plan.lines.changes;
@@ -318,7 +318,7 @@ async function changesOf(conn: Connection, plan: WritePlan): Promise<Array<Recor
               table: true,
               from: Array.isArray(from) ? from.length : 0,
               to: to.length,
-              note: "табличная часть заменяется целиком",
+              note: "список строк заменяется присланным; колонки, не названные в строке документа, остаются прежними",
             },
           ];
         return sameValue(from, to) ? [] : [{ field, from: from ?? null, to }];

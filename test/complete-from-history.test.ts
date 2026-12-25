@@ -100,7 +100,13 @@ const card = (n: number, more: Row = {}): Row => ({
   ...more,
 });
 
-function setup(docs: Row[], lines: Row[], contracts: Row[], more: Record<string, Row[]> = {}) {
+function setup(
+  docs: Row[],
+  lines: Row[],
+  contracts: Row[],
+  more: Record<string, Row[]> = {},
+  columns: Row = {},
+) {
   const f = fake1C({
     store: {
       ...baseStore(),
@@ -124,7 +130,7 @@ function setup(docs: Row[], lines: Row[], contracts: Row[], more: Record<string,
     },
     entities: {
       [DOC]: props(receipt(1, 1, "2026-01-01"), { Услуги: LINES }),
-      [LINES]: props(line(1)),
+      [LINES]: props({ ...line(1), ...columns }),
       [CONTRACTS]: props(card(1)),
     } as never,
   });
@@ -1061,7 +1067,7 @@ describe("налоговый учёт строки — по бухгалтерс
   it("правка чужого поля не дописывает налоговый счёт, пустой и до неё", async () => {
     // 25.12.2026: к статье ДДС добавлялся счёт НУ, и 19 согласованных правок из 36 не записались.
     const bare = { СчетЗатратНУ_Key: EMPTY, СубконтоЗатратНУ1: "", СубконтоЗатратНУ2: "" };
-    const rows = [line(1, bare), line(2, { ...bare, Содержание: "Уборка" })];
+    const rows = [line(1, bare), line(2, { ...bare, LineNumber: "2", Содержание: "Уборка" })];
     const doc = receipt(1, 1, "2026-10-31", { Posted: false, Услуги: rows });
     const f = setup([doc], rows, [card(1)], books());
     let notes: string[] = [];
@@ -1105,9 +1111,93 @@ describe("налоговый учёт строки — по бухгалтерс
     expect(moved[0]).toMatchObject({ СчетЗатратНУ_Key: TAX_OTHER, СубконтоЗатратНУ1: RENT });
     expect(moved[1]!.СчетЗатратНУ_Key ?? EMPTY).toBe(EMPTY);
     expect(notes).toEqual(["Услуги, строка 1: счёт НУ поставлен по счёту БУ, заданному в этой правке."]);
+    // Счёт НУ очистили намеренно — он не возвращается.
+    const filled = setup([{ ...doc, Услуги: [line(1, withTax)] }], [line(1, withTax)], [card(1)], books());
+    const res = await dispatch(
+      { conn: filled.conn, channel: "http" },
+      {
+        method: "PATCH",
+        path: `/v1/documents/purchases/${id(1)}`,
+        body: { Услуги: [{ ...plain[0], ...bare }] },
+      },
+    );
+    const wiped = (res.body as { payload: { Услуги: Row[] } }).payload.Услуги[0]!;
+    expect(wiped).toMatchObject({ СчетЗатратБУ_Key: COST, СчетЗатратНУ_Key: EMPTY });
+    expect(wiped.СубконтоЗатратНУ1 || "").toBe("");
     // Новая строка заполняется как при создании.
     const added = await send("POST", "/lines/Услуги", { ...plain[0], Содержание: "Охрана" });
     expect(added.at(-1)).toMatchObject({ СчетЗатратНУ_Key: TAX_COST });
     expect(added[0]!.СчетЗатратНУ_Key ?? EMPTY).toBe(EMPTY);
+  });
+});
+
+describe("правка строк документа: не названные колонки остаются прежними", () => {
+  // 25.12.2026: в платеже сменили счёт расчётов, а из строки стёрлась статья движения денежных средств.
+  const old = [
+    line(1, { ЗаявкаНаРасход: "№ 5" }),
+    line(2, { LineNumber: "2", Содержание: "Уборка", ЗаявкаНаРасход: "№ 6" }),
+  ];
+  const [OTHER_ITEM] = [91].map(id);
+  const edit = async (rows: Row[], method = "PATCH") => {
+    const f = setup(
+      [receipt(1, 1, "2026-10-31", { Posted: false, Услуги: old })],
+      old,
+      [card(1)],
+      {
+        Catalog_Номенклатура: [
+          { Ref_Key: ITEM, Description: "Услуги", DeletionMark: false, IsFolder: false },
+          { Ref_Key: OTHER_ITEM, Description: "Охрана", DeletionMark: false, IsFolder: false },
+        ],
+      },
+      { ЗаявкаНаРасход: "" },
+    );
+    const res = await dispatch(
+      { conn: f.conn, channel: "http" },
+      method === "PATCH"
+        ? { method, path: `/v1/documents/purchases/${id(1)}`, body: { Услуги: rows } }
+        : { method, path: `/v1/documents/purchases/${id(1)}/lines/Услуги`, body: { rows } },
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    const answer = res.body as { payload: { Услуги: Row[] }; card: { notes: string[] } };
+    return { rows: answer.payload.Услуги, notes: answer.card.notes.join(" ") };
+  };
+
+  it.each(["PATCH", "PUT"])(
+    "%s: меняется только названное, карточка перечисляет сохранённое",
+    async (method) => {
+      const { rows, notes } = await edit(
+        [{ LineNumber: 1, Содержание: "Аренда" }, { LineNumber: 2 }],
+        method,
+      );
+      expect(rows).toHaveLength(2);
+      for (const [i, was] of old.entries())
+        for (const [k, v] of Object.entries(was))
+          if (k !== "Ref_Key" && !/_Type$|@/.test(k))
+            expect(rows[i]![k] || "", `${i + 1}: ${k}`).toEqual(
+              (i === 0 && k === "Содержание" ? "Аренда" : v) || "",
+            );
+      expect(notes).toContain("Из прежних строк сохранено");
+      expect(notes).toContain("ЗаявкаНаРасход");
+    },
+  );
+
+  it("явное null очищает, сумма изменённой цены не переносится, строка находится по номеру", async () => {
+    const { rows } = await edit([{ LineNumber: 2, ЗаявкаНаРасход: null, Цена: 500 }]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      LineNumber: "1",
+      Содержание: "Уборка",
+      Цена: 500,
+      СчетЗатратБУ_Key: COST,
+    });
+    expect(rows[0]!.ЗаявкаНаРасход).toBeNull();
+    expect(rows[0]).not.toHaveProperty("Сумма");
+  });
+
+  it("другая номенклатура — другая строка: прежние колонки к ней не относятся", async () => {
+    const { rows, notes } = await edit([{ Номенклатура_Key: OTHER_ITEM, Количество: 1 }, { LineNumber: 2 }]);
+    expect(rows[0]).not.toHaveProperty("Содержание");
+    expect(rows[1]).toMatchObject({ Содержание: "Уборка" });
+    expect(notes).not.toContain("строка 1:");
   });
 });

@@ -75,6 +75,7 @@ import { resolveNames } from "../tools/readable.js";
 import { catalogCandidates } from "../tools/catalog-lookup.js";
 import { costAnalyticsPlacer } from "../tools/line-analytics.js";
 import { fillTaxAccounting, taxAccounting } from "../tools/tax-accounts.js";
+import { keepRowColumns } from "../tools/keep-columns.js";
 import { taxSource } from "../tools/tax-source.js";
 import { placeCosts, type NamedCosts } from "../tools/readable-write.js";
 import { changedSlotAccount, fillCompositeTypes } from "../tools/subconto.js";
@@ -2780,7 +2781,8 @@ export type PostedPolicy = "reject" | "repost";
 
 /**
  * PUT (replace — все записываемые поля и табличные части, иначе 422 missing_fields; If-Match обязателен — 428)
- * и PATCH (merge по шапке, указанная табличная часть заменяется целиком). Проведённый документ — 409
+ * и PATCH (merge по шапке; указанная табличная часть — новый список строк, а колонки, не названные в строке документа,
+ * остаются прежними). Проведённый документ — 409
  * document_posted, если не postedPolicy=repost: тогда одна операция из трёх шагов (unpost → изменение → post).
  */
 export async function prepareUpdate(
@@ -2803,10 +2805,15 @@ export async function prepareUpdate(
         param: "If-Match",
         status: 428,
       });
-    const current =
-      policy === "repost" && PAYROLL_SUM_SETS.has(t.entitySet)
-        ? await readEntity(ctx, t, id)
-        : await currentState(ctx, t, id, t.entitySet === POA_DOCUMENT ? POA_SUPPLIER_FIELDS : []);
+    // Строки правки дополняются прежними: шапка, строки и версия — из одного чтения.
+    const withRows =
+      opts.mode === "patch" &&
+      t.r.kind === "document" &&
+      [input, input.tables].some((v) => isPlainRow(v) && Object.values(v).some(Array.isArray));
+    const complete = withRows || (policy === "repost" && PAYROLL_SUM_SETS.has(t.entitySet));
+    const current = complete
+      ? await readEntity(ctx, t, id)
+      : await currentState(ctx, t, id, t.entitySet === POA_DOCUMENT ? POA_SUPPLIER_FIELDS : []);
     const guid = String(guidValue(current.Ref_Key) ?? requireGuid(id));
     checkVersion(current, opts.ifMatch);
     const posted = current.Posted === true;
@@ -2847,12 +2854,14 @@ export async function prepareUpdate(
       });
     checkCalculated(t, mapped.tables);
     const supplierNotes = await fillPoaSupplier(ctx.conn, t.entitySet, mapped.fields, current);
-    const accountingNotes = await fillAccounting(ctx.conn, t, mapped, [], () => readEntity(ctx, t, guid));
+    const wholeDocument = async (): Promise<Row> => (complete ? current : readEntity(ctx, t, guid));
+    const keptNotes = withRows ? keepRowColumns(mapped.tables, current) : [];
+    const accountingNotes = await fillAccounting(ctx.conn, t, mapped, [], wholeDocument);
     // Доп. расходы (PLAN2 PR 7): сумма шапки и распределение строк — после правки, с текущим документом.
     let rules: string[] = [];
     const given = { ...mapped.fields, ...mapped.tables };
     if (additionalCostsTouched(t.r, given)) {
-      const whole = await readEntity(ctx, t, guid);
+      const whole = await wholeDocument();
       const rows = mapped.tables.Товары ?? whole.Товары;
       rules = additionalCostsRule({
         r: t.r,
@@ -2871,7 +2880,7 @@ export async function prepareUpdate(
         if (await settlementTableHasRate(ctx, t.entitySet, table)) candidates.push(table);
       }
       if (candidates.length) {
-        const whole = (await readEntity(ctx, t, guid)) as Row;
+        const whole = await wholeDocument();
         const headerBase = headerOnly({ ...whole, ...mapped.fields });
         if (!isOwnCurrencyExchange(headerBase["ВидОперации"])) {
           for (const table of candidates) {
@@ -2921,6 +2930,7 @@ export async function prepareUpdate(
       warnings: [...t.warnings, ...offset, ...mapped.warnings, ...lines],
       notes: [
         ...rules,
+        ...keptNotes,
         ...accountingNotes,
         ...settlementNotes,
         ...supplierNotes,
@@ -3363,6 +3373,7 @@ export async function prepareLines(
             i < old.length ? cleanRow(old[i]!) : undefined,
             amountColumns,
           );
+        notes.push(...keepRowColumns({ [table]: patchRows }, current));
         await account(patchRows, (i) => i + 1, old);
         next = patchRows;
         changes.push({

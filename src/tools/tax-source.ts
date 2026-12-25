@@ -44,9 +44,9 @@ export function rowsBefore(rows: readonly Row[], row: Row, index: number, count:
 }
 
 /**
- * Правка меняет только названное. Налоговый реквизит, пустой и до неё, остаётся пустым, пока учёт этого участка
- * прежний: счета, аналитика БУ и номенклатура. Иначе к правке статьи ДДС добавляется счёт НУ, о котором не просили,
- * и согласованная команда расходится с отправляемой (25.12.2026: 19 платежей из 36 не записались).
+ * Правка меняет только названное. Налоговый реквизит, пустой и до неё или очищенный ею, остаётся пустым, пока учёт
+ * этого участка прежний: счета, аналитика БУ и номенклатура. Иначе к правке статьи ДДС добавляется счёт НУ, о котором
+ * не просили, и согласованная команда расходится с отправляемой (25.12.2026: 19 платежей из 36 не записались).
  */
 export function askedTax(added: Row, row: Row, before: readonly Row[]): Row {
   const untouched = (column: string): boolean => {
@@ -57,10 +57,10 @@ export function askedTax(added: Row, row: Row, before: readonly Row[]): Row {
       `Счет${side}НУ_Key`,
       ...[1, 2, 3].map((n) => `Субконто${side}БУ${n}`),
       "Номенклатура_Key",
-    ];
+    ].filter((c) => c !== column);
     return before.some(
       (old) =>
-        empty(old[column]) &&
+        (empty(old[column]) || Object.hasOwn(row, column)) &&
         columns.every(
           (c) =>
             !Object.hasOwn(row, c) ||

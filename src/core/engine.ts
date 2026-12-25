@@ -35,6 +35,7 @@ import { documentAmounts } from "../odata/document-totals.js";
 import { EMPTY_GUID, guidValue, isEmptyReferenceValue, sameRef } from "../odata/guid.js";
 import { fetchAll, fetchByKeys } from "../odata/pagination.js";
 import { refsByRows, ROW_FILTER_SCAN_ROWS, rowFilterTargets } from "./row-filter.js";
+import { documentsByText, searchWords } from "./text-filter.js";
 import { locateRef } from "../odata/locate-ref.js";
 import { ownerFilter, sameOwner } from "../odata/owner.js";
 import { publicationHelp } from "../odata/publication.js";
@@ -88,6 +89,7 @@ import { postedTogether, postedTogetherNote, type PostedTogether } from "../odat
 import type { WriteCheck } from "./readback.js";
 import { breakdownName, ownAccountFields, specialTables } from "./payment-history-similarity.js";
 import {
+  anyOf,
   COUNTERPARTY_TYPES,
   continuation,
   decodeCursor,
@@ -378,7 +380,7 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
 
   // Номер: сервер — кандидаты по подстроке, точное совпадение с префиксами и нулями — на коннекторе.
   const numbers = [
-    ...(f.number ? [f.number] : []),
+    ...(f.number ? anyOf(f.number) : []),
     ...(f.numbers ? f.numbers.split(",").map((s) => s.trim()) : []),
   ];
   if (numbers.length) {
@@ -404,21 +406,22 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
 
   if (f.counterparty) {
     const field = firstPresent(["Контрагент_Key", "Контрагент"], props)!;
-    const resolved = await resolveCounterpartyRef(ctx, f.counterparty);
-    const guid = resolved.id;
-    const cards = resolved.twins?.map((c) => c.id) ?? [guid];
-    if (resolved.absent) parts.push(cmp(props.has("Ref_Key") ? "Ref_Key" : field, "eq", odataGuid(NO_CARD)));
-    else if (field.endsWith("_Key")) parts.push(or(...cards.map((id) => cmp(field, "eq", odataGuid(id)))));
+    const named = anyOf(f.counterparty);
+    const found = await Promise.all(named.map((one) => resolveCounterpartyRef(ctx, one)));
+    const cards = [...new Set(found.flatMap((p) => (p.absent ? [] : (p.twins?.map((c) => c.id) ?? [p.id]))))];
+    if (!cards.length) parts.push(cmp(props.has("Ref_Key") ? "Ref_Key" : field, "eq", odataGuid(NO_CARD)));
+    else if (field.endsWith("_Key")) parts.push(orTree(cards.map((id) => cmp(field, "eq", odataGuid(id)))));
     else {
       select.add(field);
       client.push((row) => cards.some((id) => sameRef(row[field], id)));
     }
-    applied.counterparty = {
-      ...(resolved.absent ? { bin: f.counterparty, found: false } : { id: guid }),
-      ...(resolved.name ? { name: resolved.name } : {}),
-      ...(resolved.matchedBy ? { matchedBy: resolved.matchedBy } : {}),
-      ...(resolved.twins ? { all: resolved.twins } : {}),
-    };
+    const told = found.map((p, i) => ({
+      ...(p.absent ? { bin: named[i], found: false } : { id: p.id }),
+      ...(p.name ? { name: p.name } : {}),
+      ...(p.matchedBy ? { matchedBy: p.matchedBy } : {}),
+      ...(p.twins ? { all: p.twins } : {}),
+    }));
+    applied.counterparty = told.length > 1 ? { any: told } : told[0];
   }
   if (f.counterpartyType) {
     const kind = COUNTERPARTY_TYPES[f.counterpartyType] as CounterpartyKind | undefined;
@@ -485,6 +488,14 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
       ),
     );
     applied.q = f.q;
+  }
+  // «q=Скамья» у документов — это слово, а не часть номера: номер без единой цифры не бывает.
+  const text = f.text ?? (f.numberContains && !/\d/.test(f.numberContains) ? f.numberContains : undefined);
+  if (text) {
+    const found = await documentsByText(conn, t, searchWords(text));
+    if (found.size <= ROW_FILTER_KEYS) only(found);
+    else client.push((row) => found.has(guidValue(row["Ref_Key"]) ?? ""));
+    applied.text = text;
   }
   if (f.code && r.kind === "catalog") {
     const code = firstPresent(["Code"], props);
@@ -555,11 +566,13 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
 
   // Прочие фильтры ресурса — по реквизиту 1С из реестра.
   // status у сотрудников — special (active|dismissed|all); у ЭСФ/СНТ/ЭАВР — реквизит «Статус» (не в SPECIAL).
-  const SPECIAL = new Set([
+  const SPECIAL = new Set<string>([
     "from",
     "to",
     "number",
     "numbers",
+    "text",
+    ...(text ? (["numberContains"] as const) : []),
     "organization",
     "counterparty",
     "counterpartyType",
@@ -635,7 +648,7 @@ async function buildFilter(ctx: CoreContext, t: Target, q: ParsedQuery): Promise
             ),
           );
         else {
-          const values = spec.many ? listOf(value) : [value];
+          const values = spec.many ? listOf(value) : spec.anyOf ? anyOf(value) : [value];
           if (values.length > 1) applied[name] = values;
           parts.push(
             or(
@@ -1149,8 +1162,21 @@ function visibleDocument(t: Target, built: Built, row: ODataEntity) {
   return row.deleted !== true && row.deletionMark !== true;
 }
 
+/** Чем список внутри поиска по всем видам отличается от обычного. */
+export interface ListExtras {
+  /** Документы вне отбора поиску не нужны: это второе чтение на каждый зарплатный вид. */
+  sameMonths: boolean;
+  /** Откуда продолжать после каждой отданной строки и после всей страницы: поиск берёт из страницы только начало. */
+  onPage?: (after: number[], next: number) => void;
+}
+
 /** GET коллекции (план §3–§4): 200 и [] при пустом результате, курсор продолжения, appliedFilters, warnings. */
-export async function listResource(ctx: CoreContext, name: string, raw: RawQuery): Promise<ListResult> {
+export async function listResource(
+  ctx: CoreContext,
+  name: string,
+  raw: RawQuery,
+  extras: ListExtras = { sameMonths: true },
+): Promise<ListResult> {
   const { value, warnings } = await collectWarnings(async () => {
     const t = await target(ctx, name, "list");
     const q = parseListQuery(t.r, raw, t.props);
@@ -1271,20 +1297,18 @@ export async function listResource(ctx: CoreContext, name: string, raw: RawQuery
         });
       }
     }
-    // Страница целиком в памяти и без клиентских отборов — считаем итоги по ней; иначе отдельный проход
-    // (клиентские фильтры вроде direction/status должны попасть в totals, иначе count врёт).
+    extras.onPage?.(
+      data.map((_, i) => q.offset + positions[i]! + 1),
+      next,
+    );
+    // Отбор прочитан до конца — считаем итоги по нему: клиентские фильтры (номер, status) к строкам уже применены.
+    // Иначе отдельный проход: 25.12.2026 поиск номера читал каждый вид документов дважды.
     const linkedCards = data.map((row) => attributeRefs(t, row));
     const [totals, others, names] = await Promise.all([
       t.r.kind === "document" && q.totals
-        ? documentTotals(
-            ctx,
-            t,
-            built,
-            !hasMore && q.offset === 0 && !built.client.length ? rows : undefined,
-            byRefs,
-          )
+        ? documentTotals(ctx, t, built, !hasMore && q.offset === 0 ? rows : undefined, byRefs)
         : undefined,
-      sameMonths(ctx, t, q).then(async (found) => {
+      (extras.sameMonths ? sameMonths(ctx, t, q) : Promise.resolve(undefined)).then(async (found) => {
         await attachRefNames(ctx.conn, [...data, ...(found?.data ?? []), ...linkedCards.filter((x) => !!x)]);
         return found;
       }),

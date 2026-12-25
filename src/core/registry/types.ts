@@ -103,6 +103,8 @@ export interface FilterSpec {
   rows?: readonly string[];
   /** Несколько значений через запятую (число — свой предел, иначе MAX_KEYS): «любое из», чтобы не искать по одному. */
   many?: boolean | number;
+  /** До ANY_OF значений через «|»: документы с любым из них. Запятая не годится — она есть в суммах и названиях. */
+  anyOf?: boolean;
   description: string;
 }
 

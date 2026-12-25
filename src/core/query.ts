@@ -70,6 +70,28 @@ export const listOf = (v: string | undefined): string[] => [
   ),
 ];
 
+/** Больше значений за один запрос не отбираем: условие «любое из» растёт в адресе на каждое. */
+const ANY_OF = 20;
+
+/** Значения отбора «любое из»: через «|», а номера, GUID и БИН — и через запятую (в них самих её не бывает). */
+export const anyOf = (value: string): string[] => value.split("|");
+
+function anyValues(spec: FilterSpec, text: string): string[] {
+  const plain =
+    spec.name === "number" || text.split(",").every((one) => /^(?:\d{12}|[0-9a-f-]{36})$/i.test(one.trim()));
+  const values = [
+    ...new Set(
+      text
+        .split(plain ? /[|,]/ : "|")
+        .map((one) => one.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (values.length > ANY_OF)
+    throw invalid(spec.name, `${spec.name}: не больше ${ANY_OF} значений за запрос.`);
+  return values.length ? values : [text];
+}
+
 const asText = (param: string, value: unknown, many = false): string => {
   if (Array.isArray(value)) {
     const items = [...new Set(value.map((v) => String(v)))];
@@ -213,11 +235,13 @@ function normalize(spec: FilterSpec, value: string, named = false): string {
 }
 
 /** Отбор по имени или синониму; у отбора по ссылке принимается и окончание Id: counterpartyId — это counterparty. */
-const filterNamed = <T>(index: ReadonlyMap<string, T>, key: string): T | undefined =>
+export const filterNamed = <T>(index: ReadonlyMap<string, T>, key: string): T | undefined =>
   index.get(nameKey(key)) ?? (/[a-z]Id$/.test(key) ? index.get(nameKey(key.slice(0, -2))) : undefined);
 
 /** Синоним → спецификация фильтра ресурса. */
-function filterIndex(r: ResourceDef): Map<string, { spec: FilterSpec; alias: boolean }> {
+export function filterIndex(
+  r: Pick<ResourceDef, "filters">,
+): Map<string, { spec: FilterSpec; alias: boolean }> {
   const index = new Map<string, { spec: FilterSpec; alias: boolean }>();
   for (const spec of r.filters) index.set(nameKey(spec.name), { spec, alias: false });
   for (const spec of r.filters)
@@ -263,7 +287,9 @@ export function parseListQuery(
         ? listOf(text)
             .map((one) => normalize(spec, one, true))
             .join(",") || normalize(spec, text, true)
-        : normalize(spec, aliasValue(spec, key, text), true);
+        : spec.anyOf
+          ? [...new Set(anyValues(spec, text).map((one) => normalize(spec, one, true)))].join("|")
+          : normalize(spec, aliasValue(spec, key, text), true);
     const most = typeof spec.many === "number" ? spec.many : MAX_KEYS;
     if (spec.many && listOf(value).length > most)
       throw invalid(spec.name, `${spec.name}: не больше ${most} значений за запрос.`);
@@ -357,7 +383,7 @@ export function parseListQuery(
 }
 
 /** Больше предела строк за раз не бывает: отдаём предел и говорим об этом, а не отклоняем весь запрос. */
-const limitCapped = (asked: number, limit: number): CallWarning => ({
+export const limitCapped = (asked: number, limit: number): CallWarning => ({
   code: "limit_capped",
   param: "limit",
   from: String(asked),

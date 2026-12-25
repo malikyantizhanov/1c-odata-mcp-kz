@@ -226,12 +226,14 @@ export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
     "по",
     "датаокончания",
   ]),
-  filter("number", "string", "special", "Номер как в 1С: «3», «00000000003» или с префиксом", [
-    "номер",
-    "docNumber",
-    "documentNumber",
-    "Number",
-  ]),
+  filter(
+    "number",
+    "string",
+    "special",
+    "Номер как в 1С: «3», «00000000003» или с префиксом; любой из нескольких (до 20) — через «|»: 144|145|146",
+    ["номер", "docNumber", "documentNumber", "Number"],
+    { anyOf: true },
+  ),
   filter("numbers", "string", "special", "Несколько номеров через запятую (до 20)"),
   filter(
     "numberContains",
@@ -247,12 +249,13 @@ export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
     "counterparty",
     "ref",
     "special",
-    "Контрагент: id (GUID), БИН/ИИН или название (ровно одно совпадение)",
+    "Контрагент: id (GUID), БИН/ИИН или название (ровно одно совпадение); любой из нескольких (до 20) — через «|»",
     // «bin» у документа — это БИН контрагента: так его называет справочник, где агент его и взял.
     ["counterpartyRef", "контрагент", "Контрагент_Key", "counterpartyId", "bin", "бин", "iin", "иин"],
     {
       onec: ["Контрагент_Key", "Контрагент"],
       ref: "counterparties",
+      anyOf: true,
     },
   ),
   filter(
@@ -317,9 +320,14 @@ export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
       onec: ["СуммаДокумента", "СуммаОперации"],
     },
   ),
-  filter("amount", "number", "eq", "Сумма документа точно", ["sum", "сумма", "СуммаДокумента"], {
-    onec: ["СуммаДокумента", "СуммаОперации"],
-  }),
+  filter(
+    "amount",
+    "number",
+    "eq",
+    "Сумма документа точно; любая из нескольких (до 20) — через «|»: 150000|275500",
+    ["sum", "сумма", "СуммаДокумента"],
+    { onec: ["СуммаДокумента", "СуммаОперации"], anyOf: true },
+  ),
   filter(
     "currency",
     "ref",
@@ -330,6 +338,13 @@ export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
       onec: ["ВалютаДокумента_Key"],
       ref: "currencies",
     },
+  ),
+  filter(
+    "text",
+    "string",
+    "special",
+    "Слово в строках документа (название номенклатуры, содержание), комментарии и назначении платежа; любое из нескольких (до 10) — через «|»: гостиница|отель|hotel",
+    ["fullText", "contains", "содержит", "слово"],
   ),
   filter(
     "comment",

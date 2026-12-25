@@ -1,5 +1,7 @@
 import { BULK_READS_MAX } from "../core/bulk-read.js";
 import { COMPLETE_MAX, SIMILAR_DOCS_MAX } from "../core/engine.js";
+import { ONE_KIND_FILTERS } from "../core/document-search.js";
+import { DOCUMENT_FILTERS } from "../core/registry/common.js";
 import { z } from "zod";
 import { prepareRequest } from "../core/prepare/rest.js";
 import {
@@ -92,6 +94,15 @@ class ParamRegistry {
 
 const queryParams = (params: ParamRegistry, r: ResourceDef, skip: readonly string[] = []): Json[] =>
   r.filters.filter((f) => !skip.includes(f.name)).map((f) => params.ref(f));
+
+/** Отборы поиска по всем видам документов: общие отборы документов без тех, что относятся к списку одного вида. */
+const searchParams = (params: ParamRegistry): Json[] => [
+  query("kinds", "Только эти виды: имена ресурсов через запятую (sales,purchases)"),
+  query("limit", "Сколько документов вернуть (1–200, по умолчанию 50)", "integer"),
+  ...DOCUMENT_FILTERS.filter((f) => f.name !== "limit" && !ONE_KIND_FILTERS.has(f.name)).map((f) =>
+    params.ref(f),
+  ),
+];
 
 const query = (name: string, description: string, type = "string"): Json => ({
   name,
@@ -1435,6 +1446,91 @@ const SCHEMAS: Json = {
       start: { type: "string" },
     },
   },
+  DocumentSearch: {
+    type: "object",
+    description: "Документы всех видов по одному отбору, новые первыми.",
+    required: [
+      "totals",
+      "page",
+      "appliedFilters",
+      "kinds",
+      "checked",
+      "skipped",
+      "failed",
+      "warnings",
+      "data",
+    ],
+    properties: {
+      resource: { const: "documents" },
+      path: { const: "/v1/documents" },
+      totals: {
+        type: "object",
+        description: "Число документов по всем проверенным видам; суммы — в kinds[].totals.",
+        properties: {
+          count: { type: "integer" },
+          posted: { type: "integer" },
+          drafts: { type: "integer" },
+          complete: { type: "boolean" },
+        },
+      },
+      page: {
+        type: "object",
+        description: "hasMore — есть ещё документы: тот же путь с cursor=nextCursor.",
+        properties: {
+          limit: { type: "integer" },
+          hasMore: { type: "boolean" },
+          complete: { type: "boolean" },
+          nextCursor: { type: "string" },
+        },
+      },
+      appliedFilters: { type: "object" },
+      kinds: {
+        type: "array",
+        description: "Виды, в которых что-то нашлось.",
+        items: {
+          type: "object",
+          properties: {
+            resource: { type: "string" },
+            title: { type: "string" },
+            path: { type: "string" },
+            totals: ref("Totals"),
+            shown: { type: "integer" },
+          },
+        },
+      },
+      checked: {
+        type: "integer",
+        description:
+          "Сколько видов проверено — вместе с теми, где ничего нет. С cursor — сколько видов дочитывается.",
+      },
+      skipped: {
+        type: "array",
+        description: "Виды, у которых такого отбора нет: они не проверены.",
+        items: {
+          type: "object",
+          properties: {
+            filter: { type: "string" },
+            resources: { type: "array", items: { type: "string" } },
+          },
+        },
+      },
+      failed: {
+        type: "array",
+        description: "Виды, которые не прочитались: page.complete=false.",
+        items: {
+          type: "object",
+          properties: {
+            resource: { type: "string" },
+            code: { type: "string" },
+            detail: { type: "string" },
+          },
+        },
+      },
+      asOf: { type: "string", format: "date-time" },
+      warnings: { type: "array", items: { type: "object" } },
+      data: { type: "array", items: { type: "object" } },
+    },
+  },
   GroupIndex: {
     type: "object",
     required: ["group", "resources"],
@@ -1817,8 +1913,21 @@ export function buildOpenApi(): Json {
         operationId: opId("group", g.name),
         tags: ["meta"],
         summary: `${g.title}: ресурсы (published/planned)`,
-        parameters: [{ $ref: "#/components/parameters/XOneCConnection" }],
-        responses: { "200": json(ref("GroupIndex")), "404": resp("NotFound") },
+        ...(g.name === "documents"
+          ? {
+              description:
+                "Без отборов — перечень ресурсов. С отборами — поиск сразу по всем видам документов (documents, e-docs, payroll).",
+              parameters: [...HEADERS, ...searchParams(params)],
+              responses: {
+                "200": json({ anyOf: [ref("GroupIndex"), ref("DocumentSearch")] }),
+                "404": resp("NotFound"),
+                "422": resp("Unprocessable"),
+              },
+            }
+          : {
+              parameters: [{ $ref: "#/components/parameters/XOneCConnection" }],
+              responses: { "200": json(ref("GroupIndex")), "404": resp("NotFound") },
+            }),
       },
     };
     Object.assign(paths, subresourcePaths(g.name), actionPaths(g.name));

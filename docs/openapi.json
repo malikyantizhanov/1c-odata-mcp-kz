@@ -22564,9 +22564,100 @@
           "meta"
         ],
         "summary": "Документы: ресурсы (published/planned)",
+        "description": "Без отборов — перечень ресурсов. С отборами — поиск сразу по всем видам документов (documents, e-docs, payroll).",
         "parameters": [
           {
             "$ref": "#/components/parameters/XOneCConnection"
+          },
+          {
+            "$ref": "#/components/parameters/XOrganization"
+          },
+          {
+            "name": "kinds",
+            "in": "query",
+            "required": false,
+            "description": "Только эти виды: имена ресурсов через запятую (sales,purchases)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Сколько документов вернуть (1–200, по умолчанию 50)",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/q_cursor_1qhunz2"
+          },
+          {
+            "$ref": "#/components/parameters/q_sort_1p7hmum"
+          },
+          {
+            "$ref": "#/components/parameters/q_fields_1o2rbg9"
+          },
+          {
+            "$ref": "#/components/parameters/q_ids_1sq8j8e"
+          },
+          {
+            "$ref": "#/components/parameters/q_expand_1nmd2jr"
+          },
+          {
+            "$ref": "#/components/parameters/q_totals_zhf7wd"
+          },
+          {
+            "$ref": "#/components/parameters/q_from_1ry0va"
+          },
+          {
+            "$ref": "#/components/parameters/q_to_1j2eu19"
+          },
+          {
+            "$ref": "#/components/parameters/q_number_1fe8njx"
+          },
+          {
+            "$ref": "#/components/parameters/q_numbers_lpjb1l"
+          },
+          {
+            "$ref": "#/components/parameters/q_numberContains_1sewyyz"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
+          },
+          {
+            "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
+          },
+          {
+            "$ref": "#/components/parameters/q_contract_1b5mcb0"
+          },
+          {
+            "$ref": "#/components/parameters/q_organization_n50yp5"
+          },
+          {
+            "$ref": "#/components/parameters/q_posted_1gbr7x"
+          },
+          {
+            "$ref": "#/components/parameters/q_deleted_1jupsfd"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMin_1nwjoz8"
+          },
+          {
+            "$ref": "#/components/parameters/q_amountMax_f0f6r1"
+          },
+          {
+            "$ref": "#/components/parameters/q_amount_xq1p87"
+          },
+          {
+            "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
+          },
+          {
+            "$ref": "#/components/parameters/q_comment_1y9bb0w"
           }
         ],
         "responses": {
@@ -22575,13 +22666,23 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GroupIndex"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GroupIndex"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DocumentSearch"
+                    }
+                  ]
                 }
               }
             }
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
           }
         }
       }
@@ -25058,7 +25159,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -25067,7 +25168,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -25091,10 +25192,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -25760,7 +25864,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -25769,7 +25873,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -25793,10 +25897,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -26453,7 +26560,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -26462,7 +26569,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -26486,10 +26593,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -27161,7 +27271,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -27170,7 +27280,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -27194,10 +27304,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -27869,7 +27982,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -27878,7 +27991,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -27902,10 +28015,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -28571,7 +28687,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -28580,7 +28696,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -28604,10 +28720,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -29270,7 +29389,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -29279,7 +29398,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -29303,10 +29422,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -29963,7 +30085,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -29972,7 +30094,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -29996,10 +30118,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -30659,7 +30784,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -30668,7 +30793,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -30692,10 +30817,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -31355,7 +31483,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -31364,7 +31492,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -31388,10 +31516,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -32048,7 +32179,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -32057,7 +32188,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -32081,10 +32212,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -32321,7 +32455,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -32330,7 +32464,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -32354,10 +32488,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -33017,7 +33154,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -33026,7 +33163,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -33050,10 +33187,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -33719,7 +33859,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -33728,7 +33868,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -33752,10 +33892,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -34415,7 +34558,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -34424,7 +34567,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -34448,10 +34591,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -35114,7 +35260,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -35123,7 +35269,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -35147,10 +35293,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -35816,7 +35965,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -35825,7 +35974,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -35849,10 +35998,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -36509,7 +36661,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -36518,7 +36670,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -36542,10 +36694,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -37205,7 +37360,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -37214,7 +37369,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -37238,10 +37393,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -37901,7 +38059,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -37910,7 +38068,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -37934,10 +38092,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -38603,7 +38764,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -38612,7 +38773,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -38636,10 +38797,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -39299,7 +39463,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -39308,7 +39472,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -39332,10 +39496,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -39995,7 +40162,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -40004,7 +40171,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -40028,10 +40195,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -40691,7 +40861,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -40700,7 +40870,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -40724,10 +40894,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -41384,7 +41557,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -41393,7 +41566,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -41417,10 +41590,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -42077,7 +42253,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -42086,7 +42262,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -42110,10 +42286,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -42770,7 +42949,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -42779,7 +42958,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -42803,10 +42982,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -43463,7 +43645,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -43472,7 +43654,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -43496,10 +43678,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -44156,7 +44341,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -44165,7 +44350,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -44189,10 +44374,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -44864,7 +45052,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -44873,7 +45061,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -44897,10 +45085,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -45575,7 +45766,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -45584,7 +45775,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -45608,10 +45799,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -46271,7 +46465,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -46280,7 +46474,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -46304,10 +46498,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -46970,7 +47167,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -46979,7 +47176,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -47003,10 +47200,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -47663,7 +47863,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -47672,7 +47872,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -47696,10 +47896,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -48356,7 +48559,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -48365,7 +48568,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -48389,10 +48592,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -49061,7 +49267,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -49070,7 +49276,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -49094,10 +49300,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -49754,7 +49963,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -49763,7 +49972,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -49787,10 +49996,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -50450,7 +50662,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -50459,7 +50671,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -50483,10 +50695,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -50652,7 +50867,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -50661,7 +50876,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -50685,10 +50900,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -51354,7 +51572,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -51363,7 +51581,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -51387,10 +51605,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -52047,7 +52268,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -52056,7 +52277,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -52080,10 +52301,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -52749,7 +52973,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -52758,7 +52982,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -52782,10 +53006,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -53451,7 +53678,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -53460,7 +53687,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -53484,10 +53711,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -54144,7 +54374,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -54153,7 +54383,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -54177,10 +54407,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -54840,7 +55073,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -54849,7 +55082,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -54873,10 +55106,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -55539,7 +55775,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -55548,7 +55784,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -55572,10 +55808,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -57884,7 +58123,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -57893,7 +58132,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -57917,10 +58156,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -58480,7 +58722,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -58489,7 +58731,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -58513,10 +58755,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -58964,7 +59209,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -58973,7 +59218,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -58997,10 +59242,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -59690,7 +59938,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -59699,7 +59947,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -59723,10 +59971,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -59963,7 +60214,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -59972,7 +60223,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -59996,10 +60247,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -62981,7 +63235,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -62990,7 +63244,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -63014,10 +63268,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -63591,7 +63848,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -63600,7 +63857,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -63624,10 +63881,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -64364,7 +64624,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -64373,7 +64633,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -64397,10 +64657,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -64974,7 +65237,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -64983,7 +65246,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -65007,10 +65270,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -66123,7 +66389,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -66132,7 +66398,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -66156,10 +66422,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -66730,7 +66999,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -66739,7 +67008,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -66763,10 +67032,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -67337,7 +67609,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -67346,7 +67618,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -67370,10 +67642,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -67944,7 +68219,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -67953,7 +68228,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -67977,10 +68252,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -68551,7 +68829,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -68560,7 +68838,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -68584,10 +68862,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -69694,7 +69975,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -69703,7 +69984,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -69727,10 +70008,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -69902,7 +70186,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -69911,7 +70195,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -69935,10 +70219,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -71045,7 +71332,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -71054,7 +71341,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -71078,10 +71365,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -71652,7 +71942,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -71661,7 +71951,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -71685,10 +71975,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -72259,7 +72552,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -72268,7 +72561,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -72292,10 +72585,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -72866,7 +73162,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -72875,7 +73171,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -72899,10 +73195,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -73476,7 +73775,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -73485,7 +73784,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -73509,10 +73808,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -74083,7 +74385,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -74092,7 +74394,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -74116,10 +74418,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -74693,7 +74998,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -74702,7 +75007,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -74726,10 +75031,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -74901,7 +75209,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -74910,7 +75218,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -74934,10 +75242,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -75508,7 +75819,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -75517,7 +75828,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -75541,10 +75852,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -76199,7 +76513,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -76208,7 +76522,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -76232,10 +76546,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -76806,7 +77123,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -76815,7 +77132,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -76839,10 +77156,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -78485,7 +78805,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -78494,7 +78814,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -78518,10 +78838,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -79092,7 +79415,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -79101,7 +79424,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -79125,10 +79448,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -79699,7 +80025,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -79708,7 +80034,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -79732,10 +80058,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -79907,7 +80236,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -79916,7 +80245,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -79940,10 +80269,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -80514,7 +80846,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -80523,7 +80855,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -80547,10 +80879,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -81124,7 +81459,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -81133,7 +81468,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -81157,10 +81492,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -81731,7 +82069,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -81740,7 +82078,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -81764,10 +82102,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -82341,7 +82682,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -82350,7 +82691,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -82374,10 +82715,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -82951,7 +83295,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -82960,7 +83304,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -82984,10 +83328,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -83558,7 +83905,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -83567,7 +83914,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -83591,10 +83938,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -84165,7 +84515,7 @@
             "$ref": "#/components/parameters/q_to_1j2eu19"
           },
           {
-            "$ref": "#/components/parameters/q_number_iwyjmw"
+            "$ref": "#/components/parameters/q_number_1fe8njx"
           },
           {
             "$ref": "#/components/parameters/q_numbers_lpjb1l"
@@ -84174,7 +84524,7 @@
             "$ref": "#/components/parameters/q_numberContains_1sewyyz"
           },
           {
-            "$ref": "#/components/parameters/q_counterparty_1kaiwdt"
+            "$ref": "#/components/parameters/q_counterparty_9rszdi"
           },
           {
             "$ref": "#/components/parameters/q_counterpartyType_1q1qdwl"
@@ -84198,10 +84548,13 @@
             "$ref": "#/components/parameters/q_amountMax_f0f6r1"
           },
           {
-            "$ref": "#/components/parameters/q_amount_1n88hx9"
+            "$ref": "#/components/parameters/q_amount_xq1p87"
           },
           {
             "$ref": "#/components/parameters/q_currency_op9tqm"
+          },
+          {
+            "$ref": "#/components/parameters/q_text_zjg3u2"
           },
           {
             "$ref": "#/components/parameters/q_comment_1y9bb0w"
@@ -94199,11 +94552,11 @@
           "pattern": "^\\d{4}-\\d{2}$"
         }
       },
-      "q_amount_1n88hx9": {
+      "q_amount_xq1p87": {
         "name": "amount",
         "in": "query",
         "required": false,
-        "description": "Сумма документа точно. Синонимы (принимаются с предупреждением): sum, сумма, СуммаДокумента",
+        "description": "Сумма документа точно; любая из нескольких (до 20) — через «|»: 150000|275500. Синонимы (принимаются с предупреждением): sum, сумма, СуммаДокумента",
         "schema": {
           "type": "number"
         }
@@ -94422,16 +94775,6 @@
           "description": "GUID"
         }
       },
-      "q_counterparty_1kaiwdt": {
-        "name": "counterparty",
-        "in": "query",
-        "required": false,
-        "description": "Контрагент: id (GUID), БИН/ИИН или название (ровно одно совпадение). Синонимы (принимаются с предупреждением): counterpartyRef, контрагент, Контрагент_Key, counterpartyId, bin, бин, iin, иин",
-        "schema": {
-          "type": "string",
-          "description": "GUID"
-        }
-      },
       "q_counterparty_1vdfepw": {
         "name": "counterparty",
         "in": "query",
@@ -94447,6 +94790,16 @@
         "in": "query",
         "required": false,
         "description": "Поставщик: id. Синонимы (принимаются с предупреждением): counterpartyRef, контрагент, Контрагент_Key, ref",
+        "schema": {
+          "type": "string",
+          "description": "GUID"
+        }
+      },
+      "q_counterparty_9rszdi": {
+        "name": "counterparty",
+        "in": "query",
+        "required": false,
+        "description": "Контрагент: id (GUID), БИН/ИИН или название (ровно одно совпадение); любой из нескольких (до 20) — через «|». Синонимы (принимаются с предупреждением): counterpartyRef, контрагент, Контрагент_Key, counterpartyId, bin, бин, iin, иин",
         "schema": {
           "type": "string",
           "description": "GUID"
@@ -95175,20 +95528,20 @@
           "type": "boolean"
         }
       },
+      "q_number_1fe8njx": {
+        "name": "number",
+        "in": "query",
+        "required": false,
+        "description": "Номер как в 1С: «3», «00000000003» или с префиксом; любой из нескольких (до 20) — через «|»: 144|145|146. Синонимы (принимаются с предупреждением): номер, docNumber, documentNumber, Number",
+        "schema": {
+          "type": "string"
+        }
+      },
       "q_number_1po3rat": {
         "name": "number",
         "in": "query",
         "required": false,
         "description": "Номер отчёта. Синонимы (принимаются с предупреждением): номер",
-        "schema": {
-          "type": "string"
-        }
-      },
-      "q_number_iwyjmw": {
-        "name": "number",
-        "in": "query",
-        "required": false,
-        "description": "Номер как в 1С: «3», «00000000003» или с префиксом. Синонимы (принимаются с предупреждением): номер, docNumber, documentNumber, Number",
         "schema": {
           "type": "string"
         }
@@ -95509,6 +95862,15 @@
         "schema": {
           "type": "string",
           "description": "GUID"
+        }
+      },
+      "q_text_zjg3u2": {
+        "name": "text",
+        "in": "query",
+        "required": false,
+        "description": "Слово в строках документа (название номенклатуры, содержание), комментарии и назначении платежа; любое из нескольких (до 10) — через «|»: гостиница|отель|hotel. Синонимы (принимаются с предупреждением): fullText, contains, содержит, слово",
+        "schema": {
+          "type": "string"
         }
       },
       "q_to_111bt6n": {
@@ -96829,6 +97191,148 @@
           },
           "start": {
             "type": "string"
+          }
+        }
+      },
+      "DocumentSearch": {
+        "type": "object",
+        "description": "Документы всех видов по одному отбору, новые первыми.",
+        "required": [
+          "totals",
+          "page",
+          "appliedFilters",
+          "kinds",
+          "checked",
+          "skipped",
+          "failed",
+          "warnings",
+          "data"
+        ],
+        "properties": {
+          "resource": {
+            "const": "documents"
+          },
+          "path": {
+            "const": "/v1/documents"
+          },
+          "totals": {
+            "type": "object",
+            "description": "Число документов по всем проверенным видам; суммы — в kinds[].totals.",
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "posted": {
+                "type": "integer"
+              },
+              "drafts": {
+                "type": "integer"
+              },
+              "complete": {
+                "type": "boolean"
+              }
+            }
+          },
+          "page": {
+            "type": "object",
+            "description": "hasMore — есть ещё документы: тот же путь с cursor=nextCursor.",
+            "properties": {
+              "limit": {
+                "type": "integer"
+              },
+              "hasMore": {
+                "type": "boolean"
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "nextCursor": {
+                "type": "string"
+              }
+            }
+          },
+          "appliedFilters": {
+            "type": "object"
+          },
+          "kinds": {
+            "type": "array",
+            "description": "Виды, в которых что-то нашлось.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "resource": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "totals": {
+                  "$ref": "#/components/schemas/Totals"
+                },
+                "shown": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "checked": {
+            "type": "integer",
+            "description": "Сколько видов проверено — вместе с теми, где ничего нет. С cursor — сколько видов дочитывается."
+          },
+          "skipped": {
+            "type": "array",
+            "description": "Виды, у которых такого отбора нет: они не проверены.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "filter": {
+                  "type": "string"
+                },
+                "resources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "failed": {
+            "type": "array",
+            "description": "Виды, которые не прочитались: page.complete=false.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "resource": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
           }
         }
       },

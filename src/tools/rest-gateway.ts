@@ -145,7 +145,9 @@ export function registerRestGatewayTools(server: McpServer, ctx: ServerContext, 
           .trim()
           .min(1)
           .max(500)
-          .describe(`Путь: /v1/documents/sales, /v1/reports/debtors… ${OBJECT_PATHS}`),
+          .describe(
+            `Путь: /v1/documents/sales, /v1/reports/debtors… /v1/documents с отбором — поиск по всем видам документов. ${OBJECT_PATHS}`,
+          ),
         query: z.record(z.string(), queryValue).optional().describe(listGuide()),
         body: z
           .record(z.string(), z.unknown())

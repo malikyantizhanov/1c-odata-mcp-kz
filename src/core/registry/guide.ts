@@ -25,6 +25,7 @@ export function listGuide(): string {
     "Отбор и сортировку делает 1С: передай условия сразу, не читай всё подряд.",
     `Любой список: ${line(PAGE_FILTERS)}.`,
     `Документы: ${own(DOCUMENT_FILTERS)}. sort: ${sorts(DOCUMENT_SORTS)}.`,
+    'Вид документа известен — читай его раздел, это один запрос. Неизвестен — /v1/documents с отбором ищет по всем видам: {"amount":150000}, {"text":"гостиница|отель"}, {"counterparty":"<БИН>","from":"2026-12-01"}; строки — "expand":"tables". Несколько значений number, amount, counterparty, text — через «|» одним запросом, не в цикле.',
     `Справочники: ${own(CATALOG_FILTERS)}. sort: ${sorts(CATALOG_SORTS)}.`,
     "Ссылку в отборе можно задать id, кодом или названием, если такая карточка одна.",
     'Последние N документов: {"sort":"-date","limit":N}; самые крупные: {"sort":"-amount","limit":N}.',

@@ -446,6 +446,7 @@ problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (�
 |---|---|
 | `GET /v1` | индекс групп (`apiIndex`) |
 | `GET /v1/{group}`, `GET /v1/registers` | ресурсы группы: `published`/`status` (`published`, `not_published`, `planned`, `service`) для этой базы, `wave`, `prodUsage` |
+| `GET /v1/documents?…` | поиск сразу по всем видам документов (`src/core/document-search.ts`, ниже) |
 | `GET /v1/schema/{resource}` | поля этой базы (`$metadata`), фильтры с `applicable`, сортировки, действия, печатные формы; ресурс — имя, путь, имя 1С, алиас, русское название |
 | `GET /v1/resolve?name=` | `{resource, path, onecName, match}`; не найдено — `404` с кандидатами |
 | `GET /v1/openapi.json` | OpenAPI 3.1 из реестра (`src/rest/openapi.ts`; снимок — `docs/openapi.json`, `npm run openapi`) |
@@ -488,6 +489,31 @@ problem+json и `WWW-Authenticate: Bearer`). База — `X-OneC-Connection` (�
   useEndpoint, useTool, allow, retryable, traceId`, у ошибок 1С — `onec: {status, message}`; статус по коду (сбой 1С —
   502, недоступна — 503 с `Retry-After`, таймаут — 504, лимит — 429), а не сырой статус ответа 1С. `X-Trace-Id` — в
   каждом ответе.
+
+**Поиск по всем видам документов.** `GET /v1/documents` с отбором читает все опубликованные виды групп `documents`,
+`e-docs` и `payroll` одним запросом: `?amount=150000`, `?text=скамья`, `?counterparty=<БИН>&from=2026-12-01`,
+`?numberContains=0764`. Без отборов это по-прежнему перечень разделов.
+
+- Отборы — общие для документов и свои отборы видов (`warehouse`, `employee`…), а также `kinds=sales,purchases` и
+  `limit` (до 200, по умолчанию 50). Одних `to`, `posted`, `deleted`, `organization`, `currency` мало — `422 missing_fields`.
+- `expand=tables` — строки сразу, только у документов из `data` (по запросу к 1С на вид); `sort` — `date` (по умолчанию
+  `-date`), `number`, `amount`; `fields` — реквизиты шапки, у кого они есть, в `attributes`.
+- `number`, `amount`, `counterparty` и `text` принимают несколько значений через «|» (до 20, слов — до 10): документы с
+  любым из них. Так же и в списке одного вида. Поиск читает каждый вид один раз; виды, где в этой базе нет ни одного
+  документа, повторный поиск 10 минут не читает (`src/odata/empty-sets.ts`), своя запись в такой вид видна сразу.
+- `data` — строки всех видов, новые первыми: `resource`, `id`, `number`, `date`, `amount`, `counterparty`, `comment`,
+  `purpose`… `kinds` — где нашлось, с числом и суммой по каждому виду. Общей суммы нет: поступления и списания не
+  складываются.
+- `checked` — сколько видов проверено. `skipped` — виды, у которых такого отбора нет (суммы у кадрового приказа), они
+  **не** проверены. `failed` — виды, которые не прочитались: `page.complete=false`.
+- Нашлось больше `limit` или строки не поместились в размер ответа — `page.hasMore=true` и `page.nextCursor`: тот же путь
+  с `cursor` отдаёт следующие документы в том же порядке. Место хранится отдельно для каждого вида, поэтому
+  дочитываются только виды, где документы ещё остались; `totals` и `failed` переходят с первой страницы.
+
+**Отбор `text`** (`src/core/text-filter.ts`) есть и в списке одного вида. Слово (от трёх букв) ищется в комментарии,
+назначении платежа, содержании, наименованиях в строках и в названиях номенклатуры этих строк, как в полном
+наименовании карточки. Любое из нескольких слов (до 10) — через «|»: `text=гостиница|отель|hotel` стоит столько же
+запросов к 1С, сколько одно слово. `q` без единой цифры понимается так же: в номере документа цифра есть всегда.
 
 **Отчёты** (`src/core/reports.ts`): параметры отчёта — в реестре (`filters` с `arg`: `counterparty` →
 `counterpartyRef`, `counterpartyType=sole-proprietor` → `counterpartyKind=ИП`, `month` → `period`, `form` →

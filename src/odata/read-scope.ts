@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ODataEntity } from "../types/odata.js";
+import { forgetEmpty } from "./empty-sets.js";
 import { pointOf, RefReads } from "./ref-reads.js";
 
 /**
@@ -113,6 +114,7 @@ export async function withSharedReads<T>(client: object, fn: () => Promise<T>): 
  * отменяет только запись не документа.
  */
 export function forgetReads(client: object, path: string): void {
+  forgetEmpty(client, path);
   if (!path.startsWith("Document_")) shared.delete(client);
   for (const s of running.get(client) ?? []) {
     s.cache.clear();

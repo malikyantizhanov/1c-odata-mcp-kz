@@ -26,6 +26,7 @@ import {
   type LinesSpec,
 } from "../core/engine.js";
 import { apiIndex, describeResource, groupIndex, resolveName } from "../core/describe.js";
+import { searchDocuments } from "../core/document-search.js";
 import {
   cancelOperation,
   confirmOperation,
@@ -397,6 +398,9 @@ async function groupRoute(
   if (!rest.length) {
     if (method !== "GET" && method !== "HEAD")
       throw notAllowed(["GET"], `${method} к группе не применяется.`);
+    // Документы с отборами — поиск сразу по всем видам; без отборов — перечень разделов.
+    if (g.name === "documents" && Object.keys(queryOf(req)).some((key) => key !== "limit"))
+      return ok(await searchDocuments(core(ctx), queryOf(req)));
     noParams(req, ["limit"]); // список разделов отдаётся целиком
     return ok(await groupIndex(g.name, ctx.conn));
   }

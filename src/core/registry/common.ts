@@ -248,7 +248,8 @@ export const DOCUMENT_FILTERS: readonly FilterSpec[] = [
     "ref",
     "special",
     "Контрагент: id (GUID), БИН/ИИН или название (ровно одно совпадение)",
-    ["counterpartyRef", "контрагент", "Контрагент_Key", "counterpartyId"],
+    // «bin» у документа — это БИН контрагента: так его называет справочник, где агент его и взял.
+    ["counterpartyRef", "контрагент", "Контрагент_Key", "counterpartyId", "bin", "бин", "iin", "иин"],
     {
       onec: ["Контрагент_Key", "Контрагент"],
       ref: "counterparties",

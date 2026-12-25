@@ -230,6 +230,12 @@ describe("list", () => {
     expect(res.page).toMatchObject({ hasMore: false, complete: true });
     expect(res.totals).toMatchObject({ count: 0 });
     expect(res.appliedFilters.counterparty).toEqual({ bin: "010140000018", found: false });
+    // Прогон 25.12.2026: 23 отказа из 43 — «bin» в отборе документов, как он назван в справочнике контрагентов.
+    const named = await listResource(ctx, "sales", { bin: "010140000018" });
+    expect(named.appliedFilters.counterparty).toEqual({ bin: "010140000018", found: false });
+    expect(named.warnings).toContainEqual(
+      expect.objectContaining({ code: "autocorrected", level: "info", from: "bin", to: "counterparty" }),
+    );
     expect(res.warnings).toContainEqual(expect.objectContaining({ code: "counterparty_not_found" }));
   });
 

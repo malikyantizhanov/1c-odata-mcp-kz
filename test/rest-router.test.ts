@@ -673,9 +673,22 @@ describe("REST /v1: отчёты и подресурсы через MCP-инст
     calls.length = 0;
     const card = await get("/v1/reports/account-card", { account: "1030", ...period, limit: "500" });
     expect(calls[0]!.args).toMatchObject({ limit: 200 });
-    // У отчёта нет страниц: урезанный limit — предупреждение, а не справка.
+    // Целиком ли отдан отчёт, инструмент не сказал: урезанный limit — предупреждение, а не справка.
     expect(body(card).warnings).toEqual([expect.objectContaining({ code: "limit_capped" })]);
     expect(body(card).warnings[0].level).toBeUndefined();
+    for (const [truncated, level] of [
+      [false, "info"],
+      [true, undefined],
+    ] as const) {
+      const report = setup({
+        toolResult: () => ({
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: { rows: [], truncated },
+        }),
+      });
+      const res = await report.get("/v1/reports/account-card", { account: "1030", ...period, limit: "500" });
+      expect(body(res).warnings[0].level, String(truncated)).toBe(level);
+    }
     const stock = await get("/v1/reports/inventory", { date: "2026-11-30" });
     expect(stock.status).toBe(200);
     expect(calls.at(-1)!.args).toMatchObject({ asOf: "2026-11-30" });

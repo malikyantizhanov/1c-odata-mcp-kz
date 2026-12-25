@@ -175,6 +175,10 @@ async function resolveSubconto(
 
 const NATIVE = new Set(["debtors", "creditors", "publication"]);
 
+/** Урезанный limit — справка, когда отчёт всё равно отдан целиком: строк в нём меньше предела. */
+const capped = (warnings: CallWarning[], whole: boolean): CallWarning[] =>
+  warnings.map((w) => (whole && w.code === "limit_capped" ? { ...w, level: "info" } : w));
+
 /** Отчёт или системный ресурс по имени (каноническому или алиасу) — только GET. */
 export async function runReport(ctx: ReportContext, name: string, raw: RawQuery): Promise<ReportResult> {
   const { r, warnings: nameWarnings } = requireResource(name, { write: false });
@@ -231,7 +235,8 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
 
   if (NATIVE.has(r.name)) {
     const native = await runNative(ctx, r, params, organization, parsed.offset, applied);
-    return { ...base, ...native, warnings: [...warnings, ...(native.warnings ?? [])] };
+    const whole = (native.page as { complete?: boolean } | undefined)?.complete === true;
+    return { ...base, ...native, warnings: [...capped(warnings, whole), ...(native.warnings ?? [])] };
   }
 
   const tool = r.tools?.[0];
@@ -263,6 +268,7 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
   if (r.paged && parsed.offset) args.offset = parsed.offset;
   const { data, warnings: toolWarnings } = await callToolData(ctx.callTool, tool, args);
   const nextOffset = typeof data.nextOffset === "number" ? data.nextOffset : undefined;
+  const whole = nextOffset === undefined && (r.paged || data.truncated === false);
   return {
     ...base,
     ...(r.name === "trial-balance" && params.subconto
@@ -296,7 +302,7 @@ export async function runReport(ctx: ReportContext, name: string, raw: RawQuery)
       : {}),
     appliedFilters: applied,
     asOf: new Date().toISOString(),
-    warnings: [...warnings, ...toolWarnings],
+    warnings: [...capped(warnings, whole), ...toolWarnings],
     source: { tool },
     data,
   };

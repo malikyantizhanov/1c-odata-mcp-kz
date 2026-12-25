@@ -53,7 +53,7 @@ import {
   orTree,
   packTerms,
 } from "../odata/query.js";
-import { attachTables, splitSelect } from "../odata/tabular.js";
+import { attachTables, cardRows, splitSelect } from "../odata/tabular.js";
 import { COUNTERPARTY_KINDS, counterpartyRefsByKind, type CounterpartyKind } from "../odata/refilters.js";
 import { TABLES_FROM } from "../odata/vocab.js";
 import { byLineNumber, entityTag } from "../odata/write-verification.js";
@@ -1124,21 +1124,6 @@ function listSelect(
 const ROWS_TOGETHER = { attempts: 1, timeoutMs: 8_000 } as const;
 /** Документов со строками за одно чтение: примерно столько и помещается в ответ (замер 25.12.2026 на пяти базах). */
 const ROWS_CHUNK = 100;
-
-/** Строки списка — как в карточке: без ссылки на сам документ и адресов навигации, которые 1С добавляет в списках. */
-function cardRows(row: ODataEntity): ODataEntity {
-  const line = (raw: ODataEntity) =>
-    raw && typeof raw === "object"
-      ? Object.fromEntries(
-          Object.entries(raw).filter(
-            ([k, v]) => !k.endsWith("@navigationLinkUrl") && !(k === "Ref_Key" && v === row.Ref_Key),
-          ),
-        )
-      : raw;
-  return Object.fromEntries(
-    Object.entries(row).map(([key, value]) => [key, Array.isArray(value) ? value.map(line) : value]),
-  );
-}
 
 /** Табличные части из expand: tables (all, *) — все, иначе названные; незнакомое имя — 422 со списком. */
 function expandedTables(t: Target, asked: readonly string[]): string[] {

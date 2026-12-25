@@ -57,6 +57,21 @@ const limitsOf = (opts: ReadLimits): ReadLimits => ({
 
 const lineOrder = (a: Row, b: Row): number => Number(a.LineNumber ?? 0) - Number(b.LineNumber ?? 0);
 
+/** Строки записи из списка — как в карточке: без ссылки на сам документ и адресов навигации, которые 1С добавляет в списках. */
+export function cardRows(row: ODataEntity): ODataEntity {
+  const line = (raw: ODataEntity) =>
+    raw && typeof raw === "object"
+      ? Object.fromEntries(
+          Object.entries(raw).filter(
+            ([k, v]) => !k.endsWith("@navigationLinkUrl") && !(k === "Ref_Key" && v === row.Ref_Key),
+          ),
+        )
+      : raw;
+  return Object.fromEntries(
+    Object.entries(row).map(([key, value]) => [key, Array.isArray(value) ? value.map(line) : value]),
+  );
+}
+
 /** Дочитывает строки табличных частей к уже прочитанным шапкам. Ошибка чтения — исключение, а не пустая таблица. */
 export async function attachTables(
   conn: Connection,

@@ -87,6 +87,32 @@ describe("карточки справочников по ссылке", () => {
     expect(paths).toHaveLength(3);
   });
 
+  it("карточки целиком, в том числе без параметров адреса, — тоже одним запросом и в виде карточки", async () => {
+    const { client, paths } = base([1, 2, 3]);
+    const { value } = await withReadScope(client, () =>
+      Promise.all([
+        client.getEntity(`${SET}(${odataGuid(id(1))})`),
+        client.getEntity(`${SET}(${odataGuid(id(2))})`),
+        client.getEntity(one(3)),
+      ]),
+    );
+    expect(paths).toHaveLength(1);
+    expect(value).toEqual([card(1), card(2), card(3)]);
+
+    // В списке 1С повторяет в каждой строке ссылку на карточку и адреса навигации — в карточке их нет.
+    const lines = (n: number, extra: object) => [{ LineNumber: "1", Состав: `С${n}`, ...extra }];
+    vi.spyOn(client, "request").mockImplementation((async (path: string) => ({
+      value: pointOf(path)!.refs.map((ref, i) => ({
+        ...card(i + 1),
+        Состав: lines(i + 1, { Ref_Key: ref, "Состав@navigationLinkUrl": "x" }),
+      })),
+    })) as ODataClient["request"]);
+    const read = await withReadScope(client, () =>
+      Promise.all([1, 2].map((n) => client.getEntity(`${SET}(${odataGuid(id(n))})`))),
+    );
+    expect(read.value).toEqual([1, 2].map((n) => ({ ...card(n), Состав: lines(n, {}) })));
+  });
+
   it("неизвестный реквизит в пачке — отказ только тому, кто его просил", async () => {
     const { client } = base([1, 2], (select) => Boolean(select?.includes("Нет")));
     const { value } = await withReadScope(client, () =>
@@ -130,6 +156,7 @@ describe("карточки справочников по ссылке", () => {
     expect(filter(`Ref_Key eq ${odataGuid(id(1))}`, { orderby: "Code" })).toBeUndefined();
     expect(pointOf(`Document_СчетФактура(${odataGuid(id(1))})?$format=json`)).toBeUndefined();
     expect(pointOf(`${SET}?$format=json`)).toBeUndefined();
+    expect(pointOf(SET)).toBeUndefined();
   });
 
   it("вне общей области чтения запросы уходят по одному, как раньше", async () => {

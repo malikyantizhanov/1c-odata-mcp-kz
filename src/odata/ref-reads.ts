@@ -1,5 +1,6 @@
 import type { ODataEntity } from "../types/odata.js";
 import { buildQuery, odataGuid, orTree, packTerms } from "./query.js";
+import { cardRows } from "./tabular.js";
 
 /**
  * Карточки справочников по ссылке внутри одного вызова: чтения одного справочника, пришедшие вместе, уходят в 1С
@@ -46,14 +47,17 @@ const TERM = new RegExp(`Ref_Key eq ${GUID}`, "g");
 const GATHER_MS = 20;
 
 export function pointOf(path: string): Point | undefined {
-  const at = path.indexOf("?");
-  if (at < 0) return undefined;
+  // Карточка целиком запрашивается и вовсе без параметров: «Catalog_…(guid'…')».
+  const at = path.indexOf("?") < 0 ? path.length : path.indexOf("?");
   try {
     const target = TARGET.exec(decodeURIComponent(path.slice(0, at)));
     if (!target) return undefined;
     const point: Point = { set: target[1]!, refs: [], single: target[2] !== undefined };
     let filter = "";
-    for (const part of path.slice(at + 1).split("&")) {
+    for (const part of path
+      .slice(at + 1)
+      .split("&")
+      .filter(Boolean)) {
       const eq = part.indexOf("=");
       const name = part.slice(0, eq);
       const value = decodeURIComponent(part.slice(eq + 1));
@@ -125,7 +129,10 @@ export class RefReads {
       const rows = new Map(
         pages.flatMap((p) => p.value ?? []).map((row) => [String(row.Ref_Key).toLowerCase(), row]),
       );
-      for (const ref of refs) this.keep(set, ref, fields, rows.get(ref));
+      for (const ref of refs) {
+        const row = rows.get(ref);
+        this.keep(set, ref, fields, row && cardRows(row));
+      }
     } catch {
       for (const m of members) void this.slot(m.run).then(m.resolve, m.reject);
       return;

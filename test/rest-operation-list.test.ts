@@ -483,6 +483,8 @@ describe("документ нового контрагента готов до �
     expect(await read(`(guid'${id(801)}')?$format=json&$select=Description`)).toEqual({
       Description: "Новый",
     });
+    expect(await read(`(guid'${id(801)}')`)).toEqual(card.row);
+    expect(run).not.toHaveBeenCalled();
     await read(`?$format=json&$filter=Owner_Key eq guid'${id(801)}'`);
     await read(`(guid'${id(2)}')?$format=json`);
     expect(run).toHaveBeenCalledTimes(2);

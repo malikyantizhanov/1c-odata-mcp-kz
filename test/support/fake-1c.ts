@@ -151,50 +151,67 @@ export function orDepth(filter: string): number {
   return Math.max(...levels.map((l) => l.ors + l.inner)) + 1;
 }
 
+function split(s: string, sep: string): string[] | undefined {
+  let depth = 0;
+  let quote = false;
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") quote = !quote;
+    if (quote) continue;
+    if (c === "(") depth++;
+    if (c === ")") depth--;
+    if (depth === 0 && s.startsWith(sep, i)) {
+      parts.push(s.slice(start, i));
+      start = i + sep.length;
+    }
+  }
+  if (!parts.length) return undefined;
+  parts.push(s.slice(start));
+  return parts;
+}
+
+function parseTerm(f: string) {
+  const ors = split(f, " or ");
+  if (ors) return { ors };
+  const ands = split(f, " and ");
+  if (ands) return { ands };
+  if (f.startsWith("(") && f.endsWith(")")) return { inner: f.slice(1, -1) };
+  // startswith(Поле, 'префикс') — отбор счетов по первым цифрам кода, как в 1С.
+  const sw = /^startswith\((\S+),\s*'((?:[^']|'')*)'\)$/.exec(f);
+  if (sw) return { sw };
+  const sub = /^substringof\('((?:[^']|'')*)',\s*(\S+)\)$/.exec(f);
+  if (sub) return { sub };
+  // Составное поле: «Объект eq cast(guid'…', 'Catalog_…')» — ссылка и тип (Объект_Type = StandardODATA.Catalog_…).
+  const cast = /^(\S+) eq cast\(guid'([^']*)', '([^']*)'\)$/.exec(f);
+  if (cast) return { cast };
+  const m = /^(\S+) (eq|ne|ge|le|gt|lt) (?:guid|datetime)?'?((?:[^']|'')*?)'?$/.exec(f);
+  if (!m) throw new Error(`Фильтр не поддержан тестом: ${f}`);
+  return { m };
+}
+
+/** Отбор один на все строки набора: условие разбирается один раз, а не заново для каждой строки. */
+const terms = new Map<string, ReturnType<typeof parseTerm>>();
+
 /** Вычисляет $filter OData v3 в объёме, который строит MCP: eq/ne/ge/le/gt/lt, substringof, and/or, скобки. */
 export function matches(row: Row, filter: string | undefined): boolean {
   if (!filter) return true;
   const f = filter.trim();
-  const split = (s: string, sep: string): string[] | undefined => {
-    let depth = 0;
-    let quote = false;
-    const parts: string[] = [];
-    let start = 0;
-    for (let i = 0; i < s.length; i++) {
-      const c = s[i];
-      if (c === "'") quote = !quote;
-      if (quote) continue;
-      if (c === "(") depth++;
-      if (c === ")") depth--;
-      if (depth === 0 && s.startsWith(sep, i)) {
-        parts.push(s.slice(start, i));
-        start = i + sep.length;
-      }
-    }
-    if (!parts.length) return undefined;
-    parts.push(s.slice(start));
-    return parts;
-  };
-  const ors = split(f, " or ");
+  let term = terms.get(f);
+  if (!term) terms.set(f, (term = parseTerm(f)));
+  const { ors, ands, inner, sw, sub, cast, m } = term;
   if (ors) return ors.some((p) => matches(row, p));
-  const ands = split(f, " and ");
   if (ands) return ands.every((p) => matches(row, p));
-  if (f.startsWith("(") && f.endsWith(")")) return matches(row, f.slice(1, -1));
-  // startswith(Поле, 'префикс') — отбор счетов по первым цифрам кода, как в 1С.
-  const sw = /^startswith\((\S+),\s*'((?:[^']|'')*)'\)$/.exec(f);
+  if (inner !== undefined) return matches(row, inner);
   if (sw) return String(row[sw[1]!] ?? "").startsWith(sw[2]!.replace(/''/g, "'"));
-  const sub = /^substringof\('((?:[^']|'')*)',\s*(\S+)\)$/.exec(f);
   if (sub)
     return String(row[sub[2]!] ?? "")
       .toLowerCase()
       .includes(sub[1]!.replace(/''/g, "'").toLowerCase());
-  // Составное поле: «Объект eq cast(guid'…', 'Catalog_…')» — ссылка и тип (Объект_Type = StandardODATA.Catalog_…).
-  const cast = /^(\S+) eq cast\(guid'([^']*)', '([^']*)'\)$/.exec(f);
   if (cast)
     return row[cast[1]!] === cast[2] && String(row[`${cast[1]!}_Type`] ?? "").endsWith(`.${cast[3]!}`);
-  const m = /^(\S+) (eq|ne|ge|le|gt|lt) (?:guid|datetime)?'?((?:[^']|'')*?)'?$/.exec(f);
-  if (!m) throw new Error(`Фильтр не поддержан тестом: ${f}`);
-  const [, field, op, raw] = m;
+  const [, field, op, raw] = m!;
   // Как настоящая 1С (прод 09.11.2026): составное поле (рядом есть «Поле_Type») с голым guid'…' не сравнивается —
   // 500 «Нельзя сравнивать поля неограниченной длины и поля несовместимых типов»; нужно cast(guid'…', '<тип>').
   if (/ guid'/.test(f) && `${field!}_Type` in row)
